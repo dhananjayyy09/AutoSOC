@@ -15,9 +15,12 @@ import re
 from typing import Any, Dict, FrozenSet, List, Optional, Protocol, Tuple, runtime_checkable
 from urllib.parse import urlsplit
 
-from app.events.schemas import BaseModel, Field
+from app.events.schemas import PYDANTIC_V2, BaseModel, Field
 from app.events.validation import ValidationErrorCategory, ValidationIssue
 from app.threat_intelligence.schemas import ObservableTypeEnum, ObservableVerdictEnum
+
+if PYDANTIC_V2:
+    from pydantic import model_validator
 
 MAX_EVIDENCE_DEPTH = 4
 MAX_EVIDENCE_ITEMS = 50
@@ -102,6 +105,27 @@ class ProviderReference(BaseModel):
     reference_url: Optional[str] = Field(
         default=None, description="Validated http/https reference URL if supplied"
     )
+
+    if PYDANTIC_V2:
+
+        @model_validator(mode="after")
+        def _validate_reference_fields(self) -> "ProviderReference":
+            self._check_reference_fields()
+            return self
+
+    else:
+
+        def __init__(self, **data: Any) -> None:
+            super().__init__(**data)
+            self._check_reference_fields()
+
+    def _check_reference_fields(self) -> None:
+        if not isinstance(self.source_name, str) or not _CONTROL_CHAR_RE.sub("", self.source_name).strip():
+            raise ValueError("ProviderReference 'source_name' must be a non-empty sanitized string")
+        if self.reference_url is not None:
+            parsed = urlsplit(self.reference_url.strip())
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+                raise ValueError("ProviderReference 'reference_url' must use http/https with valid host")
 
 
 class ObservableLookupResult(BaseModel):
@@ -297,12 +321,16 @@ def _sanitize_references(raw_refs: Any) -> Tuple[Optional[List[ProviderReference
         if not isinstance(item, dict):
             return None, "Each provider reference entry must be an object"
         src_name = item.get("source_name")
-        if not isinstance(src_name, str) or not src_name.strip():
+        if not isinstance(src_name, str):
+            return None, "Provider reference missing non-empty 'source_name'"
+        cleaned_src = _scrub_secret_text(src_name)[:128]
+        if not cleaned_src:
             return None, "Provider reference missing non-empty 'source_name'"
 
         ref_id = item.get("reference_id")
         if ref_id is not None and not isinstance(ref_id, str):
             return None, "Provider reference 'reference_id' must be a string"
+        cleaned_ref_id = (_scrub_secret_text(ref_id)[:128] or None) if ref_id is not None else None
 
         ref_url = item.get("reference_url")
         safe_url: Optional[str] = None
@@ -310,14 +338,20 @@ def _sanitize_references(raw_refs: Any) -> Tuple[Optional[List[ProviderReference
             if not isinstance(ref_url, str) or _CONTROL_CHAR_RE.search(ref_url):
                 return None, "Provider reference 'reference_url' is invalid"
             parsed = urlsplit(ref_url.strip())
-            if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-                return None, "Provider reference_url must use http/https with valid host"
-            safe_url = _scrub_secret_text(ref_url.strip())[:MAX_EVIDENCE_STR_LEN]
+            if (
+                parsed.scheme.lower() not in ("http", "https")
+                or not parsed.netloc
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+            ):
+                return None, "Provider reference_url must use http/https with valid host and no embedded credentials"
+            safe_url = _scrub_secret_text(ref_url.strip())[:MAX_EVIDENCE_STR_LEN] or None
 
         refs.append(
             ProviderReference(
-                source_name=_scrub_secret_text(src_name)[:128],
-                reference_id=_scrub_secret_text(ref_id)[:128] if ref_id else None,
+                source_name=cleaned_src,
+                reference_id=cleaned_ref_id,
                 reference_url=safe_url,
             )
         )

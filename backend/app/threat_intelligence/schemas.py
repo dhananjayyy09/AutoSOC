@@ -8,6 +8,7 @@ from `app.events.validation` without duplicating schema definitions.
 """
 
 from enum import Enum
+import math
 from typing import Any, Dict, FrozenSet, List, Optional
 
 from app.events.schemas import PYDANTIC_V2, BaseModel, Field
@@ -205,6 +206,49 @@ class EnrichedObservable(BaseModel):
         description="Full provenance chain linking back to source event and fields"
     )
 
+    if PYDANTIC_V2:
+
+        @field_validator("confidence", mode="before")
+        @classmethod
+        def validate_finite_confidence(cls, value: Any) -> Any:
+            if value is not None:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError("confidence must be numeric in [0.0, 1.0]")
+                fval = float(value)
+                if math.isnan(fval) or math.isinf(fval):
+                    raise ValueError("confidence must be finite")
+            return value
+
+        @model_validator(mode="after")
+        def enforce_observable_invariants(self) -> "EnrichedObservable":
+            self._check_observable_invariants()
+            return self
+
+    else:
+
+        def __init__(self, **data: Any) -> None:
+            super().__init__(**data)
+            self._check_observable_invariants()
+
+    def _check_observable_invariants(self) -> None:
+        if self.confidence is not None:
+            if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)):
+                raise ValueError("confidence must be numeric in [0.0, 1.0]")
+            fval = float(self.confidence)
+            if math.isnan(fval) or math.isinf(fval) or fval < 0.0 or fval > 1.0:
+                raise ValueError("confidence must be finite within [0.0, 1.0]")
+        if contains_forbidden_ti_keys(self.context) or contains_forbidden_ti_keys(self.references):
+            raise ValueError("Forbidden raw payload key found in observable enrichment data")
+        if self.verdict == ObservableVerdictEnum.UNKNOWN:
+            if self.confidence is not None:
+                raise ValueError("UNKNOWN verdict must not carry a fabricated confidence value")
+        else:
+            has_evidence = bool(self.evidence_summary and self.evidence_summary.strip())
+            if not has_evidence and not self.references:
+                raise ValueError(
+                    f"Non-unknown verdict '{self.verdict.value}' requires supporting evidence_summary or references"
+                )
+
 
 class ThreatIntelLookupRequest(BaseModel):
     """Normalized, bounded request passed to ThreatIntelProviderProtocol implementations."""
@@ -275,8 +319,16 @@ class ThreatIntelLookupResult(BaseModel):
             self._check_invariants()
 
     def _check_invariants(self) -> None:
-        if contains_forbidden_ti_keys(self.attributes):
-            raise ValueError("Forbidden raw payload key found in TI attributes")
+        if self.confidence is not None:
+            if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)):
+                raise ValueError("confidence must be numeric in [0.0, 1.0]")
+            fconf = float(self.confidence)
+            if math.isnan(fconf) or math.isinf(fconf) or fconf < 0.0 or fconf > 1.0:
+                raise ValueError("confidence must be finite within [0.0, 1.0]")
+        if self.score is not None and isinstance(self.score, bool):
+            raise ValueError("score must be an integer, not a boolean")
+        if contains_forbidden_ti_keys(self.attributes) or contains_forbidden_ti_keys(self.references):
+            raise ValueError("Forbidden raw payload key found in TI result")
         if self.verdict == ObservableVerdictEnum.UNKNOWN:
             if self.confidence is not None:
                 raise ValueError("UNKNOWN verdict must not carry a fabricated confidence value")

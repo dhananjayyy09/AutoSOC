@@ -6,9 +6,10 @@ with DJ's deterministic event-level network and indicator context into a single
 persisted & API-serialized contract without mutating normalized events or raw payloads.
 """
 
+import math
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.threat_intelligence.schemas import (
     EnrichmentStatusEnum,
@@ -98,6 +99,17 @@ class ThreatIntelContext(BaseModel):
     live_lookups: int = Field(default=0, ge=0)
     max_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
+    @field_validator("confidence", "max_confidence", mode="before")
+    @classmethod
+    def validate_finite_confidence(cls, value: Any) -> Any:
+        if value is not None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("confidence must be numeric in [0.0, 1.0]")
+            fval = float(value)
+            if math.isnan(fval) or math.isinf(fval):
+                raise ValueError("confidence must be finite")
+        return value
+
 
 class CanonicalObservableProvenance(BaseModel):
     """Per-observable provenance aligned with app.threat_intelligence.schemas.EnrichmentProvenance."""
@@ -136,6 +148,32 @@ class CanonicalEnrichedObservable(BaseModel):
     references: List[Dict[str, Any]] = Field(default_factory=list)
     context: Dict[str, Any] = Field(default_factory=dict)
     provenance: CanonicalObservableProvenance
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def validate_finite_confidence(cls, value: Any) -> Any:
+        if value is not None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("confidence must be numeric in [0.0, 1.0]")
+            fval = float(value)
+            if math.isnan(fval) or math.isinf(fval):
+                raise ValueError("confidence must be finite")
+        return value
+
+    @model_validator(mode="after")
+    def enforce_verdict_evidence_and_no_raw_leakage(self) -> "CanonicalEnrichedObservable":
+        if contains_forbidden_raw_keys(self.context) or contains_forbidden_raw_keys(self.references):
+            raise ValueError("Forbidden raw payload key found in canonical observable")
+        if self.verdict == ObservableVerdictEnum.UNKNOWN:
+            if self.confidence is not None:
+                raise ValueError("UNKNOWN verdict must not carry a fabricated confidence value")
+        else:
+            has_evidence = bool(self.evidence_summary and self.evidence_summary.strip())
+            if not has_evidence and not self.references:
+                raise ValueError(
+                    f"Non-unknown verdict '{self.verdict.value}' requires supporting evidence_summary or references"
+                )
+        return self
 
 
 class EnrichmentProvenance(BaseModel):
@@ -200,7 +238,7 @@ def contains_forbidden_raw_keys(obj: Any) -> bool:
     """Recursively ensure raw payload keys never appear inside enrichment data."""
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if str(k) in FORBIDDEN_ENRICHMENT_KEYS or contains_forbidden_raw_keys(v):
+            if str(k).strip().lower() in FORBIDDEN_ENRICHMENT_KEYS or contains_forbidden_raw_keys(v):
                 return True
     elif isinstance(obj, list):
         return any(contains_forbidden_raw_keys(item) for item in obj)

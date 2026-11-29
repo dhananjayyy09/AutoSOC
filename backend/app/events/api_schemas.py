@@ -33,6 +33,7 @@ from app.events.query_contract import (
     SortOrderEnum,
 )
 from app.events.schemas import IngestionEnvelope, SourceTypeEnum
+from app.events.validation import has_unsafe_control_chars
 
 EventSortFieldEnum = NormalizedEventSortField
 
@@ -63,6 +64,10 @@ class EventIngestionRequest(IngestionEnvelope):
     @field_validator("sensor_id")
     @classmethod
     def validate_sensor_id(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("sensor_id must be a string")
+        if has_unsafe_control_chars(value):
+            raise ValueError("sensor_id must not contain control characters")
         stripped = value.strip()
         if not stripped:
             raise ValueError("sensor_id must not be empty")
