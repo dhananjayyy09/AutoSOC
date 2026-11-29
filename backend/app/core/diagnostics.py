@@ -6,12 +6,30 @@ transition tracking without introducing external monitoring vendors or exposing
 secrets in logs or API responses.
 """
 
+import asyncio
 from datetime import datetime, timezone
 from enum import Enum
 import logging
+import threading
 from typing import Any, Dict, Optional
+from weakref import WeakKeyDictionary
 
 from app.core.logging import sanitize_log_text
+
+
+class LoopAsyncLock:
+    """Provides a per-event-loop asyncio.Lock safe across repeated asyncio.run() calls."""
+
+    def __init__(self) -> None:
+        self._locks: "WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = WeakKeyDictionary()
+
+    def get(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return lock
 
 logger = logging.getLogger("autosoc")
 
@@ -73,6 +91,7 @@ class DependencyHealthTracker:
 
     def __init__(self, dependency_name: str) -> None:
         self._name = dependency_name
+        self._lock = threading.Lock()
         self.last_status: str = "unknown"
         self.healthy: Optional[bool] = None
         self.last_error_category: Optional[str] = None
@@ -85,34 +104,40 @@ class DependencyHealthTracker:
         self.last_healthy_at: Optional[str] = None
         self.last_latency_ms: Optional[float] = None
 
-    @property
-    def failure_persistence(self) -> str:
+    def _compute_persistence(self) -> str:
         if self.consecutive_failures <= 0:
             return "none"
         if self.consecutive_failures == 1 and self.last_error_category != ErrorCategory.NOT_INITIALIZED.value:
             return "transient"
         return "persistent"
 
+    @property
+    def failure_persistence(self) -> str:
+        with self._lock:
+            return self._compute_persistence()
+
     def record_success(self, *, latency_ms: Optional[float] = None) -> None:
         now = _utc_now_iso()
-        prior_failures = self.consecutive_failures
-        self.total_checks += 1
-        self.consecutive_failures = 0
-        self.healthy = True
-        self.last_status = "healthy"
-        self.last_error_category = None
-        self.last_error_type = None
-        self.last_error_summary = None
-        self.last_checked_at = now
-        self.last_healthy_at = now
-        self.last_latency_ms = round(latency_ms, 2) if latency_ms is not None else None
+        rounded_latency = round(latency_ms, 2) if latency_ms is not None else None
+        with self._lock:
+            prior_failures = self.consecutive_failures
+            self.total_checks += 1
+            self.consecutive_failures = 0
+            self.healthy = True
+            self.last_status = "healthy"
+            self.last_error_category = None
+            self.last_error_type = None
+            self.last_error_summary = None
+            self.last_checked_at = now
+            self.last_healthy_at = now
+            self.last_latency_ms = rounded_latency
 
         if prior_failures > 0:
             logger.info(
                 "Dependency %s recovered after %d consecutive failures (latency_ms=%s)",
                 self._name,
                 prior_failures,
-                self.last_latency_ms,
+                rounded_latency,
             )
 
     def record_failure(
@@ -126,49 +151,56 @@ class DependencyHealthTracker:
         log_failure: bool = True,
     ) -> None:
         now = _utc_now_iso()
-        was_healthy = self.healthy is True
-        self.total_checks += 1
-        self.total_failures += 1
-        self.consecutive_failures += 1
-        self.healthy = False
-        self.last_status = "uninitialized" if uninitialized else "degraded"
-        self.last_error_category = category.value
-        self.last_error_type = error_type
-        self.last_error_summary = sanitize_log_text(summary, max_length=160)
-        self.last_checked_at = now
-        self.last_latency_ms = round(latency_ms, 2) if latency_ms is not None else None
+        rounded_latency = round(latency_ms, 2) if latency_ms is not None else None
+        sanitized_summary = sanitize_log_text(summary, max_length=160)
+        with self._lock:
+            was_healthy = self.healthy is True
+            self.total_checks += 1
+            self.total_failures += 1
+            self.consecutive_failures += 1
+            self.healthy = False
+            self.last_status = "uninitialized" if uninitialized else "degraded"
+            self.last_error_category = category.value
+            self.last_error_type = error_type
+            self.last_error_summary = sanitized_summary
+            self.last_checked_at = now
+            self.last_latency_ms = rounded_latency
+            consecutive = self.consecutive_failures
+            persistence = self._compute_persistence()
 
-        if log_failure and (was_healthy or self.consecutive_failures in (1, 2) or self.consecutive_failures % 5 == 0):
+        if log_failure and (was_healthy or consecutive in (1, 2) or consecutive % 5 == 0):
             logger.warning(
                 "Dependency %s check failed [category=%s persistence=%s consecutive=%d type=%s]: %s",
                 self._name,
-                self.last_error_category,
-                self.failure_persistence,
-                self.consecutive_failures,
+                category.value,
+                persistence,
+                consecutive,
                 error_type,
-                self.last_error_summary,
+                sanitized_summary,
             )
 
     def record_closed(self) -> None:
-        self.healthy = False
-        self.last_status = "closed"
-        self.last_error_category = ErrorCategory.NOT_INITIALIZED.value
-        self.last_error_type = "ClientClosed"
-        self.last_error_summary = f"{self._name} client closed"
+        with self._lock:
+            self.healthy = False
+            self.last_status = "closed"
+            self.last_error_category = ErrorCategory.NOT_INITIALIZED.value
+            self.last_error_type = "ClientClosed"
+            self.last_error_summary = f"{self._name} client closed"
 
     def snapshot(self) -> Dict[str, Any]:
-        return {
-            "dependency": self._name,
-            "status": self.last_status,
-            "healthy": self.healthy,
-            "failure_persistence": self.failure_persistence,
-            "consecutive_failures": self.consecutive_failures,
-            "total_checks": self.total_checks,
-            "total_failures": self.total_failures,
-            "last_error_category": self.last_error_category,
-            "last_error_type": self.last_error_type,
-            "last_error_summary": self.last_error_summary,
-            "last_checked_at": self.last_checked_at,
-            "last_healthy_at": self.last_healthy_at,
-            "last_latency_ms": self.last_latency_ms,
-        }
+        with self._lock:
+            return {
+                "dependency": self._name,
+                "status": self.last_status,
+                "healthy": self.healthy,
+                "failure_persistence": self._compute_persistence(),
+                "consecutive_failures": self.consecutive_failures,
+                "total_checks": self.total_checks,
+                "total_failures": self.total_failures,
+                "last_error_category": self.last_error_category,
+                "last_error_type": self.last_error_type,
+                "last_error_summary": self.last_error_summary,
+                "last_checked_at": self.last_checked_at,
+                "last_healthy_at": self.last_healthy_at,
+                "last_latency_ms": self.last_latency_ms,
+            }

@@ -108,6 +108,13 @@ class Settings(BaseSettings):
             raise ValueError("POSTGRES_PORT must be between 1 and 65535")
         return str(port_num)
 
+    @field_validator("REDIS_PORT", "QDRANT_PORT", mode="before")
+    @classmethod
+    def validate_int_port_not_bool(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Port must be an integer between 1 and 65535, not boolean")
+        return value
+
     @field_validator(
         "POSTGRES_SERVER",
         "POSTGRES_USER",
@@ -121,9 +128,23 @@ class Settings(BaseSettings):
         cleaned = str(value or "").strip()
         if not cleaned:
             raise ValueError("Configuration host/database/broker field must not be blank")
-        if "," in cleaned and not any(part.strip() for part in cleaned.split(",")):
-            raise ValueError("Configuration broker list must contain at least one host")
         return cleaned
+
+    @field_validator("KAFKA_BROKERS")
+    @classmethod
+    def validate_kafka_brokers(cls, value: str) -> str:
+        parts = [part.strip() for part in value.split(",")]
+        if not parts or any(not p for p in parts):
+            raise ValueError("KAFKA_BROKERS must not contain empty broker entries")
+        for broker in parts:
+            if ":" in broker:
+                host, _, port_str = broker.rpartition(":")
+                if not host.strip() or not port_str.isdigit():
+                    raise ValueError(f"Invalid Kafka broker endpoint {broker!r}")
+                port_num = int(port_str)
+                if port_num < 1 or port_num > 65535:
+                    raise ValueError(f"Kafka broker port out of range [1, 65535]: {broker!r}")
+        return ",".join(parts)
 
     # Threat Intelligence Providers (Day 10)
     TI_ENABLED: bool = False
@@ -229,11 +250,13 @@ class Settings(BaseSettings):
         if not stripped:
             return None
         parsed = urlsplit(stripped)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
             raise ValueError("TI_GENERIC_BASE_URL must be an http or https URL with host")
         if parsed.username or parsed.password:
             raise ValueError("TI_GENERIC_BASE_URL must not embed URL credentials")
-        return stripped.rstrip("/")
+        if parsed.query or parsed.fragment:
+            raise ValueError("TI_GENERIC_BASE_URL must not contain query parameters or fragments")
+        return f"{parsed.scheme.lower()}://{parsed.netloc}{parsed.path}".rstrip("/")
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
