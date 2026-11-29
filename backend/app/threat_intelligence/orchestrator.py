@@ -692,8 +692,13 @@ class ThreatIntelOrchestrator:
             verdicts = {r.verdict for r in trusted}
             if (
                 ObservableVerdictEnum.MALICIOUS in verdicts
-                and ObservableVerdictEnum.BENIGN in verdicts
-            ):
+                or ObservableVerdictEnum.SUSPICIOUS in verdicts
+            ) and ObservableVerdictEnum.BENIGN in verdicts:
+                conflict_label = (
+                    "malicious"
+                    if ObservableVerdictEnum.MALICIOUS in verdicts
+                    else "suspicious"
+                )
                 base = trusted[0]
                 return (
                     base.model_copy(
@@ -701,7 +706,7 @@ class ThreatIntelOrchestrator:
                             "verdict": ObservableVerdictEnum.UNKNOWN,
                             "confidence": None,
                             "score": None,
-                            "evidence": "Conflicting provider verdicts (malicious vs benign); resolved conservatively to 'unknown'",
+                            "evidence": f"Conflicting provider verdicts ({conflict_label} vs benign); resolved conservatively to 'unknown'",
                         }
                     ),
                     True,
@@ -918,7 +923,8 @@ class ThreatIntelOrchestrator:
                     ValidationIssue(
                         category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
                         field="ti.verdict",
-                        message="Conflicting provider verdicts (malicious vs benign); resolved conservatively to 'unknown'",
+                        message=primary.evidence
+                        or "Conflicting provider verdicts; resolved conservatively to 'unknown'",
                         severity="warning",
                     )
                 )
@@ -999,7 +1005,11 @@ class ThreatIntelOrchestrator:
                 obs.model_copy(
                     update={
                         "verdict": resolved_verdict,
-                        "confidence": primary.confidence if is_trusted else None,
+                        "confidence": (
+                            primary.confidence
+                            if (is_trusted and resolved_verdict != ObservableVerdictEnum.UNKNOWN)
+                            else None
+                        ),
                         "lookup_status": primary.lookup_status.value,
                         "lookup_timestamp": primary.lookup_timestamp,
                         "cached": any_cached_for_obs,

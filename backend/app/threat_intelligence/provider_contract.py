@@ -25,6 +25,26 @@ MAX_EVIDENCE_STR_LEN = 512
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
+_SECRET_TEXT_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
+    (
+        re.compile(
+            r"\b(api_?key|access_token|secret_key|secret|token|password|authorization|auth_header)\s*([=:])\s*(\"[^\"]*\"|'[^']*'|[^\s\"',;&]+)",
+            re.IGNORECASE,
+        ),
+        r"\1\2[REDACTED]",
+    ),
+    (re.compile(r"([?&])(key)(=)([^&\s#]+)", re.IGNORECASE), r"\1\2\3[REDACTED]"),
+)
+
+
+def _scrub_secret_text(text: str) -> str:
+    """Scrub control characters and common inline credential tokens from untrusted text."""
+    cleaned = _CONTROL_CHAR_RE.sub(" ", text).strip()
+    for pattern, repl in _SECRET_TEXT_PATTERNS:
+        cleaned = pattern.sub(repl, cleaned)
+    return cleaned
+
 _FORBIDDEN_PROVIDER_KEYS: FrozenSet[str] = frozenset(
     {
         "api_key",
@@ -225,7 +245,7 @@ def _sanitize_value(value: Any, *, depth: int = 0) -> Any:
             return None
         return value
     if isinstance(value, str):
-        cleaned = _CONTROL_CHAR_RE.sub(" ", value).strip()
+        cleaned = _scrub_secret_text(value)
         if len(cleaned) > MAX_EVIDENCE_STR_LEN:
             return cleaned[:MAX_EVIDENCE_STR_LEN] + "..."
         return cleaned
@@ -270,12 +290,12 @@ def _sanitize_references(raw_refs: Any) -> Tuple[Optional[List[ProviderReference
             parsed = urlsplit(ref_url.strip())
             if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
                 return None, "Provider reference_url must use http/https with valid host"
-            safe_url = ref_url.strip()[:MAX_EVIDENCE_STR_LEN]
+            safe_url = _scrub_secret_text(ref_url.strip())[:MAX_EVIDENCE_STR_LEN]
 
         refs.append(
             ProviderReference(
-                source_name=_CONTROL_CHAR_RE.sub("", src_name).strip()[:128],
-                reference_id=_CONTROL_CHAR_RE.sub("", ref_id).strip()[:128] if ref_id else None,
+                source_name=_scrub_secret_text(src_name)[:128],
+                reference_id=_scrub_secret_text(ref_id)[:128] if ref_id else None,
                 reference_url=safe_url,
             )
         )
@@ -323,6 +343,84 @@ def sanitize_provider_response(
 
     if not isinstance(raw_response, dict):
         return _malformed("Provider returned non-object response")
+
+    raw_status = raw_response.get("lookup_status")
+    resolved_status = ProviderLookupStatusEnum.FOUND
+    if raw_status is not None:
+        status_str = (
+            raw_status.value
+            if isinstance(raw_status, ProviderLookupStatusEnum)
+            else str(raw_status).strip().lower()
+        )
+        status_aliases = {
+            "no_data": ProviderLookupStatusEnum.NO_RESULT.value,
+            "success": ProviderLookupStatusEnum.FOUND.value,
+            "cache_hit": ProviderLookupStatusEnum.FOUND.value,
+        }
+        status_str = status_aliases.get(status_str, status_str)
+        try:
+            resolved_status = ProviderLookupStatusEnum(status_str)
+        except ValueError:
+            return _malformed("Provider response contained unrecognized 'lookup_status'")
+
+    if resolved_status == ProviderLookupStatusEnum.NO_RESULT:
+        raw_verdict = raw_response.get("verdict")
+        if raw_verdict is not None:
+            try:
+                parsed_v = (
+                    raw_verdict
+                    if isinstance(raw_verdict, ObservableVerdictEnum)
+                    else ObservableVerdictEnum(str(raw_verdict).strip().lower())
+                )
+            except ValueError:
+                return _malformed("Provider response contained unrecognized 'verdict'")
+            if parsed_v != ObservableVerdictEnum.UNKNOWN:
+                return _malformed("Provider 'no_result' response must carry verdict='unknown'")
+        return ObservableLookupResult(
+            provider_name=provider_name,
+            provider_version=provider_version,
+            observable_type=observable_type,
+            normalized_value=normalized_value,
+            lookup_status=ProviderLookupStatusEnum.NO_RESULT,
+            verdict=ObservableVerdictEnum.UNKNOWN,
+            confidence=None,
+            evidence={},
+            references=[],
+            lookup_timestamp=ts,
+            warnings=[],
+            errors=[],
+            live_lookup_performed=live_lookup_performed,
+        )
+
+    if resolved_status != ProviderLookupStatusEnum.FOUND:
+        raw_err = raw_response.get("error_message") or raw_response.get("error")
+        err_msg = (
+            _scrub_secret_text(str(raw_err))[:MAX_EVIDENCE_STR_LEN]
+            if isinstance(raw_err, str) and raw_err.strip()
+            else f"Provider lookup failed with status '{resolved_status.value}'"
+        )
+        return ObservableLookupResult(
+            provider_name=provider_name,
+            provider_version=provider_version,
+            observable_type=observable_type,
+            normalized_value=normalized_value,
+            lookup_status=resolved_status,
+            verdict=ObservableVerdictEnum.UNKNOWN,
+            confidence=None,
+            evidence={},
+            references=[],
+            lookup_timestamp=ts,
+            warnings=[],
+            errors=[
+                ValidationIssue(
+                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                    field="provider_response",
+                    message=err_msg,
+                    severity="error",
+                )
+            ],
+            live_lookup_performed=live_lookup_performed,
+        )
 
     raw_verdict = raw_response.get("verdict")
     if raw_verdict is None:

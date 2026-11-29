@@ -299,7 +299,16 @@ class ThreatIntelObservablePipeline:
                 found_results = [
                     r for r in ti_results if r.lookup_status == ProviderLookupStatusEnum.FOUND
                 ]
-                primary_res = found_results[0] if found_results else ti_results[0]
+                matching_verdict = [
+                    r for r in found_results if r.verdict == resolved_verdict
+                ]
+                if matching_verdict:
+                    primary_res = max(
+                        matching_verdict,
+                        key=lambda r: r.confidence if r.confidence is not None else -1.0,
+                    )
+                else:
+                    primary_res = found_results[0] if found_results else ti_results[0]
                 primary_lookup_status = primary_res.lookup_status.value
                 primary_lookup_ts = primary_res.lookup_timestamp
                 if primary_evidence_summary is None and primary_res.evidence:
