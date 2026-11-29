@@ -136,4 +136,36 @@ describe('useReadiness', () => {
       expect(result.current.data).toBeUndefined()
     })
   })
+
+  it('ignores stale out-of-order readiness responses on rapid retry and unmounts cleanly', async () => {
+    let resolveInitial!: (val: ReadinessResult) => void
+    let resolveRetry!: (val: ReadinessResult) => void
+
+    ;(checkReadiness as jest.Mock)
+      .mockImplementationOnce(() => new Promise((r) => { resolveInitial = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveRetry = r }))
+
+    const { result, unmount } = renderHook(() => useReadiness())
+
+    act(() => {
+      void result.current.retry()
+    })
+
+    await act(async () => {
+      resolveRetry({
+        state: 'ready',
+        data: { status: 'ok', postgres: true, redis: true, qdrant: true, kafka: true },
+      })
+    })
+    expect(result.current.state).toBe('ready')
+    expect(result.current.data?.postgres).toBe(true)
+
+    await act(async () => {
+      resolveInitial({ state: 'unavailable' })
+    })
+    expect(result.current.state).toBe('ready')
+    expect(result.current.data?.postgres).toBe(true)
+
+    unmount()
+  })
 })

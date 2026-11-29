@@ -7,6 +7,7 @@ export function useReadiness(intervalMs?: number) {
   const [data, setData] = React.useState<ReadinessResponse | undefined>(undefined)
   const [isRetrying, setIsRetrying] = React.useState(false)
   const isMountedRef = React.useRef(true)
+  const requestCounterRef = React.useRef(0)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -16,13 +17,14 @@ export function useReadiness(intervalMs?: number) {
   }, [])
 
   const performCheck = React.useCallback(async () => {
+    const requestId = ++requestCounterRef.current
     try {
       const res = await checkReadiness()
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
       setState(res.state)
       setData(res.data)
     } catch {
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
       setState("unavailable")
       setData(undefined)
     }
@@ -43,15 +45,16 @@ export function useReadiness(intervalMs?: number) {
   }, [performCheck])
 
   React.useEffect(() => {
+    const requestId = ++requestCounterRef.current
     checkReadiness()
       .then((res) => {
-        if (isMountedRef.current) {
+        if (isMountedRef.current && requestCounterRef.current === requestId) {
           setState(res.state)
           setData(res.data)
         }
       })
       .catch(() => {
-        if (isMountedRef.current) {
+        if (isMountedRef.current && requestCounterRef.current === requestId) {
           setState("unavailable")
           setData(undefined)
         }

@@ -5,6 +5,7 @@ export function useHealthCheck(intervalMs?: number) {
   const [status, setStatus] = React.useState<"loading" | "connected" | "unavailable">("loading")
   const [isRetrying, setIsRetrying] = React.useState(false)
   const isMountedRef = React.useRef(true)
+  const requestCounterRef = React.useRef(0)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -14,9 +15,15 @@ export function useHealthCheck(intervalMs?: number) {
   }, [])
 
   const performCheck = React.useCallback(async () => {
-    const res = await checkHealth()
-    if (!isMountedRef.current) return
-    setStatus(res.status === "connected" ? "connected" : "unavailable")
+    const requestId = ++requestCounterRef.current
+    try {
+      const res = await checkHealth()
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
+      setStatus(res.status === "connected" ? "connected" : "unavailable")
+    } catch {
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
+      setStatus("unavailable")
+    }
   }, [])
 
   const retry = React.useCallback(async () => {
@@ -33,14 +40,15 @@ export function useHealthCheck(intervalMs?: number) {
   }, [performCheck])
 
   React.useEffect(() => {
+    const requestId = ++requestCounterRef.current
     checkHealth()
       .then((res) => {
-        if (isMountedRef.current) {
+        if (isMountedRef.current && requestCounterRef.current === requestId) {
           setStatus(res.status === "connected" ? "connected" : "unavailable")
         }
       })
       .catch(() => {
-        if (isMountedRef.current) {
+        if (isMountedRef.current && requestCounterRef.current === requestId) {
           setStatus("unavailable")
         }
       })

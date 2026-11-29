@@ -77,6 +77,38 @@ describe('normalizeAiProviderStatus (Day 12 contract normalization & sanitizatio
         status: 'unrecognized_vendor_state',
       }).status
     ).toBe('error')
+
+    // Backend LLMProviderStatusResponse schema compatibility
+    expect(AI_PROVIDER_STATUS_ENDPOINT).toBe('/api/v1/llm/status')
+    expect(
+      normalizeAiProviderStatus({
+        enabled: true,
+        configured: true,
+        provider: 'ollama',
+        model: 'llama3.1:8b',
+        base_url: 'http://localhost:11434',
+        status: 'unavailable',
+        available: false,
+        timeout_seconds: 30,
+        max_tokens: 1024,
+        temperature: 0.1,
+        capabilities: { supports_chat: true, supports_json_mode: true, supports_streaming: false },
+        error: {
+          category: 'unavailable',
+          message: 'Ollama runtime unreachable Bearer secret_tok',
+          retryable: true,
+        },
+        checked_at: '2026-11-29T17:00:00Z',
+      })
+    ).toEqual({
+      provider: 'ollama',
+      model: 'llama3.1:8b',
+      status: 'unavailable',
+      enabled: true,
+      configured: true,
+      message: 'Ollama runtime unreachable Bearer [REDACTED]',
+      checked_at: '2026-11-29T17:00:00Z',
+    })
   })
 
   it('throws on malformed non-object payloads or missing recognizable fields', () => {

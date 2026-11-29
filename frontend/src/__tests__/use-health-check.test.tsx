@@ -72,4 +72,31 @@ describe('useHealthCheck', () => {
 
     expect(checkHealth).toHaveBeenCalledTimes(2)
   })
+
+  it('ignores stale out-of-order health responses on retry and unmounts cleanly', async () => {
+    let resolveInitial!: (val: { status: 'connected' | 'unavailable' }) => void
+    let resolveRetry!: (val: { status: 'connected' | 'unavailable' }) => void
+
+    ;(checkHealth as jest.Mock)
+      .mockImplementationOnce(() => new Promise((r) => { resolveInitial = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveRetry = r }))
+
+    const { result, unmount } = renderHook(() => useHealthCheck())
+
+    act(() => {
+      void result.current.retry()
+    })
+
+    await act(async () => {
+      resolveRetry({ status: 'connected' })
+    })
+    expect(result.current.status).toBe('connected')
+
+    await act(async () => {
+      resolveInitial({ status: 'unavailable' })
+    })
+    expect(result.current.status).toBe('connected')
+
+    unmount()
+  })
 })
