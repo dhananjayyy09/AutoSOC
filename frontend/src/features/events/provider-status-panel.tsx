@@ -11,6 +11,7 @@ import {
   ServerOff,
   ShieldAlert,
   ShieldCheck,
+  XCircle,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,16 +21,41 @@ import { ErrorState } from "@/components/ui/error-state"
 import { LoadingState } from "@/components/ui/loading-state"
 import { sanitizeFailureCategory } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import type { ThreatIntelProviderStatus } from "@/types"
+import type { ApiFailureCategory, ThreatIntelProviderStatus } from "@/types"
 
 interface ProviderStatusPanelProps {
   providers?: ThreatIntelProviderStatus[] | null
   tiEnabled?: boolean | null
   generatedAt?: string | null
+  lastSuccessAt?: string | null
   isLoading?: boolean
   error?: string | null
+  errorCategory?: ApiFailureCategory | null
   onRetry?: () => void
   backendSupported?: boolean
+}
+
+function isMockOrFixtureProvider(provider: ThreatIntelProviderStatus): boolean {
+  if (provider.is_live === false) return true
+  const idLower = provider.provider_id.toLowerCase()
+  return (
+    idLower.includes("mock") ||
+    idLower.includes("fixture") ||
+    idLower.includes("deterministic")
+  )
+}
+
+function getProviderErrorTitle(category: ApiFailureCategory | null | undefined): string {
+  switch (category) {
+    case "timeout":
+      return "TI provider status request timed out"
+    case "network":
+      return "Network error loading TI provider status"
+    case "server":
+      return "Backend error loading TI provider status"
+    default:
+      return "Unable to load TI provider status"
+  }
 }
 
 function getProviderHealthPresentation(provider: ThreatIntelProviderStatus) {
@@ -75,6 +101,13 @@ function getProviderHealthPresentation(provider: ThreatIntelProviderStatus) {
         label: "Unconfigured",
         className: "border-slate-500/40 bg-slate-500/10 text-slate-300",
         Icon: PauseCircle,
+      }
+    case "error":
+    case "failed":
+      return {
+        label: "Error",
+        className: "border-red-500/40 bg-red-500/10 text-red-300",
+        Icon: XCircle,
       }
     default:
       return {
@@ -122,13 +155,16 @@ export function ProviderStatusPanel({
   providers,
   tiEnabled,
   generatedAt,
+  lastSuccessAt,
   isLoading = false,
   error = null,
+  errorCategory = null,
   onRetry,
   backendSupported,
 }: ProviderStatusPanelProps) {
   const isEndpointAvailable =
     backendSupported ?? (providers !== undefined || isLoading || Boolean(error))
+  const updatedTimestamp = generatedAt ?? lastSuccessAt ?? null
 
   return (
     <Card>
@@ -162,9 +198,10 @@ export function ProviderStatusPanel({
                 {providers.length} configured
               </Badge>
             )}
-            {generatedAt && (
+            {updatedTimestamp && (
               <span className="font-mono text-[11px] text-muted-foreground">
-                Updated: {generatedAt}
+                Updated: {updatedTimestamp}
+                {error && lastSuccessAt && !generatedAt ? " (stale)" : ""}
               </span>
             )}
             {onRetry && isEndpointAvailable && !error && (
@@ -194,7 +231,7 @@ export function ProviderStatusPanel({
 
         {!isLoading && error && (
           <ErrorState
-            title="Unable to load TI provider status"
+            title={getProviderErrorTitle(errorCategory)}
             description={error}
             onRetry={onRetry}
             className="h-[140px]"
@@ -276,9 +313,17 @@ export function ProviderStatusPanel({
                         Not Configured
                       </Badge>
                     )}
-                    {typeof provider.is_live === "boolean" && (
+                    {provider.is_live === true && !isMockOrFixtureProvider(provider) && (
                       <Badge variant="outline" className="text-[11px]">
-                        {provider.is_live ? "Live TI" : "Fixture / Deterministic"}
+                        Live TI
+                      </Badge>
+                    )}
+                    {isMockOrFixtureProvider(provider) && (
+                      <Badge
+                        variant="outline"
+                        className="border-slate-500/40 bg-slate-500/10 text-[11px] text-slate-300"
+                      >
+                        {provider.is_live === false ? "Fixture / Deterministic" : "Mock Fixture"}
                       </Badge>
                     )}
                     {circuit && (

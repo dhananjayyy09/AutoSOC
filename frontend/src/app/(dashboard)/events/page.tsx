@@ -13,13 +13,12 @@ import {
   getNormalizedEventKey,
 } from "@/features/events"
 import {
-  ApiError,
   fetchNormalizedEventById,
   fetchNormalizedEvents,
   fetchThreatIntelProvidersStatus,
-  isNetworkError,
   retryNormalizedEventEnrichment,
 } from "@/lib/api"
+import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
   IngestedEventRecord,
   NormalizedSecurityEvent,
@@ -40,6 +39,8 @@ export default function EventsPage() {
     status: providersRequestStatus,
     data: providersData,
     error: providersError,
+    errorCategory: providersErrorCategory,
+    lastSuccessAt: providersLastSuccess,
     execute: executeProvidersStatus,
   } = useApiRequest<ThreatIntelProvidersStatusResult>(fetchThreatIntelProvidersStatus)
 
@@ -69,7 +70,12 @@ export default function EventsPage() {
         try {
           resolved = await fetchNormalizedEventById(evt.event_id)
         } catch (err) {
-          if (!(err instanceof ApiError && err.status === 404)) {
+          const isNotFound =
+            err &&
+            typeof err === "object" &&
+            (err as { name?: unknown; status?: unknown }).name === "ApiError" &&
+            (err as { status?: unknown }).status === 404
+          if (!isNotFound) {
             throw err
           }
         }
@@ -85,13 +91,12 @@ export default function EventsPage() {
       setNormalizedEvent(resolved)
     } catch (err) {
       if (requestCounterRef.current !== requestId) return
-      if (err instanceof ApiError) {
-        setNormalizedError(err.userMessage)
-      } else if (isNetworkError(err)) {
-        setNormalizedError("Unable to reach the backend normalization endpoint.")
-      } else {
-        setNormalizedError("Unable to load normalized event details.")
-      }
+      const classified = classifyApiFailure(err, "Unable to load normalized event details.")
+      setNormalizedError(
+        classified.category === "network"
+          ? "Unable to reach the backend normalization endpoint."
+          : classified.userMessage
+      )
     } finally {
       if (requestCounterRef.current === requestId) {
         setIsLoadingNormalized(false)
@@ -129,13 +134,12 @@ export default function EventsPage() {
         setNormalizedEvent(detail)
       } catch (err) {
         if (requestCounterRef.current !== requestId) return
-        if (err instanceof ApiError) {
-          setNormalizedError(err.userMessage)
-        } else if (isNetworkError(err)) {
-          setNormalizedError("Unable to reach the backend normalization endpoint.")
-        } else {
-          setNormalizedError("Unable to load normalized event details.")
-        }
+        const classified = classifyApiFailure(err, "Unable to load normalized event details.")
+        setNormalizedError(
+          classified.category === "network"
+            ? "Unable to reach the backend normalization endpoint."
+            : classified.userMessage
+        )
       } finally {
         if (requestCounterRef.current === requestId) {
           setIsLoadingNormalized(false)
@@ -164,13 +168,12 @@ export default function EventsPage() {
       })
       void executeProvidersStatus()
     } catch (err) {
-      if (err instanceof ApiError) {
-        setRetryEnrichmentError(err.userMessage)
-      } else if (isNetworkError(err)) {
-        setRetryEnrichmentError("Unable to reach the backend enrichment retry endpoint.")
-      } else {
-        setRetryEnrichmentError("Unable to retry enrichment for this event.")
-      }
+      const classified = classifyApiFailure(err, "Unable to retry enrichment for this event.")
+      setRetryEnrichmentError(
+        classified.category === "network"
+          ? "Unable to reach the backend enrichment retry endpoint."
+          : classified.userMessage
+      )
     } finally {
       setIsRetryingEnrichment(false)
     }
@@ -224,8 +227,10 @@ export default function EventsPage() {
           providers={providersData?.supported ? providersData.providers : undefined}
           tiEnabled={typeof providersData?.ti_enabled === "boolean" ? providersData.ti_enabled : null}
           generatedAt={providersData?.generated_at ?? null}
+          lastSuccessAt={providersLastSuccess}
           isLoading={providersRequestStatus === "loading" || providersRequestStatus === "idle"}
           error={providersError}
+          errorCategory={providersErrorCategory}
           backendSupported={
             providersData
               ? providersData.supported

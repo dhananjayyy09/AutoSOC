@@ -1,7 +1,14 @@
+import {
+  classifyApiFailure,
+  isAbortError,
+  isNetworkError,
+  type ClassifiedApiError,
+} from "@/hooks/error-classification";
 import type {
   AiProviderOperationalState,
   AiProviderStatus,
   AiProviderStatusResult,
+  ApiFailureCategory,
   BackendValidationErrorItem,
   EventEnrichmentContext,
   EventEnrichmentContextSections,
@@ -58,22 +65,15 @@ export const API_BASE_URL = getBaseUrl();
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 // ---------------------------------------------------------------------------
-// Error classification helpers
+// Error classification helpers (re-exported from error-classification.ts)
 // ---------------------------------------------------------------------------
-
-/** True when the error is from an AbortController timeout or manual abort. */
-export function isAbortError(err: unknown): err is DOMException {
-  return (
-    err instanceof DOMException && err.name === "AbortError"
-  );
-}
-
-/** True when the error is a network-level failure (no HTTP response received). */
-export function isNetworkError(err: unknown): boolean {
-  if (isAbortError(err)) return true;
-  if (err instanceof TypeError && err.message.toLowerCase().includes("fetch")) return true;
-  return false;
-}
+export {
+  classifyApiFailure,
+  isAbortError,
+  isNetworkError,
+  type ClassifiedApiError,
+  type ApiFailureCategory,
+};
 
 // ---------------------------------------------------------------------------
 // ApiError — carries structured HTTP failure info

@@ -5,7 +5,8 @@ import { AlertCircle, CheckCircle2, Loader2, Send, RotateCcw } from "lucide-reac
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { ApiError, ingestSecurityEvent, isNetworkError } from "@/lib/api"
+import { ApiError, ingestSecurityEvent } from "@/lib/api"
+import { classifyApiFailure } from "@/hooks/error-classification"
 import { getNormalizationStatusPresentation } from "./normalization-status-badge"
 import type { BackendValidationErrorItem, EventIngestionRequest, EventIngestionResponse } from "@/types"
 
@@ -102,15 +103,22 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
           message: err.userMessage,
           fieldErrors: fieldErrors.length > 0 ? fieldErrors : undefined,
         })
-      } else if (isNetworkError(err)) {
-        setSubmissionError({
-          title: "Network Error",
-          message: "Unable to reach the ingestion backend. Check your connection and try again.",
-        })
       } else {
+        const classified = classifyApiFailure(
+          err,
+          "An unexpected error occurred while submitting the event."
+        )
         setSubmissionError({
-          title: "Ingestion Failed",
-          message: "An unexpected error occurred while submitting the event.",
+          title:
+            classified.category === "timeout"
+              ? "Request Timed Out"
+              : classified.category === "network"
+                ? "Network Error"
+                : "Ingestion Failed",
+          message:
+            classified.category === "network"
+              ? "Unable to reach the ingestion backend. Check your connection and try again."
+              : classified.userMessage,
         })
       }
     } finally {

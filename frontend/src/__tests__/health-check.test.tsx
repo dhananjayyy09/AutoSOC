@@ -117,4 +117,40 @@ describe('HealthCheck Component', () => {
       expect(checkReadiness).toHaveBeenCalledTimes(2)
     })
   })
+
+  it('surfaces timeout diagnostics and marks prior timestamp stale when refresh fails', async () => {
+    const user = userEvent.setup()
+    ;(checkHealth as jest.Mock)
+      .mockResolvedValueOnce({ status: 'connected' })
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        error: new DOMException('Aborted', 'AbortError'),
+      })
+    ;(checkReadiness as jest.Mock)
+      .mockResolvedValueOnce({
+        state: 'ready',
+        data: { status: 'ok', postgres: true, redis: true, qdrant: true, kafka: true },
+      })
+      .mockResolvedValueOnce({
+        state: 'unavailable',
+        error: new TypeError('Failed to fetch'),
+      })
+
+    render(<HealthCheck />)
+
+    await waitFor(() => {
+      expect(screen.getByText('READY')).toBeInTheDocument()
+      expect(screen.getByText(/Last verified:/i)).toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('button', { name: /refresh/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Backend Unavailable')).toBeInTheDocument()
+      expect(screen.getByText(/timed out waiting for the backend service/i)).toBeInTheDocument()
+      expect(screen.getByText(/unable to reach the server/i)).toBeInTheDocument()
+      expect(screen.getByText(/\(stale — latest check failed\)/i)).toBeInTheDocument()
+      expect(screen.getAllByText('Unknown').length).toBe(4)
+    })
+  })
 })
