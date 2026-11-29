@@ -9,6 +9,8 @@ class RedisService:
         self.client = None
 
     async def connect(self):
+        if self.client is not None:
+            await self.close()
         client = redis.from_url(
             settings.redis_uri,
             decode_responses=True,

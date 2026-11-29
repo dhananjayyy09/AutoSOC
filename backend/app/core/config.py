@@ -23,6 +23,17 @@ class Settings(BaseSettings):
     # Logging
     LOG_LEVEL: str = "INFO"
 
+    @field_validator("LOG_LEVEL")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        normalized = str(value or "").strip().upper()
+        valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        if normalized not in valid_levels:
+            raise ValueError(
+                f"LOG_LEVEL must be one of {valid_levels}, got: {value!r}"
+            )
+        return normalized
+
     # Postgres
     POSTGRES_SERVER: str = Field(default="localhost", min_length=1)
     POSTGRES_USER: str = Field(default="autosoc", min_length=1)

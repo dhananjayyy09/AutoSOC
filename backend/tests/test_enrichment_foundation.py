@@ -256,7 +256,11 @@ def _sample_norm_event(
 
 
 def test_deterministic_local_enricher_protocol_and_determinism():
-    enricher = DeterministicLocalEnricher()
+    from app.threat_intelligence import ThreatIntelOrchestrator
+
+    enricher = DeterministicLocalEnricher(
+        ti_orchestrator=ThreatIntelOrchestrator(enabled=False)
+    )
     assert isinstance(enricher, EventEnricherProtocol)
 
     norm_dict = {
