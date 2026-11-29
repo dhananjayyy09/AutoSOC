@@ -23,7 +23,7 @@ def contains_forbidden_ti_keys(obj: Any) -> bool:
     """Recursively ensure raw event payload keys never leak into TI payloads."""
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if str(k) in _FORBIDDEN_TI_KEYS or contains_forbidden_ti_keys(v):
+            if str(k).strip().lower() in _FORBIDDEN_TI_KEYS or contains_forbidden_ti_keys(v):
                 return True
     elif isinstance(obj, list):
         return any(contains_forbidden_ti_keys(item) for item in obj)
@@ -277,7 +277,10 @@ class ThreatIntelLookupResult(BaseModel):
     def _check_invariants(self) -> None:
         if contains_forbidden_ti_keys(self.attributes):
             raise ValueError("Forbidden raw payload key found in TI attributes")
-        if self.verdict != ObservableVerdictEnum.UNKNOWN:
+        if self.verdict == ObservableVerdictEnum.UNKNOWN:
+            if self.confidence is not None:
+                raise ValueError("UNKNOWN verdict must not carry a fabricated confidence value")
+        else:
             if not self.evidence or not str(self.evidence).strip():
                 raise ValueError(
                     f"Non-unknown verdict '{self.verdict.value}' requires supporting evidence"

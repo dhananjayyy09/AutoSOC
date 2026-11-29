@@ -23,7 +23,7 @@ MAX_EVIDENCE_DEPTH = 4
 MAX_EVIDENCE_ITEMS = 50
 MAX_EVIDENCE_STR_LEN = 512
 
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 _SECRET_TEXT_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
     (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
