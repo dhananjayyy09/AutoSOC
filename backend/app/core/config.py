@@ -130,6 +130,13 @@ class Settings(BaseSettings):
             raise ValueError("Configuration host/database/broker field must not be blank")
         return cleaned
 
+    @field_validator("POSTGRES_SERVER", "REDIS_HOST", "QDRANT_HOST")
+    @classmethod
+    def validate_safe_host_field(cls, value: str) -> str:
+        if any(ch.isspace() or ch in "@/?#" for ch in value):
+            raise ValueError("Configuration host field must not contain whitespace or URI delimiter characters")
+        return value
+
     @field_validator("KAFKA_BROKERS")
     @classmethod
     def validate_kafka_brokers(cls, value: str) -> str:
@@ -137,7 +144,20 @@ class Settings(BaseSettings):
         if not parts or any(not p for p in parts):
             raise ValueError("KAFKA_BROKERS must not contain empty broker entries")
         for broker in parts:
-            if ":" in broker:
+            if any(ch.isspace() for ch in broker):
+                raise ValueError(f"Kafka broker endpoint must not contain whitespace: {broker!r}")
+            if broker.startswith("["):
+                # Bracketed IPv6 host or [ipv6]:port
+                host_part, sep, rest = broker[1:].partition("]")
+                if not sep or not host_part:
+                    raise ValueError(f"Invalid bracketed IPv6 Kafka broker endpoint {broker!r}")
+                if rest:
+                    if not rest.startswith(":") or not rest[1:].isdigit():
+                        raise ValueError(f"Invalid Kafka broker endpoint {broker!r}")
+                    port_num = int(rest[1:])
+                    if port_num < 1 or port_num > 65535:
+                        raise ValueError(f"Kafka broker port out of range [1, 65535]: {broker!r}")
+            elif ":" in broker:
                 host, _, port_str = broker.rpartition(":")
                 if not host.strip() or not port_str.isdigit():
                     raise ValueError(f"Invalid Kafka broker endpoint {broker!r}")

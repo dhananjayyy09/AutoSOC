@@ -14,14 +14,17 @@ class KafkaService:
         self.admin = None
         self._diagnostics = DependencyHealthTracker("kafka")
         self._lifecycle_lock = LoopAsyncLock()
+        self._generation = 0
 
     @property
     def diagnostics(self) -> Dict[str, Any]:
         return self._diagnostics.snapshot()
 
     async def _close_unlocked(self) -> None:
-        self.admin = None
-        self._diagnostics.record_closed()
+        if self.admin is not None:
+            self.admin = None
+            self._generation += 1
+            self._diagnostics.record_closed()
 
     async def connect(self):
         async with self._lifecycle_lock.get():
@@ -40,6 +43,7 @@ class KafkaService:
                     timeout=connect_timeout + 1.0,
                 )
                 self.admin = admin
+                self._generation += 1
                 self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
                 logger.info("Connected to Kafka successfully.")
             except Exception as e:
@@ -64,6 +68,7 @@ class KafkaService:
 
     async def check_health(self) -> bool:
         admin = self.admin
+        gen = self._generation
         if admin is None:
             self._diagnostics.record_failure(
                 category=ErrorCategory.NOT_INITIALIZED,
@@ -80,15 +85,18 @@ class KafkaService:
                 asyncio.to_thread(admin.list_topics, timeout=health_timeout),
                 timeout=health_timeout + 1.0,
             )
+            if self._generation != gen or self.admin is not admin:
+                return False
             self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
             return True
         except Exception as exc:
-            self._diagnostics.record_failure(
-                category=classify_exception(exc),
-                error_type=type(exc).__name__,
-                summary=str(exc) or type(exc).__name__,
-                latency_ms=(time.perf_counter() - start) * 1000.0,
-            )
+            if self._generation == gen and self.admin is admin:
+                self._diagnostics.record_failure(
+                    category=classify_exception(exc),
+                    error_type=type(exc).__name__,
+                    summary=str(exc) or type(exc).__name__,
+                    latency_ms=(time.perf_counter() - start) * 1000.0,
+                )
             return False
 
 kafka_service = KafkaService()
