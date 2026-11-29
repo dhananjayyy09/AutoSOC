@@ -224,7 +224,7 @@ export default function EventsPage() {
           providers={providersData?.supported ? providersData.providers : undefined}
           tiEnabled={typeof providersData?.ti_enabled === "boolean" ? providersData.ti_enabled : null}
           generatedAt={providersData?.generated_at ?? null}
-          isLoading={providersRequestStatus === "loading"}
+          isLoading={providersRequestStatus === "loading" || providersRequestStatus === "idle"}
           error={providersError}
           backendSupported={
             providersData
