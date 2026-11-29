@@ -85,6 +85,12 @@ except ImportError:
         def dict(self) -> Dict[str, Any]:
             return self.model_dump()
 
+        def model_copy(self, *, update: Optional[Dict[str, Any]] = None) -> "BaseModel":
+            data = {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+            if update:
+                data.update(update)
+            return self.__class__(**data)
+
 
 class SourceTypeEnum(str, Enum):
     """Supported telemetry source systems."""
