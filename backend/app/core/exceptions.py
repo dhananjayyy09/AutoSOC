@@ -38,9 +38,12 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         type(exc).__name__,
         _sanitize_exception_message(exc),
     )
+    cid = getattr(getattr(request, "state", None), "correlation_id", None)
+    headers = {CORRELATION_ID_HEADER: cid} if isinstance(cid, str) and cid else None
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"message": "Internal Server Error"},
+        headers=headers,
     )
 
 
@@ -149,10 +152,14 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         raw_cid = request.headers.get(CORRELATION_ID_HEADER) or request.headers.get("X-Correlation-ID")
         correlation_id = normalize_correlation_id(raw_cid)
+        request.state.correlation_id = correlation_id
         token = set_correlation_id(correlation_id)
         start = time.perf_counter()
         try:
-            response = await call_next(request)
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                response = await global_exception_handler(request, exc)
         finally:
             reset_correlation_id(token)
 

@@ -120,4 +120,34 @@ describe('useHealthCheck', () => {
     })
     expect(result.current.isRetrying).toBe(false)
   })
+
+  it('recovers cleanly from unavailable error state back to connected and clears stale flags', async () => {
+    ;(checkHealth as jest.Mock)
+      .mockResolvedValueOnce({ status: 'connected' })
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        error: new DOMException('Timed out', 'AbortError'),
+      })
+      .mockResolvedValueOnce({ status: 'connected' })
+
+    const { result } = renderHook(() => useHealthCheck())
+    await waitFor(() => expect(result.current.status).toBe('connected'))
+
+    await act(async () => {
+      await result.current.retry()
+    })
+    expect(result.current.status).toBe('unavailable')
+    expect(result.current.isStale).toBe(true)
+    expect(result.current.errorCategory).toBe('timeout')
+    expect(result.current.errorMessage).toMatch(/timed out/i)
+
+    await act(async () => {
+      await result.current.retry()
+    })
+    expect(result.current.status).toBe('connected')
+    expect(result.current.isStale).toBe(false)
+    expect(result.current.errorCategory).toBeNull()
+    expect(result.current.errorMessage).toBeNull()
+    expect(result.current.lastSuccessAt).toBeTruthy()
+  })
 })

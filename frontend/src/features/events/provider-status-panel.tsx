@@ -46,6 +46,10 @@ function isMockOrFixtureProvider(provider: ThreatIntelProviderStatus): boolean {
   )
 }
 
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+}
+
 function getProviderErrorTitle(category: ApiFailureCategory | null | undefined): string {
   switch (category) {
     case "timeout":
@@ -273,10 +277,15 @@ export function ProviderStatusPanel({
               const health = getProviderHealthPresentation(provider)
               const circuit = getCircuitPresentation(provider.circuit_breaker_state)
               const safeFailure = sanitizeFailureCategory(provider.failure_category)
+              const safeErrorSummary = sanitizeFailureCategory(provider.last_error_summary)
+              const safeTotalFailures = isNonNegativeFiniteNumber(provider.total_failures)
+                ? provider.total_failures
+                : 0
 
               return (
                 <div
                   key={provider.provider_id}
+                  role="group"
                   aria-label={`Provider status for ${provider.provider_name || provider.provider_id}`}
                   className="space-y-2 rounded-md border bg-muted/20 p-3 text-xs"
                 >
@@ -317,6 +326,7 @@ export function ProviderStatusPanel({
                       </Badge>
                     )}
                     {provider.is_live === true &&
+                      provider.enabled !== false &&
                       provider.configured !== false &&
                       !isMockOrFixtureProvider(provider) && (
                         <Badge variant="outline" className="text-[11px]">
@@ -370,27 +380,27 @@ export function ProviderStatusPanel({
                         </dd>
                       </div>
                     )}
-                    {typeof provider.consecutive_failures === "number" && (
+                    {isNonNegativeFiniteNumber(provider.consecutive_failures) && (
                       <div className="flex items-center justify-between gap-2">
                         <dt>Consecutive Failures</dt>
                         <dd className="font-mono text-foreground">{provider.consecutive_failures}</dd>
                       </div>
                     )}
-                    {typeof provider.total_requests === "number" && (
+                    {isNonNegativeFiniteNumber(provider.total_requests) && (
                       <div className="flex items-center justify-between gap-2">
                         <dt>Total Requests / Failures</dt>
                         <dd className="font-mono text-foreground">
-                          {provider.total_requests} / {provider.total_failures ?? 0}
+                          {provider.total_requests} / {safeTotalFailures}
                         </dd>
                       </div>
                     )}
-                    {typeof provider.retry_count === "number" && (
+                    {isNonNegativeFiniteNumber(provider.retry_count) && (
                       <div className="flex items-center justify-between gap-2">
                         <dt>Retry Attempts</dt>
                         <dd className="font-mono text-foreground">{provider.retry_count}</dd>
                       </div>
                     )}
-                    {typeof provider.cooldown_remaining_seconds === "number" && (
+                    {isNonNegativeFiniteNumber(provider.cooldown_remaining_seconds) && (
                       <div className="flex items-center justify-between gap-2">
                         <dt>Cooldown Window</dt>
                         <dd className="font-mono text-foreground">
@@ -398,7 +408,7 @@ export function ProviderStatusPanel({
                         </dd>
                       </div>
                     )}
-                    {typeof provider.last_duration_ms === "number" && (
+                    {isNonNegativeFiniteNumber(provider.last_duration_ms) && (
                       <div className="flex items-center justify-between gap-2">
                         <dt>Last Duration</dt>
                         <dd className="font-mono text-foreground">
@@ -409,16 +419,16 @@ export function ProviderStatusPanel({
                     {safeFailure && (
                       <div className="space-y-0.5 pt-0.5">
                         <dt>Failure Category</dt>
-                        <dd className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-mono text-amber-300">
+                        <dd className="break-words rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-mono text-amber-300">
                           {safeFailure}
                         </dd>
                       </div>
                     )}
-                    {provider.last_error_summary && (
+                    {safeErrorSummary && (
                       <div className="space-y-0.5 pt-0.5">
                         <dt>Last Error Summary</dt>
-                        <dd className="rounded border border-amber-500/20 bg-background/60 px-2 py-1 font-mono text-muted-foreground">
-                          {provider.last_error_summary}
+                        <dd className="break-words rounded border border-amber-500/20 bg-background/60 px-2 py-1 font-mono text-muted-foreground">
+                          {safeErrorSummary}
                         </dd>
                       </div>
                     )}

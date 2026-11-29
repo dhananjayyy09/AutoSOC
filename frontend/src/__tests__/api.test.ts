@@ -1176,4 +1176,91 @@ describe('Day 13 backend contract validation & TI provider status', () => {
       failure_category: 'timeout',
     })
   })
+
+  it('captures valid X-Request-ID / X-Correlation-ID headers on ApiError, ignores unsafe headers, and handles 204 responses', async () => {
+    ;(global.fetch as jest.Mock)
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+        headers: new Headers({ 'X-Request-ID': 'req_abc-123.xyz' }),
+        json: async () => ({ message: 'Internal Server Error' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 422,
+        statusText: 'Unprocessable Entity',
+        headers: new Headers({ 'X-Correlation-ID': 'bad id with spaces / secrets' }),
+        json: async () => ({ message: 'Validation error' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 204,
+        headers: new Headers(),
+      })
+
+    let caught500: unknown
+    try {
+      await ApiClient.get('/api/v1/test-cid')
+    } catch (err) {
+      caught500 = err
+    }
+    expect(caught500).toBeInstanceOf(ApiError)
+    expect((caught500 as ApiError).correlationId).toBe('req_abc-123.xyz')
+
+    let caught422: unknown
+    try {
+      await ApiClient.get('/api/v1/test-bad-cid')
+    } catch (err) {
+      caught422 = err
+    }
+    expect(caught422).toBeInstanceOf(ApiError)
+    expect((caught422 as ApiError).correlationId).toBeUndefined()
+
+    const noContentRes = await ApiClient.delete('/api/v1/test-204')
+    expect(noContentRes).toBeUndefined()
+  })
+
+  it('drops invalid numeric values (NaN, Infinity, negative) during enrichment normalization', async () => {
+    const invalidNumericsPayload = {
+      enrichment_id: 'enr-invalid-num',
+      enrichment_status: 'enriched_partial',
+      provider: 'autosoc.ti',
+      attempt_count: -2,
+      observable_count: Number.NaN,
+      observables: [
+        {
+          observable: '198.51.100.77',
+          observable_type: 'ip',
+          lookup_status: 'timeout',
+          confidence: Number.POSITIVE_INFINITY,
+          processing_duration_ms: -15,
+          retry_count: Number.NaN,
+          retry_exhausted: null,
+          error_category: null,
+          failure_category: null,
+        },
+      ],
+      warnings: [],
+      errors: [],
+    }
+
+    ;(global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => invalidNumericsPayload,
+    })
+
+    const mapped = await fetchNormalizedEventEnrichment('evt-invalid-num')
+    expect(mapped.attempt_count).toBeUndefined()
+    expect(mapped.observable_count).toBe(1)
+    expect(mapped.observables?.[0]).toMatchObject({
+      observable: '198.51.100.77',
+      confidence: null,
+      processing_duration_ms: null,
+      retry_count: null,
+      retry_exhausted: null,
+      error_category: null,
+      failure_category: null,
+    })
+  })
 })

@@ -51,7 +51,9 @@ async def _run_bounded_probe(service_name: str, probe_coro: object, timeout: flo
     try:
         res = await asyncio.wait_for(probe_coro, timeout=timeout)
         return _coerce_probe_result(service_name, res)
-    except BaseException as exc:
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
         return _coerce_probe_result(service_name, exc)
 
 

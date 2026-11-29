@@ -8,7 +8,7 @@ interface StatusIndicatorProps extends React.HTMLAttributes<HTMLDivElement> {
 export function StatusIndicator({ status, className, ...props }: StatusIndicatorProps) {
   return (
     <div className={cn("flex items-center space-x-2", className)} {...props}>
-      <span className="relative flex h-3 w-3">
+      <span className="relative flex h-3 w-3" aria-hidden="true">
         {status === "online" && (
           <>
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>

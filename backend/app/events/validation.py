@@ -28,6 +28,14 @@ MAX_SENSOR_ID_LENGTH = 255
 DEFAULT_FUTURE_SKEW_SECONDS = 300  # 5 minutes per security-data-contract.md §4B
 
 _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+_UNSAFE_CONTROL_CHAR_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
+)
+
+
+def has_unsafe_control_chars(value: str) -> bool:
+    """Return True when value contains ASCII/C1 control, zero-width, or Bidi override characters."""
+    return bool(_UNSAFE_CONTROL_CHAR_RE.search(value))
 
 # Source types that have defined canonical ingestion formats vs. unsupported
 UNSUPPORTED_SOURCE_TYPES: Set[SourceTypeEnum] = {SourceTypeEnum.CUSTOM}
@@ -206,7 +214,11 @@ def _check_payload_structure(
     return None
 
 
-def validate_event_metadata(metadata: Any) -> List[ValidationIssue]:
+def validate_event_metadata(
+    metadata: Any,
+    *,
+    expected_raw_hash: Optional[str] = None,
+) -> List[ValidationIssue]:
     """
     Validate EventMetadata structure and reserved field constraints without leaking values.
     """
@@ -257,8 +269,24 @@ def validate_event_metadata(metadata: Any) -> List[ValidationIssue]:
                     severity="error",
                 )
             )
+        elif expected_raw_hash is not None and raw_hash != expected_raw_hash:
+            issues.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.HASH_MISMATCH,
+                    field="metadata.raw_hash",
+                    message="metadata.raw_hash does not match envelope raw_hash",
+                    severity="error",
+                )
+            )
 
-    for bool_key in ("raw_truncated", "possible_duplicate", "timestamp_future", "timestamp_stale"):
+    for bool_key in (
+        "raw_truncated",
+        "possible_duplicate",
+        "timestamp_future",
+        "timestamp_stale",
+        "is_internal_src",
+        "is_internal_dst",
+    ):
         if bool_key in metadata and metadata[bool_key] is not None:
             if not isinstance(metadata[bool_key], bool):
                 issues.append(
@@ -294,40 +322,87 @@ def validate_event_metadata(metadata: Any) -> List[ValidationIssue]:
     ):
         if str_key in metadata and metadata[str_key] is not None:
             s_val = metadata[str_key]
-            if not isinstance(s_val, str) or len(s_val) > 512:
+            if not isinstance(s_val, str) or len(s_val) > 512 or has_unsafe_control_chars(s_val):
                 issues.append(
                     ValidationIssue(
-                        category=ValidationErrorCategory.INVALID_METADATA,
+                        category=(
+                            ValidationErrorCategory.INVALID_IDENTIFIER
+                            if str_key in ("sensor_id", "correlation_id", "alert_id")
+                            else ValidationErrorCategory.INVALID_METADATA
+                        ),
                         field=f"metadata.{str_key}",
-                        message=f"metadata.{str_key} must be a bounded string",
+                        message=f"metadata.{str_key} must be a bounded sanitized string",
                         severity="error",
                     )
                 )
 
     if "source_event_id" in metadata and metadata["source_event_id"] is not None:
         sev_id = metadata["source_event_id"]
-        if isinstance(sev_id, bool) or not isinstance(sev_id, (str, int)) or (
-            isinstance(sev_id, str) and len(sev_id) > 255
+        if (
+            isinstance(sev_id, bool)
+            or not isinstance(sev_id, (str, int))
+            or (isinstance(sev_id, str) and (len(sev_id) > 255 or has_unsafe_control_chars(sev_id)))
         ):
             issues.append(
                 ValidationIssue(
                     category=ValidationErrorCategory.INVALID_METADATA,
                     field="metadata.source_event_id",
-                    message="metadata.source_event_id must be a bounded string or integer",
+                    message="metadata.source_event_id must be a bounded sanitized string or integer",
                     severity="error",
                 )
             )
 
-    if "source_fields" in metadata and metadata["source_fields"] is not None:
-        if not isinstance(metadata["source_fields"], dict):
+    if "source_severity" in metadata and metadata["source_severity"] is not None:
+        src_sev = metadata["source_severity"]
+        if isinstance(src_sev, bool) or not isinstance(src_sev, (str, int)):
             issues.append(
                 ValidationIssue(
                     category=ValidationErrorCategory.INVALID_METADATA,
-                    field="metadata.source_fields",
-                    message="metadata.source_fields must be a JSON object",
+                    field="metadata.source_severity",
+                    message="metadata.source_severity must be a string or integer",
                     severity="error",
                 )
             )
+
+    for pid_key in ("pid", "parent_pid"):
+        if pid_key in metadata and metadata[pid_key] is not None:
+            pid_val = metadata[pid_key]
+            if isinstance(pid_val, bool) or not isinstance(pid_val, int) or pid_val < 0:
+                issues.append(
+                    ValidationIssue(
+                        category=ValidationErrorCategory.INVALID_METADATA,
+                        field=f"metadata.{pid_key}",
+                        message=f"metadata.{pid_key} must be a non-negative integer",
+                        severity="error",
+                    )
+                )
+
+    if "hashes" in metadata and metadata["hashes"] is not None:
+        hashes_val = metadata["hashes"]
+        if not isinstance(hashes_val, dict) or any(
+            not isinstance(hk, str) or not hk.strip() or not isinstance(hv, str) or not hv.strip()
+            for hk, hv in hashes_val.items()
+        ):
+            issues.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.INVALID_METADATA,
+                    field="metadata.hashes",
+                    message="metadata.hashes must map non-empty algorithm names to hash strings",
+                    severity="error",
+                )
+            )
+
+    for obj_key in ("geo", "threat_intel", "source_fields"):
+        if obj_key in metadata and metadata[obj_key] is not None:
+            if not isinstance(metadata[obj_key], dict):
+                issues.append(
+                    ValidationIssue(
+                        category=ValidationErrorCategory.INVALID_METADATA,
+                        field=f"metadata.{obj_key}",
+                        message=f"metadata.{obj_key} must be a JSON object",
+                        severity="error",
+                    )
+                )
 
     return issues
 
@@ -462,7 +537,7 @@ def validate_ingestion_envelope(
                 severity="error",
             )
         )
-    elif any(ord(ch) < 32 or ord(ch) == 127 for ch in sensor_id):
+    elif has_unsafe_control_chars(sensor_id):
         errors.append(
             ValidationIssue(
                 category=ValidationErrorCategory.INVALID_IDENTIFIER,

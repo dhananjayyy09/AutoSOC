@@ -14,6 +14,7 @@ class QdrantService:
         self.client = None
         self._diagnostics = DependencyHealthTracker("qdrant")
         self._lifecycle_lock = LoopAsyncLock()
+        self._generation = 0
 
     @property
     def diagnostics(self) -> Dict[str, Any]:
@@ -23,6 +24,7 @@ class QdrantService:
         client = self.client
         if client is not None:
             self.client = None
+            self._generation += 1
             try:
                 await client.close()
             finally:
@@ -44,6 +46,7 @@ class QdrantService:
                 # Check connection with explicit bounded timeout
                 await asyncio.wait_for(client.get_collections(), timeout=connect_timeout)
                 self.client = client
+                self._generation += 1
                 self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
                 logger.info("Connected to Qdrant successfully.")
             except Exception as e:
@@ -73,6 +76,7 @@ class QdrantService:
 
     async def check_health(self) -> bool:
         client = self.client
+        gen = self._generation
         if not client:
             self._diagnostics.record_failure(
                 category=ErrorCategory.NOT_INITIALIZED,
@@ -88,15 +92,18 @@ class QdrantService:
                 client.get_collections(),
                 timeout=float(settings.INFRA_HEALTH_TIMEOUT_SECONDS),
             )
+            if self._generation != gen or self.client is not client:
+                return False
             self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
             return True
         except Exception as exc:
-            self._diagnostics.record_failure(
-                category=classify_exception(exc),
-                error_type=type(exc).__name__,
-                summary=str(exc) or type(exc).__name__,
-                latency_ms=(time.perf_counter() - start) * 1000.0,
-            )
+            if self._generation == gen and self.client is client:
+                self._diagnostics.record_failure(
+                    category=classify_exception(exc),
+                    error_type=type(exc).__name__,
+                    summary=str(exc) or type(exc).__name__,
+                    latency_ms=(time.perf_counter() - start) * 1000.0,
+                )
             return False
 
 qdrant_service = QdrantService()

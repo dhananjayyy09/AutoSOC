@@ -22,9 +22,34 @@ def test_global_exception_handler():
         raise RuntimeError("Test unhandled server exception")
 
     with TestClient(isolated_app, raise_server_exceptions=False) as client:
-        response = client.get("/test-unhandled-exception")
+        response = client.get(
+            "/test-unhandled-exception",
+            headers={"Origin": "http://localhost:3000", "X-Request-ID": "req-boom-500"},
+        )
         assert response.status_code == 500
         assert response.json() == {"message": "Internal Server Error"}
+        assert response.headers.get("x-request-id") == "req-boom-500"
+        assert "X-Request-ID" in (response.headers.get("access-control-expose-headers") or "")
+        assert response.headers.get("access-control-allow-origin") is not None
+
+
+def test_cors_exposes_request_id_across_statuses():
+    isolated_app = create_app()
+
+    @isolated_app.post("/test-no-content", status_code=204)
+    async def no_content():
+        return None
+
+    with TestClient(isolated_app) as client:
+        for method, path in (
+            ("GET", "/health"),
+            ("POST", "/test-no-content"),
+            ("GET", "/non-existent-route"),
+        ):
+            res = client.request(method, path, headers={"Origin": "http://localhost:3000"})
+            assert res.headers.get("x-request-id")
+            expose = res.headers.get("access-control-expose-headers") or ""
+            assert "X-Request-ID" in expose
 
 def test_v1_system_info():
     with TestClient(app) as client:

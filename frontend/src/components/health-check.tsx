@@ -193,7 +193,7 @@ export function HealthCheck() {
                     className="flex items-center justify-between rounded-md bg-background/60 px-3 py-2 border border-border/80"
                   >
                     <div className="flex items-center gap-2">
-                      <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+                      <span className={`h-2 w-2 rounded-full ${dotClass}`} aria-hidden="true" />
                       <span className="font-medium text-foreground">{label}</span>
                     </div>
                     <span className={`font-semibold ${textClass}`}>{statusLabel}</span>
