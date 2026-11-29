@@ -20,10 +20,27 @@ const INFRASTRUCTURE_DEPENDENCIES: ReadonlyArray<{
 ]
 
 export function HealthCheck() {
-  const { status: livenessStatus, isRetrying: isLivenessRetrying, retry: retryLiveness } = useHealthCheck()
-  const { state: readinessState, data: readinessData, isRetrying: isReadinessRetrying, retry: retryReadiness } = useReadiness()
+  const {
+    status: livenessStatus,
+    isRetrying: isLivenessRetrying,
+    retry: retryLiveness,
+    errorMessage: livenessError,
+    lastSuccessAt: livenessLastSuccess,
+    isStale: isLivenessStale,
+  } = useHealthCheck()
+  const {
+    state: readinessState,
+    data: readinessData,
+    isRetrying: isReadinessRetrying,
+    retry: retryReadiness,
+    errorMessage: readinessError,
+    lastSuccessAt: readinessLastSuccess,
+    isStale: isReadinessStale,
+  } = useReadiness()
 
   const isRetrying = isLivenessRetrying || isReadinessRetrying
+  const lastVerifiedAt = readinessLastSuccess ?? livenessLastSuccess
+  const hasStaleNotice = isLivenessStale || isReadinessStale
 
   const handleRetryAll = () => {
     retryLiveness()
@@ -87,6 +104,9 @@ export function HealthCheck() {
               <p className="text-sm font-medium">
                 {livenessStatus === "connected" ? "Backend Connected" : livenessStatus === "loading" ? "Checking process..." : "Backend Unavailable"}
               </p>
+              {livenessStatus === "unavailable" && livenessError && (
+                <p className="text-[11px] text-rose-400">{livenessError}</p>
+              )}
             </div>
           </div>
           <StatusIndicator status={livenessStatus === "connected" ? "online" : livenessStatus === "loading" ? "loading" : "offline"} />
@@ -106,6 +126,9 @@ export function HealthCheck() {
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Readiness</p>
                 <p className="text-sm font-medium">{getReadinessLabel()}</p>
+                {readinessState === "unavailable" && readinessError && (
+                  <p className="text-[11px] text-rose-400">{readinessError}</p>
+                )}
               </div>
             </div>
             <StatusIndicator status={getReadinessIndicatorStatus()} />
@@ -157,6 +180,13 @@ export function HealthCheck() {
             </div>
           </div>
         </div>
+
+        {lastVerifiedAt && (
+          <p className="font-mono text-[11px] text-muted-foreground">
+            Last verified: {lastVerifiedAt}
+            {hasStaleNotice ? " (stale — latest check failed)" : ""}
+          </p>
+        )}
       </CardContent>
     </Card>
   )

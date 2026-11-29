@@ -558,11 +558,22 @@ export interface NormalizedSecurityEvent {
 /** Lifecycle state for an asynchronous data request. */
 export type RequestStatus = "idle" | "loading" | "success" | "error";
 
+/** Normalized failure categories surfaced safely in operational diagnostics. */
+export type ApiFailureCategory =
+  | "timeout"
+  | "network"
+  | "validation"
+  | "server"
+  | "http"
+  | "unknown";
+
 /** Shaped state for any async request. */
 export interface AsyncState<T> {
   status: RequestStatus;
   data: T | null;
   error: string | null;
+  errorCategory?: ApiFailureCategory | null;
+  lastSuccessAt?: string | null;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import * as React from "react"
-import type { AsyncState, RequestStatus } from "@/types"
-import { ApiError, isNetworkError } from "@/lib/api"
+import type { ApiFailureCategory, AsyncState, RequestStatus } from "@/types"
+import { classifyApiFailure } from "./error-classification"
 
 // ---------------------------------------------------------------------------
 // useApiRequest – generic data-fetching hook for feature components.
@@ -21,6 +21,8 @@ export function useApiRequest<T>(
   const [status, setStatus] = React.useState<RequestStatus>("idle")
   const [data, setData] = React.useState<T | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const [errorCategory, setErrorCategory] = React.useState<ApiFailureCategory | null>(null)
+  const [lastSuccessAt, setLastSuccessAt] = React.useState<string | null>(null)
   const isMountedRef = React.useRef(true)
   const requestCounterRef = React.useRef(0)
 
@@ -37,30 +39,23 @@ export function useApiRequest<T>(
 
     setStatus("loading")
     setError(null)
+    setErrorCategory(null)
 
     try {
       const result = await fetcher()
       if (!isMountedRef.current || requestCounterRef.current !== requestId) return
       setData(result)
       setStatus("success")
+      setLastSuccessAt(new Date().toISOString())
     } catch (err) {
       if (!isMountedRef.current || requestCounterRef.current !== requestId) return
+      const classified = classifyApiFailure(err)
       setStatus("error")
       setData(null)
-
-      // Sanitize: never expose raw server error strings to the UI
-      if (err instanceof ApiError) {
-        setError(err.userMessage)
-      } else if (isNetworkError(err)) {
-        setError("Unable to reach the server. Check your network connection.")
-      } else if (err instanceof Error) {
-        // Generic JS error – show a safe fallback
-        setError("An unexpected error occurred. Please try again.")
-      } else {
-        setError("An unexpected error occurred.")
-      }
+      setError(classified.userMessage)
+      setErrorCategory(classified.category)
     }
   }, [fetcher])
 
-  return { status, data, error, execute }
+  return { status, data, error, errorCategory, lastSuccessAt, execute }
 }

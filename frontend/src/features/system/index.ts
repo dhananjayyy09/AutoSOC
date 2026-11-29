@@ -18,6 +18,7 @@ export {
   AI_PROVIDER_STATUS_ENDPOINT,
   ApiClient,
   ApiError,
+  classifyApiFailure,
   isAbortError,
   isNetworkError,
 } from "@/lib/api";
@@ -25,6 +26,7 @@ export type {
   AiProviderOperationalState,
   AiProviderStatus,
   AiProviderStatusResult,
+  ApiFailureCategory,
   HealthStatus,
   ReadinessState,
   ReadinessResponse,
