@@ -14,6 +14,7 @@ export function useReadiness(intervalMs?: number) {
   const isMountedRef = React.useRef(true)
   const requestCounterRef = React.useRef(0)
   const hasSucceededRef = React.useRef(false)
+  const isRetryingRef = React.useRef(false)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -61,13 +62,15 @@ export function useReadiness(intervalMs?: number) {
   }, [applyReadinessOutcome])
 
   const retry = React.useCallback(async () => {
-    if (!isMountedRef.current) return
+    if (!isMountedRef.current || isRetryingRef.current) return
+    isRetryingRef.current = true
     setIsRetrying(true)
     setState("loading")
     setData(undefined)
     try {
       await performCheck()
     } finally {
+      isRetryingRef.current = false
       if (isMountedRef.current) {
         setIsRetrying(false)
       }

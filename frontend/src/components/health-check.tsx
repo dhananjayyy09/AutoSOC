@@ -43,8 +43,9 @@ export function HealthCheck() {
   const hasStaleNotice = isLivenessStale || isReadinessStale
 
   const handleRetryAll = () => {
-    retryLiveness()
-    retryReadiness()
+    if (isRetrying) return
+    void retryLiveness()
+    void retryReadiness()
   }
 
   const getReadinessIndicatorStatus = (): "online" | "warning" | "offline" | "loading" => {
@@ -69,22 +70,24 @@ export function HealthCheck() {
   }
 
   return (
-    <Card className="w-full max-w-md">
+    <Card className="w-full max-w-md" role="region" aria-label="System operational status">
       <CardContent className="space-y-4 p-5">
         {/* Header / Actions */}
         <div className="flex items-center justify-between border-b pb-3">
           <div className="flex items-center space-x-2">
-            <Server className="h-4 w-4 text-primary" />
+            <Server className="h-4 w-4 text-primary" aria-hidden="true" />
             <span className="text-sm font-semibold tracking-tight">System Status</span>
           </div>
           <Button
+            type="button"
             variant="ghost"
             size="sm"
             onClick={handleRetryAll}
             disabled={isRetrying}
+            aria-label={isRetrying ? "Refreshing system status" : "Refresh system status"}
             className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
           >
-            <RefreshCw className={`mr-1 h-3.5 w-3.5 ${isRetrying ? "animate-spin" : ""}`} />
+            <RefreshCw className={`mr-1 h-3.5 w-3.5 ${isRetrying ? "animate-spin" : ""}`} aria-hidden="true" />
             Refresh
           </Button>
         </div>
@@ -92,20 +95,29 @@ export function HealthCheck() {
         {/* 1. Liveness Status (GET /health) */}
         <div className="flex items-center justify-between rounded-md border bg-muted/20 p-3">
           <div className="flex items-center space-x-3">
-            <div className={`rounded-full p-1.5 ${livenessStatus === "connected" ? "bg-green-500/10 text-green-500" : "bg-red-500/10 text-red-500"}`}>
+            <div
+              className={`rounded-full p-1.5 ${
+                livenessStatus === "connected"
+                  ? "bg-green-500/10 text-green-400"
+                  : livenessStatus === "loading"
+                    ? "bg-muted text-muted-foreground"
+                    : "bg-red-500/10 text-red-400"
+              }`}
+              aria-hidden="true"
+            >
               {livenessStatus === "connected" ? (
                 <ShieldCheck className="h-4 w-4" />
               ) : (
                 <ShieldAlert className="h-4 w-4" />
               )}
             </div>
-            <div>
+            <div role="status" aria-live="polite">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Liveness</p>
               <p className="text-sm font-medium">
                 {livenessStatus === "connected" ? "Backend Connected" : livenessStatus === "loading" ? "Checking process..." : "Backend Unavailable"}
               </p>
               {livenessStatus === "unavailable" && livenessError && (
-                <p className="text-[11px] text-rose-400">{livenessError}</p>
+                <p className="text-[11px] text-rose-300">{livenessError}</p>
               )}
             </div>
           </div>
@@ -116,18 +128,29 @@ export function HealthCheck() {
         <div className="rounded-md border bg-muted/20 p-3 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-3">
-              <div className={`rounded-full p-1.5 ${readinessState === "ready" ? "bg-green-500/10 text-green-500" : readinessState === "degraded" ? "bg-yellow-500/10 text-yellow-500" : "bg-red-500/10 text-red-500"}`}>
+              <div
+                className={`rounded-full p-1.5 ${
+                  readinessState === "ready"
+                    ? "bg-green-500/10 text-green-400"
+                    : readinessState === "degraded"
+                      ? "bg-yellow-500/10 text-yellow-400"
+                      : readinessState === "loading"
+                        ? "bg-muted text-muted-foreground"
+                        : "bg-red-500/10 text-red-400"
+                }`}
+                aria-hidden="true"
+              >
                 {readinessState === "ready" ? (
                   <ShieldCheck className="h-4 w-4" />
                 ) : (
                   <ShieldAlert className="h-4 w-4" />
                 )}
               </div>
-              <div>
+              <div role="status" aria-live="polite">
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Readiness</p>
                 <p className="text-sm font-medium">{getReadinessLabel()}</p>
                 {readinessState === "unavailable" && readinessError && (
-                  <p className="text-[11px] text-rose-400">{readinessError}</p>
+                  <p className="text-[11px] text-rose-300">{readinessError}</p>
                 )}
               </div>
             </div>
@@ -137,7 +160,7 @@ export function HealthCheck() {
           {/* Infrastructure Breakdown */}
           <div className="border-t pt-2.5">
             <p className="text-xs font-medium text-muted-foreground mb-2 flex items-center gap-1.5">
-              <Database className="h-3.5 w-3.5" />
+              <Database className="h-3.5 w-3.5" aria-hidden="true" />
               Infrastructure Dependencies
             </p>
             <div className="grid grid-cols-2 gap-2 text-xs">

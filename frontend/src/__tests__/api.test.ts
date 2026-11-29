@@ -1079,6 +1079,8 @@ describe('Day 13 backend contract validation & TI provider status', () => {
           last_failure_at: '2026-11-28T17:55:00Z',
           last_failure_category: 'timeout',
           cooldown_remaining_seconds: 12.5,
+          last_duration_ms: 42.8,
+          is_mock: false,
           last_error_summary: 'Upstream timeout Bearer secret-tok',
         },
       ],
@@ -1100,6 +1102,8 @@ describe('Day 13 backend contract validation & TI provider status', () => {
       failure_category: 'timeout',
       retry_count: 2,
       cooldown_remaining_seconds: 12.5,
+      last_duration_ms: 42.8,
+      is_mock: false,
       last_error_summary: 'Upstream timeout Bearer [REDACTED]',
     })
 
@@ -1121,5 +1125,55 @@ describe('Day 13 backend contract validation & TI provider status', () => {
 
     ;(global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ wrong: true }) })
     await expect(fetchThreatIntelProvidersStatus()).rejects.toThrow(/malformed response/i)
+  })
+
+  it('preserves Day 16 TI observable fields (processing_duration_ms, is_mock, error_category)', async () => {
+    const enrichmentWithDay16Fields = {
+      enrichment_id: 'enr-day16',
+      event_id: 'evt-day16',
+      ingestion_id: 'ing-day16',
+      provider: 'autosoc.ti_coordinator',
+      provider_version: '1.0.0',
+      enrichment_status: 'enriched',
+      live_lookup_performed: false,
+      observable_count: 1,
+      observables: [
+        {
+          observable_type: 'ip',
+          normalized_value: '203.0.113.99',
+          verdict: 'malicious',
+          provider: 'autosoc.mock_ti_fixture',
+          lookup_status: 'found',
+          live_lookup_performed: false,
+          is_mock: true,
+          processing_duration_ms: 1.75,
+          retry_count: 1,
+          retry_exhausted: false,
+          error_category: 'timeout',
+        },
+      ],
+      provenance: { pipeline_version: '1.0.0' },
+      warnings: [],
+      errors: [],
+      attempt_count: 1,
+      created_at: '2026-11-29T18:00:00Z',
+      updated_at: '2026-11-29T18:00:00Z',
+    }
+
+    ;(global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => enrichmentWithDay16Fields,
+    })
+
+    const mapped = await fetchNormalizedEventEnrichment('evt-day16')
+    expect(mapped.observables?.[0]).toMatchObject({
+      observable: '203.0.113.99',
+      is_mock: true,
+      processing_duration_ms: 1.75,
+      retry_count: 1,
+      retry_exhausted: false,
+      error_category: 'timeout',
+      failure_category: 'timeout',
+    })
   })
 })

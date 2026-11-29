@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  HelpCircle,
   Info,
   PauseCircle,
   RefreshCw,
@@ -36,7 +37,7 @@ interface ProviderStatusPanelProps {
 }
 
 function isMockOrFixtureProvider(provider: ThreatIntelProviderStatus): boolean {
-  if (provider.is_live === false) return true
+  if (provider.is_mock === true || provider.is_live === false) return true
   const idLower = provider.provider_id.toLowerCase()
   return (
     idLower.includes("mock") ||
@@ -109,12 +110,14 @@ function getProviderHealthPresentation(provider: ThreatIntelProviderStatus) {
         className: "border-red-500/40 bg-red-500/10 text-red-300",
         Icon: XCircle,
       }
-    default:
+    default: {
+      const normalized = typeof provider.status === "string" ? provider.status.trim() : ""
       return {
-        label: provider.status,
+        label: normalized ? `Unknown (${normalized})` : "Unknown",
         className: "border-slate-500/40 bg-slate-500/10 text-slate-300",
-        Icon: Activity,
+        Icon: HelpCircle,
       }
+    }
   }
 }
 
@@ -167,7 +170,7 @@ export function ProviderStatusPanel({
   const updatedTimestamp = generatedAt ?? lastSuccessAt ?? null
 
   return (
-    <Card>
+    <Card role="region" aria-label="Threat intelligence provider status">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -313,17 +316,21 @@ export function ProviderStatusPanel({
                         Not Configured
                       </Badge>
                     )}
-                    {provider.is_live === true && !isMockOrFixtureProvider(provider) && (
-                      <Badge variant="outline" className="text-[11px]">
-                        Live TI
-                      </Badge>
-                    )}
+                    {provider.is_live === true &&
+                      provider.configured !== false &&
+                      !isMockOrFixtureProvider(provider) && (
+                        <Badge variant="outline" className="text-[11px]">
+                          Live TI
+                        </Badge>
+                      )}
                     {isMockOrFixtureProvider(provider) && (
                       <Badge
                         variant="outline"
                         className="border-slate-500/40 bg-slate-500/10 text-[11px] text-slate-300"
                       >
-                        {provider.is_live === false ? "Fixture / Deterministic" : "Mock Fixture"}
+                        {provider.is_live === false && provider.is_mock !== true
+                          ? "Fixture / Deterministic"
+                          : "Mock Fixture"}
                       </Badge>
                     )}
                     {circuit && (
@@ -388,6 +395,14 @@ export function ProviderStatusPanel({
                         <dt>Cooldown Window</dt>
                         <dd className="font-mono text-foreground">
                           {provider.cooldown_remaining_seconds}s
+                        </dd>
+                      </div>
+                    )}
+                    {typeof provider.last_duration_ms === "number" && (
+                      <div className="flex items-center justify-between gap-2">
+                        <dt>Last Duration</dt>
+                        <dd className="font-mono text-foreground">
+                          {provider.last_duration_ms}ms
                         </dd>
                       </div>
                     )}

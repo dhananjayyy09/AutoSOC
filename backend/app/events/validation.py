@@ -283,6 +283,41 @@ def validate_event_metadata(metadata: Any) -> List[ValidationIssue]:
                     )
                 )
 
+    for str_key in (
+        "sensor_id",
+        "correlation_id",
+        "alert_id",
+        "parent_process",
+        "process_path",
+        "user_domain",
+        "pipeline_version",
+    ):
+        if str_key in metadata and metadata[str_key] is not None:
+            s_val = metadata[str_key]
+            if not isinstance(s_val, str) or len(s_val) > 512:
+                issues.append(
+                    ValidationIssue(
+                        category=ValidationErrorCategory.INVALID_METADATA,
+                        field=f"metadata.{str_key}",
+                        message=f"metadata.{str_key} must be a bounded string",
+                        severity="error",
+                    )
+                )
+
+    if "source_event_id" in metadata and metadata["source_event_id"] is not None:
+        sev_id = metadata["source_event_id"]
+        if isinstance(sev_id, bool) or not isinstance(sev_id, (str, int)) or (
+            isinstance(sev_id, str) and len(sev_id) > 255
+        ):
+            issues.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.INVALID_METADATA,
+                    field="metadata.source_event_id",
+                    message="metadata.source_event_id must be a bounded string or integer",
+                    severity="error",
+                )
+            )
+
     if "source_fields" in metadata and metadata["source_fields"] is not None:
         if not isinstance(metadata["source_fields"], dict):
             issues.append(
@@ -424,6 +459,15 @@ def validate_ingestion_envelope(
                 category=ValidationErrorCategory.INVALID_IDENTIFIER,
                 field="sensor_id",
                 message=f"sensor_id exceeds maximum length of {MAX_SENSOR_ID_LENGTH} characters",
+                severity="error",
+            )
+        )
+    elif any(ord(ch) < 32 or ord(ch) == 127 for ch in sensor_id):
+        errors.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_IDENTIFIER,
+                field="sensor_id",
+                message="sensor_id must not contain control characters",
                 severity="error",
             )
         )

@@ -153,4 +153,43 @@ describe('HealthCheck Component', () => {
       expect(screen.getAllByText('Unknown').length).toBe(4)
     })
   })
+
+  it('prevents duplicate concurrent refresh requests and exposes accessible landmarks', async () => {
+    const user = userEvent.setup()
+    let resolveHealth!: (v: { status: 'connected' | 'unavailable' }) => void
+    let resolveReady!: (v: { state: 'ready' }) => void
+
+    ;(checkHealth as jest.Mock)
+      .mockResolvedValueOnce({ status: 'connected' })
+      .mockImplementationOnce(() => new Promise((r) => { resolveHealth = r }))
+    ;(checkReadiness as jest.Mock)
+      .mockResolvedValueOnce({
+        state: 'ready',
+        data: { status: 'ok', postgres: true, redis: true, qdrant: true, kafka: true },
+      })
+      .mockImplementationOnce(() => new Promise((r) => { resolveReady = r }))
+
+    render(<HealthCheck />)
+
+    expect(screen.getByRole('region', { name: 'System operational status' })).toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(screen.getByText('READY')).toBeInTheDocument()
+    })
+
+    const btn = screen.getByRole('button', { name: 'Refresh system status' })
+    await user.click(btn)
+    await user.click(btn)
+
+    expect(screen.getByRole('button', { name: 'Refreshing system status' })).toBeDisabled()
+    expect(checkHealth).toHaveBeenCalledTimes(2)
+    expect(checkReadiness).toHaveBeenCalledTimes(2)
+
+    resolveHealth({ status: 'connected' })
+    resolveReady({ state: 'ready' })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Refresh system status' })).not.toBeDisabled()
+    })
+  })
 })

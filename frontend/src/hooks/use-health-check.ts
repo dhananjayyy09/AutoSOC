@@ -13,6 +13,7 @@ export function useHealthCheck(intervalMs?: number) {
   const isMountedRef = React.useRef(true)
   const requestCounterRef = React.useRef(0)
   const hasSucceededRef = React.useRef(false)
+  const isRetryingRef = React.useRef(false)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -62,12 +63,14 @@ export function useHealthCheck(intervalMs?: number) {
   }, [applyHealthOutcome])
 
   const retry = React.useCallback(async () => {
-    if (!isMountedRef.current) return
+    if (!isMountedRef.current || isRetryingRef.current) return
+    isRetryingRef.current = true
     setIsRetrying(true)
     setStatus("loading")
     try {
       await performCheck()
     } finally {
+      isRetryingRef.current = false
       if (isMountedRef.current) {
         setIsRetrying(false)
       }
