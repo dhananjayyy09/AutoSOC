@@ -195,4 +195,40 @@ describe('useReadiness', () => {
     })
     expect(result.current.isRetrying).toBe(false)
   })
+
+  it('recovers cleanly from unavailable error state back to ready and clears stale flags', async () => {
+    ;(checkReadiness as jest.Mock)
+      .mockResolvedValueOnce({
+        state: 'ready',
+        data: { status: 'ok', postgres: true, redis: true, qdrant: true, kafka: true },
+      })
+      .mockResolvedValueOnce({
+        state: 'unavailable',
+        error: new TypeError('Failed to fetch'),
+      })
+      .mockResolvedValueOnce({
+        state: 'ready',
+        data: { status: 'ok', postgres: true, redis: true, qdrant: true, kafka: true },
+      })
+
+    const { result } = renderHook(() => useReadiness())
+    await waitFor(() => expect(result.current.state).toBe('ready'))
+
+    await act(async () => {
+      await result.current.retry()
+    })
+    expect(result.current.state).toBe('unavailable')
+    expect(result.current.isStale).toBe(true)
+    expect(result.current.errorCategory).toBe('network')
+    expect(result.current.data).toBeUndefined()
+
+    await act(async () => {
+      await result.current.retry()
+    })
+    expect(result.current.state).toBe('ready')
+    expect(result.current.isStale).toBe(false)
+    expect(result.current.errorCategory).toBeNull()
+    expect(result.current.errorMessage).toBeNull()
+    expect(result.current.data?.postgres).toBe(true)
+  })
 })

@@ -41,9 +41,13 @@ function isFixtureProviderName(provider: string | null | undefined): boolean {
   return lower.includes("fixture") || lower.includes("mock")
 }
 
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+}
+
 function formatConfidence(confidence: number | null | undefined): string | null {
-  if (typeof confidence !== "number" || Number.isNaN(confidence)) return null
-  if (confidence >= 0 && confidence <= 1) {
+  if (!isNonNegativeFiniteNumber(confidence)) return null
+  if (confidence <= 1) {
     return `${Math.round(confidence * 100)}%`
   }
   return `${Math.round(confidence)}%`
@@ -199,7 +203,7 @@ export function EnrichmentContextPanel({
               {headerOriginLabel}
             </Badge>
           )}
-          {typeof enrichment?.attempt_count === "number" && (
+          {isNonNegativeFiniteNumber(enrichment?.attempt_count) && (
             <span className="font-mono">Attempts: {enrichment.attempt_count}</span>
           )}
           {enrichment?.context?.network && (
@@ -283,24 +287,24 @@ export function EnrichmentContextPanel({
                 </strong>
               </span>
             )}
-            {typeof threatIntel.live_lookups === "number" && (
+            {isNonNegativeFiniteNumber(threatIntel.live_lookups) && (
               <span>
                 Live Lookups:{" "}
                 <strong className="font-mono text-foreground">{threatIntel.live_lookups}</strong>
               </span>
             )}
-            {typeof threatIntel.cache_hits === "number" && (
+            {isNonNegativeFiniteNumber(threatIntel.cache_hits) && (
               <span>
                 Cache Hits:{" "}
                 <strong className="font-mono text-foreground">{threatIntel.cache_hits}</strong>
               </span>
             )}
-            {typeof threatIntel.ip_score === "number" && (
+            {isNonNegativeFiniteNumber(threatIntel.ip_score) && (
               <span>
                 IP Score: <strong className="font-mono text-foreground">{threatIntel.ip_score}</strong>
               </span>
             )}
-            {typeof threatIntel.domain_score === "number" && (
+            {isNonNegativeFiniteNumber(threatIntel.domain_score) && (
               <span>
                 Domain Score: <strong className="font-mono text-foreground">{threatIntel.domain_score}</strong>
               </span>
@@ -456,10 +460,10 @@ export function EnrichmentContextPanel({
                       {obs.retry_exhausted && (
                         <div className="text-[11px] font-medium text-red-300">
                           Retries exhausted
-                          {typeof obs.retry_count === "number" ? ` (${obs.retry_count})` : ""}
+                          {isNonNegativeFiniteNumber(obs.retry_count) ? ` (${obs.retry_count})` : ""}
                         </div>
                       )}
-                      {!obs.retry_exhausted && typeof obs.retry_count === "number" && obs.retry_count > 0 && (
+                      {!obs.retry_exhausted && isNonNegativeFiniteNumber(obs.retry_count) && obs.retry_count > 0 && (
                         <div className="font-mono text-[11px] text-muted-foreground">
                           Retries: {obs.retry_count}
                         </div>
@@ -469,7 +473,7 @@ export function EnrichmentContextPanel({
                           {safeFailureCategory}
                         </div>
                       )}
-                      {typeof obs.processing_duration_ms === "number" && (
+                      {isNonNegativeFiniteNumber(obs.processing_duration_ms) && (
                         <div className="font-mono text-[11px] text-muted-foreground">
                           Duration: {obs.processing_duration_ms}ms
                         </div>

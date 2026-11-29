@@ -566,4 +566,118 @@ describe('Manual enrichment retry & recovery feedback (mocked API)', () => {
     const notFoundResult = await apiModule.fetchThreatIntelProvidersStatus()
     expect(notFoundResult).toEqual({ supported: false, providers: [] })
   })
+
+  it('safely handles invalid numeric telemetry, disabled+is_live contradiction, unknown/unconfigured states, and accessible group roles', () => {
+    const normalized = normalizeProviderStatusList({
+      providers: [
+        {
+          provider_id: 'virustotal',
+          enabled: false,
+          configured: false,
+          is_live: true, // stale flag should never surface Live TI on disabled/unconfigured provider
+          status: 'custom_unknown_state',
+          consecutive_failures: -1,
+          total_requests: Number.NaN,
+          total_failures: Number.POSITIVE_INFINITY,
+          retry_count: -3,
+          cooldown_remaining_seconds: Number.NaN,
+          last_duration_ms: -42,
+          last_error_summary: 'provider timeout token=supersecret123',
+        },
+      ],
+    })
+
+    expect(normalized).toHaveLength(1)
+    expect(normalized[0]).toMatchObject({
+      provider_id: 'virustotal',
+      enabled: false,
+      configured: false,
+      status: 'disabled',
+      retry_count: null,
+      last_error_summary: 'provider timeout token=[REDACTED]',
+    })
+    expect(normalized[0].consecutive_failures).toBeUndefined()
+    expect(normalized[0].total_requests).toBeUndefined()
+    expect(normalized[0].cooldown_remaining_seconds).toBeUndefined()
+    expect(normalized[0].last_duration_ms).toBeUndefined()
+
+    const directInvalidProps: ThreatIntelProviderStatus[] = [
+      {
+        provider_id: 'custom_ti',
+        provider_name: 'Custom TI',
+        enabled: true,
+        configured: true,
+        is_live: true,
+        status: 'unlisted_state',
+        consecutive_failures: Number.NaN,
+        total_requests: 4,
+        total_failures: -2,
+        retry_count: Number.POSITIVE_INFINITY,
+        cooldown_remaining_seconds: -5,
+        last_duration_ms: Number.NaN,
+        last_error_summary: 'Bearer sk-should-redact-in-ui',
+      },
+      {
+        provider_id: 'disabled_stale_live',
+        enabled: false,
+        configured: true,
+        is_live: true,
+        status: 'disabled',
+      },
+      {
+        provider_id: 'unconfigured_ti',
+        enabled: true,
+        configured: false,
+        is_live: false,
+        status: 'unconfigured',
+      },
+    ]
+
+    render(<ProviderStatusPanel providers={directInvalidProps} />)
+
+    expect(screen.getByRole('group', { name: 'Provider status for Custom TI' })).toBeInTheDocument()
+    expect(screen.getByText('Unknown (unlisted_state)')).toBeInTheDocument()
+    expect(screen.getByText('Unconfigured')).toBeInTheDocument()
+    expect(screen.getByText('Not Configured')).toBeInTheDocument()
+    expect(screen.getAllByText('Live TI')).toHaveLength(1)
+    expect(screen.getByText('4 / 0')).toBeInTheDocument()
+    expect(screen.getByText('Bearer [REDACTED]')).toBeInTheDocument()
+    expect(screen.queryByText(/sk-should-redact-in-ui/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/-5s/)).not.toBeInTheDocument()
+  })
+
+  it('guards EnrichmentContextPanel against NaN, Infinity, and negative numeric TI telemetry', () => {
+    const eventWithInvalidNumerics: EventEnrichmentContext = {
+      status: 'enriched_partial',
+      provider: 'autosoc.ti',
+      live_lookup_performed: false,
+      attempt_count: -1,
+      observables: [
+        {
+          observable: '198.51.100.88',
+          observable_type: 'ip',
+          lookup_status: 'timeout',
+          provider: 'virustotal',
+          confidence: Number.POSITIVE_INFINITY,
+          processing_duration_ms: -99,
+          retry_count: Number.NaN,
+          retry_exhausted: true,
+          error_category: 'timeout',
+          is_mock: true,
+        },
+      ],
+    }
+
+    render(<EnrichmentContextPanel enrichment={eventWithInvalidNumerics} />)
+    expect(screen.getByText('198.51.100.88')).toBeInTheDocument()
+    expect(screen.getByText('Retries exhausted')).toBeInTheDocument()
+    expect(screen.queryByText(/Retries exhausted \(/)).not.toBeInTheDocument()
+    expect(screen.getByText('timeout')).toBeInTheDocument()
+    expect(screen.queryByText(/Attempts:/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Duration:/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Confidence:/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Infinity/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument()
+  })
 })

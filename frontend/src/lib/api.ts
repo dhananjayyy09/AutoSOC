@@ -76,19 +76,41 @@ export {
 };
 
 // ---------------------------------------------------------------------------
+// Numeric & correlation-ID sanitization helpers
+// ---------------------------------------------------------------------------
+const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+function sanitizeNonNegativeNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function extractSafeCorrelationId(response: Response): string | undefined {
+  if (!response?.headers || typeof response.headers.get !== "function") {
+    return undefined;
+  }
+  const raw =
+    response.headers.get("x-request-id") ?? response.headers.get("x-correlation-id");
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return VALID_CORRELATION_ID_RE.test(trimmed) ? trimmed : undefined;
+}
+
+// ---------------------------------------------------------------------------
 // ApiError — carries structured HTTP failure info
 // ---------------------------------------------------------------------------
 export class ApiError extends Error {
   readonly status: number;
   readonly statusText: string;
   readonly data?: unknown;
+  readonly correlationId?: string;
 
-  constructor(status: number, statusText: string, data?: unknown) {
+  constructor(status: number, statusText: string, data?: unknown, correlationId?: string) {
     super(`API Error: ${status} ${statusText}`);
     this.name = "ApiError";
     this.status = status;
     this.statusText = statusText;
     this.data = data;
+    this.correlationId = correlationId;
   }
 
   /** User-visible message, never leaking raw internal server errors. */
@@ -158,6 +180,7 @@ export class ApiClient {
       });
 
       clearTimeout(timeoutId);
+      const correlationId = extractSafeCorrelationId(response);
 
       if (!response.ok) {
         let errorData: unknown;
@@ -166,7 +189,11 @@ export class ApiClient {
         } catch {
           // Response body is empty or not JSON — that is fine
         }
-        throw new ApiError(response.status, response.statusText, errorData);
+        throw new ApiError(response.status, response.statusText, errorData, correlationId);
+      }
+
+      if (response.status === 204) {
+        return undefined as T;
       }
 
       try {
@@ -514,9 +541,9 @@ function parseEventEnrichmentSections(raw: unknown): EventEnrichmentContextSecti
   if (sec.threat_intel && typeof sec.threat_intel === "object") {
     const ti = sec.threat_intel as Record<string, unknown>;
     const providersQueried = asStringArray(ti.providers_queried);
-    const cacheHits = typeof ti.cache_hits === "number" ? ti.cache_hits : undefined;
-    const liveLookups = typeof ti.live_lookups === "number" ? ti.live_lookups : undefined;
-    const maxConfidence = typeof ti.max_confidence === "number" ? ti.max_confidence : null;
+    const cacheHits = sanitizeNonNegativeNumber(ti.cache_hits) ?? undefined;
+    const liveLookups = sanitizeNonNegativeNumber(ti.live_lookups) ?? undefined;
+    const maxConfidence = sanitizeNonNegativeNumber(ti.max_confidence);
     threatIntel = {
       status: typeof ti.status === "string" ? ti.status : null,
       provider:
@@ -545,16 +572,16 @@ function parseEventEnrichmentSections(raw: unknown): EventEnrichmentContextSecti
           : typeof liveLookups === "number"
             ? liveLookups > 0
             : null,
-      confidence: typeof ti.confidence === "number" ? ti.confidence : maxConfidence,
+      confidence: sanitizeNonNegativeNumber(ti.confidence) ?? maxConfidence,
       evidence_summary:
         typeof ti.evidence_summary === "string"
           ? ti.evidence_summary
           : typeof ti.evidence === "string"
             ? ti.evidence
             : null,
-      ip_score: typeof ti.ip_score === "number" ? ti.ip_score : null,
+      ip_score: sanitizeNonNegativeNumber(ti.ip_score),
       ip_categories: asStringArray(ti.ip_categories),
-      domain_score: typeof ti.domain_score === "number" ? ti.domain_score : null,
+      domain_score: sanitizeNonNegativeNumber(ti.domain_score),
       hash_known_malware:
         typeof ti.hash_known_malware === "boolean" ? ti.hash_known_malware : null,
       sources: asStringArray(ti.sources) ?? providersQueried,
@@ -695,11 +722,8 @@ function normalizeEnrichmentContext(
                       ? tiObj.evidence
                       : null;
           const confidence =
-            typeof item.confidence === "number"
-              ? item.confidence
-              : typeof tiObj?.confidence === "number"
-                ? tiObj.confidence
-                : null;
+            sanitizeNonNegativeNumber(item.confidence) ??
+            sanitizeNonNegativeNumber(tiObj?.confidence);
           const cached =
             typeof item.cached === "boolean"
               ? item.cached
@@ -776,13 +800,8 @@ function normalizeEnrichmentContext(
                   ? tiObj.is_mock
                   : null,
             processing_duration_ms:
-              typeof item.processing_duration_ms === "number" &&
-              Number.isFinite(item.processing_duration_ms)
-                ? item.processing_duration_ms
-                : typeof tiObj?.processing_duration_ms === "number" &&
-                    Number.isFinite(tiObj.processing_duration_ms)
-                  ? tiObj.processing_duration_ms
-                  : null,
+              sanitizeNonNegativeNumber(item.processing_duration_ms) ??
+              sanitizeNonNegativeNumber(tiObj?.processing_duration_ms),
             error_category:
               sanitizeFailureCategory(item.error_category) ??
               sanitizeFailureCategory(tiObj?.error_category),
@@ -792,11 +811,8 @@ function normalizeEnrichmentContext(
               sanitizeFailureCategory(tiObj?.failure_category) ??
               sanitizeFailureCategory(tiObj?.error_category),
             retry_count:
-              typeof item.retry_count === "number"
-                ? item.retry_count
-                : typeof tiObj?.retry_count === "number"
-                  ? tiObj.retry_count
-                  : null,
+              sanitizeNonNegativeNumber(item.retry_count) ??
+              sanitizeNonNegativeNumber(tiObj?.retry_count),
             retry_exhausted:
               typeof item.retry_exhausted === "boolean"
                 ? item.retry_exhausted
@@ -848,10 +864,10 @@ function normalizeEnrichmentContext(
     provider_version: providerVersion,
     live_lookup_performed: liveLookupPerformed,
     observable_count:
-      typeof obj.observable_count === "number" ? obj.observable_count : observables.length,
+      sanitizeNonNegativeNumber(obj.observable_count) ?? observables.length,
     enriched_at: parentEnrichedAt,
     attempt_count:
-      typeof obj.attempt_count === "number" ? obj.attempt_count : undefined,
+      sanitizeNonNegativeNumber(obj.attempt_count) ?? undefined,
     observables,
     context: parseEventEnrichmentSections(obj.context ?? nestedData?.context),
     provenance,
@@ -1214,11 +1230,8 @@ export function normalizeProviderStatus(raw: unknown): ThreatIntelProviderStatus
     failure_category: sanitizedFailure,
     is_live: typeof obj.is_live === "boolean" ? obj.is_live : null,
     retry_count:
-      typeof obj.retry_count === "number"
-        ? obj.retry_count
-        : typeof obj.total_retries === "number"
-          ? obj.total_retries
-          : null,
+      sanitizeNonNegativeNumber(obj.retry_count) ??
+      sanitizeNonNegativeNumber(obj.total_retries),
     retry_exhausted:
       typeof obj.retry_exhausted === "boolean" ? obj.retry_exhausted : null,
   };
@@ -1232,30 +1245,31 @@ export function normalizeProviderStatus(raw: unknown): ThreatIntelProviderStatus
   if (typeof obj.is_mock === "boolean") {
     mapped.is_mock = obj.is_mock;
   }
-  if (typeof obj.consecutive_failures === "number") {
-    mapped.consecutive_failures = obj.consecutive_failures;
+  const consecutiveFailures = sanitizeNonNegativeNumber(obj.consecutive_failures);
+  if (consecutiveFailures !== null) {
+    mapped.consecutive_failures = consecutiveFailures;
   }
-  if (typeof obj.total_requests === "number") {
-    mapped.total_requests = obj.total_requests;
+  const totalRequests = sanitizeNonNegativeNumber(obj.total_requests);
+  if (totalRequests !== null) {
+    mapped.total_requests = totalRequests;
   }
-  if (typeof obj.total_failures === "number") {
-    mapped.total_failures = obj.total_failures;
+  const totalFailures = sanitizeNonNegativeNumber(obj.total_failures);
+  if (totalFailures !== null) {
+    mapped.total_failures = totalFailures;
   }
   if (typeof obj.last_failure_at === "string") {
     mapped.last_failure_at = obj.last_failure_at;
   }
-  if (typeof obj.cooldown_remaining_seconds === "number") {
-    mapped.cooldown_remaining_seconds = obj.cooldown_remaining_seconds;
+  const cooldownSeconds = sanitizeNonNegativeNumber(obj.cooldown_remaining_seconds);
+  if (cooldownSeconds !== null) {
+    mapped.cooldown_remaining_seconds = cooldownSeconds;
   }
   if (typeof obj.last_error_summary === "string") {
     mapped.last_error_summary = sanitizeFailureCategory(obj.last_error_summary);
   }
-  if (
-    typeof obj.last_duration_ms === "number" &&
-    Number.isFinite(obj.last_duration_ms) &&
-    obj.last_duration_ms >= 0
-  ) {
-    mapped.last_duration_ms = obj.last_duration_ms;
+  const lastDurationMs = sanitizeNonNegativeNumber(obj.last_duration_ms);
+  if (lastDurationMs !== null) {
+    mapped.last_duration_ms = lastDurationMs;
   }
 
   return mapped;
