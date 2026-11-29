@@ -122,8 +122,16 @@ class StubTIProvider:
 # ---------------------------------------------------------------------------
 
 
-def test_ti_configuration_defaults_and_validation():
-    s = Settings()
+def test_ti_configuration_defaults_and_validation(monkeypatch):
+    for var in (
+        "TI_ENABLED",
+        "TI_PROVIDERS",
+        "TI_TIMEOUT_SECONDS",
+        "TI_CACHE_TTL_SECONDS",
+        "TI_MAX_OBSERVABLES_PER_EVENT",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    s = Settings(_env_file=None)
     assert s.TI_ENABLED is False
     assert s.enabled_ti_providers == []
     assert s.TI_TIMEOUT_SECONDS == 3.0
