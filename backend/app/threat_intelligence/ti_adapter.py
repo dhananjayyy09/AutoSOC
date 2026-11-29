@@ -270,11 +270,22 @@ class ThreatIntelObservablePipeline:
                     )
                 )
 
+            primary_res_for_diag = ti_results[0] if ti_results else None
+            agg_retries = sum(r.retry_count for r in ti_results)
+            any_retry_exhausted = any(r.retry_exhausted for r in ti_results)
+            top_failure_cat = next(
+                (r.error_category for r in ti_results if r.error_category),
+                None,
+            )
+
             new_context = dict(obs.context)
             new_context["threat_intel"] = {
                 "verdict": resolved_verdict.value,
                 "confidence": resolved_conf,
                 "live_lookup_performed": any(r.live_lookup_performed for r in ti_results),
+                "retry_count": agg_retries,
+                "retry_exhausted": any_retry_exhausted,
+                "failure_category": top_failure_cat,
                 "lookups": [
                     {
                         "provider_name": r.provider_name,
@@ -286,6 +297,11 @@ class ThreatIntelObservablePipeline:
                         "references": [ref.model_dump() for ref in r.references],
                         "lookup_timestamp": r.lookup_timestamp,
                         "live_lookup_performed": r.live_lookup_performed,
+                        "processing_duration_ms": r.processing_duration_ms,
+                        "retry_count": r.retry_count,
+                        "retry_exhausted": r.retry_exhausted,
+                        "failure_category": r.error_category,
+                        "is_mock": r.is_mock,
                     }
                     for r in ti_results
                 ],

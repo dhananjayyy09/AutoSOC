@@ -14,6 +14,7 @@ deterministic local enrichment while enforcing:
 import asyncio
 from datetime import datetime, timezone
 import logging
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 import httpx
@@ -40,6 +41,7 @@ from app.threat_intelligence.reliability import (
     RetryPolicy,
     ThreatIntelProvidersStatusResponse,
     deduplicate_references,
+    map_status_to_failure_category,
 )
 from app.threat_intelligence.schemas import (
     EnrichedObservable,
@@ -63,6 +65,45 @@ _VERDICT_PRIORITY: Dict[ObservableVerdictEnum, int] = {
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _provider_is_live(provider: Any) -> Optional[bool]:
+    val = getattr(provider, "is_live_lookup", None)
+    if callable(val):
+        val = val()
+    return val if isinstance(val, bool) else None
+
+
+def _attach_lookup_diagnostics(
+    result: ThreatIntelLookupResult,
+    *,
+    duration_ms: float,
+    retry_count: int = 0,
+    retry_exhausted: bool = False,
+    failure_category: Optional[str] = None,
+    is_mock: Optional[bool] = None,
+) -> ThreatIntelLookupResult:
+    resolved_cat = (
+        failure_category
+        if failure_category is not None
+        else map_status_to_failure_category(result.lookup_status)
+    )
+    resolved_mock = (
+        result.is_mock if result.is_mock is not None else is_mock
+    )
+    return result.model_copy(
+        update={
+            "processing_duration_ms": (
+                result.processing_duration_ms
+                if result.processing_duration_ms is not None
+                else round(max(0.0, duration_ms), 3)
+            ),
+            "retry_count": max(int(result.retry_count or 0), int(retry_count)),
+            "retry_exhausted": bool(result.retry_exhausted or retry_exhausted),
+            "failure_category": resolved_cat,
+            "is_mock": resolved_mock,
+        }
+    )
 
 
 class ThreatIntelOrchestrationOutcome(BaseModel):
@@ -246,6 +287,7 @@ class ThreatIntelOrchestrator:
                     provider_version=prov.provider_version,
                     enabled=is_enabled,
                     configured=prov.is_configured(),
+                    is_live=_provider_is_live(prov),
                 )
             )
 
@@ -257,6 +299,7 @@ class ThreatIntelOrchestrator:
                         provider_version="unknown",
                         enabled=self.enabled and (name.strip().lower() not in self._disabled_providers),
                         configured=False,
+                        is_live=None,
                     )
                 )
 
@@ -359,6 +402,9 @@ class ThreatIntelOrchestrator:
         request: ThreatIntelLookupRequest,
         secrets: Sequence[str],
     ) -> ThreatIntelLookupResult:
+        prov_live = _provider_is_live(provider)
+        prov_is_mock = (not prov_live) if isinstance(prov_live, bool) else None
+
         if (
             provider.provider_id.strip().lower() in self._disabled_providers
             or not bool(
@@ -378,6 +424,11 @@ class ThreatIntelOrchestrator:
                 lookup_timestamp=_utc_now_iso(),
                 live_lookup_performed=False,
                 error_message=f"Provider '{provider.provider_id}' is disabled",
+                processing_duration_ms=0.0,
+                retry_count=0,
+                retry_exhausted=False,
+                failure_category=ProviderFailureCategoryEnum.UNCONFIGURED.value,
+                is_mock=prov_is_mock,
             )
 
         def _validate_raw_response(
@@ -413,6 +464,11 @@ class ThreatIntelOrchestrator:
             return validated, None
 
         async def _call_and_validate() -> ThreatIntelLookupResult:
+            started = time.perf_counter()
+
+            def _elapsed_ms() -> float:
+                return round(max(0.0, (time.perf_counter() - started) * 1000.0), 3)
+
             allowed, cooldown_remaining = self._tracker.can_execute(
                 provider.provider_id, provider.provider_version
             )
@@ -435,6 +491,11 @@ class ThreatIntelOrchestrator:
                     lookup_timestamp=_utc_now_iso(),
                     live_lookup_performed=False,
                     error_message=f"Provider '{provider.provider_id}' circuit breaker open",
+                    processing_duration_ms=_elapsed_ms(),
+                    retry_count=0,
+                    retry_exhausted=False,
+                    failure_category=ProviderFailureCategoryEnum.UNAVAILABLE.value,
+                    is_mock=prov_is_mock,
                 )
 
             if self._explicit_retry_policy is not None and self._explicit_reliability_policy is None:
@@ -446,8 +507,10 @@ class ThreatIntelOrchestrator:
             last_failure_cat = ProviderFailureCategoryEnum.NONE
             last_err_summary: Optional[str] = None
             counts_toward_breaker = False
+            attempts_run = 0
 
             for attempt in range(max_retries + 1):
+                attempts_run = attempt + 1
                 if attempt > 0:
                     self._tracker.record_retry(provider.provider_id, provider.provider_version)
                 self._tracker.record_request(provider.provider_id, provider.provider_version)
@@ -537,6 +600,8 @@ class ThreatIntelOrchestrator:
                     )
                 except Exception as exc:
                     # Non-transient exception: never retry
+                    elapsed = _elapsed_ms()
+                    retries_done = max(0, attempts_run - 1)
                     safe_msg = scrub_secrets(type(exc).__name__, secrets)
                     last_failure_cat = ProviderFailureCategoryEnum.MALFORMED_RESPONSE
                     last_err_summary = f"{provider.provider_id} error: {safe_msg}"[:256]
@@ -546,6 +611,8 @@ class ThreatIntelOrchestrator:
                         category=last_failure_cat,
                         error_summary=last_err_summary,
                         counts_toward_breaker=False,
+                        retry_exhausted=False,
+                        duration_ms=elapsed,
                     )
                     self._circuit_breaker.record_failure(
                         provider.provider_id, ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value
@@ -561,16 +628,25 @@ class ThreatIntelOrchestrator:
                         lookup_timestamp=_utc_now_iso(),
                         live_lookup_performed=False,
                         error_message=last_err_summary,
+                        processing_duration_ms=elapsed,
+                        retry_count=retries_done,
+                        retry_exhausted=False,
+                        failure_category=last_failure_cat.value,
+                        is_mock=prov_is_mock,
                     )
                 else:
                     validated, validation_err = _validate_raw_response(raw_output)
                     if validated is None:
+                        elapsed = _elapsed_ms()
+                        retries_done = max(0, attempts_run - 1)
                         self._tracker.record_failure(
                             provider.provider_id,
                             provider.provider_version,
                             category=ProviderFailureCategoryEnum.MALFORMED_RESPONSE,
                             error_summary=validation_err,
                             counts_toward_breaker=False,
+                            retry_exhausted=False,
+                            duration_ms=elapsed,
                         )
                         self._circuit_breaker.record_failure(
                             provider.provider_id, ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value
@@ -586,6 +662,11 @@ class ThreatIntelOrchestrator:
                             lookup_timestamp=_utc_now_iso(),
                             live_lookup_performed=False,
                             error_message=validation_err,
+                            processing_duration_ms=elapsed,
+                            retry_count=retries_done,
+                            retry_exhausted=False,
+                            failure_category=ProviderFailureCategoryEnum.MALFORMED_RESPONSE.value,
+                            is_mock=prov_is_mock,
                         )
 
                     if validated.lookup_status in (
@@ -593,38 +674,71 @@ class ThreatIntelOrchestrator:
                         ThreatIntelLookupStatusEnum.NO_DATA,
                     ):
                         # NO_DATA confirms provider reachability without error; never retry
+                        elapsed = _elapsed_ms()
+                        retries_done = max(0, attempts_run - 1)
                         self._tracker.record_success(
-                            provider.provider_id, provider.provider_version
+                            provider.provider_id,
+                            provider.provider_version,
+                            duration_ms=elapsed,
                         )
                         self._circuit_breaker.record_success(provider.provider_id)
-                        return validated
+                        return _attach_lookup_diagnostics(
+                            validated,
+                            duration_ms=elapsed,
+                            retry_count=retries_done,
+                            retry_exhausted=False,
+                            failure_category=None,
+                            is_mock=prov_is_mock,
+                        )
 
                     if validated.lookup_status in (
                         ThreatIntelLookupStatusEnum.UNSUPPORTED,
                         ThreatIntelLookupStatusEnum.SKIPPED_LIMIT,
                         ThreatIntelLookupStatusEnum.INVALID_OBSERVABLE,
                     ):
+                        elapsed = _elapsed_ms()
+                        retries_done = max(0, attempts_run - 1)
                         self._tracker.record_failure(
                             provider.provider_id,
                             provider.provider_version,
                             category=ProviderFailureCategoryEnum.VALIDATION_ERROR,
                             error_summary=validated.error_message,
                             counts_toward_breaker=False,
+                            retry_exhausted=False,
+                            duration_ms=elapsed,
                         )
-                        return validated
+                        return _attach_lookup_diagnostics(
+                            validated,
+                            duration_ms=elapsed,
+                            retry_count=retries_done,
+                            retry_exhausted=False,
+                            failure_category=ProviderFailureCategoryEnum.VALIDATION_ERROR.value,
+                            is_mock=prov_is_mock,
+                        )
 
                     if validated.lookup_status == ThreatIntelLookupStatusEnum.INVALID_RESPONSE:
+                        elapsed = _elapsed_ms()
+                        retries_done = max(0, attempts_run - 1)
                         self._tracker.record_failure(
                             provider.provider_id,
                             provider.provider_version,
                             category=ProviderFailureCategoryEnum.MALFORMED_RESPONSE,
                             error_summary=validated.error_message,
                             counts_toward_breaker=False,
+                            retry_exhausted=False,
+                            duration_ms=elapsed,
                         )
                         self._circuit_breaker.record_failure(
                             provider.provider_id, validated.lookup_status.value
                         )
-                        return validated
+                        return _attach_lookup_diagnostics(
+                            validated,
+                            duration_ms=elapsed,
+                            retry_count=retries_done,
+                            retry_exhausted=False,
+                            failure_category=ProviderFailureCategoryEnum.MALFORMED_RESPONSE.value,
+                            is_mock=prov_is_mock,
+                        )
 
                     # Returned transient status dict (e.g. fixture simulated timeout / rate_limited / unavailable)
                     last_result = validated
@@ -649,6 +763,9 @@ class ThreatIntelOrchestrator:
                     continue
                 break
 
+            elapsed = _elapsed_ms()
+            retries_done = max(0, attempts_run - 1)
+            exhausted = bool(retries_done > 0 and counts_toward_breaker)
             if counts_toward_breaker:
                 self._tracker.record_failure(
                     provider.provider_id,
@@ -656,13 +773,26 @@ class ThreatIntelOrchestrator:
                     category=last_failure_cat,
                     error_summary=last_err_summary,
                     counts_toward_breaker=True,
+                    retry_exhausted=exhausted,
+                    duration_ms=elapsed,
                 )
                 self._circuit_breaker.record_failure(
                     provider.provider_id,
                     last_result.lookup_status.value if last_result else ThreatIntelLookupStatusEnum.UNAVAILABLE.value,
                 )
             assert last_result is not None
-            return last_result
+            return _attach_lookup_diagnostics(
+                last_result,
+                duration_ms=elapsed,
+                retry_count=retries_done,
+                retry_exhausted=exhausted,
+                failure_category=(
+                    last_failure_cat.value
+                    if last_failure_cat != ProviderFailureCategoryEnum.NONE
+                    else map_status_to_failure_category(last_result.lookup_status)
+                ),
+                is_mock=prov_is_mock,
+            )
 
         return await self._cache.get_or_fetch_singleflight(
             provider=provider.provider_id,
@@ -977,6 +1107,11 @@ class ThreatIntelOrchestrator:
                     "cache_hit": r.cache_hit,
                     "live_lookup_performed": r.live_lookup_performed,
                     "lookup_timestamp": r.lookup_timestamp,
+                    "processing_duration_ms": r.processing_duration_ms,
+                    "retry_count": r.retry_count,
+                    "retry_exhausted": r.retry_exhausted,
+                    "failure_category": r.failure_category,
+                    "is_mock": r.is_mock,
                 }
                 for r in provider_results
             ]
@@ -1040,6 +1175,8 @@ class ThreatIntelOrchestrator:
                 summary_status = "completed"
             elif any(s == ThreatIntelLookupStatusEnum.NO_DATA for s in obs_statuses):
                 summary_status = "no_result"
+            elif any(s == ThreatIntelLookupStatusEnum.RETRY_EXHAUSTED for s in obs_statuses):
+                summary_status = "retry_exhausted"
             elif any(s == ThreatIntelLookupStatusEnum.TIMEOUT for s in obs_statuses):
                 summary_status = "timeout"
             elif any(s == ThreatIntelLookupStatusEnum.RATE_LIMITED for s in obs_statuses):
@@ -1048,6 +1185,16 @@ class ThreatIntelOrchestrator:
                 summary_status = "circuit_open"
             elif any(s == ThreatIntelLookupStatusEnum.UNAVAILABLE for s in obs_statuses):
                 summary_status = "provider_unavailable"
+            elif any(s == ThreatIntelLookupStatusEnum.INVALID_RESPONSE for s in obs_statuses):
+                summary_status = "invalid_response"
+            elif any(s == ThreatIntelLookupStatusEnum.PROVIDER_DISABLED for s in obs_statuses):
+                summary_status = "provider_disabled"
+            elif any(s == ThreatIntelLookupStatusEnum.INVALID_OBSERVABLE for s in obs_statuses):
+                summary_status = "invalid_observable"
+            elif any(s == ThreatIntelLookupStatusEnum.UNSUPPORTED for s in obs_statuses):
+                summary_status = "unsupported"
+            elif any(s == ThreatIntelLookupStatusEnum.SKIPPED_LIMIT for s in obs_statuses):
+                summary_status = "skipped_limit"
             else:
                 summary_status = "failed"
 

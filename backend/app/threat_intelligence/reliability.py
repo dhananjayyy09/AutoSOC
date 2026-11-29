@@ -245,6 +245,37 @@ class ProviderFailureCategoryEnum(str, Enum):
     UNCONFIGURED = "unconfigured"
 
 
+def map_status_to_failure_category(status_value: Any) -> Optional[str]:
+    """
+    Map a canonical provider lookup status into a sanitized failure category string,
+    or None for non-failure outcomes (`found`, `success`, `cache_hit`, `no_result`, `no_data`).
+    """
+    norm = (
+        status_value.value
+        if isinstance(status_value, Enum)
+        else str(status_value or "").strip().lower()
+    )
+    if norm in ("found", "success", "cache_hit", "no_result", "no_data", "offline_only", ""):
+        return None
+    if norm == "timeout":
+        return ProviderFailureCategoryEnum.TIMEOUT.value
+    if norm == "rate_limited":
+        return ProviderFailureCategoryEnum.RATE_LIMITED.value
+    if norm in ("malformed_response", "invalid_response"):
+        return ProviderFailureCategoryEnum.MALFORMED_RESPONSE.value
+    if norm in (
+        "invalid_observable",
+        "unsupported_observable",
+        "unsupported",
+        "skipped",
+        "skipped_limit",
+    ):
+        return ProviderFailureCategoryEnum.VALIDATION_ERROR.value
+    if norm == "provider_disabled":
+        return ProviderFailureCategoryEnum.UNCONFIGURED.value
+    return ProviderFailureCategoryEnum.UNAVAILABLE.value
+
+
 class ProviderReliabilityPolicy(BaseModel):
     """Validated, bounded retry and circuit-breaker policy for external TI lookups."""
 
@@ -291,6 +322,9 @@ class ProviderOperationalStatus(BaseModel):
     total_requests: int = Field(default=0, ge=0)
     total_failures: int = Field(default=0, ge=0)
     total_retries: int = Field(default=0, ge=0)
+    retry_exhausted: bool = False
+    is_live: Optional[bool] = None
+    last_duration_ms: Optional[float] = Field(default=None, ge=0.0)
     last_success_at: Optional[str] = None
     last_failure_at: Optional[str] = None
     last_failure_category: ProviderFailureCategoryEnum = ProviderFailureCategoryEnum.NONE
@@ -318,6 +352,8 @@ class _ProviderCircuitState:
     total_requests: int = 0
     total_failures: int = 0
     total_retries: int = 0
+    retry_exhausted: bool = False
+    last_duration_ms: Optional[float] = None
     last_success_at: Optional[str] = None
     last_failure_at: Optional[str] = None
     last_failure_category: ProviderFailureCategoryEnum = ProviderFailureCategoryEnum.NONE
@@ -393,13 +429,22 @@ class ProviderReliabilityTracker:
         state = self._get_state(provider_id, provider_version)
         state.total_retries += 1
 
-    def record_success(self, provider_id: str, provider_version: str = "unknown") -> None:
+    def record_success(
+        self,
+        provider_id: str,
+        provider_version: str = "unknown",
+        *,
+        duration_ms: Optional[float] = None,
+    ) -> None:
         """Record successful or healthy reachable response (resets breaker)."""
         state = self._get_state(provider_id, provider_version)
         state.circuit_state = CircuitBreakerStateEnum.CLOSED
         state.consecutive_failures = 0
         state.opened_at_monotonic = None
         state.half_open_probe_in_flight = False
+        state.retry_exhausted = False
+        if duration_ms is not None:
+            state.last_duration_ms = round(max(0.0, float(duration_ms)), 3)
         state.last_success_at = _utc_now_iso()
         state.last_failure_category = ProviderFailureCategoryEnum.NONE
         state.last_error_summary = None
@@ -412,12 +457,17 @@ class ProviderReliabilityTracker:
         category: ProviderFailureCategoryEnum,
         error_summary: Optional[str] = None,
         counts_toward_breaker: bool = True,
+        retry_exhausted: bool = False,
+        duration_ms: Optional[float] = None,
     ) -> None:
         """Record a sanitized failure and advance circuit breaker if threshold reached."""
         state = self._get_state(provider_id, provider_version)
         state.total_failures += 1
         state.last_failure_at = _utc_now_iso()
         state.last_failure_category = category
+        state.retry_exhausted = bool(retry_exhausted)
+        if duration_ms is not None:
+            state.last_duration_ms = round(max(0.0, float(duration_ms)), 3)
         state.last_error_summary = error_summary[:256] if error_summary else None
 
         if counts_toward_breaker:
@@ -457,6 +507,7 @@ class ProviderReliabilityTracker:
         provider_version: str,
         enabled: bool,
         configured: bool,
+        is_live: Optional[bool] = None,
     ) -> ProviderOperationalStatus:
         """Return a sanitized operational snapshot without mutating probe locks."""
         state = self._get_state(provider_id, provider_version)
@@ -500,6 +551,9 @@ class ProviderReliabilityTracker:
             total_requests=state.total_requests,
             total_failures=state.total_failures,
             total_retries=state.total_retries,
+            retry_exhausted=state.retry_exhausted,
+            is_live=is_live,
+            last_duration_ms=state.last_duration_ms,
             last_success_at=state.last_success_at,
             last_failure_at=state.last_failure_at,
             last_failure_category=failure_cat,
@@ -592,66 +646,48 @@ def enforce_verdict_and_evidence_invariants(
 
     if status_val != ProviderLookupStatusEnum.FOUND.value:
         if result.verdict != ObservableVerdictEnum.UNKNOWN or result.confidence is not None:
-            return ObservableLookupResult(
-                provider_name=result.provider_name,
-                provider_version=result.provider_version,
-                observable_type=result.observable_type,
-                normalized_value=result.normalized_value,
-                lookup_status=result.lookup_status,
-                verdict=ObservableVerdictEnum.UNKNOWN,
-                confidence=None,
-                evidence={},
-                references=[],
-                lookup_timestamp=result.lookup_timestamp,
-                warnings=list(result.warnings or []),
-                errors=list(result.errors or []),
-                live_lookup_performed=False,
+            return result.model_copy(
+                update={
+                    "verdict": ObservableVerdictEnum.UNKNOWN,
+                    "confidence": None,
+                    "evidence": {},
+                    "references": [],
+                    "live_lookup_performed": False,
+                    "error_category": map_status_to_failure_category(status_val),
+                }
             )
         return result
 
     has_evidence = bool(result.evidence) or bool(deduped_refs)
     if result.verdict != ObservableVerdictEnum.UNKNOWN and not has_evidence:
-        return ObservableLookupResult(
-            provider_name=result.provider_name,
-            provider_version=result.provider_version,
-            observable_type=result.observable_type,
-            normalized_value=result.normalized_value,
-            lookup_status=ProviderLookupStatusEnum.MALFORMED_RESPONSE,
-            verdict=ObservableVerdictEnum.UNKNOWN,
-            confidence=None,
-            evidence={},
-            references=[],
-            lookup_timestamp=result.lookup_timestamp,
-            warnings=list(result.warnings or []),
-            errors=[
-                ValidationIssue(
-                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
-                    field="evidence",
-                    message=f"Verdict '{result.verdict.value}' rejected: missing supporting evidence or references",
-                    severity="error",
-                )
-            ],
-            live_lookup_performed=result.live_lookup_performed,
+        return result.model_copy(
+            update={
+                "lookup_status": ProviderLookupStatusEnum.MALFORMED_RESPONSE,
+                "verdict": ObservableVerdictEnum.UNKNOWN,
+                "confidence": None,
+                "evidence": {},
+                "references": [],
+                "errors": [
+                    ValidationIssue(
+                        category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                        field="evidence",
+                        message=f"Verdict '{result.verdict.value}' rejected: missing supporting evidence or references",
+                        severity="error",
+                    )
+                ],
+                "error_category": ProviderFailureCategoryEnum.MALFORMED_RESPONSE.value,
+            }
         )
 
     normalized_conf = (
         None if result.verdict == ObservableVerdictEnum.UNKNOWN else result.confidence
     )
     if len(deduped_refs) != len(result.references or []) or normalized_conf != result.confidence:
-        return ObservableLookupResult(
-            provider_name=result.provider_name,
-            provider_version=result.provider_version,
-            observable_type=result.observable_type,
-            normalized_value=result.normalized_value,
-            lookup_status=result.lookup_status,
-            verdict=result.verdict,
-            confidence=normalized_conf,
-            evidence=dict(result.evidence or {}),
-            references=deduped_refs,
-            lookup_timestamp=result.lookup_timestamp,
-            warnings=list(result.warnings or []),
-            errors=list(result.errors or []),
-            live_lookup_performed=result.live_lookup_performed,
+        return result.model_copy(
+            update={
+                "confidence": normalized_conf,
+                "references": deduped_refs,
+            }
         )
     return result
 
@@ -673,8 +709,13 @@ def execute_lookup_with_reliability(
     Execute a synchronous provider lookup enforcing disabled-check, circuit breaker,
     bounded retries without evidence/reference duplication, and Day 11 security invariants.
     """
+    started = time.perf_counter()
     ts = lookup_timestamp or utc_now_iso()
     policy = retry_policy or RetryPolicy(max_attempts=1)
+    is_mock = not bool(is_live_lookup)
+
+    def _elapsed_ms() -> float:
+        return round(max(0.0, (time.perf_counter() - started) * 1000.0), 3)
 
     if not enabled:
         return ObservableLookupResult(
@@ -697,6 +738,11 @@ def execute_lookup_with_reliability(
                 )
             ],
             live_lookup_performed=False,
+            processing_duration_ms=_elapsed_ms(),
+            retry_count=0,
+            retry_exhausted=False,
+            error_category=ProviderFailureCategoryEnum.UNCONFIGURED.value,
+            is_mock=is_mock,
         )
 
     if request.observable_type not in supported_types:
@@ -720,6 +766,11 @@ def execute_lookup_with_reliability(
                 )
             ],
             live_lookup_performed=False,
+            processing_duration_ms=_elapsed_ms(),
+            retry_count=0,
+            retry_exhausted=False,
+            error_category=ProviderFailureCategoryEnum.VALIDATION_ERROR.value,
+            is_mock=is_mock,
         )
 
     if circuit_breaker is not None and not circuit_breaker.allow_request(provider_name):
@@ -743,6 +794,11 @@ def execute_lookup_with_reliability(
                 )
             ],
             live_lookup_performed=False,
+            processing_duration_ms=_elapsed_ms(),
+            retry_count=0,
+            retry_exhausted=False,
+            error_category=ProviderFailureCategoryEnum.UNAVAILABLE.value,
+            is_mock=is_mock,
         )
 
     last_result: Optional[ObservableLookupResult] = None
@@ -786,7 +842,15 @@ def execute_lookup_with_reliability(
         if status_val not in OPERATIONAL_FAILURE_STATUS_VALUES:
             if circuit_breaker is not None:
                 circuit_breaker.record_success(provider_name)
-            return last_result
+            return last_result.model_copy(
+                update={
+                    "processing_duration_ms": _elapsed_ms(),
+                    "retry_count": max(0, attempts_made - 1),
+                    "retry_exhausted": False,
+                    "error_category": map_status_to_failure_category(status_val),
+                    "is_mock": is_mock,
+                }
+            )
 
         if not policy.should_retry(status_val, attempt):
             break
@@ -794,13 +858,15 @@ def execute_lookup_with_reliability(
     # Failure path after attempts concluded
     assert last_result is not None
     final_status = last_result.lookup_status
+    last_reason = final_status.value
     final_errors = list(last_result.errors or [])
+    exhausted = False
 
     if (
         attempts_made > 1
         and final_status.value in RETRYABLE_STATUS_VALUES
     ):
-        last_reason = final_status.value
+        exhausted = True
         final_status = ProviderLookupStatusEnum.RETRY_EXHAUSTED
         final_errors = [
             ValidationIssue(
@@ -831,4 +897,9 @@ def execute_lookup_with_reliability(
         warnings=list(last_result.warnings or []),
         errors=final_errors,
         live_lookup_performed=last_result.live_lookup_performed,
+        processing_duration_ms=_elapsed_ms(),
+        retry_count=max(0, attempts_made - 1),
+        retry_exhausted=exhausted,
+        error_category=map_status_to_failure_category(last_reason),
+        is_mock=is_mock,
     )
