@@ -4,6 +4,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.core.config import settings
 from app.db.session import check_health as check_db_health
 from app.services.kafka_client import kafka_service
 from app.services.qdrant_client import qdrant_service
@@ -46,21 +47,26 @@ async def health_check():
     return {"status": "ok", "service": "autosoc-backend"}
 
 
+async def _run_bounded_probe(service_name: str, probe_coro: object, timeout: float) -> bool:
+    try:
+        res = await asyncio.wait_for(probe_coro, timeout=timeout)
+        return _coerce_probe_result(service_name, res)
+    except BaseException as exc:
+        return _coerce_probe_result(service_name, exc)
+
+
 @router.get("/ready", response_model=ReadinessResponse)
 async def readiness_check():
     """
-    Readiness check endpoint to verify infrastructure connectivity concurrently.
+    Readiness check endpoint to verify infrastructure connectivity concurrently
+    within an upper-bounded probe timeout.
     """
-    raw_results = await asyncio.gather(
-        check_db_health(),
-        redis_service.check_health(),
-        qdrant_service.check_health(),
-        kafka_service.check_health(),
-        return_exceptions=True,
-    )
-    postgres_ok, redis_ok, qdrant_ok, kafka_ok = (
-        _coerce_probe_result(name, res)
-        for name, res in zip(("postgres", "redis", "qdrant", "kafka"), raw_results)
+    probe_timeout = max(1.0, float(settings.INFRA_HEALTH_TIMEOUT_SECONDS) + 2.0)
+    postgres_ok, redis_ok, qdrant_ok, kafka_ok = await asyncio.gather(
+        _run_bounded_probe("postgres", check_db_health(), probe_timeout),
+        _run_bounded_probe("redis", redis_service.check_health(), probe_timeout),
+        _run_bounded_probe("qdrant", qdrant_service.check_health(), probe_timeout),
+        _run_bounded_probe("kafka", kafka_service.check_health(), probe_timeout),
     )
 
     status = "ok" if (postgres_ok and redis_ok and qdrant_ok and kafka_ok) else "degraded"
