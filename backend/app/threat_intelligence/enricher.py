@@ -29,7 +29,7 @@ MAX_OBSERVABLE_VALUE_LENGTH = 512
 MAX_URL_LENGTH = 2048
 MAX_COMMAND_LINE_SCAN_LENGTH = 8192
 
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 _DOMAIN_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?)*$"
 )

@@ -581,6 +581,20 @@ def deduplicate_references(references: Sequence[Any]) -> List[Any]:
     return unique
 
 
+def _collect_forbidden_keys(obj: Any) -> List[str]:
+    """Recursively collect forbidden outbound request field names from dicts/lists."""
+    found: List[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).strip().lower() in FORBIDDEN_OUTBOUND_REQUEST_KEYS:
+                found.append(str(k))
+            found.extend(_collect_forbidden_keys(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            found.extend(_collect_forbidden_keys(item))
+    return sorted(set(found))
+
+
 def validate_safe_provider_request(
     observable_type: Any,
     value: Any,
@@ -595,11 +609,7 @@ def validate_safe_provider_request(
     if extra_payload is not None:
         if not isinstance(extra_payload, dict):
             return False, None, "Provider request payload must be a dictionary", False
-        forbidden_present = sorted(
-            str(k)
-            for k in extra_payload.keys()
-            if str(k).lower() in FORBIDDEN_OUTBOUND_REQUEST_KEYS
-        )
+        forbidden_present = _collect_forbidden_keys(extra_payload)
         if forbidden_present:
             return (
                 False,

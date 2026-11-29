@@ -12,7 +12,7 @@ from uuid import UUID
 from datetime import datetime
 
 try:
-    from pydantic import BaseModel, Field, ConfigDict
+    from pydantic import BaseModel, Field, ConfigDict, model_validator
     PYDANTIC_V2 = True
 except ImportError:
     PYDANTIC_V2 = False
@@ -49,6 +49,10 @@ except ImportError:
                     raise ValueError(f"Missing required field: {attr_name}")
 
                 attr_type = annotations.get(attr_name)
+                if isinstance(val, bool) and (
+                    attr_type is int or int in getattr(attr_type, "__args__", ())
+                ):
+                    raise ValueError(f"Field '{attr_name}' must be an integer, not a boolean")
                 if isinstance(attr_type, type) and issubclass(attr_type, Enum) and val is not None:
                     val = attr_type(val)
 
@@ -214,6 +218,19 @@ class NormalizedSecurityEvent(BaseModel):
     file_hash: Optional[str] = Field(default=None, description="Primary cryptographic hash (sha256:hex preferred)")
     domain: Optional[str] = Field(default=None, description="FQDN queried or contacted (lowercase, no trailing dot)")
     command_line: Optional[str] = Field(default=None, description="Full process invocation command string with sensitive args redacted")
+
+    if PYDANTIC_V2:
+
+        @model_validator(mode="before")
+        @classmethod
+        def _reject_boolean_integer_fields(cls, data: Any) -> Any:
+            if isinstance(data, dict):
+                for int_field in ("severity", "source_port", "destination_port"):
+                    if isinstance(data.get(int_field), bool):
+                        raise ValueError(
+                            f"Field '{int_field}' must be an integer, not a boolean"
+                        )
+            return data
 
 
 class CategoricalFeatures(BaseModel):
