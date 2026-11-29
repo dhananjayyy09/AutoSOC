@@ -31,15 +31,18 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # ---- Middleware (outer-to-inner order) ----
+    # ---- Middleware (outer-to-inner order: last added runs outermost) ----
+    # RequestLoggingMiddleware inside CORSMiddleware ensures even handled 500 responses
+    # retain both X-Request-ID and CORS Access-Control-Expose-Headers for browsers.
+    app.add_middleware(RequestLoggingMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],  # Restrict in production
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Request-ID", "X-Correlation-ID"],
     )
-    app.add_middleware(RequestLoggingMiddleware)
 
     # ---- Exception handlers ----
     app.add_exception_handler(Exception, global_exception_handler)
