@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 import pytest
 from pydantic import ValidationError
 
-from main import app
+from main import create_app
 from app.core.config import Settings
 from app.services.kafka_client import KafkaService
 from app.services.qdrant_client import QdrantService
@@ -127,12 +127,14 @@ def test_qdrant_service_resets_client_on_failure_and_close():
 def test_persistence_exception_handler_sanitizes_response_and_logs(caplog):
     from app.events.repository import EventPersistenceError
 
-    @app.get("/test-persistence-error-day12")
+    isolated_app = create_app()
+
+    @isolated_app.get("/test-persistence-error-day12")
     async def _trigger_persistence():
         raise EventPersistenceError("postgresql+asyncpg://autosoc:autosoc_pass@localhost:5432/autosoc_db failure")
 
     with caplog.at_level(logging.ERROR, logger="autosoc"):
-        with TestClient(app, raise_server_exceptions=False) as client:
+        with TestClient(isolated_app, raise_server_exceptions=False) as client:
             resp = client.get("/test-persistence-error-day12")
 
     assert resp.status_code == 500

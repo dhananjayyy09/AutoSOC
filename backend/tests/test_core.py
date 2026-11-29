@@ -1,5 +1,5 @@
 from fastapi.testclient import TestClient
-from main import app
+from main import app, create_app
 from app.core.config import settings
 
 def test_config():
@@ -14,12 +14,14 @@ def test_404_handler():
         assert response.status_code == 404
 
 def test_global_exception_handler():
-    # Register a temporary test route that triggers an unhandled Exception
-    @app.get("/test-unhandled-exception")
+    # Use an isolated app instance so temporary test routes never pollute global main.app
+    isolated_app = create_app()
+
+    @isolated_app.get("/test-unhandled-exception")
     async def trigger_exception():
         raise RuntimeError("Test unhandled server exception")
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(isolated_app, raise_server_exceptions=False) as client:
         response = client.get("/test-unhandled-exception")
         assert response.status_code == 500
         assert response.json() == {"message": "Internal Server Error"}

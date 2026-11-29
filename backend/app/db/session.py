@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy import text
@@ -6,6 +7,8 @@ from app.db.base import Base
 import logging
 
 logger = logging.getLogger("autosoc")
+
+_DEFAULT_DB_HEALTH_TIMEOUT_SECONDS = 3.0
 
 engine = create_async_engine(settings.async_database_uri, echo=False, pool_pre_ping=True)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
@@ -16,10 +19,13 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
         yield session
 
-async def check_health() -> bool:
+async def _ping_db() -> None:
+    async with engine.connect() as conn:
+        await conn.execute(text("SELECT 1"))
+
+async def check_health(timeout_seconds: float = _DEFAULT_DB_HEALTH_TIMEOUT_SECONDS) -> bool:
     try:
-        async with engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
+        await asyncio.wait_for(_ping_db(), timeout=max(0.1, float(timeout_seconds)))
         return True
     except Exception:
         return False

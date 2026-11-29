@@ -9,6 +9,8 @@ class QdrantService:
         self.client = None
 
     async def connect(self):
+        if self.client is not None:
+            await self.close()
         client = None
         try:
             client = AsyncQdrantClient(

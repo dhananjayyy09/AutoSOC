@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
@@ -7,14 +8,38 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 logger = logging.getLogger("autosoc")
 
+_URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+:[^/\s@]+@")
+_BEARER_TOKEN_RE = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
+_KV_SECRET_RE = re.compile(
+    r"(token|api[_-]?key|secret|password|authorization)\s*[:=]\s*\S+",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_exception_message(exc: Exception) -> str:
+    raw = str(exc or "").strip()
+    if not raw:
+        return type(exc).__name__
+    redacted = _URI_CREDENTIALS_RE.sub(r"\1[REDACTED]@", raw)
+    redacted = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", redacted)
+    redacted = _KV_SECRET_RE.sub(r"\1=[REDACTED]", redacted)
+    first_line = redacted.splitlines()[0].strip()
+    return first_line[:256] if first_line else type(exc).__name__
+
 
 # ---------------------------------------------------------------------------
 # Global unhandled-exception handler (500)
 # ---------------------------------------------------------------------------
 
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """Return a sanitised 500 response — no internal trace exposed to the caller."""
-    logger.error("Unhandled Exception on %s %s: %s", request.method, request.url.path, exc, exc_info=True)
+    """Return a sanitised 500 response — no internal trace or credential exposed."""
+    logger.error(
+        "Unhandled Exception on %s %s (%s): %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+        _sanitize_exception_message(exc),
+    )
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"message": "Internal Server Error"},
@@ -67,6 +92,7 @@ async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail},
+            headers=getattr(exc, "headers", None),
         )
     return JSONResponse(
         status_code=status.HTTP_404_NOT_FOUND,
