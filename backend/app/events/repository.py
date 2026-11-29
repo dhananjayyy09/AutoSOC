@@ -15,6 +15,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.diagnostics import classify_exception
+from app.core.logging import sanitize_log_text
 from app.events.enrichment_contract import EnrichmentStatusEnum
 from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
 from app.events.query_contract import (
@@ -28,6 +30,23 @@ from app.events.query_contract import (
 from app.events.schemas import IngestionEnvelope
 
 logger = logging.getLogger("autosoc")
+
+
+def _log_db_error(operation: str, exc: Exception, **context: Any) -> None:
+    """Emit a sanitized, classified database failure log without credentials or raw SQL params."""
+    category = classify_exception(exc)
+    detail = sanitize_log_text(type(exc).__name__, max_length=80)
+    ctx_parts = " ".join(
+        f"{k}={sanitize_log_text(v, max_length=64)}" for k, v in context.items() if v is not None
+    )
+    suffix = f" ({ctx_parts})" if ctx_parts else ""
+    logger.error(
+        "Database failure during %s%s [category=%s type=%s]",
+        operation,
+        suffix,
+        category.value,
+        detail,
+    )
 
 
 class DuplicateIngestionIdError(Exception):
@@ -120,12 +139,7 @@ async def persist_raw_envelope(
         raise DuplicateIngestionIdError(envelope.ingestion_id) from exc
     except SQLAlchemyError as exc:
         await session.rollback()
-        logger.error(
-            "Database failure persisting event envelope ingestion_id=%s: %s",
-            envelope.ingestion_id,
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("persist_raw_envelope", exc, ingestion_id=envelope.ingestion_id)
         raise EventPersistenceError("Database persistence failure") from exc
 
 
@@ -145,7 +159,7 @@ async def list_recent_envelopes(
         result = await session.scalars(stmt)
         return list(result.all())
     except SQLAlchemyError as exc:
-        logger.error("Database failure retrieving recent event envelopes: %s", exc, exc_info=True)
+        _log_db_error("list_recent_envelopes", exc)
         raise EventPersistenceError("Database retrieval failure") from exc
 
 
@@ -160,12 +174,7 @@ async def get_raw_envelope_by_ingestion_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
-        logger.error(
-            "Database failure retrieving raw envelope ingestion_id=%s: %s",
-            ingestion_id,
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("get_raw_envelope_by_ingestion_id", exc, ingestion_id=ingestion_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
 
@@ -180,12 +189,7 @@ async def get_normalized_event_by_ingestion_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
-        logger.error(
-            "Database failure retrieving normalized event for ingestion_id=%s: %s",
-            ingestion_id,
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("get_normalized_event_by_ingestion_id", exc, ingestion_id=ingestion_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
 
@@ -200,12 +204,7 @@ async def get_normalized_event_by_event_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
-        logger.error(
-            "Database failure retrieving normalized event event_id=%s: %s",
-            event_id,
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("get_normalized_event_by_event_id", exc, event_id=event_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
 
@@ -229,12 +228,7 @@ async def persist_normalized_event(
         return record
     except SQLAlchemyError as exc:
         await session.rollback()
-        logger.error(
-            "Database failure persisting normalized event for ingestion_id=%s: %s",
-            record.ingestion_id,
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("persist_normalized_event", exc, ingestion_id=record.ingestion_id)
         raise EventPersistenceError("Normalized event persistence failure") from exc
 
 
@@ -312,7 +306,7 @@ async def query_normalized_events(
         total = int(total_raw) if total_raw is not None else len(items)
         return items, total
     except SQLAlchemyError as exc:
-        logger.error("Database failure querying normalized events: %s", exc, exc_info=True)
+        _log_db_error("query_normalized_events", exc)
         raise EventPersistenceError("Database retrieval failure") from exc
 
 
@@ -340,12 +334,7 @@ async def get_event_enrichment_by_event_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
-        logger.error(
-            "Database failure retrieving enrichment for event_id=%s: %s",
-            event_id,
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("get_event_enrichment_by_event_id", exc, event_id=event_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
 
@@ -375,12 +364,7 @@ async def get_event_enrichments_by_event_ids(
                 out[row.event_id] = row
         return out
     except SQLAlchemyError as exc:
-        logger.error(
-            "Database failure batch-retrieving enrichments for %d events: %s",
-            len(clean_ids),
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("get_event_enrichments_by_event_ids", exc, count=len(clean_ids))
         raise EventPersistenceError("Database retrieval failure") from exc
 
 
@@ -405,12 +389,7 @@ async def persist_or_update_event_enrichment(
         return record
     except SQLAlchemyError as exc:
         await session.rollback()
-        logger.error(
-            "Database failure persisting event enrichment for event_id=%s: %s",
-            record.event_id,
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("persist_or_update_event_enrichment", exc, event_id=record.event_id)
         raise EventPersistenceError("Event enrichment persistence failure") from exc
 
 
@@ -453,9 +432,5 @@ async def query_event_enrichments(
         total = int(total_raw) if total_raw is not None else len(items)
         return items, total
     except SQLAlchemyError as exc:
-        logger.error(
-            "Database failure querying event enrichments: %s",
-            exc,
-            exc_info=True,
-        )
+        _log_db_error("query_event_enrichments", exc)
         raise EventPersistenceError("Database retrieval failure") from exc

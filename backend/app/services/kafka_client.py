@@ -1,7 +1,10 @@
 import asyncio
 import logging
+import time
+from typing import Any, Dict
 from confluent_kafka.admin import AdminClient
 from app.core.config import settings
+from app.core.diagnostics import DependencyHealthTracker, ErrorCategory, classify_exception
 
 logger = logging.getLogger("autosoc")
 
@@ -9,11 +12,17 @@ logger = logging.getLogger("autosoc")
 class KafkaService:
     def __init__(self):
         self.admin = None
+        self._diagnostics = DependencyHealthTracker("kafka")
+
+    @property
+    def diagnostics(self) -> Dict[str, Any]:
+        return self._diagnostics.snapshot()
 
     async def connect(self):
         if self.admin is not None:
             await self.close()
         connect_timeout = float(settings.INFRA_CONNECT_TIMEOUT_SECONDS)
+        start = time.perf_counter()
         try:
             # Minimal connection check using AdminClient off the asyncio event loop
             admin = await asyncio.to_thread(
@@ -25,25 +34,54 @@ class KafkaService:
                 timeout=connect_timeout + 1.0,
             )
             self.admin = admin
+            self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
             logger.info("Connected to Kafka successfully.")
         except Exception as e:
-            logger.error("Failed to connect to Kafka (%s).", type(e).__name__)
+            category = classify_exception(e)
+            self._diagnostics.record_failure(
+                category=category,
+                error_type=type(e).__name__,
+                summary=str(e) or type(e).__name__,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                log_failure=False,
+            )
+            logger.error(
+                "Failed to connect to Kafka [category=%s type=%s].",
+                category.value,
+                type(e).__name__,
+            )
             self.admin = None
 
     async def close(self):
         self.admin = None
+        self._diagnostics.record_closed()
 
     async def check_health(self) -> bool:
         if self.admin is None:
+            self._diagnostics.record_failure(
+                category=ErrorCategory.NOT_INITIALIZED,
+                error_type="ClientNotInitialized",
+                summary="Kafka AdminClient is not initialized",
+                uninitialized=True,
+                log_failure=False,
+            )
             return False
         health_timeout = float(settings.INFRA_HEALTH_TIMEOUT_SECONDS)
+        start = time.perf_counter()
         try:
             await asyncio.wait_for(
                 asyncio.to_thread(self.admin.list_topics, timeout=health_timeout),
                 timeout=health_timeout + 1.0,
             )
+            self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
             return True
-        except Exception:
+        except Exception as exc:
+            self._diagnostics.record_failure(
+                category=classify_exception(exc),
+                error_type=type(exc).__name__,
+                summary=str(exc) or type(exc).__name__,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+            )
             return False
 
 kafka_service = KafkaService()

@@ -1,30 +1,115 @@
+from contextvars import ContextVar, Token
 import logging
+import re
 import sys
+import time
+from typing import Any, Optional
+
+_correlation_id_ctx: ContextVar[str] = ContextVar("autosoc_correlation_id", default="-")
+_VALID_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+_URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+:[^/\s@]+@")
+_BEARER_TOKEN_RE = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
+_KV_SECRET_RE = re.compile(
+    r"(token|api[_-]?key|apikey|secret|password|authorization|x-api-key)\s*[:=]\s*\S+",
+    re.IGNORECASE,
+)
+_SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
+
+
+def sanitize_log_text(value: Any, *, max_length: int = 512) -> str:
+    """Scrub credentials, bearer tokens, URI passwords, and control chars from log text."""
+    raw = str(value if value is not None else "")
+    redacted = _URI_CREDENTIALS_RE.sub(r"\1[REDACTED]@", raw)
+    redacted = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", redacted)
+    redacted = _KV_SECRET_RE.sub(r"\1=[REDACTED]", redacted)
+    redacted = _SK_TOKEN_RE.sub("[REDACTED]", redacted)
+    # Strip CR/LF/control characters to prevent log injection
+    cleaned = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in redacted).strip()
+    if len(cleaned) > max_length:
+        return cleaned[: max(0, max_length - 3)] + "..."
+    return cleaned
+
+
+def normalize_correlation_id(candidate: Optional[str]) -> str:
+    """Accept safe ASCII token correlation IDs or return '-' / generated UUID hex."""
+    if isinstance(candidate, str):
+        cleaned = candidate.strip()
+        if _VALID_CORRELATION_ID_RE.match(cleaned):
+            return cleaned
+    import uuid
+
+    return uuid.uuid4().hex
+
+
+def get_correlation_id() -> str:
+    return _correlation_id_ctx.get()
+
+
+def set_correlation_id(correlation_id: str) -> Token[str]:
+    return _correlation_id_ctx.set(correlation_id)
+
+
+def reset_correlation_id(token: Token[str]) -> None:
+    _correlation_id_ctx.reset(token)
+
+
+class CorrelationContextFilter(logging.Filter):
+    """Injects `correlation_id` and redacts secrets/control chars on LogRecords."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.correlation_id = get_correlation_id()
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    sanitize_log_text(arg, max_length=512) if isinstance(arg, str) else arg
+                    for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: (sanitize_log_text(v, max_length=512) if isinstance(v, str) else v)
+                    for k, v in record.args.items()
+                }
+        elif isinstance(record.msg, str):
+            record.msg = sanitize_log_text(record.msg, max_length=1024)
+        return True
 
 
 def setup_logging(log_level: str = "INFO") -> logging.Logger:
     """
-    Configure application-wide structured logging.
+    Configure application-wide structured UTC logging.
 
-    Format: timestamp | level | logger name | message
+    Format: UTC timestamp | level | logger name | req=<correlation_id> | message
     Log level is sourced from settings.LOG_LEVEL (default INFO).
     Noisy third-party loggers are suppressed to WARNING in non-debug scenarios.
     """
     level = getattr(logging, log_level.upper(), logging.INFO)
 
     formatter = logging.Formatter(
-        fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        fmt="%(asctime)sZ | %(levelname)-8s | %(name)s | req=%(correlation_id)s | %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
     )
+    formatter.converter = time.gmtime
+
+    context_filter = CorrelationContextFilter()
 
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(formatter)
+    handler.addFilter(context_filter)
 
     root_logger = logging.getLogger()
     # Only add our handler if it isn't already installed (avoids duplicate
     # output on hot-reload and preserves pytest's caplog handler in tests).
-    if not any(isinstance(h, logging.StreamHandler) and h.stream is sys.stdout for h in root_logger.handlers):
+    existing_stdout_handlers = [
+        h for h in root_logger.handlers if isinstance(h, logging.StreamHandler) and h.stream is sys.stdout
+    ]
+    if not existing_stdout_handlers:
         root_logger.addHandler(handler)
+    else:
+        for existing in existing_stdout_handlers:
+            existing.setFormatter(formatter)
+            if not any(isinstance(f, CorrelationContextFilter) for f in existing.filters):
+                existing.addFilter(context_filter)
     root_logger.setLevel(level)
 
     # Suppress noisy third-party loggers unless debug level is explicitly requested
@@ -35,6 +120,8 @@ def setup_logging(log_level: str = "INFO") -> logging.Logger:
         logging.getLogger("httpx").setLevel(logging.WARNING)
 
     app_logger = logging.getLogger("autosoc")
+    if not any(isinstance(f, CorrelationContextFilter) for f in app_logger.filters):
+        app_logger.addFilter(context_filter)
     app_logger.info("Logging configured at level: %s", log_level.upper())
     return app_logger
 
