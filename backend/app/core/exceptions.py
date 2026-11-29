@@ -1,30 +1,26 @@
 import logging
-import re
 import time
 from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.core.diagnostics import ErrorCategory, classify_exception
+from app.core.logging import (
+    normalize_correlation_id,
+    reset_correlation_id,
+    sanitize_log_text,
+    set_correlation_id,
+)
+
 logger = logging.getLogger("autosoc")
 
-_URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+:[^/\s@]+@")
-_BEARER_TOKEN_RE = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
-_KV_SECRET_RE = re.compile(
-    r"(token|api[_-]?key|secret|password|authorization)\s*[:=]\s*\S+",
-    re.IGNORECASE,
-)
+CORRELATION_ID_HEADER = "X-Request-ID"
 
 
 def _sanitize_exception_message(exc: Exception) -> str:
-    raw = str(exc or "").strip()
-    if not raw:
-        return type(exc).__name__
-    redacted = _URI_CREDENTIALS_RE.sub(r"\1[REDACTED]@", raw)
-    redacted = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", redacted)
-    redacted = _KV_SECRET_RE.sub(r"\1=[REDACTED]", redacted)
-    first_line = redacted.splitlines()[0].strip()
-    return first_line[:256] if first_line else type(exc).__name__
+    raw = sanitize_log_text(str(exc or ""), max_length=256)
+    return raw if raw else type(exc).__name__
 
 
 # ---------------------------------------------------------------------------
@@ -33,10 +29,12 @@ def _sanitize_exception_message(exc: Exception) -> str:
 
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Return a sanitised 500 response — no internal trace or credential exposed."""
+    category = classify_exception(exc)
     logger.error(
-        "Unhandled Exception on %s %s (%s): %s",
+        "Unhandled Exception on %s %s [category=%s type=%s]: %s",
         request.method,
         request.url.path,
+        category.value,
         type(exc).__name__,
         _sanitize_exception_message(exc),
     )
@@ -60,14 +58,15 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         errors.append(
             {
                 "field": " -> ".join(str(loc) for loc in err.get("loc", [])),
-                "message": err.get("msg", ""),
-                "type": err.get("type", ""),
+                "message": sanitize_log_text(err.get("msg", ""), max_length=256),
+                "type": str(err.get("type", "")),
             }
         )
     logger.warning(
-        "Request validation failed on %s %s: %s",
+        "Request validation failed on %s %s [category=%s]: %s",
         request.method,
         request.url.path,
+        ErrorCategory.VALIDATION_ERROR.value,
         errors,
     )
     return JSONResponse(
@@ -106,7 +105,12 @@ async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:
 
 async def duplicate_ingestion_handler(request: Request, exc: Exception) -> JSONResponse:
     """Return a consistent 409 Conflict when an ingestion_id is submitted twice."""
-    logger.warning("Duplicate ingestion_id conflict on %s %s", request.method, request.url.path)
+    logger.warning(
+        "Duplicate ingestion_id conflict on %s %s [category=%s]",
+        request.method,
+        request.url.path,
+        ErrorCategory.CONFLICT_ERROR.value,
+    )
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
         content={"message": "Duplicate ingestion_id: event envelope already exists"},
@@ -115,10 +119,12 @@ async def duplicate_ingestion_handler(request: Request, exc: Exception) -> JSONR
 
 async def persistence_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Return a sanitised 500 response on storage failures without exposing DB details or credentials."""
+    category = classify_exception(exc)
     logger.error(
-        "Persistence error on %s %s (%s)",
+        "Persistence error on %s %s [category=%s type=%s]",
         request.method,
         request.url.path,
+        category.value,
         type(exc).__name__,
     )
     return JSONResponse(
@@ -128,26 +134,40 @@ async def persistence_exception_handler(request: Request, exc: Exception) -> JSO
 
 
 # ---------------------------------------------------------------------------
-# Request / response logging middleware
+# Request / response logging & correlation middleware
 # ---------------------------------------------------------------------------
 
 class RequestLoggingMiddleware(BaseHTTPMiddleware):
     """
-    Log each HTTP request: method, path, status code, and duration.
+    Attach a validated per-request correlation ID and log HTTP method, path,
+    status code, and duration.
 
     Sensitive headers (Authorization, Cookie, X-API-Key) and request bodies
     are intentionally NOT logged to avoid credential exposure.
     """
 
     async def dispatch(self, request: Request, call_next):
+        raw_cid = request.headers.get(CORRELATION_ID_HEADER) or request.headers.get("X-Correlation-ID")
+        correlation_id = normalize_correlation_id(raw_cid)
+        token = set_correlation_id(correlation_id)
         start = time.perf_counter()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        finally:
+            reset_correlation_id(token)
+
         duration_ms = (time.perf_counter() - start) * 1000
-        logger.info(
-            "HTTP %s %s -> %d (%.1fms)",
-            request.method,
-            request.url.path,
-            response.status_code,
-            duration_ms,
-        )
+        response.headers[CORRELATION_ID_HEADER] = correlation_id
+        # Re-bind briefly so HTTP completion log line carries the request correlation_id
+        log_token = set_correlation_id(correlation_id)
+        try:
+            logger.info(
+                "HTTP %s %s -> %d (%.1fms)",
+                request.method,
+                request.url.path,
+                response.status_code,
+                duration_ms,
+            )
+        finally:
+            reset_correlation_id(log_token)
         return response
