@@ -344,7 +344,8 @@ def sanitize_provider_response(
         conf_float = float(raw_confidence)
         if math.isnan(conf_float) or math.isinf(conf_float) or conf_float < 0.0 or conf_float > 1.0:
             return _malformed("Provider response 'confidence' out of range [0.0, 1.0]")
-        confidence = conf_float
+        if verdict != ObservableVerdictEnum.UNKNOWN:
+            confidence = conf_float
 
     raw_evidence = raw_response.get("evidence", {})
     if not isinstance(raw_evidence, dict):
@@ -355,14 +356,11 @@ def sanitize_provider_response(
     if ref_err is not None or refs is None:
         return _malformed(ref_err or "Malformed provider references")
 
-    # Enforce strict evidence invariant when evidence key is explicitly empty on malicious verdict
-    if (
-        verdict == ObservableVerdictEnum.MALICIOUS
-        and "evidence" in raw_response
-        and not sanitized_evidence
-        and not refs
-    ):
-        return _malformed("Malicious verdict requires non-empty supporting evidence or references")
+    # Enforce strict evidence invariant for any non-unknown verdict
+    if verdict != ObservableVerdictEnum.UNKNOWN and not sanitized_evidence and not refs:
+        return _malformed(
+            f"Verdict '{verdict.value}' requires non-empty supporting evidence or references"
+        )
 
     return ObservableLookupResult(
         provider_name=provider_name,

@@ -43,7 +43,7 @@ except ImportError:
                         val = field_def.default
                     else:
                         raise ValueError(f"Missing required field: {attr_name}")
-                elif field_def is not None and not isinstance(field_def, _FieldInfo):
+                elif any(attr_name in base.__dict__ for base in cls.__mro__):
                     val = field_def
                 else:
                     raise ValueError(f"Missing required field: {attr_name}")

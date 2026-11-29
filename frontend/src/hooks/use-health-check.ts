@@ -4,40 +4,46 @@ import { checkHealth } from "@/lib/api"
 export function useHealthCheck(intervalMs?: number) {
   const [status, setStatus] = React.useState<"loading" | "connected" | "unavailable">("loading")
   const [isRetrying, setIsRetrying] = React.useState(false)
+  const isMountedRef = React.useRef(true)
+
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const performCheck = React.useCallback(async () => {
     const res = await checkHealth()
+    if (!isMountedRef.current) return
     setStatus(res.status === "connected" ? "connected" : "unavailable")
   }, [])
 
   const retry = React.useCallback(async () => {
+    if (!isMountedRef.current) return
     setIsRetrying(true)
     setStatus("loading")
     try {
       await performCheck()
     } finally {
-      setIsRetrying(false)
+      if (isMountedRef.current) {
+        setIsRetrying(false)
+      }
     }
   }, [performCheck])
 
   React.useEffect(() => {
-    let isMounted = true
-
     checkHealth()
       .then((res) => {
-        if (isMounted) {
+        if (isMountedRef.current) {
           setStatus(res.status === "connected" ? "connected" : "unavailable")
         }
       })
       .catch(() => {
-        if (isMounted) {
+        if (isMountedRef.current) {
           setStatus("unavailable")
         }
       })
-
-    return () => {
-      isMounted = false
-    }
   }, [])
 
   React.useEffect(() => {

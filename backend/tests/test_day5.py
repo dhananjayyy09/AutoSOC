@@ -11,7 +11,7 @@ Tests for the Day 5 improvements:
 import logging
 import pytest
 from fastapi.testclient import TestClient
-from main import app
+from main import app, create_app
 from app.core.config import Settings, settings
 
 
@@ -109,11 +109,13 @@ def test_custom_404_format():
 
 def test_global_500_no_trace_leaked():
     """500 responses must NOT expose internal Python tracebacks."""
-    @app.get("/test-500-day5")
+    isolated_app = create_app()
+
+    @isolated_app.get("/test-500-day5")
     async def _trigger():
         raise RuntimeError("Day5 internal error trigger")
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(isolated_app, raise_server_exceptions=False) as client:
         response = client.get("/test-500-day5")
     assert response.status_code == 500
     body = response.json()
@@ -131,14 +133,16 @@ def test_422_validation_error_format():
     """
     # /api/v1/system/info has no body params but we can POST with a bad
     # JSON body to a path that expects query params to trigger 422.
-    # We use a typed query-param endpoint registered for this test only.
+    # We use a typed query-param endpoint registered on an isolated app instance.
     from fastapi import Query
 
-    @app.get("/test-422-day5")
+    isolated_app = create_app()
+
+    @isolated_app.get("/test-422-day5")
     async def _typed(value: int = Query(...)):
         return {"value": value}
 
-    with TestClient(app) as client:
+    with TestClient(isolated_app) as client:
         # Sending a string where an int is required triggers 422
         response = client.get("/test-422-day5", params={"value": "not-an-int"})
 

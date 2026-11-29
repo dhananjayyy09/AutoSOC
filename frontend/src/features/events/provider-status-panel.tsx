@@ -7,11 +7,13 @@ import {
   CheckCircle2,
   Info,
   PauseCircle,
+  RefreshCw,
   ServerOff,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { EmptyState } from "@/components/ui/empty-state"
 import { ErrorState } from "@/components/ui/error-state"
@@ -164,6 +166,23 @@ export function ProviderStatusPanel({
               <span className="font-mono text-[11px] text-muted-foreground">
                 Updated: {generatedAt}
               </span>
+            )}
+            {onRetry && isEndpointAvailable && !error && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onRetry}
+                disabled={isLoading}
+                aria-label="Refresh TI provider status"
+                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <RefreshCw
+                  className={cn("mr-1 h-3.5 w-3.5", isLoading && "animate-spin")}
+                  aria-hidden="true"
+                />
+                {isLoading ? "Checking..." : "Refresh"}
+              </Button>
             )}
           </div>
         </div>

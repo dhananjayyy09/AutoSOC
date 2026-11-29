@@ -7,6 +7,7 @@ import {
   fetchNormalizedEventById,
   fetchNormalizedEvents,
   fetchRecentEvents,
+  fetchThreatIntelProvidersStatus,
   queryNormalizedEvents,
 } from '@/lib/api'
 import type { NormalizedSecurityEvent } from '@/types'
@@ -20,6 +21,7 @@ jest.mock('@/lib/api', () => {
     fetchNormalizedEventById: jest.fn(),
     fetchNormalizedEvents: jest.fn(),
     fetchRecentEvents: jest.fn(),
+    fetchThreatIntelProvidersStatus: jest.fn(),
   }
 })
 
@@ -27,6 +29,7 @@ const mockedQuery = queryNormalizedEvents as jest.MockedFunction<typeof queryNor
 const mockedFetchById = fetchNormalizedEventById as jest.MockedFunction<typeof fetchNormalizedEventById>
 const mockedFetchNormalized = fetchNormalizedEvents as jest.MockedFunction<typeof fetchNormalizedEvents>
 const mockedFetchRecent = fetchRecentEvents as jest.MockedFunction<typeof fetchRecentEvents>
+const mockedFetchTiStatus = fetchThreatIntelProvidersStatus as jest.MockedFunction<typeof fetchThreatIntelProvidersStatus>
 
 const sampleEvent: NormalizedSecurityEvent = {
   event_id: 'evt-exp-1',
@@ -47,6 +50,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockedFetchRecent.mockResolvedValue([])
   mockedFetchNormalized.mockResolvedValue([])
+  mockedFetchTiStatus.mockResolvedValue({ supported: false, providers: [] })
 })
 
 describe('NormalizedEventExplorer (mocked API)', () => {
@@ -319,6 +323,29 @@ describe('NormalizedEventExplorer (mocked API)', () => {
       expect(screen.getByText('fresh-zeek-host')).toBeInTheDocument()
       expect(screen.queryByText('stale-initial-host')).not.toBeInTheDocument()
     })
+  })
+
+  it('clears stale results and counts when a subsequent refresh query fails', async () => {
+    mockedQuery
+      .mockResolvedValueOnce({
+        items: [sampleEvent],
+        count: 1,
+        limit: 20,
+        total: 1,
+        has_more: false,
+      })
+      .mockRejectedValueOnce(new ApiError(500, 'Internal Server Error'))
+
+    render(<NormalizedEventExplorer />)
+    expect(await screen.findByText('ws-01.corp.local')).toBeInTheDocument()
+    expect(screen.getByText(/Showing/i)).toHaveTextContent('Showing 1 event of 1 total')
+
+    fireEvent.click(screen.getByRole('button', { name: /refresh normalized events/i }))
+
+    expect(await screen.findByText('Unable to Query Normalized Events')).toBeInTheDocument()
+    expect(screen.getByText('Unable to load event count')).toBeInTheDocument()
+    expect(screen.queryByText('ws-01.corp.local')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Showing 1 event/i)).not.toBeInTheDocument()
   })
 })
 

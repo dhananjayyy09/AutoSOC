@@ -133,6 +133,17 @@ describe('ApiClient.get', () => {
     await expect(ApiClient.get('/health')).rejects.toThrow('API Error: 502 Bad Gateway')
   })
 
+  it('should throw a clean error when HTTP 200 body is invalid JSON', async () => {
+    ;(global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON')
+      },
+    })
+
+    await expect(ApiClient.get('/health')).rejects.toThrow('Invalid JSON response received from backend.')
+  })
+
   it('should rethrow on request abort', async () => {
     ;(global.fetch as jest.Mock).mockImplementationOnce(() => {
       return Promise.reject(new DOMException('The operation was aborted', 'AbortError'))
@@ -389,6 +400,25 @@ describe('ApiError 422 validationErrors', () => {
     expect(err.userMessage).toMatch(/failed validation/i)
     expect(err.validationErrors).toEqual([
       { field: 'body -> source_type', message: 'Field required', type: 'missing' },
+    ])
+  })
+
+  it('sanitizes secret/trace strings inside 422 validation error messages', () => {
+    const err = new ApiError(422, 'Unprocessable Entity', {
+      errors: [
+        {
+          field: 'body -> auth',
+          message: 'Invalid header Bearer secret123\nTraceback (most recent call last):',
+          type: 'value_error',
+        },
+      ],
+    })
+    expect(err.validationErrors).toEqual([
+      {
+        field: 'body -> auth',
+        message: 'Invalid header Bearer [REDACTED]',
+        type: 'value_error',
+      },
     ])
   })
 

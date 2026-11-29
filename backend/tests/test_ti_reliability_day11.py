@@ -721,7 +721,15 @@ def test_providers_status_endpoint_disabled_and_scrubs_secrets():
     assert "[REDACTED]" in dumped
 
     # Disabled baseline reports disabled state safely
-    disabled_resp = client.get("/api/v1/events/threat-intelligence/providers")
+    disabled_orch = ThreatIntelOrchestrator(
+        settings_obj=Settings(_env_file=None, TI_ENABLED=False, TI_PROVIDERS=""),
+        cache=ThreatIntelCache(ttl_seconds=60, use_redis=False),
+    )
+    disabled_service = EnrichmentService(
+        enricher=DeterministicLocalEnricher(ti_orchestrator=disabled_orch)
+    )
+    with patch("app.api.v1.endpoints.events._default_enrichment_service", disabled_service):
+        disabled_resp = client.get("/api/v1/events/threat-intelligence/providers")
     assert disabled_resp.status_code == 200
     d_body = disabled_resp.json()
     assert d_body["ti_enabled"] is False
