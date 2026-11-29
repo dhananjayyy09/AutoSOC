@@ -1,8 +1,10 @@
+import asyncio
+import logging
 from qdrant_client import AsyncQdrantClient
 from app.core.config import settings
-import logging
 
 logger = logging.getLogger("autosoc")
+
 
 class QdrantService:
     def __init__(self):
@@ -12,14 +14,15 @@ class QdrantService:
         if self.client is not None:
             await self.close()
         client = None
+        connect_timeout = float(settings.INFRA_CONNECT_TIMEOUT_SECONDS)
         try:
             client = AsyncQdrantClient(
                 host=settings.QDRANT_HOST,
                 port=settings.QDRANT_PORT,
-                timeout=2.0,
+                timeout=connect_timeout,
             )
-            # Check connection
-            await client.get_collections()
+            # Check connection with explicit bounded timeout
+            await asyncio.wait_for(client.get_collections(), timeout=connect_timeout)
             self.client = client
             logger.info("Connected to Qdrant successfully.")
         except Exception as e:
@@ -42,7 +45,10 @@ class QdrantService:
         if not self.client:
             return False
         try:
-            await self.client.get_collections()
+            await asyncio.wait_for(
+                self.client.get_collections(),
+                timeout=float(settings.INFRA_HEALTH_TIMEOUT_SECONDS),
+            )
             return True
         except Exception:
             return False
