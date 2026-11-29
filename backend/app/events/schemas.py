@@ -9,7 +9,7 @@ Conforms to docs/security/security-event-model.md and docs/security/security-dat
 from enum import Enum
 from typing import Optional, List, Dict, Any, Union
 from uuid import UUID
-from datetime import datetime
+from datetime import datetime, timedelta
 
 try:
     from pydantic import BaseModel, Field, ConfigDict, model_validator
@@ -190,6 +190,22 @@ class EventMetadata(BaseModel):
     source_fields: Dict[str, Any] = Field(default_factory=dict, description="Source-specific fields isolated from top-level schema")
 
 
+def _is_valid_utc_iso8601(value: Any) -> bool:
+    """Verify value is a parseable ISO 8601 string explicitly normalized to UTC."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    elif not (raw.endswith("+00:00") or raw.endswith("-00:00")):
+        return False
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    return dt.tzinfo is not None and dt.utcoffset() == timedelta(0)
+
+
 class NormalizedSecurityEvent(BaseModel):
     """
     Authoritative Normalized Security Event Model (v0.2.0).
@@ -231,6 +247,29 @@ class NormalizedSecurityEvent(BaseModel):
                             f"Field '{int_field}' must be an integer, not a boolean"
                         )
             return data
+
+        @model_validator(mode="after")
+        def _enforce_event_contract_invariants(self) -> "NormalizedSecurityEvent":
+            self._check_contract_invariants()
+            return self
+
+    else:
+
+        def __init__(self, **data: Any) -> None:
+            super().__init__(**data)
+            self._check_contract_invariants()
+
+    def _check_contract_invariants(self) -> None:
+        for req_str in ("event_id", "ingestion_id", "timestamp", "event_type", "host", "raw_event"):
+            val = getattr(self, req_str, None)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"Required field '{req_str}' must be a non-empty string")
+        if self.event_id.strip() == self.ingestion_id.strip():
+            raise ValueError("event_id and ingestion_id must be distinct identifiers")
+        if not _is_valid_utc_iso8601(self.timestamp):
+            raise ValueError("timestamp must be a valid ISO 8601 UTC timestamp")
+        if not isinstance(self.metadata, dict):
+            raise ValueError("metadata must be a JSON object")
 
 
 class CategoricalFeatures(BaseModel):

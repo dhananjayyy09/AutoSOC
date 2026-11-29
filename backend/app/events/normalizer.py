@@ -386,7 +386,11 @@ def _map_suricata(
         source_fields["original_event_type"] = raw_event_type
 
     flow_id = parsed.get("flow_id")
-    source_event_id = f"flow_id:{flow_id}" if flow_id is not None else None
+    source_event_id = (
+        f"flow_id:{str(flow_id).strip()}"
+        if flow_id is not None and not isinstance(flow_id, bool) and str(flow_id).strip()
+        else None
+    )
 
     metadata: Dict[str, Any] = {
         "ingest_time": envelope["ingest_time"],
@@ -619,7 +623,11 @@ def _map_zeek(
         "pipeline_version": PIPELINE_VERSION,
         "raw_hash": envelope["raw_hash"],
         "sensor_id": envelope["sensor_id"],
-        "source_event_id": parsed.get("uid") if isinstance(parsed.get("uid"), str) else None,
+        "source_event_id": (
+            parsed["uid"].strip() or None
+            if isinstance(parsed.get("uid"), str)
+            else None
+        ),
         "hashes": hashes_map or None,
         "source_fields": source_fields,
         "tags": [],
