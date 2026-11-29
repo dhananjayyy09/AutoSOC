@@ -93,7 +93,11 @@ def _resolve_verdict_conservatively(
         chosen = ObservableVerdictEnum.UNKNOWN
 
     confidences = [r.confidence for r in found if r.verdict == chosen and r.confidence is not None]
-    chosen_conf = max(confidences) if confidences else None
+    chosen_conf = (
+        None
+        if chosen == ObservableVerdictEnum.UNKNOWN
+        else (max(confidences) if confidences else None)
+    )
     return chosen, chosen_conf, None
 
 

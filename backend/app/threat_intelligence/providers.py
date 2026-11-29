@@ -547,10 +547,10 @@ class VirusTotalProvider:
         payload = resp.json()
         attrs = ((payload.get("data") or {}).get("attributes") or {}) if isinstance(payload, dict) else {}
         stats = attrs.get("last_analysis_stats") or {}
-        malicious = int(stats.get("malicious", 0) or 0)
-        suspicious = int(stats.get("suspicious", 0) or 0)
-        harmless = int(stats.get("harmless", 0) or 0)
-        undetected = int(stats.get("undetected", 0) or 0)
+        malicious = max(0, int(stats.get("malicious", 0) or 0))
+        suspicious = max(0, int(stats.get("suspicious", 0) or 0))
+        harmless = max(0, int(stats.get("harmless", 0) or 0))
+        undetected = max(0, int(stats.get("undetected", 0) or 0))
         total = malicious + suspicious + harmless + undetected
 
         if malicious >= 2:
@@ -562,7 +562,11 @@ class VirusTotalProvider:
         else:
             verdict = ObservableVerdictEnum.UNKNOWN
 
-        confidence = round(min(1.0, (malicious + 0.5 * suspicious) / max(1, total)), 3) if total > 0 else None
+        confidence = (
+            round(min(1.0, (malicious + 0.5 * suspicious) / max(1, total)), 3)
+            if total > 0 and verdict != ObservableVerdictEnum.UNKNOWN
+            else None
+        )
         score = min(100, int(round(((malicious * 100) + (suspicious * 50)) / max(1, total)))) if total > 0 else None
         raw_cats = attrs.get("categories") or {}
         categories = list(dict.fromkeys(str(v) for v in raw_cats.values()))[:10] if isinstance(raw_cats, dict) else []
@@ -668,7 +672,11 @@ class AbuseIPDBProvider:
             "normalized_value": request.normalized_value,
             "lookup_status": ThreatIntelLookupStatusEnum.SUCCESS.value,
             "verdict": verdict.value,
-            "confidence": round(max(0.0, min(1.0, abuse_score / 100.0)), 3),
+            "confidence": (
+                round(max(0.0, min(1.0, abuse_score / 100.0)), 3)
+                if verdict != ObservableVerdictEnum.UNKNOWN
+                else None
+            ),
             "score": max(0, min(100, abuse_score)),
             "categories": categories,
             "evidence": (
@@ -749,22 +757,38 @@ class GenericHTTPThreatIntelProvider:
             }
         if resp.status_code in (401, 403, 429) or resp.status_code >= 500:
             _raise_for_http_unavailable("Generic TI gateway", resp)
+        if resp.status_code >= 400:
+            return {
+                "provider": self.provider_id,
+                "provider_version": self.provider_version,
+                "observable_type": request.observable_type.value,
+                "normalized_value": request.normalized_value,
+                "lookup_status": ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value,
+                "verdict": ObservableVerdictEnum.UNKNOWN.value,
+                "error_message": f"Generic TI gateway rejected query with HTTP {resp.status_code}",
+                "lookup_timestamp": _utc_now_iso(),
+                "live_lookup_performed": True,
+            }
 
         data = resp.json()
         if not isinstance(data, dict):
             raise ValueError("Generic TI gateway payload must be a JSON object")
+        raw_verdict = data.get("verdict", ObservableVerdictEnum.UNKNOWN.value)
+        raw_confidence = data.get("confidence")
         return {
             "provider": self.provider_id,
             "provider_version": self.provider_version,
             "observable_type": request.observable_type.value,
             "normalized_value": request.normalized_value,
             "lookup_status": data.get("lookup_status", ThreatIntelLookupStatusEnum.SUCCESS.value),
-            "verdict": data.get("verdict", ObservableVerdictEnum.UNKNOWN.value),
-            "confidence": data.get("confidence"),
+            "verdict": raw_verdict,
+            "confidence": None if raw_verdict == ObservableVerdictEnum.UNKNOWN.value else raw_confidence,
             "evidence": data.get("evidence"),
+            "references": data.get("references") or [],
             "categories": data.get("categories") or [],
             "score": data.get("score"),
             "attributes": data.get("attributes") or {},
+            "error_message": data.get("error_message"),
             "lookup_timestamp": data.get("lookup_timestamp") or _utc_now_iso(),
             "live_lookup_performed": True,
         }
