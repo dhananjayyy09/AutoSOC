@@ -136,9 +136,13 @@ export class ApiClient {
     const baseUrl = getBaseUrl();
     const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
     const url = `${baseUrl}${normalizedEndpoint}`;
+    const effectiveTimeoutMs =
+      typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? timeoutMs
+        : DEFAULT_TIMEOUT_MS;
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
     if (typeof timeoutId === "object" && typeof (timeoutId as unknown as { unref?: () => void }).unref === "function") {
       (timeoutId as unknown as { unref: () => void }).unref();
     }
@@ -390,11 +394,8 @@ export const EVENT_INGEST_ENDPOINT = "/api/v1/events/ingest";
 export const EVENTS_LIST_ENDPOINT = "/api/v1/events/ingested";
 export const EVENTS_NORMALIZED_ENDPOINT = "/api/v1/events/normalized";
 export const TI_PROVIDERS_STATUS_ENDPOINT = "/api/v1/events/threat-intelligence/providers";
-/**
- * Provisional Day 12 AI/LLM provider status endpoint path.
- * Pending final route confirmation from DJ's backend Day 12 implementation.
- */
-export const AI_PROVIDER_STATUS_ENDPOINT = "/api/v1/system/llm/status";
+/** Day 12+ backend LLM provider operational status endpoint (mounted at /api/v1/llm/status). */
+export const AI_PROVIDER_STATUS_ENDPOINT = "/api/v1/llm/status";
 export const DEFAULT_RECENT_EVENTS_LIMIT = 20;
 export const MAX_QUERY_LIMIT = 100;
 export const MAX_QUERY_OFFSET = 10_000;
@@ -1339,7 +1340,12 @@ export function normalizeAiProviderStatus(
   const obj = raw as Record<string, unknown>;
   const enabled = typeof obj.enabled === "boolean" ? obj.enabled : null;
   const configured = typeof obj.configured === "boolean" ? obj.configured : null;
+  const available = typeof obj.available === "boolean" ? obj.available : null;
   const rawState = obj.status ?? obj.readiness ?? obj.state;
+  const errorObj =
+    obj.error && typeof obj.error === "object" && !Array.isArray(obj.error)
+      ? (obj.error as Record<string, unknown>)
+      : null;
 
   const hasRecognizableField =
     enabled !== null ||
@@ -1354,17 +1360,22 @@ export function normalizeAiProviderStatus(
     throw new Error("Malformed response from AI provider status endpoint");
   }
 
+  let resolvedStatus = resolveAiOperationalState(rawState, enabled, configured, httpStatus);
+  if (available === false && resolvedStatus === "ready") {
+    resolvedStatus = "unavailable";
+  }
+
   return {
     provider: sanitizeOperationalText(obj.provider_name ?? obj.provider, 80),
     model: sanitizeOperationalText(
       obj.model_name ?? obj.model ?? obj.configured_model,
       100
     ),
-    status: resolveAiOperationalState(rawState, enabled, configured, httpStatus),
+    status: resolvedStatus,
     enabled,
     configured,
     message: sanitizeOperationalText(
-      obj.status_message ?? obj.safe_message ?? obj.message,
+      obj.status_message ?? obj.safe_message ?? obj.message ?? errorObj?.message,
       180
     ),
     checked_at: sanitizeOperationalText(

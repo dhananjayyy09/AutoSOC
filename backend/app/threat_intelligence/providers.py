@@ -459,6 +459,78 @@ class ThreatIntelProviderProtocol(Protocol):
         ...
 
 
+def _invalid_response_result(
+    provider_id: str,
+    provider_version: str,
+    request: ThreatIntelLookupRequest,
+    error_message: str,
+) -> Dict[str, Any]:
+    """Build a canonical fail-closed INVALID_RESPONSE provider result dictionary."""
+    return {
+        "provider": provider_id,
+        "provider_version": provider_version,
+        "observable_type": request.observable_type.value,
+        "normalized_value": request.normalized_value,
+        "lookup_status": ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value,
+        "verdict": ObservableVerdictEnum.UNKNOWN.value,
+        "confidence": None,
+        "error_message": scrub_secrets(error_message) or "Malformed provider response",
+        "lookup_timestamp": _utc_now_iso(),
+        "live_lookup_performed": True,
+    }
+
+
+def _no_data_result(
+    provider_id: str,
+    provider_version: str,
+    request: ThreatIntelLookupRequest,
+    evidence: str,
+) -> Dict[str, Any]:
+    """Build a canonical NO_DATA provider result dictionary."""
+    return {
+        "provider": provider_id,
+        "provider_version": provider_version,
+        "observable_type": request.observable_type.value,
+        "normalized_value": request.normalized_value,
+        "lookup_status": ThreatIntelLookupStatusEnum.NO_DATA.value,
+        "verdict": ObservableVerdictEnum.UNKNOWN.value,
+        "confidence": None,
+        "evidence": evidence,
+        "lookup_timestamp": _utc_now_iso(),
+        "live_lookup_performed": True,
+    }
+
+
+def _parse_json_dict(
+    resp: Any, provider_label: str
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Safely parse HTTP response JSON and ensure top-level object is a dict."""
+    try:
+        payload = resp.json()
+    except (ValueError, TypeError):
+        return None, f"{provider_label} returned invalid or empty JSON payload"
+    if not isinstance(payload, dict):
+        return None, f"{provider_label} payload must be a JSON object"
+    return payload, None
+
+
+def _safe_nonneg_int(
+    value: Any, *, field_name: str, default: int = 0
+) -> Tuple[Optional[int], Optional[str]]:
+    """Convert an optional numeric value into a non-negative int without raising."""
+    if value is None:
+        return default, None
+    if isinstance(value, bool):
+        return None, f"Invalid boolean value for '{field_name}'"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+            return None, f"Non-finite numeric value for '{field_name}'"
+        return max(0, int(value)), None
+    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+        return max(0, int(value.strip())), None
+    return None, f"Invalid numeric value for '{field_name}'"
+
+
 class VirusTotalProvider:
     """Async VirusTotal API v3 adapter supporting IP, domain, URL, and file hash lookups."""
 
@@ -508,6 +580,8 @@ class VirusTotalProvider:
         api_key = _unwrap_secret(self._api_key)
         if not api_key:
             raise ThreatIntelProviderUnavailableError("VirusTotal API key is not configured")
+        if httpx is None:
+            raise ThreatIntelProviderUnavailableError("httpx client library is not available")
 
         path = self._build_path(request.observable_type, request.normalized_value)
         url = f"{self._base_url}{path}"
@@ -517,40 +591,75 @@ class VirusTotalProvider:
             resp = await client.get(url, headers=headers)
 
         if resp.status_code == 404:
-            return {
-                "provider": self.provider_id,
-                "provider_version": self.provider_version,
-                "observable_type": request.observable_type.value,
-                "normalized_value": request.normalized_value,
-                "lookup_status": ThreatIntelLookupStatusEnum.NO_DATA.value,
-                "verdict": ObservableVerdictEnum.UNKNOWN.value,
-                "evidence": "VirusTotal returned no existing record (404)",
-                "lookup_timestamp": _utc_now_iso(),
-                "live_lookup_performed": True,
-            }
+            return _no_data_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "VirusTotal returned no existing record (404)",
+            )
 
         if resp.status_code in (401, 403, 429) or resp.status_code >= 500:
             _raise_for_http_unavailable("VirusTotal", resp)
         if resp.status_code >= 400:
-            return {
-                "provider": self.provider_id,
-                "provider_version": self.provider_version,
-                "observable_type": request.observable_type.value,
-                "normalized_value": request.normalized_value,
-                "lookup_status": ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value,
-                "verdict": ObservableVerdictEnum.UNKNOWN.value,
-                "error_message": f"VirusTotal rejected query with HTTP {resp.status_code}",
-                "lookup_timestamp": _utc_now_iso(),
-                "live_lookup_performed": True,
-            }
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                f"VirusTotal rejected query with HTTP {resp.status_code}",
+            )
 
-        payload = resp.json()
-        attrs = ((payload.get("data") or {}).get("attributes") or {}) if isinstance(payload, dict) else {}
-        stats = attrs.get("last_analysis_stats") or {}
-        malicious = max(0, int(stats.get("malicious", 0) or 0))
-        suspicious = max(0, int(stats.get("suspicious", 0) or 0))
-        harmless = max(0, int(stats.get("harmless", 0) or 0))
-        undetected = max(0, int(stats.get("undetected", 0) or 0))
+        payload, json_err = _parse_json_dict(resp, "VirusTotal")
+        if json_err or payload is None:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                json_err or "VirusTotal returned malformed JSON payload",
+            )
+
+        data_obj = payload.get("data")
+        if data_obj is not None and not isinstance(data_obj, dict):
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "VirusTotal response 'data' field must be an object",
+            )
+        attrs = (data_obj or {}).get("attributes")
+        if attrs is not None and not isinstance(attrs, dict):
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "VirusTotal response 'attributes' field must be an object",
+            )
+        attrs = attrs or {}
+        stats = attrs.get("last_analysis_stats")
+        if stats is not None and not isinstance(stats, dict):
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "VirusTotal 'last_analysis_stats' field must be an object",
+            )
+        stats = stats or {}
+
+        parsed_counts: Dict[str, int] = {}
+        for stat_key in ("malicious", "suspicious", "harmless", "undetected"):
+            val, val_err = _safe_nonneg_int(stats.get(stat_key), field_name=stat_key)
+            if val_err or val is None:
+                return _invalid_response_result(
+                    self.provider_id,
+                    self.provider_version,
+                    request,
+                    val_err or f"Invalid VirusTotal stat '{stat_key}'",
+                )
+            parsed_counts[stat_key] = val
+
+        malicious = parsed_counts["malicious"]
+        suspicious = parsed_counts["suspicious"]
+        harmless = parsed_counts["harmless"]
+        undetected = parsed_counts["undetected"]
         total = malicious + suspicious + harmless + undetected
 
         if malicious >= 2:
@@ -625,6 +734,8 @@ class AbuseIPDBProvider:
         api_key = _unwrap_secret(self._api_key)
         if not api_key:
             raise ThreatIntelProviderUnavailableError("AbuseIPDB API key is not configured")
+        if httpx is None:
+            raise ThreatIntelProviderUnavailableError("httpx client library is not available")
 
         headers = {"Key": api_key, "Accept": "application/json"}
         params = {"ipAddress": request.normalized_value, "maxAgeInDays": "90"}
@@ -635,22 +746,50 @@ class AbuseIPDBProvider:
         if resp.status_code in (401, 403, 429) or resp.status_code >= 500:
             _raise_for_http_unavailable("AbuseIPDB", resp)
         if resp.status_code >= 400:
-            return {
-                "provider": self.provider_id,
-                "provider_version": self.provider_version,
-                "observable_type": request.observable_type.value,
-                "normalized_value": request.normalized_value,
-                "lookup_status": ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value,
-                "verdict": ObservableVerdictEnum.UNKNOWN.value,
-                "error_message": f"AbuseIPDB rejected query with HTTP {resp.status_code}",
-                "lookup_timestamp": _utc_now_iso(),
-                "live_lookup_performed": True,
-            }
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                f"AbuseIPDB rejected query with HTTP {resp.status_code}",
+            )
 
-        payload = resp.json()
-        data = (payload.get("data") or {}) if isinstance(payload, dict) else {}
-        abuse_score = int(data.get("abuseConfidenceScore", 0) or 0)
-        total_reports = int(data.get("totalReports", 0) or 0)
+        payload, json_err = _parse_json_dict(resp, "AbuseIPDB")
+        if json_err or payload is None:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                json_err or "AbuseIPDB returned malformed JSON payload",
+            )
+        data = payload.get("data")
+        if data is not None and not isinstance(data, dict):
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "AbuseIPDB response 'data' field must be an object",
+            )
+        data = data or {}
+        abuse_score, score_err = _safe_nonneg_int(
+            data.get("abuseConfidenceScore"), field_name="abuseConfidenceScore"
+        )
+        if score_err or abuse_score is None:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                score_err or "Invalid AbuseIPDB abuseConfidenceScore",
+            )
+        total_reports, rep_err = _safe_nonneg_int(
+            data.get("totalReports"), field_name="totalReports"
+        )
+        if rep_err or total_reports is None:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                rep_err or "Invalid AbuseIPDB totalReports",
+            )
 
         if total_reports > 0 and abuse_score >= 75:
             verdict = ObservableVerdictEnum.MALICIOUS
@@ -730,6 +869,8 @@ class GenericHTTPThreatIntelProvider:
     async def lookup(self, request: ThreatIntelLookupRequest) -> Dict[str, Any]:
         if not self._base_url:
             raise ThreatIntelProviderUnavailableError("Generic TI base URL is not configured")
+        if httpx is None:
+            raise ThreatIntelProviderUnavailableError("httpx client library is not available")
 
         headers: Dict[str, str] = {"Accept": "application/json"}
         api_key = _unwrap_secret(self._api_key)
@@ -744,51 +885,212 @@ class GenericHTTPThreatIntelProvider:
             resp = await client.get(f"{self._base_url}/lookup", headers=headers, params=params)
 
         if resp.status_code == 404:
-            return {
-                "provider": self.provider_id,
-                "provider_version": self.provider_version,
-                "observable_type": request.observable_type.value,
-                "normalized_value": request.normalized_value,
-                "lookup_status": ThreatIntelLookupStatusEnum.NO_DATA.value,
-                "verdict": ObservableVerdictEnum.UNKNOWN.value,
-                "evidence": "Generic TI gateway returned no record (404)",
-                "lookup_timestamp": _utc_now_iso(),
-                "live_lookup_performed": True,
-            }
+            return _no_data_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "Generic TI gateway returned no record (404)",
+            )
         if resp.status_code in (401, 403, 429) or resp.status_code >= 500:
             _raise_for_http_unavailable("Generic TI gateway", resp)
         if resp.status_code >= 400:
-            return {
-                "provider": self.provider_id,
-                "provider_version": self.provider_version,
-                "observable_type": request.observable_type.value,
-                "normalized_value": request.normalized_value,
-                "lookup_status": ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value,
-                "verdict": ObservableVerdictEnum.UNKNOWN.value,
-                "error_message": f"Generic TI gateway rejected query with HTTP {resp.status_code}",
-                "lookup_timestamp": _utc_now_iso(),
-                "live_lookup_performed": True,
-            }
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                f"Generic TI gateway rejected query with HTTP {resp.status_code}",
+            )
 
-        data = resp.json()
-        if not isinstance(data, dict):
-            raise ValueError("Generic TI gateway payload must be a JSON object")
-        raw_verdict = data.get("verdict", ObservableVerdictEnum.UNKNOWN.value)
+        data, json_err = _parse_json_dict(resp, "Generic TI gateway")
+        if json_err or data is None:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                json_err or "Generic TI gateway payload must be a JSON object",
+            )
+
+        if not data:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "Generic TI gateway returned empty JSON object",
+            )
+
+        from app.threat_intelligence.provider_contract import (
+            _sanitize_references,
+            _sanitize_value,
+            _scrub_secret_text,
+        )
+
+        raw_status = data.get("lookup_status", ThreatIntelLookupStatusEnum.SUCCESS.value)
+        status_str = (
+            raw_status.value
+            if isinstance(raw_status, ThreatIntelLookupStatusEnum)
+            else str(raw_status).strip().lower()
+        )
+        status_aliases = {
+            "found": ThreatIntelLookupStatusEnum.SUCCESS.value,
+            "no_result": ThreatIntelLookupStatusEnum.NO_DATA.value,
+            "malformed_response": ThreatIntelLookupStatusEnum.INVALID_RESPONSE.value,
+        }
+        status_str = status_aliases.get(status_str, status_str)
+        try:
+            normalized_status = ThreatIntelLookupStatusEnum(status_str)
+        except ValueError:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                f"Generic TI gateway returned unrecognized lookup_status '{status_str}'",
+            )
+
+        raw_verdict = data.get("verdict")
+        if raw_verdict is None:
+            if normalized_status == ThreatIntelLookupStatusEnum.SUCCESS:
+                return _invalid_response_result(
+                    self.provider_id,
+                    self.provider_version,
+                    request,
+                    "Generic TI gateway response missing required 'verdict'",
+                )
+            verdict = ObservableVerdictEnum.UNKNOWN
+        else:
+            try:
+                verdict = (
+                    raw_verdict
+                    if isinstance(raw_verdict, ObservableVerdictEnum)
+                    else ObservableVerdictEnum(str(raw_verdict).strip().lower())
+                )
+            except ValueError:
+                return _invalid_response_result(
+                    self.provider_id,
+                    self.provider_version,
+                    request,
+                    "Generic TI gateway returned unrecognized 'verdict'",
+                )
+
+        if (
+            normalized_status == ThreatIntelLookupStatusEnum.NO_DATA
+            and verdict != ObservableVerdictEnum.UNKNOWN
+        ):
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "Generic TI gateway 'no_data' response cannot carry non-unknown verdict",
+            )
+
+        if normalized_status != ThreatIntelLookupStatusEnum.SUCCESS:
+            verdict = ObservableVerdictEnum.UNKNOWN
+
         raw_confidence = data.get("confidence")
+        confidence: Optional[float] = None
+        if raw_confidence is not None:
+            if isinstance(raw_confidence, bool) or not isinstance(raw_confidence, (int, float)):
+                return _invalid_response_result(
+                    self.provider_id,
+                    self.provider_version,
+                    request,
+                    "Generic TI gateway 'confidence' must be numeric in [0.0, 1.0]",
+                )
+            conf_val = float(raw_confidence)
+            if conf_val != conf_val or conf_val in (float("inf"), float("-inf")) or conf_val < 0.0 or conf_val > 1.0:
+                return _invalid_response_result(
+                    self.provider_id,
+                    self.provider_version,
+                    request,
+                    "Generic TI gateway 'confidence' out of range [0.0, 1.0]",
+                )
+            if verdict != ObservableVerdictEnum.UNKNOWN:
+                confidence = round(conf_val, 3)
+
+        sanitized_refs, ref_err = _sanitize_references(data.get("references"))
+        if ref_err is not None or sanitized_refs is None:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                ref_err or "Generic TI gateway returned malformed references",
+            )
+        refs_dicts = [
+            {k: v for k, v in ref.model_dump().items() if v is not None}
+            for ref in sanitized_refs
+        ]
+
+        raw_evidence = data.get("evidence")
+        evidence_str: Optional[str] = None
+        if isinstance(raw_evidence, str):
+            cleaned_ev = _scrub_secret_text(raw_evidence)
+            evidence_str = scrub_secrets(cleaned_ev, [api_key])[:512] if cleaned_ev else None
+        elif isinstance(raw_evidence, dict):
+            sanitized_dict = _sanitize_value(raw_evidence)
+            if isinstance(sanitized_dict, dict) and sanitized_dict:
+                evidence_str = _format_sync_evidence(sanitized_dict, [], self.provider_id)
+        elif raw_evidence is not None:
+            return _invalid_response_result(
+                self.provider_id,
+                self.provider_version,
+                request,
+                "Generic TI gateway 'evidence' must be a string or object",
+            )
+
+        if verdict != ObservableVerdictEnum.UNKNOWN and not evidence_str:
+            if refs_dicts:
+                ref_sources = ", ".join(r["source_name"] for r in refs_dicts[:5])
+                evidence_str = f"{self.provider_id} references: {ref_sources}"[:512]
+            else:
+                return _invalid_response_result(
+                    self.provider_id,
+                    self.provider_version,
+                    request,
+                    f"Generic TI gateway verdict '{verdict.value}' requires supporting evidence or references",
+                )
+
+        raw_score = data.get("score")
+        score_val: Optional[int] = None
+        if raw_score is not None:
+            parsed_score, score_err = _safe_nonneg_int(raw_score, field_name="score")
+            if score_err or parsed_score is None:
+                return _invalid_response_result(
+                    self.provider_id,
+                    self.provider_version,
+                    request,
+                    score_err or "Invalid Generic TI gateway score",
+                )
+            if verdict != ObservableVerdictEnum.UNKNOWN:
+                score_val = min(100, parsed_score)
+
+        raw_err_msg = data.get("error_message")
+        safe_err_msg = (
+            scrub_secrets(_scrub_secret_text(str(raw_err_msg)), [api_key])[:256]
+            if isinstance(raw_err_msg, str) and raw_err_msg.strip()
+            else None
+        )
+        raw_cats = data.get("categories") or []
+        categories = (
+            [_scrub_secret_text(str(c))[:64] for c in raw_cats[:20] if isinstance(c, str) and c.strip()]
+            if isinstance(raw_cats, list)
+            else []
+        )
+        raw_attrs = data.get("attributes")
+        attributes = _sanitize_value(raw_attrs) if isinstance(raw_attrs, dict) else {}
+
         return {
             "provider": self.provider_id,
             "provider_version": self.provider_version,
             "observable_type": request.observable_type.value,
             "normalized_value": request.normalized_value,
-            "lookup_status": data.get("lookup_status", ThreatIntelLookupStatusEnum.SUCCESS.value),
-            "verdict": raw_verdict,
-            "confidence": None if raw_verdict == ObservableVerdictEnum.UNKNOWN.value else raw_confidence,
-            "evidence": data.get("evidence"),
-            "references": data.get("references") or [],
-            "categories": data.get("categories") or [],
-            "score": data.get("score"),
-            "attributes": data.get("attributes") or {},
-            "error_message": data.get("error_message"),
+            "lookup_status": normalized_status.value,
+            "verdict": verdict.value,
+            "confidence": confidence,
+            "evidence": evidence_str,
+            "references": refs_dicts,
+            "categories": categories,
+            "score": score_val,
+            "attributes": attributes,
+            "error_message": safe_err_msg,
             "lookup_timestamp": data.get("lookup_timestamp") or _utc_now_iso(),
             "live_lookup_performed": True,
         }

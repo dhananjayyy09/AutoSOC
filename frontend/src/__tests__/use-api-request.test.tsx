@@ -79,6 +79,53 @@ describe('useApiRequest', () => {
     expect(result.current.status).toBe('success')
     expect(result.current.error).toBeNull()
   })
+
+  it('ignores stale out-of-order responses when execute() is called repeatedly', async () => {
+    let resolveFirst!: (val: string) => void
+    let resolveSecond!: (val: string) => void
+    const fetcher = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise<string>((r) => { resolveFirst = r }))
+      .mockImplementationOnce(() => new Promise<string>((r) => { resolveSecond = r }))
+
+    const { result } = renderHook(() => useApiRequest(fetcher))
+
+    act(() => {
+      void result.current.execute()
+    })
+    act(() => {
+      void result.current.execute()
+    })
+
+    await act(async () => {
+      resolveSecond('fresh')
+    })
+    expect(result.current.status).toBe('success')
+    expect(result.current.data).toBe('fresh')
+
+    await act(async () => {
+      resolveFirst('stale')
+    })
+    expect(result.current.status).toBe('success')
+    expect(result.current.data).toBe('fresh')
+  })
+
+  it('does not update state after unmount when an in-flight request settles', async () => {
+    let resolvePending!: (val: string) => void
+    const fetcher = jest.fn(() => new Promise<string>((r) => { resolvePending = r }))
+
+    const { result, unmount } = renderHook(() => useApiRequest(fetcher))
+    act(() => {
+      void result.current.execute()
+    })
+    unmount()
+
+    await act(async () => {
+      resolvePending('late')
+    })
+    expect(result.current.status).toBe('loading')
+    expect(result.current.data).toBeNull()
+  })
 })
 
 // ---------------------------------------------------------------------------

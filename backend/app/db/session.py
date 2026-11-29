@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy import text
 from app.core.config import settings
@@ -7,8 +8,6 @@ from app.db.base import Base
 import logging
 
 logger = logging.getLogger("autosoc")
-
-_DEFAULT_DB_HEALTH_TIMEOUT_SECONDS = 3.0
 
 engine = create_async_engine(settings.async_database_uri, echo=False, pool_pre_ping=True)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
@@ -23,20 +22,39 @@ async def _ping_db() -> None:
     async with engine.connect() as conn:
         await conn.execute(text("SELECT 1"))
 
-async def check_health(timeout_seconds: float = _DEFAULT_DB_HEALTH_TIMEOUT_SECONDS) -> bool:
+async def check_health(timeout_seconds: Optional[float] = None) -> bool:
+    timeout = max(
+        0.1,
+        float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else settings.INFRA_HEALTH_TIMEOUT_SECONDS
+        ),
+    )
     try:
-        await asyncio.wait_for(_ping_db(), timeout=max(0.1, float(timeout_seconds)))
+        await asyncio.wait_for(_ping_db(), timeout=timeout)
         return True
     except Exception:
         return False
 
-async def init_db() -> bool:
+async def _init_db_schema() -> None:
+    # Ensure ORM models are imported and registered before metadata sync
+    import app.events.models  # noqa: F401
+    async with engine.begin() as conn:
+        await conn.execute(text("SELECT 1"))
+        await conn.run_sync(Base.metadata.create_all)
+
+async def init_db(timeout_seconds: Optional[float] = None) -> bool:
+    timeout = max(
+        0.1,
+        float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else settings.INFRA_CONNECT_TIMEOUT_SECONDS
+        ),
+    )
     try:
-        # Ensure ORM models are imported and registered before metadata sync
-        import app.events.models  # noqa: F401
-        async with engine.begin() as conn:
-            await conn.execute(text("SELECT 1"))
-            await conn.run_sync(Base.metadata.create_all)
+        await asyncio.wait_for(_init_db_schema(), timeout=timeout)
         logger.info("Connected to PostgreSQL and verified schema successfully.")
         return True
     except Exception as e:

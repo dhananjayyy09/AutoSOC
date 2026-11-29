@@ -22,6 +22,7 @@ export function useApiRequest<T>(
   const [data, setData] = React.useState<T | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const isMountedRef = React.useRef(true)
+  const requestCounterRef = React.useRef(0)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -32,17 +33,18 @@ export function useApiRequest<T>(
 
   const execute = React.useCallback(async () => {
     if (!isMountedRef.current) return
+    const requestId = ++requestCounterRef.current
 
     setStatus("loading")
     setError(null)
 
     try {
       const result = await fetcher()
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
       setData(result)
       setStatus("success")
     } catch (err) {
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
       setStatus("error")
       setData(null)
 

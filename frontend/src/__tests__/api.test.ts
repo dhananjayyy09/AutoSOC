@@ -971,6 +971,27 @@ describe('Day 13 backend contract validation & TI provider status', () => {
     await expect(queryNormalizedEvents({})).rejects.toThrow(/malformed response/i)
   })
 
+  it('handles empty backend lists cleanly for recent and normalized event queries', async () => {
+    ;(global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ items: [], count: 0, limit: 20 }),
+    })
+    expect(await fetchRecentEvents(20)).toEqual([])
+
+    ;(global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ items: [], count: 0, total: 0, limit: 20, offset: 0, has_more: false }),
+    })
+    expect(await queryNormalizedEvents({})).toEqual({
+      items: [],
+      count: 0,
+      total: 0,
+      limit: 20,
+      offset: 0,
+      has_more: false,
+    })
+  })
+
   it('fetches and retries normalized event enrichment and rejects empty/array responses', async () => {
     const backendEnrichment = {
       enrichment_id: 'enr-13',

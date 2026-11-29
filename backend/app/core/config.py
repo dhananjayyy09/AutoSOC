@@ -14,14 +14,34 @@ _VALID_APP_ENVS = frozenset({"development", "testing", "staging", "production"})
 
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "AutoSOC API"
-    VERSION: str = "0.1.0"
-    API_V1_STR: str = "/api/v1"
+    PROJECT_NAME: str = Field(default="AutoSOC API", min_length=1)
+    VERSION: str = Field(default="0.1.0", min_length=1)
+    API_V1_STR: str = Field(default="/api/v1", min_length=2)
     APP_ENV: str = "development"
     DEBUG: bool = False
 
     # Logging
     LOG_LEVEL: str = "INFO"
+
+    # Infrastructure client timeouts (seconds)
+    INFRA_CONNECT_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0.0, le=30.0)
+    INFRA_HEALTH_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
+
+    @field_validator("PROJECT_NAME", "VERSION")
+    @classmethod
+    def validate_non_blank_metadata(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            raise ValueError("Platform metadata field must not be blank")
+        return cleaned
+
+    @field_validator("API_V1_STR")
+    @classmethod
+    def validate_api_v1_prefix(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned.startswith("/") or len(cleaned) < 2:
+            raise ValueError("API_V1_STR must be a non-root path prefix starting with '/'")
+        return cleaned.rstrip("/")
 
     @field_validator("LOG_LEVEL")
     @classmethod
@@ -101,6 +121,8 @@ class Settings(BaseSettings):
         cleaned = str(value or "").strip()
         if not cleaned:
             raise ValueError("Configuration host/database/broker field must not be blank")
+        if "," in cleaned and not any(part.strip() for part in cleaned.split(",")):
+            raise ValueError("Configuration broker list must contain at least one host")
         return cleaned
 
     # Threat Intelligence Providers (Day 10)

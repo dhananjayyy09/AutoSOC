@@ -291,6 +291,24 @@ describe('RecentEventsList (mocked API)', () => {
     expect(await screen.findByText('ing-102')).toBeInTheDocument()
     expect(screen.getByText('queued')).toBeInTheDocument()
   })
+
+  it('clears stale ingested rows when a subsequent refresh fails', async () => {
+    mockedFetchRecent
+      .mockResolvedValueOnce([
+        { ingestion_id: 'ing-initial', status: 'accepted', source: 'sysmon' },
+      ])
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    render(<RecentEventsList />)
+
+    expect(await screen.findByText('ing-initial')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /refresh recent events/i }))
+
+    expect(await screen.findByText('Unable to Load Recent Events')).toBeInTheDocument()
+    expect(screen.getByText(/unable to reach the server/i)).toBeInTheDocument()
+    expect(screen.queryByText('ing-initial')).not.toBeInTheDocument()
+  })
 })
 
 // ---------------------------------------------------------------------------
