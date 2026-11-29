@@ -7,6 +7,7 @@ import {
   fetchNormalizedEventById,
   fetchNormalizedEvents,
   fetchRecentEvents,
+  fetchThreatIntelProvidersStatus,
   ingestSecurityEvent,
   queryNormalizedEvents,
 } from '@/lib/api'
@@ -21,6 +22,7 @@ jest.mock('@/lib/api', () => {
     fetchNormalizedEvents: jest.fn(),
     fetchNormalizedEventById: jest.fn(),
     queryNormalizedEvents: jest.fn(),
+    fetchThreatIntelProvidersStatus: jest.fn(),
   }
 })
 
@@ -29,10 +31,12 @@ const mockedFetchRecent = fetchRecentEvents as jest.MockedFunction<typeof fetchR
 const mockedFetchNormalized = fetchNormalizedEvents as jest.MockedFunction<typeof fetchNormalizedEvents>
 const mockedFetchNormalizedById = fetchNormalizedEventById as jest.MockedFunction<typeof fetchNormalizedEventById>
 const mockedQueryNormalized = queryNormalizedEvents as jest.MockedFunction<typeof queryNormalizedEvents>
+const mockedFetchTiStatus = fetchThreatIntelProvidersStatus as jest.MockedFunction<typeof fetchThreatIntelProvidersStatus>
 
 beforeEach(() => {
   jest.clearAllMocks()
   mockedFetchNormalized.mockResolvedValue([])
+  mockedFetchTiStatus.mockResolvedValue({ supported: false, providers: [] })
   mockedQueryNormalized.mockResolvedValue({
     items: [],
     count: 0,

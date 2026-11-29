@@ -111,7 +111,7 @@ export class ApiError extends Error {
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
       .map((item) => ({
         field: typeof item.field === "string" ? item.field : undefined,
-        message: typeof item.message === "string" ? item.message : "Invalid value",
+        message: sanitizeOperationalText(item.message, 160) ?? "Invalid value",
         type: typeof item.type === "string" ? item.type : undefined,
       }));
   }
@@ -165,7 +165,11 @@ export class ApiClient {
         throw new ApiError(response.status, response.statusText, errorData);
       }
 
-      return (await response.json()) as T;
+      try {
+        return (await response.json()) as T;
+      } catch {
+        throw new Error("Invalid JSON response received from backend.");
+      }
     } catch (error) {
       clearTimeout(timeoutId);
       throw error;

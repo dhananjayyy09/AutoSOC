@@ -186,6 +186,7 @@ export function NormalizedEventExplorer({
       })
       .catch((err) => {
         if (requestCounterRef.current !== requestId) return
+        setResult(null)
         if (err instanceof ApiError) {
           setError(err.userMessage)
         } else if (isNetworkError(err)) {
@@ -482,7 +483,9 @@ export function NormalizedEventExplorer({
         {/* Result Count & Page Size */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
           <div aria-live="polite">
-            {result ? (
+            {!isLoading && error ? (
+              <span>Unable to load event count</span>
+            ) : result ? (
               <span>
                 Showing <strong className="text-foreground">{count}</strong>{" "}
                 {count === 1 ? "event" : "events"}

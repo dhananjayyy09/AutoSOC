@@ -96,14 +96,19 @@ describe('ProviderStatusPanel (mocked operational telemetry)', () => {
     const onRetry = jest.fn()
     const { rerender } = render(<ProviderStatusPanel isLoading />)
     expect(screen.getByText('Checking TI provider operational status...')).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Global provider-status endpoint not exposed by backend/i)
+    ).not.toBeInTheDocument()
 
     rerender(<ProviderStatusPanel error="Provider status API unreachable" onRetry={onRetry} />)
     expect(screen.getByText('Provider status API unreachable')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /try again/i }))
     expect(onRetry).toHaveBeenCalledTimes(1)
 
-    rerender(<ProviderStatusPanel providers={[]} />)
+    rerender(<ProviderStatusPanel providers={[]} onRetry={onRetry} />)
     expect(screen.getByText('No TI providers reported')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /refresh ti provider status/i }))
+    expect(onRetry).toHaveBeenCalledTimes(2)
   })
 
   it('renders healthy, degraded, unavailable, disabled, circuit-breaker, and sanitized failures', () => {
