@@ -206,6 +206,63 @@ describe('ProviderStatusPanel (mocked operational telemetry)', () => {
     )
     expect(screen.getByText('Network error loading TI provider status')).toBeInTheDocument()
   })
+
+  it('preserves last_duration_ms, unknown status handling, and prevents unconfigured providers from showing Live TI', () => {
+    const providers: ThreatIntelProviderStatus[] = [
+      {
+        provider_id: 'virustotal',
+        enabled: true,
+        configured: false,
+        status: 'unconfigured',
+        is_live: true, // unconfigured must never render Live TI
+        last_duration_ms: 14.2,
+      },
+      {
+        provider_id: 'custom_feed',
+        enabled: true,
+        status: 'custom_maint',
+        is_mock: true,
+        processing_duration_ms: undefined,
+      } as ThreatIntelProviderStatus,
+    ]
+
+    render(<ProviderStatusPanel providers={providers} />)
+
+    expect(screen.getByRole('region', { name: 'Threat intelligence provider status' })).toBeInTheDocument()
+    expect(screen.getByText('Unconfigured')).toBeInTheDocument()
+    expect(screen.getByText('14.2ms')).toBeInTheDocument()
+    expect(screen.queryByText('Live TI')).not.toBeInTheDocument()
+    expect(screen.getByText('Unknown (custom_maint)')).toBeInTheDocument()
+    expect(screen.getByText('Mock Fixture')).toBeInTheDocument()
+  })
+
+  it('renders Day 16 observable processing_duration_ms, is_mock badge, and error_category fallback in EnrichmentContextPanel', () => {
+    const enrichment: EventEnrichmentContext = {
+      status: 'enriched_partial',
+      live_lookup_performed: false,
+      observables: [
+        {
+          observable: '203.0.113.44',
+          observable_type: 'ip',
+          verdict: 'unknown',
+          lookup_status: 'timeout',
+          provider: 'external_sim',
+          is_mock: true,
+          processing_duration_ms: 12.5,
+          error_category: 'timeout',
+          retry_count: 2,
+          retry_exhausted: true,
+        },
+      ],
+    }
+
+    render(<EnrichmentContextPanel enrichment={enrichment} />)
+
+    expect(screen.getByText('(Fixture TI)')).toBeInTheDocument()
+    expect(screen.getByText('Duration: 12.5ms')).toBeInTheDocument()
+    expect(screen.getByText('Retries exhausted (2)')).toBeInTheDocument()
+    expect(screen.getByText('timeout')).toBeInTheDocument()
+  })
 })
 
 // ---------------------------------------------------------------------------

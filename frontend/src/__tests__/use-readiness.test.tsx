@@ -168,4 +168,31 @@ describe('useReadiness', () => {
 
     unmount()
   })
+
+  it('ignores duplicate retry calls while a readiness retry is already in flight', async () => {
+    let resolveRetry!: (val: ReadinessResult) => void
+    ;(checkReadiness as jest.Mock)
+      .mockResolvedValueOnce({
+        state: 'ready',
+        data: { status: 'ok', postgres: true, redis: true, qdrant: true, kafka: true },
+      })
+      .mockImplementationOnce(() => new Promise((r) => { resolveRetry = r }))
+
+    const { result } = renderHook(() => useReadiness())
+    await waitFor(() => expect(result.current.state).toBe('ready'))
+
+    act(() => {
+      void result.current.retry()
+      void result.current.retry()
+    })
+    expect(checkReadiness).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      resolveRetry({
+        state: 'ready',
+        data: { status: 'ok', postgres: true, redis: true, qdrant: true, kafka: true },
+      })
+    })
+    expect(result.current.isRetrying).toBe(false)
+  })
 })

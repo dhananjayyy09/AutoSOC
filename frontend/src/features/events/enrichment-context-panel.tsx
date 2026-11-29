@@ -389,15 +389,20 @@ export function EnrichmentContextPanel({
                 typeof obs.live_lookup_performed === "boolean"
                   ? obs.live_lookup_performed
                   : provObj?.live_lookup_performed
-              const obsOriginLabel = obsLiveLookup
-                ? "Live TI"
-                : isFixtureProviderName(obs.provider) ||
-                    (obs.lookup_status &&
-                      !["offline_only", "not_queried"].includes(obs.lookup_status.toLowerCase()))
+              const obsOriginLabel =
+                obs.is_mock === true
                   ? "Fixture TI"
-                  : "Offline Deterministic"
+                  : obsLiveLookup
+                    ? "Live TI"
+                    : isFixtureProviderName(obs.provider) ||
+                        (obs.lookup_status &&
+                          !["offline_only", "not_queried"].includes(obs.lookup_status.toLowerCase()))
+                      ? "Fixture TI"
+                      : "Offline Deterministic"
               const timestampText = obs.lookup_timestamp ?? obs.enriched_at ?? null
-              const safeFailureCategory = sanitizeFailureCategory(obs.failure_category)
+              const safeFailureCategory = sanitizeFailureCategory(
+                obs.failure_category ?? obs.error_category
+              )
 
               return (
                 <TableRow key={`${obs.observable}-${obs.observable_type}-${idx}`}>
@@ -434,7 +439,7 @@ export function EnrichmentContextPanel({
                         <span className="text-muted-foreground">No verdict</span>
                       ) : null}
                       {obs.verdict && <ThreatVerdictBadge verdict={obs.verdict} />}
-                      {typeof obsLiveLookup === "boolean" && (
+                      {(typeof obsLiveLookup === "boolean" || typeof obs.is_mock === "boolean") && (
                         <span className="text-[11px] text-muted-foreground">
                           ({obsOriginLabel})
                         </span>
@@ -462,6 +467,11 @@ export function EnrichmentContextPanel({
                       {safeFailureCategory && (
                         <div className="font-mono text-[11px] text-amber-300">
                           {safeFailureCategory}
+                        </div>
+                      )}
+                      {typeof obs.processing_duration_ms === "number" && (
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          Duration: {obs.processing_duration_ms}ms
                         </div>
                       )}
                     </div>
