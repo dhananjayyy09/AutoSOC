@@ -1,11 +1,18 @@
 import * as React from "react"
 import { checkHealth } from "@/lib/api"
+import { classifyApiFailure } from "./error-classification"
+import type { ApiFailureCategory } from "@/types"
 
 export function useHealthCheck(intervalMs?: number) {
   const [status, setStatus] = React.useState<"loading" | "connected" | "unavailable">("loading")
   const [isRetrying, setIsRetrying] = React.useState(false)
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+  const [errorCategory, setErrorCategory] = React.useState<ApiFailureCategory | null>(null)
+  const [lastSuccessAt, setLastSuccessAt] = React.useState<string | null>(null)
+  const [isStale, setIsStale] = React.useState(false)
   const isMountedRef = React.useRef(true)
   const requestCounterRef = React.useRef(0)
+  const hasSucceededRef = React.useRef(false)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -14,17 +21,45 @@ export function useHealthCheck(intervalMs?: number) {
     }
   }, [])
 
+  const applyHealthOutcome = React.useCallback(
+    (res: { status: "connected" | "unavailable"; error?: unknown }) => {
+      if (res.status === "connected") {
+        hasSucceededRef.current = true
+        setStatus("connected")
+        setErrorMessage(null)
+        setErrorCategory(null)
+        setLastSuccessAt(new Date().toISOString())
+        setIsStale(false)
+        return
+      }
+      setStatus("unavailable")
+      setIsStale(hasSucceededRef.current)
+      if (res.error !== undefined) {
+        const classified = classifyApiFailure(
+          res.error,
+          "Backend liveness endpoint returned an unexpected response."
+        )
+        setErrorMessage(classified.userMessage)
+        setErrorCategory(classified.category)
+      } else {
+        setErrorMessage(null)
+        setErrorCategory(null)
+      }
+    },
+    []
+  )
+
   const performCheck = React.useCallback(async () => {
     const requestId = ++requestCounterRef.current
     try {
       const res = await checkHealth()
       if (!isMountedRef.current || requestCounterRef.current !== requestId) return
-      setStatus(res.status === "connected" ? "connected" : "unavailable")
-    } catch {
+      applyHealthOutcome(res)
+    } catch (err) {
       if (!isMountedRef.current || requestCounterRef.current !== requestId) return
-      setStatus("unavailable")
+      applyHealthOutcome({ status: "unavailable", error: err })
     }
-  }, [])
+  }, [applyHealthOutcome])
 
   const retry = React.useCallback(async () => {
     if (!isMountedRef.current) return
@@ -44,15 +79,15 @@ export function useHealthCheck(intervalMs?: number) {
     checkHealth()
       .then((res) => {
         if (isMountedRef.current && requestCounterRef.current === requestId) {
-          setStatus(res.status === "connected" ? "connected" : "unavailable")
+          applyHealthOutcome(res)
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (isMountedRef.current && requestCounterRef.current === requestId) {
-          setStatus("unavailable")
+          applyHealthOutcome({ status: "unavailable", error: err })
         }
       })
-  }, [])
+  }, [applyHealthOutcome])
 
   React.useEffect(() => {
     if (intervalMs && status === "connected") {
@@ -61,5 +96,5 @@ export function useHealthCheck(intervalMs?: number) {
     }
   }, [intervalMs, status, performCheck])
 
-  return { status, isRetrying, retry }
+  return { status, isRetrying, retry, errorMessage, errorCategory, lastSuccessAt, isStale }
 }

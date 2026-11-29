@@ -49,7 +49,33 @@ describe('useApiRequest', () => {
     })
 
     expect(result.current.status).toBe('error')
+    expect(result.current.errorCategory).toBe('network')
     expect(result.current.error).toMatch(/unable to reach/i)
+  })
+
+  it('distinguishes timeout errors from network errors and records lastSuccessAt only on success', async () => {
+    const fetcher = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new DOMException('The operation was aborted', 'AbortError'))
+    const { result } = renderHook(() => useApiRequest(fetcher))
+
+    expect(result.current.lastSuccessAt).toBeNull()
+
+    await act(async () => {
+      await result.current.execute()
+    })
+    expect(result.current.status).toBe('success')
+    expect(result.current.lastSuccessAt).toBeTruthy()
+    expect(result.current.errorCategory).toBeNull()
+
+    await act(async () => {
+      await result.current.execute()
+    })
+    expect(result.current.status).toBe('error')
+    expect(result.current.data).toBeNull()
+    expect(result.current.errorCategory).toBe('timeout')
+    expect(result.current.error).toMatch(/timed out/i)
   })
 
   it('handles generic Error with safe fallback', async () => {

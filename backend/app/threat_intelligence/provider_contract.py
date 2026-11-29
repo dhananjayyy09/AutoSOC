@@ -148,6 +148,28 @@ class ObservableLookupResult(BaseModel):
         default=False,
         description="True only if an actual live external lookup occurred",
     )
+    processing_duration_ms: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Observed lookup execution duration in milliseconds",
+    )
+    retry_count: int = Field(
+        default=0,
+        ge=0,
+        description="Number of retry attempts executed beyond the initial lookup",
+    )
+    retry_exhausted: bool = Field(
+        default=False,
+        description="True when bounded retries ran and terminated in failure",
+    )
+    error_category: Optional[str] = Field(
+        default=None,
+        description="Normalized failure category when lookup did not succeed",
+    )
+    is_mock: Optional[bool] = Field(
+        default=None,
+        description="True when fulfilled by a local mock/fixture provider; False for external provider; None if unknown",
+    )
 
 
 @runtime_checkable
@@ -339,6 +361,7 @@ def sanitize_provider_response(
                 )
             ],
             live_lookup_performed=live_lookup_performed,
+            error_category=ProviderLookupStatusEnum.MALFORMED_RESPONSE.value,
         )
 
     if not isinstance(raw_response, dict):
@@ -420,6 +443,7 @@ def sanitize_provider_response(
                 )
             ],
             live_lookup_performed=live_lookup_performed,
+            error_category=resolved_status.value,
         )
 
     raw_verdict = raw_response.get("verdict")

@@ -12,12 +12,11 @@ import { EmptyState } from "@/components/ui/empty-state"
 import { NormalizationStatusBadge } from "./normalization-status-badge"
 import { EnrichmentStatusBadge } from "./enrichment-status-badge"
 import {
-  ApiError,
   DEFAULT_RECENT_EVENTS_LIMIT,
   MAX_QUERY_OFFSET,
-  isNetworkError,
   queryNormalizedEvents,
 } from "@/lib/api"
+import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
   EventCategory,
   NormalizedEventListResult,
@@ -187,13 +186,12 @@ export function NormalizedEventExplorer({
       .catch((err) => {
         if (requestCounterRef.current !== requestId) return
         setResult(null)
-        if (err instanceof ApiError) {
-          setError(err.userMessage)
-        } else if (isNetworkError(err)) {
-          setError("Unable to reach the backend event explorer endpoint.")
-        } else {
-          setError("Unable to load normalized events.")
-        }
+        const classified = classifyApiFailure(err, "Unable to load normalized events.")
+        setError(
+          classified.category === "network"
+            ? "Unable to reach the backend event explorer endpoint."
+            : classified.userMessage
+        )
       })
       .finally(() => {
         if (requestCounterRef.current === requestId) {

@@ -169,6 +169,43 @@ describe('ProviderStatusPanel (mocked operational telemetry)', () => {
     expect(screen.getByText('2026-11-28T11:00:00Z')).toBeInTheDocument()
     expect(screen.getByText('Fixture / Deterministic')).toBeInTheDocument()
   })
+
+  it('distinguishes error provider state, mock fixture providers without is_live, and timeout vs network errors', () => {
+    const providers: ThreatIntelProviderStatus[] = [
+      {
+        provider_id: 'autosoc.mock_ti_fixture',
+        provider_name: 'Mock TI Fixture',
+        enabled: true,
+        status: 'error',
+        is_live: null,
+      },
+    ]
+
+    const { rerender } = render(<ProviderStatusPanel providers={providers} />)
+    expect(screen.getByText('Error')).toBeInTheDocument()
+    expect(screen.getByText('Mock Fixture')).toBeInTheDocument()
+    expect(screen.queryByText('Live TI')).not.toBeInTheDocument()
+
+    rerender(
+      <ProviderStatusPanel
+        error="Request timed out waiting for the backend service. Please try again."
+        errorCategory="timeout"
+        lastSuccessAt="2026-11-29T18:00:00Z"
+        onRetry={jest.fn()}
+      />
+    )
+    expect(screen.getByText('TI provider status request timed out')).toBeInTheDocument()
+    expect(screen.getByText(/Updated: 2026-11-29T18:00:00Z \(stale\)/i)).toBeInTheDocument()
+
+    rerender(
+      <ProviderStatusPanel
+        error="Unable to reach the server. Check your network connection."
+        errorCategory="network"
+        onRetry={jest.fn()}
+      />
+    )
+    expect(screen.getByText('Network error loading TI provider status')).toBeInTheDocument()
+  })
 })
 
 // ---------------------------------------------------------------------------

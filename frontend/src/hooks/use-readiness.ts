@@ -1,13 +1,19 @@
 import * as React from "react"
 import { checkReadiness } from "@/lib/api"
-import type { ReadinessState, ReadinessResponse } from "@/types"
+import { classifyApiFailure } from "./error-classification"
+import type { ApiFailureCategory, ReadinessResult, ReadinessState, ReadinessResponse } from "@/types"
 
 export function useReadiness(intervalMs?: number) {
   const [state, setState] = React.useState<"loading" | ReadinessState>("loading")
   const [data, setData] = React.useState<ReadinessResponse | undefined>(undefined)
   const [isRetrying, setIsRetrying] = React.useState(false)
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+  const [errorCategory, setErrorCategory] = React.useState<ApiFailureCategory | null>(null)
+  const [lastSuccessAt, setLastSuccessAt] = React.useState<string | null>(null)
+  const [isStale, setIsStale] = React.useState(false)
   const isMountedRef = React.useRef(true)
   const requestCounterRef = React.useRef(0)
+  const hasSucceededRef = React.useRef(false)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -16,19 +22,43 @@ export function useReadiness(intervalMs?: number) {
     }
   }, [])
 
+  const applyReadinessOutcome = React.useCallback((res: ReadinessResult) => {
+    setState(res.state)
+    setData(res.data)
+    if (res.state === "ready" || res.state === "degraded") {
+      hasSucceededRef.current = true
+      setLastSuccessAt(new Date().toISOString())
+      setIsStale(false)
+      setErrorMessage(null)
+      setErrorCategory(null)
+      return
+    }
+
+    setIsStale(hasSucceededRef.current)
+    if (res.error !== undefined) {
+      const classified = classifyApiFailure(
+        res.error,
+        "Backend readiness endpoint returned an unexpected response."
+      )
+      setErrorMessage(classified.userMessage)
+      setErrorCategory(classified.category)
+    } else {
+      setErrorMessage(null)
+      setErrorCategory(null)
+    }
+  }, [])
+
   const performCheck = React.useCallback(async () => {
     const requestId = ++requestCounterRef.current
     try {
       const res = await checkReadiness()
       if (!isMountedRef.current || requestCounterRef.current !== requestId) return
-      setState(res.state)
-      setData(res.data)
-    } catch {
+      applyReadinessOutcome(res)
+    } catch (err) {
       if (!isMountedRef.current || requestCounterRef.current !== requestId) return
-      setState("unavailable")
-      setData(undefined)
+      applyReadinessOutcome({ state: "unavailable", error: err })
     }
-  }, [])
+  }, [applyReadinessOutcome])
 
   const retry = React.useCallback(async () => {
     if (!isMountedRef.current) return
@@ -49,17 +79,15 @@ export function useReadiness(intervalMs?: number) {
     checkReadiness()
       .then((res) => {
         if (isMountedRef.current && requestCounterRef.current === requestId) {
-          setState(res.state)
-          setData(res.data)
+          applyReadinessOutcome(res)
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (isMountedRef.current && requestCounterRef.current === requestId) {
-          setState("unavailable")
-          setData(undefined)
+          applyReadinessOutcome({ state: "unavailable", error: err })
         }
       })
-  }, [])
+  }, [applyReadinessOutcome])
 
   React.useEffect(() => {
     if (intervalMs && (state === "ready" || state === "degraded")) {
@@ -68,5 +96,5 @@ export function useReadiness(intervalMs?: number) {
     }
   }, [intervalMs, state, performCheck])
 
-  return { state, data, isRetrying, retry }
+  return { state, data, isRetrying, retry, errorMessage, errorCategory, lastSuccessAt, isStale }
 }

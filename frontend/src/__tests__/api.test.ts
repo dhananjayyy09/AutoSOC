@@ -5,6 +5,7 @@ import {
   checkHealth,
   checkReadiness,
   checkSystemInfo,
+  classifyApiFailure,
   fetchNormalizedEventById,
   fetchNormalizedEventEnrichment,
   fetchNormalizedEvents,
@@ -74,6 +75,31 @@ describe('isAbortError / isNetworkError', () => {
 
   it('isNetworkError returns false for plain Error', () => {
     expect(isNetworkError(new Error('Something else'))).toBe(false)
+  })
+})
+
+describe('classifyApiFailure', () => {
+  it('distinguishes timeout, network, validation, server, HTTP, and generic errors safely', () => {
+    const timeoutRes = classifyApiFailure(new DOMException('Aborted', 'AbortError'))
+    expect(timeoutRes.category).toBe('timeout')
+    expect(timeoutRes.label).toBe('Request Timed Out')
+    expect(timeoutRes.userMessage).toMatch(/timed out/i)
+
+    const networkRes = classifyApiFailure(new TypeError('Failed to fetch'))
+    expect(networkRes.category).toBe('network')
+    expect(networkRes.label).toBe('Network Error')
+    expect(networkRes.userMessage).toMatch(/unable to reach/i)
+
+    const validationRes = classifyApiFailure(new ApiError(422, 'Unprocessable Entity'))
+    expect(validationRes.category).toBe('validation')
+
+    const serverRes = classifyApiFailure(new ApiError(503, 'Service Unavailable'))
+    expect(serverRes.category).toBe('server')
+    expect(serverRes.label).toBe('Service Unavailable')
+
+    const genericRes = classifyApiFailure(new Error('SECRET_DB_STACK_TRACE'))
+    expect(genericRes.category).toBe('unknown')
+    expect(genericRes.userMessage).not.toContain('SECRET_DB_STACK_TRACE')
   })
 })
 

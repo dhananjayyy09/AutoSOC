@@ -6,6 +6,7 @@ for development, contract validation, and deterministic testing without making
 any external network calls or requiring API keys.
 """
 
+import time
 from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 from app.events.validation import ValidationErrorCategory, ValidationIssue
@@ -181,6 +182,33 @@ class FixtureThreatIntelProvider:
         return self._supported_types
 
     def lookup(
+        self,
+        request: ObservableLookupRequest,
+        *,
+        lookup_timestamp: Optional[str] = None,
+    ) -> ObservableLookupResult:
+        started = time.perf_counter()
+        result = self._lookup_impl(request, lookup_timestamp=lookup_timestamp)
+        elapsed_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 3)
+        err_cat = result.error_category
+        if err_cat is None and result.lookup_status not in (
+            ProviderLookupStatusEnum.FOUND,
+            ProviderLookupStatusEnum.NO_RESULT,
+        ):
+            err_cat = result.lookup_status.value
+        return result.model_copy(
+            update={
+                "is_mock": True,
+                "processing_duration_ms": (
+                    result.processing_duration_ms
+                    if result.processing_duration_ms is not None
+                    else elapsed_ms
+                ),
+                "error_category": err_cat,
+            }
+        )
+
+    def _lookup_impl(
         self,
         request: ObservableLookupRequest,
         *,

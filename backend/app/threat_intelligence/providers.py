@@ -555,6 +555,10 @@ class VirusTotalProvider:
     def provider_version(self) -> str:
         return "v3"
 
+    @property
+    def is_live_lookup(self) -> bool:
+        return True
+
     def supports_observable(self, observable_type: ObservableTypeEnum) -> bool:
         return observable_type in self._SUPPORTED
 
@@ -720,6 +724,10 @@ class AbuseIPDBProvider:
     def provider_version(self) -> str:
         return "v2"
 
+    @property
+    def is_live_lookup(self) -> bool:
+        return True
+
     def supports_observable(self, observable_type: ObservableTypeEnum) -> bool:
         return observable_type == ObservableTypeEnum.IP
 
@@ -855,6 +863,10 @@ class GenericHTTPThreatIntelProvider:
     @property
     def provider_version(self) -> str:
         return "v1"
+
+    @property
+    def is_live_lookup(self) -> bool:
+        return True
 
     def supports_observable(self, observable_type: ObservableTypeEnum) -> bool:
         return observable_type in self._SUPPORTED
@@ -1214,6 +1226,11 @@ class SyncTIProviderAdapter:
             "lookup_timestamp": res.lookup_timestamp,
             "live_lookup_performed": bool(res.live_lookup_performed),
             "error_message": error_msg,
+            "processing_duration_ms": res.processing_duration_ms,
+            "retry_count": res.retry_count,
+            "retry_exhausted": res.retry_exhausted,
+            "failure_category": res.error_category,
+            "is_mock": res.is_mock if res.is_mock is not None else not self.is_live_lookup,
         }
 
 
