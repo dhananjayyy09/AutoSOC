@@ -634,7 +634,10 @@ def enforce_verdict_and_evidence_invariants(
             live_lookup_performed=result.live_lookup_performed,
         )
 
-    if len(deduped_refs) != len(result.references or []):
+    normalized_conf = (
+        None if result.verdict == ObservableVerdictEnum.UNKNOWN else result.confidence
+    )
+    if len(deduped_refs) != len(result.references or []) or normalized_conf != result.confidence:
         return ObservableLookupResult(
             provider_name=result.provider_name,
             provider_version=result.provider_version,
@@ -642,7 +645,7 @@ def enforce_verdict_and_evidence_invariants(
             normalized_value=result.normalized_value,
             lookup_status=result.lookup_status,
             verdict=result.verdict,
-            confidence=result.confidence,
+            confidence=normalized_conf,
             evidence=dict(result.evidence or {}),
             references=deduped_refs,
             lookup_timestamp=result.lookup_timestamp,
@@ -751,12 +754,18 @@ def execute_lookup_with_reliability(
             raw_res = call_fn(request, ts)
             last_result = enforce_verdict_and_evidence_invariants(raw_res)
         except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                exc_status = ProviderLookupStatusEnum.TIMEOUT
+            elif isinstance(exc, ConnectionError):
+                exc_status = ProviderLookupStatusEnum.UNAVAILABLE
+            else:
+                exc_status = ProviderLookupStatusEnum.FAILED
             last_result = ObservableLookupResult(
                 provider_name=provider_name,
                 provider_version=provider_version,
                 observable_type=request.observable_type,
                 normalized_value=request.normalized_value,
-                lookup_status=ProviderLookupStatusEnum.FAILED,
+                lookup_status=exc_status,
                 verdict=ObservableVerdictEnum.UNKNOWN,
                 confidence=None,
                 evidence={},
