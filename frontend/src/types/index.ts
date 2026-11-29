@@ -386,6 +386,8 @@ export interface ThreatIntelProviderStatus {
   cooldown_remaining_seconds?: number | null;
   last_error_summary?: string | null;
   is_live?: boolean | null;
+  is_mock?: boolean | null;
+  last_duration_ms?: number | null;
   retry_count?: number | null;
   retry_exhausted?: boolean | null;
 }
@@ -423,6 +425,9 @@ export interface EventObservableEnrichment {
   confidence?: number | null;
   cached?: boolean | null;
   live_lookup_performed?: boolean | null;
+  is_mock?: boolean | null;
+  processing_duration_ms?: number | null;
+  error_category?: string | null;
   failure_category?: string | null;
   retry_count?: number | null;
   retry_exhausted?: boolean | null;

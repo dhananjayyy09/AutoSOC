@@ -769,9 +769,28 @@ function normalizeEnrichmentContext(
             confidence,
             cached,
             live_lookup_performed: obsLiveLookup,
+            is_mock:
+              typeof item.is_mock === "boolean"
+                ? item.is_mock
+                : typeof tiObj?.is_mock === "boolean"
+                  ? tiObj.is_mock
+                  : null,
+            processing_duration_ms:
+              typeof item.processing_duration_ms === "number" &&
+              Number.isFinite(item.processing_duration_ms)
+                ? item.processing_duration_ms
+                : typeof tiObj?.processing_duration_ms === "number" &&
+                    Number.isFinite(tiObj.processing_duration_ms)
+                  ? tiObj.processing_duration_ms
+                  : null,
+            error_category:
+              sanitizeFailureCategory(item.error_category) ??
+              sanitizeFailureCategory(tiObj?.error_category),
             failure_category:
               sanitizeFailureCategory(item.failure_category) ??
-              sanitizeFailureCategory(tiObj?.failure_category),
+              sanitizeFailureCategory(item.error_category) ??
+              sanitizeFailureCategory(tiObj?.failure_category) ??
+              sanitizeFailureCategory(tiObj?.error_category),
             retry_count:
               typeof item.retry_count === "number"
                 ? item.retry_count
@@ -1210,6 +1229,9 @@ export function normalizeProviderStatus(raw: unknown): ThreatIntelProviderStatus
   if (typeof obj.configured === "boolean") {
     mapped.configured = obj.configured;
   }
+  if (typeof obj.is_mock === "boolean") {
+    mapped.is_mock = obj.is_mock;
+  }
   if (typeof obj.consecutive_failures === "number") {
     mapped.consecutive_failures = obj.consecutive_failures;
   }
@@ -1227,6 +1249,13 @@ export function normalizeProviderStatus(raw: unknown): ThreatIntelProviderStatus
   }
   if (typeof obj.last_error_summary === "string") {
     mapped.last_error_summary = sanitizeFailureCategory(obj.last_error_summary);
+  }
+  if (
+    typeof obj.last_duration_ms === "number" &&
+    Number.isFinite(obj.last_duration_ms) &&
+    obj.last_duration_ms >= 0
+  ) {
+    mapped.last_duration_ms = obj.last_duration_ms;
   }
 
   return mapped;

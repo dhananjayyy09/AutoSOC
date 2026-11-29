@@ -99,4 +99,25 @@ describe('useHealthCheck', () => {
 
     unmount()
   })
+
+  it('ignores duplicate retry calls while a retry is already in flight', async () => {
+    let resolveRetry!: (val: { status: 'connected' | 'unavailable' }) => void
+    ;(checkHealth as jest.Mock)
+      .mockResolvedValueOnce({ status: 'connected' })
+      .mockImplementationOnce(() => new Promise((r) => { resolveRetry = r }))
+
+    const { result } = renderHook(() => useHealthCheck())
+    await waitFor(() => expect(result.current.status).toBe('connected'))
+
+    act(() => {
+      void result.current.retry()
+      void result.current.retry()
+    })
+    expect(checkHealth).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      resolveRetry({ status: 'connected' })
+    })
+    expect(result.current.isRetrying).toBe(false)
+  })
 })
