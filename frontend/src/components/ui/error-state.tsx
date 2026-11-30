@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils"
 interface ErrorStateProps {
   title?: string
   description?: string
+  correlationId?: string | null
   onRetry?: () => void
   isRetrying?: boolean
   className?: string
@@ -14,6 +15,7 @@ interface ErrorStateProps {
 export function ErrorState({
   title = "An error occurred",
   description = "We couldn't load the requested data. Please try again.",
+  correlationId,
   onRetry,
   isRetrying = false,
   className,
@@ -32,7 +34,12 @@ export function ErrorState({
       </div>
       <div className="space-y-1">
         <h3 className="font-medium text-destructive tracking-tight">{title}</h3>
-        <p className="text-sm text-destructive/80 max-w-sm">{description}</p>
+        <p className="text-sm text-destructive/80 max-w-sm break-words">{description}</p>
+        {correlationId && (
+          <p className="font-mono text-xs text-muted-foreground break-all">
+            Request ID: {correlationId}
+          </p>
+        )}
       </div>
       {onRetry && (
         <Button

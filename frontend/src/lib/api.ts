@@ -80,6 +80,10 @@ export {
 // ---------------------------------------------------------------------------
 const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
+function isJsonContentType(contentType: string): boolean {
+  return /\b(?:application\/(?:json|[^;\s]+\+json)|text\/json)\b/i.test(contentType);
+}
+
 function sanitizeNonNegativeNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
@@ -163,6 +167,16 @@ export class ApiClient {
         : DEFAULT_TIMEOUT_MS;
 
     const controller = new AbortController();
+    const externalSignal = options.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else if (typeof externalSignal.addEventListener === "function") {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+
     const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
     if (typeof timeoutId === "object" && typeof (timeoutId as unknown as { unref?: () => void }).unref === "function") {
       (timeoutId as unknown as { unref: () => void }).unref();
@@ -191,8 +205,40 @@ export class ApiClient {
         throw new ApiError(response.status, response.statusText, errorData, correlationId);
       }
 
-      if (response.status === 204) {
+      if (response.status === 204 || response.status === 205) {
         return undefined as T;
+      }
+
+      const contentLength =
+        response?.headers && typeof response.headers.get === "function"
+          ? response.headers.get("content-length")
+          : null;
+      if (typeof contentLength === "string" && contentLength.trim() === "0") {
+        return undefined as T;
+      }
+
+      const rawContentType =
+        response?.headers && typeof response.headers.get === "function"
+          ? response.headers.get("content-type")?.trim()
+          : undefined;
+
+      if (typeof response.text === "function") {
+        const rawBody = await response.text();
+        if (!rawBody.trim()) {
+          return undefined as T;
+        }
+        if (rawContentType && !isJsonContentType(rawContentType)) {
+          throw new Error("Unexpected response content type received from backend.");
+        }
+        try {
+          return JSON.parse(rawBody) as T;
+        } catch {
+          throw new Error("Invalid JSON response received from backend.");
+        }
+      }
+
+      if (rawContentType && !isJsonContentType(rawContentType)) {
+        throw new Error("Unexpected response content type received from backend.");
       }
 
       try {
@@ -203,6 +249,10 @@ export class ApiClient {
     } catch (error) {
       clearTimeout(timeoutId);
       throw error;
+    } finally {
+      if (externalSignal && typeof externalSignal.removeEventListener === "function") {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
     }
   }
 
@@ -275,6 +325,7 @@ export const checkHealth = async (): Promise<{
     if (
       !res ||
       typeof res !== "object" ||
+      Array.isArray(res) ||
       typeof res.status !== "string" ||
       res.status.trim().toLowerCase() !== "ok"
     ) {
@@ -436,7 +487,13 @@ export const ingestSecurityEvent = async (
   payload: EventIngestionRequest
 ): Promise<EventIngestionResponse> => {
   const res = await ApiClient.post<EventIngestionResponse>(EVENT_INGEST_ENDPOINT, payload);
-  if (!res || typeof res !== "object" || Array.isArray(res) || typeof res.ingestion_id !== "string") {
+  if (
+    !res ||
+    typeof res !== "object" ||
+    Array.isArray(res) ||
+    typeof res.ingestion_id !== "string" ||
+    !res.ingestion_id.trim()
+  ) {
     throw new Error("Malformed response from event ingestion endpoint");
   }
   return res;
@@ -1033,13 +1090,13 @@ export const queryNormalizedEvents = async (
     };
   }
 
-  if (res && typeof res === "object" && Array.isArray(res.items)) {
+  if (res && typeof res === "object" && !Array.isArray(res) && Array.isArray(res.items)) {
     const items = res.items
       .filter((item): item is NormalizedEventResponse => Boolean(item && typeof item === "object"))
       .slice(0, safeLimit)
       .map(mapNormalizedEventResponse);
-    const resolvedTotal = typeof res.total === "number" ? res.total : undefined;
-    const resolvedOffset = typeof res.offset === "number" ? res.offset : safeOffset;
+    const resolvedTotal = sanitizeNonNegativeNumber(res.total) ?? undefined;
+    const resolvedOffset = sanitizeNonNegativeNumber(res.offset) ?? safeOffset;
     const resolvedHasMore =
       typeof res.has_more === "boolean"
         ? res.has_more
@@ -1048,8 +1105,8 @@ export const queryNormalizedEvents = async (
           : false;
     return {
       items,
-      count: typeof res.count === "number" ? res.count : items.length,
-      limit: typeof res.limit === "number" ? res.limit : safeLimit,
+      count: sanitizeNonNegativeNumber(res.count) ?? items.length,
+      limit: sanitizeNonNegativeNumber(res.limit) ?? safeLimit,
       total: resolvedTotal,
       offset: resolvedOffset,
       has_more: resolvedHasMore,
@@ -1080,7 +1137,13 @@ export const fetchNormalizedEventById = async (
     `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(eventId)}`,
     { cache: "no-store" }
   );
-  if (!res || typeof res !== "object" || typeof res.ingestion_id !== "string") {
+  if (
+    !res ||
+    typeof res !== "object" ||
+    Array.isArray(res) ||
+    typeof res.ingestion_id !== "string" ||
+    !res.ingestion_id.trim()
+  ) {
     throw new Error("Malformed response from normalized event endpoint");
   }
   return mapNormalizedEventResponse(res);

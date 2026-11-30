@@ -22,6 +22,7 @@ export function useApiRequest<T>(
   const [data, setData] = React.useState<T | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [errorCategory, setErrorCategory] = React.useState<ApiFailureCategory | null>(null)
+  const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
   const [lastSuccessAt, setLastSuccessAt] = React.useState<string | null>(null)
   const isMountedRef = React.useRef(true)
   const requestCounterRef = React.useRef(0)
@@ -40,6 +41,7 @@ export function useApiRequest<T>(
     setStatus("loading")
     setError(null)
     setErrorCategory(null)
+    setErrorCorrelationId(null)
 
     try {
       const result = await fetcher()
@@ -54,8 +56,9 @@ export function useApiRequest<T>(
       setData(null)
       setError(classified.userMessage)
       setErrorCategory(classified.category)
+      setErrorCorrelationId(classified.correlationId ?? null)
     }
   }, [fetcher])
 
-  return { status, data, error, errorCategory, lastSuccessAt, execute }
+  return { status, data, error, errorCategory, errorCorrelationId, lastSuccessAt, execute }
 }

@@ -31,15 +31,25 @@ export default function EventsPage() {
   const [normalizedEvent, setNormalizedEvent] = React.useState<NormalizedSecurityEvent | null>(null)
   const [isLoadingNormalized, setIsLoadingNormalized] = React.useState(false)
   const [normalizedError, setNormalizedError] = React.useState<string | null>(null)
+  const [normalizedErrorCorrelationId, setNormalizedErrorCorrelationId] = React.useState<string | null>(null)
   const [isRetryingEnrichment, setIsRetryingEnrichment] = React.useState(false)
   const [retryEnrichmentError, setRetryEnrichmentError] = React.useState<string | null>(null)
   const requestCounterRef = React.useRef(0)
+  const isMountedRef = React.useRef(true)
+
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const {
     status: providersRequestStatus,
     data: providersData,
     error: providersError,
     errorCategory: providersErrorCategory,
+    errorCorrelationId: providersErrorCorrelationId,
     lastSuccessAt: providersLastSuccess,
     execute: executeProvidersStatus,
   } = useApiRequest<ThreatIntelProvidersStatusResult>(fetchThreatIntelProvidersStatus)
@@ -55,12 +65,14 @@ export default function EventsPage() {
     if (!evt) {
       setNormalizedEvent(null)
       setNormalizedError(null)
+      setNormalizedErrorCorrelationId(null)
       setIsLoadingNormalized(false)
       return
     }
 
     setNormalizedEvent(null)
     setNormalizedError(null)
+    setNormalizedErrorCorrelationId(null)
     setIsLoadingNormalized(true)
 
     try {
@@ -87,18 +99,19 @@ export default function EventsPage() {
           recentNormalized.find((item) => item.ingestion_id === evt.ingestion_id) ?? null
       }
 
-      if (requestCounterRef.current !== requestId) return
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
       setNormalizedEvent(resolved)
     } catch (err) {
-      if (requestCounterRef.current !== requestId) return
+      if (!isMountedRef.current || requestCounterRef.current !== requestId) return
       const classified = classifyApiFailure(err, "Unable to load normalized event details.")
       setNormalizedError(
         classified.category === "network"
           ? "Unable to reach the backend normalization endpoint."
           : classified.userMessage
       )
+      setNormalizedErrorCorrelationId(classified.correlationId ?? null)
     } finally {
-      if (requestCounterRef.current === requestId) {
+      if (isMountedRef.current && requestCounterRef.current === requestId) {
         setIsLoadingNormalized(false)
       }
     }
@@ -117,6 +130,7 @@ export default function EventsPage() {
       const requestId = ++requestCounterRef.current
       setSelectedEvent(null)
       setNormalizedError(null)
+      setNormalizedErrorCorrelationId(null)
       setRetryEnrichmentError(null)
 
       if (!evt.event_id) {
@@ -130,18 +144,19 @@ export default function EventsPage() {
 
       try {
         const detail = await fetchNormalizedEventById(evt.event_id)
-        if (requestCounterRef.current !== requestId) return
+        if (!isMountedRef.current || requestCounterRef.current !== requestId) return
         setNormalizedEvent(detail)
       } catch (err) {
-        if (requestCounterRef.current !== requestId) return
+        if (!isMountedRef.current || requestCounterRef.current !== requestId) return
         const classified = classifyApiFailure(err, "Unable to load normalized event details.")
         setNormalizedError(
           classified.category === "network"
             ? "Unable to reach the backend normalization endpoint."
             : classified.userMessage
         )
+        setNormalizedErrorCorrelationId(classified.correlationId ?? null)
       } finally {
-        if (requestCounterRef.current === requestId) {
+        if (isMountedRef.current && requestCounterRef.current === requestId) {
           setIsLoadingNormalized(false)
         }
       }
@@ -158,6 +173,7 @@ export default function EventsPage() {
     setRetryEnrichmentError(null)
     try {
       const updatedEnrichment = await retryNormalizedEventEnrichment(eventId, true)
+      if (!isMountedRef.current) return
       setNormalizedEvent((prev) => {
         if (!prev || prev.event_id !== eventId) return prev
         return {
@@ -168,14 +184,18 @@ export default function EventsPage() {
       })
       void executeProvidersStatus()
     } catch (err) {
+      if (!isMountedRef.current) return
       const classified = classifyApiFailure(err, "Unable to retry enrichment for this event.")
+      const cidSuffix = classified.correlationId ? ` (Request ID: ${classified.correlationId})` : ""
       setRetryEnrichmentError(
-        classified.category === "network"
+        (classified.category === "network"
           ? "Unable to reach the backend enrichment retry endpoint."
-          : classified.userMessage
+          : classified.userMessage) + cidSuffix
       )
     } finally {
-      setIsRetryingEnrichment(false)
+      if (isMountedRef.current) {
+        setIsRetryingEnrichment(false)
+      }
     }
   }, [executeProvidersStatus])
 
@@ -209,6 +229,7 @@ export default function EventsPage() {
           normalizedEvent={normalizedEvent}
           isLoading={isLoadingNormalized}
           error={normalizedError}
+          errorCorrelationId={normalizedErrorCorrelationId}
           onRetry={() => {
             if (selectedEvent) {
               void loadNormalizedForEvent(selectedEvent)
@@ -231,6 +252,7 @@ export default function EventsPage() {
           isLoading={providersRequestStatus === "loading" || providersRequestStatus === "idle"}
           error={providersError}
           errorCategory={providersErrorCategory}
+          errorCorrelationId={providersErrorCorrelationId}
           backendSupported={
             providersData
               ? providersData.supported

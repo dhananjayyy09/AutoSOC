@@ -25,6 +25,7 @@ export function HealthCheck() {
     isRetrying: isLivenessRetrying,
     retry: retryLiveness,
     errorMessage: livenessError,
+    errorCorrelationId: livenessCorrelationId,
     lastSuccessAt: livenessLastSuccess,
     isStale: isLivenessStale,
   } = useHealthCheck()
@@ -34,6 +35,7 @@ export function HealthCheck() {
     isRetrying: isReadinessRetrying,
     retry: retryReadiness,
     errorMessage: readinessError,
+    errorCorrelationId: readinessCorrelationId,
     lastSuccessAt: readinessLastSuccess,
     isStale: isReadinessStale,
   } = useReadiness()
@@ -93,8 +95,8 @@ export function HealthCheck() {
         </div>
 
         {/* 1. Liveness Status (GET /health) */}
-        <div className="flex items-center justify-between rounded-md border bg-muted/20 p-3">
-          <div className="flex items-center space-x-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 p-3">
+          <div className="flex min-w-0 items-center space-x-3">
             <div
               className={`rounded-full p-1.5 ${
                 livenessStatus === "connected"
@@ -111,13 +113,18 @@ export function HealthCheck() {
                 <ShieldAlert className="h-4 w-4" />
               )}
             </div>
-            <div role="status" aria-live="polite">
+            <div className="min-w-0" role="status" aria-live="polite">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Liveness</p>
               <p className="text-sm font-medium">
                 {livenessStatus === "connected" ? "Backend Connected" : livenessStatus === "loading" ? "Checking process..." : "Backend Unavailable"}
               </p>
               {livenessStatus === "unavailable" && livenessError && (
-                <p className="text-[11px] text-rose-300">{livenessError}</p>
+                <p className="break-words text-[11px] text-rose-300">{livenessError}</p>
+              )}
+              {livenessStatus === "unavailable" && livenessCorrelationId && (
+                <p className="break-all font-mono text-[11px] text-muted-foreground">
+                  Request ID: {livenessCorrelationId}
+                </p>
               )}
             </div>
           </div>
@@ -126,8 +133,8 @@ export function HealthCheck() {
 
         {/* 2. Readiness Status (GET /ready) */}
         <div className="rounded-md border bg-muted/20 p-3 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center space-x-3">
               <div
                 className={`rounded-full p-1.5 ${
                   readinessState === "ready"
@@ -146,11 +153,16 @@ export function HealthCheck() {
                   <ShieldAlert className="h-4 w-4" />
                 )}
               </div>
-              <div role="status" aria-live="polite">
+              <div className="min-w-0" role="status" aria-live="polite">
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Readiness</p>
                 <p className="text-sm font-medium">{getReadinessLabel()}</p>
                 {readinessState === "unavailable" && readinessError && (
-                  <p className="text-[11px] text-rose-300">{readinessError}</p>
+                  <p className="break-words text-[11px] text-rose-300">{readinessError}</p>
+                )}
+                {readinessState === "unavailable" && readinessCorrelationId && (
+                  <p className="break-all font-mono text-[11px] text-muted-foreground">
+                    Request ID: {readinessCorrelationId}
+                  </p>
                 )}
               </div>
             </div>
@@ -163,7 +175,7 @@ export function HealthCheck() {
               <Database className="h-3.5 w-3.5" aria-hidden="true" />
               Infrastructure Dependencies
             </p>
-            <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
               {INFRASTRUCTURE_DEPENDENCIES.map(({ key, label }) => {
                 const serviceReady = readinessData ? readinessData[key] : undefined
                 const dotClass =

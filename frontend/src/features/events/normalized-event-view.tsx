@@ -17,6 +17,7 @@ interface NormalizedEventViewProps {
   normalizedEvent?: NormalizedSecurityEvent | null
   isLoading?: boolean
   error?: string | null
+  errorCorrelationId?: string | null
   onRetry?: () => void
   onRetryEnrichment?: (eventId: string) => void
   isRetryingEnrichment?: boolean
@@ -64,6 +65,7 @@ export function NormalizedEventView({
   normalizedEvent,
   isLoading = false,
   error = null,
+  errorCorrelationId = null,
   onRetry,
   onRetryEnrichment,
   isRetryingEnrichment = false,
@@ -192,6 +194,7 @@ export function NormalizedEventView({
             <ErrorState
               title="Unable to Load Normalized Event"
               description={error}
+              correlationId={errorCorrelationId}
               onRetry={onRetry}
               className="h-[220px]"
             />
