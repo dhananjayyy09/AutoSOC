@@ -10,12 +10,12 @@ immutable raw source evidence.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.events.models import NormalizedEvent, RawEventEnvelope
+from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
 from app.events.normalizer import DeterministicEventNormalizer, NormalizationResult
 from app.events.parser import DeterministicSourceParser
 from app.events.protocols import (
@@ -23,16 +23,22 @@ from app.events.protocols import (
     EventValidatorProtocol,
     SourceParserProtocol,
 )
+from app.events.query_contract import NormalizedEventQueryParams
 from app.events.repository import (
+    get_event_enrichment_by_event_id,
+    get_event_enrichments_by_event_ids,
+    get_normalized_event_by_event_id,
     get_normalized_event_by_ingestion_id,
     get_raw_envelope_by_ingestion_id,
     persist_normalized_event,
+    query_normalized_events,
 )
 from app.events.schemas import (
     NormalizationStatusEnum,
     NormalizedSecurityEvent,
     SourceTypeEnum,
 )
+from app.events.validation import has_unsafe_control_chars
 
 logger = logging.getLogger("autosoc")
 
@@ -326,3 +332,51 @@ class NormalizationService:
             normalization_warnings=warnings,
         )
         return await persist_normalized_event(session, record)
+
+    async def query_normalized_events_with_enrichments(
+        self,
+        session: AsyncSession,
+        params: NormalizedEventQueryParams,
+        *,
+        query_fn: Optional[Callable[..., Any]] = None,
+        enrichments_fn: Optional[Callable[..., Any]] = None,
+    ) -> Tuple[List[NormalizedEvent], Dict[str, EventEnrichment], int]:
+        """
+        Orchestrate bounded retrieval of normalized events and their matching
+        enrichment records without loading raw payloads.
+        """
+        repo_query = query_fn or query_normalized_events
+        repo_enrichments = enrichments_fn or get_event_enrichments_by_event_ids
+        records, total = await repo_query(session, params)
+        event_ids = [rec.event_id for rec in records if rec.event_id]
+        enrichment_map = await repo_enrichments(session, event_ids) if event_ids else {}
+        return records, enrichment_map, total
+
+    async def get_normalized_event_with_enrichment(
+        self,
+        session: AsyncSession,
+        event_id: str,
+        *,
+        event_fn: Optional[Callable[..., Any]] = None,
+        enrichment_fn: Optional[Callable[..., Any]] = None,
+    ) -> Optional[Tuple[NormalizedEvent, Optional[EventEnrichment]]]:
+        """
+        Retrieve a single normalized event and its optional enrichment context,
+        safely rejecting malformed or oversized lookup identifiers as missing.
+        """
+        if (
+            not isinstance(event_id, str)
+            or not event_id.strip()
+            or len(event_id) > 64
+            or has_unsafe_control_chars(event_id)
+        ):
+            return None
+
+        clean_event_id = event_id.strip()
+        repo_get_event = event_fn or get_normalized_event_by_event_id
+        repo_get_enrichment = enrichment_fn or get_event_enrichment_by_event_id
+        record = await repo_get_event(session, clean_event_id)
+        if record is None:
+            return None
+        enrichment_rec = await repo_get_enrichment(session, clean_event_id)
+        return record, enrichment_rec

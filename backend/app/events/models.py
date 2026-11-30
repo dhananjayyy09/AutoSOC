@@ -129,6 +129,11 @@ class NormalizedEvent(Base):
         Index("idx_normalized_events_source_type", "source_type"),
         Index("idx_normalized_events_category_type", "event_category", "event_type"),
         Index("idx_normalized_events_severity", "severity"),
+        # Day 27 retrieval & combined-filter indexes
+        Index("idx_normalized_events_source_timestamp", "source_type", "event_timestamp"),
+        Index("idx_normalized_events_domain", "domain"),
+        Index("idx_normalized_events_source_ip", "source_ip"),
+        Index("idx_normalized_events_destination_ip", "destination_ip"),
     )
 
 
