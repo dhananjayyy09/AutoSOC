@@ -189,19 +189,20 @@ def _normalize_port(
 ) -> Optional[int]:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    if isinstance(value, bool):
+    if isinstance(value, (bool, float)):
+        kind = "boolean" if isinstance(value, bool) else "float"
         warnings.append(
             ValidationIssue(
                 category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
                 field=field_name,
-                message=f"Invalid port boolean in '{field_name}'; set to null",
+                message=f"Invalid port {kind} in '{field_name}'; set to null",
                 severity="warning",
             )
         )
         return None
     try:
         port = int(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         warnings.append(
             ValidationIssue(
                 category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
@@ -315,11 +316,11 @@ def _parse_sysmon_hashes(hashes_str: Any) -> Tuple[Optional[str], Optional[Dict[
 
 
 def _safe_int(value: Any) -> Optional[int]:
-    if value is None or isinstance(value, bool):
+    if value is None or isinstance(value, (bool, float)):
         return None
     try:
         return int(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -495,12 +496,19 @@ def _map_sysmon(
 
     severity = _SYSMON_SEVERITY_MAP.get(event_type, 1)
 
+    raw_record_id = parsed.get("EventRecordID")
+    source_event_id = (
+        str(raw_record_id).strip() or None
+        if raw_record_id is not None and not isinstance(raw_record_id, bool)
+        else None
+    )
+
     metadata: Dict[str, Any] = {
         "ingest_time": envelope["ingest_time"],
         "pipeline_version": PIPELINE_VERSION,
         "raw_hash": envelope["raw_hash"],
         "sensor_id": envelope["sensor_id"],
-        "source_event_id": parsed.get("EventRecordID"),
+        "source_event_id": source_event_id,
         "process_path": process_path,
         "parent_process": parent_process,
         "pid": _safe_int(event_data.get("ProcessId")),
