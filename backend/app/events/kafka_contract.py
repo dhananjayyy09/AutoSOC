@@ -80,6 +80,50 @@ AUTH_SOURCE_COORDINATION_CONTRACT: Dict[str, object] = {
     "deferred_parsers_routed_to": KafkaTopic.UNSUPPORTED.value,
 }
 
+# Coordinated Day 24 contract summary for Zeek conn.log TSV telemetry alongside
+# existing Zeek JSON objects on `autosoc.raw.zeek` (parser owned by Pranjal).
+ZEEK_CONN_TSV_CONTRACT: Dict[str, object] = {
+    "source_type": SourceTypeEnum.ZEEK.value,
+    "kafka_topic": KafkaTopic.RAW_ZEEK.value,
+    "accepted_formats": ("zeek_json", "zeek_conn_tsv"),
+    "default_log_path": "conn",
+    "directives": (
+        "#separator",
+        "#set_separator",
+        "#empty_field",
+        "#unset_field",
+        "#path",
+        "#fields",
+        "#types",
+    ),
+    "default_directives": {
+        "separator": "\\x09",
+        "set_separator": ",",
+        "empty_field": "(empty)",
+        "unset_field": "-",
+    },
+    "column_ordering": "header_driven",
+    "timestamp_representation": "epoch_float_or_decimal_seconds -> ISO 8601 UTC",
+    "required_fields": ("ts",),
+    "identity_and_network_fields": (
+        "uid",
+        "id.orig_h",
+        "id.orig_p",
+        "id.resp_h",
+        "id.resp_p",
+        "proto",
+        "service",
+    ),
+    "normalized_mapping": {
+        "event_category": "network",
+        "event_type": "network.connection",
+        "host": "IngestionEnvelope.sensor_id",
+        "source_event_id": "uid (unset '-' or blank -> null)",
+    },
+    "parse_failure_topic": KafkaTopic.ERRORS_PARSE.value,
+    "validation_failure_topic": KafkaTopic.ERRORS_VALIDATION.value,
+}
+
 
 class KafkaCorrelationMetadata(BaseModel):
     """Cross-topic provenance & tracing metadata preserved across pipeline stages."""
