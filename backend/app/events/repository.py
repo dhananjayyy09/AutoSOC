@@ -32,6 +32,29 @@ from app.events.schemas import IngestionEnvelope
 logger = logging.getLogger("autosoc")
 
 
+async def _safe_rollback(session: AsyncSession) -> None:
+    """Roll back failed DB sessions defensively across real AsyncSession and test doubles."""
+    rollback_fn = getattr(session, "rollback", None)
+    if callable(rollback_fn):
+        result = rollback_fn()
+        if inspect.isawaitable(result):
+            await result
+
+
+def _is_duplicate_ingestion_integrity_error(exc: IntegrityError) -> bool:
+    """Return True when an IntegrityError represents a unique ingestion_id conflict."""
+    detail = str(getattr(exc, "orig", None) or exc or "").lower()
+    return any(
+        marker in detail
+        for marker in (
+            "uq_raw_event_envelopes_ingestion_id",
+            "ingestion_id",
+            "unique",
+            "duplicate",
+        )
+    )
+
+
 def _log_db_error(operation: str, exc: Exception, **context: Any) -> None:
     """Emit a sanitized, classified database failure log without credentials or raw SQL params."""
     category = classify_exception(exc)
@@ -126,19 +149,21 @@ async def persist_raw_envelope(
         return record
 
     except DuplicateIngestionIdError:
-        await session.rollback()
+        await _safe_rollback(session)
         raise
     except IntegrityError as exc:
-        await session.rollback()
-        # Handle concurrent duplicate ingestion_id race condition safely
-        logger.warning(
-            "IntegrityError persisting ingestion_id=%s (likely concurrent duplicate): %s",
-            envelope.ingestion_id,
-            type(exc).__name__,
-        )
-        raise DuplicateIngestionIdError(envelope.ingestion_id) from exc
+        await _safe_rollback(session)
+        if _is_duplicate_ingestion_integrity_error(exc):
+            logger.warning(
+                "IntegrityError persisting ingestion_id=%s (likely concurrent duplicate): %s",
+                envelope.ingestion_id,
+                type(exc).__name__,
+            )
+            raise DuplicateIngestionIdError(envelope.ingestion_id) from exc
+        _log_db_error("persist_raw_envelope", exc, ingestion_id=envelope.ingestion_id)
+        raise EventPersistenceError("Database persistence failure") from exc
     except SQLAlchemyError as exc:
-        await session.rollback()
+        await _safe_rollback(session)
         _log_db_error("persist_raw_envelope", exc, ingestion_id=envelope.ingestion_id)
         raise EventPersistenceError("Database persistence failure") from exc
 
@@ -159,6 +184,7 @@ async def list_recent_envelopes(
         result = await session.scalars(stmt)
         return list(result.all())
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("list_recent_envelopes", exc)
         raise EventPersistenceError("Database retrieval failure") from exc
 
@@ -174,6 +200,7 @@ async def get_raw_envelope_by_ingestion_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("get_raw_envelope_by_ingestion_id", exc, ingestion_id=ingestion_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
@@ -189,6 +216,7 @@ async def get_normalized_event_by_ingestion_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("get_normalized_event_by_ingestion_id", exc, ingestion_id=ingestion_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
@@ -204,6 +232,7 @@ async def get_normalized_event_by_event_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("get_normalized_event_by_event_id", exc, event_id=event_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
@@ -227,7 +256,7 @@ async def persist_normalized_event(
         )
         return record
     except SQLAlchemyError as exc:
-        await session.rollback()
+        await _safe_rollback(session)
         _log_db_error("persist_normalized_event", exc, ingestion_id=record.ingestion_id)
         raise EventPersistenceError("Normalized event persistence failure") from exc
 
@@ -306,6 +335,7 @@ async def query_normalized_events(
         total = int(total_raw) if total_raw is not None else len(items)
         return items, total
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("query_normalized_events", exc)
         raise EventPersistenceError("Database retrieval failure") from exc
 
@@ -334,6 +364,7 @@ async def get_event_enrichment_by_event_id(
             .limit(1)
         )
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("get_event_enrichment_by_event_id", exc, event_id=event_id)
         raise EventPersistenceError("Database retrieval failure") from exc
 
@@ -364,6 +395,7 @@ async def get_event_enrichments_by_event_ids(
                 out[row.event_id] = row
         return out
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("get_event_enrichments_by_event_ids", exc, count=len(clean_ids))
         raise EventPersistenceError("Database retrieval failure") from exc
 
@@ -388,7 +420,7 @@ async def persist_or_update_event_enrichment(
         )
         return record
     except SQLAlchemyError as exc:
-        await session.rollback()
+        await _safe_rollback(session)
         _log_db_error("persist_or_update_event_enrichment", exc, event_id=record.event_id)
         raise EventPersistenceError("Event enrichment persistence failure") from exc
 
@@ -432,5 +464,6 @@ async def query_event_enrichments(
         total = int(total_raw) if total_raw is not None else len(items)
         return items, total
     except SQLAlchemyError as exc:
+        await _safe_rollback(session)
         _log_db_error("query_event_enrichments", exc)
         raise EventPersistenceError("Database retrieval failure") from exc

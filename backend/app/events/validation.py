@@ -28,6 +28,9 @@ MAX_SENSOR_ID_LENGTH = 255
 DEFAULT_FUTURE_SKEW_SECONDS = 300  # 5 minutes per security-data-contract.md §4B
 
 _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+_UUID_V4_CANONICAL_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+)
 _UNSAFE_CONTROL_CHAR_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
@@ -136,8 +139,8 @@ def compute_raw_hash(raw_payload: str) -> str:
 
 
 def _is_valid_uuid_v4(value: Any) -> bool:
-    """Return True if value is a string representing a valid RFC 4122 UUID v4."""
-    if not isinstance(value, str):
+    """Return True if value is a canonical 36-char hyphenated RFC 4122 UUID v4."""
+    if not isinstance(value, str) or not _UUID_V4_CANONICAL_RE.fullmatch(value):
         return False
     try:
         parsed = uuid.UUID(value)
@@ -169,6 +172,17 @@ def _reject_json_constant(token: str) -> None:
     raise ValueError(f"Non-standard JSON constant {token!r} is not allowed")
 
 
+def _contains_nul_byte(value: Any) -> bool:
+    """Return True if any decoded JSON key or string value contains a NUL byte."""
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_contains_nul_byte(k) or _contains_nul_byte(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_contains_nul_byte(item) for item in value)
+    return False
+
+
 def _check_payload_structure(
     source_type: SourceTypeEnum, raw_payload: str
 ) -> Optional[ValidationIssue]:
@@ -176,6 +190,13 @@ def _check_payload_structure(
     Lightweight structural sanity check per source_type without parsing fields.
     Never includes raw_payload content in the returned message.
     """
+    if "\x00" in raw_payload:
+        return ValidationIssue(
+            category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+            field="raw_payload",
+            message="raw_payload must not contain NUL bytes",
+            severity="error",
+        )
     stripped = raw_payload.strip()
     if source_type == SourceTypeEnum.SURICATA:
         try:
@@ -194,12 +215,26 @@ def _check_payload_structure(
                 message="raw_payload for source_type 'suricata' must be a JSON object",
                 severity="error",
             )
+        if _contains_nul_byte(parsed):
+            return ValidationIssue(
+                category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                field="raw_payload",
+                message="raw_payload JSON for source_type 'suricata' must not contain NUL bytes",
+                severity="error",
+            )
     elif source_type == SourceTypeEnum.SYSMON:
         if not (stripped.startswith("<") and stripped.endswith(">")):
             return ValidationIssue(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
                 message="raw_payload for source_type 'sysmon' must be XML-formatted",
+                severity="error",
+            )
+        if has_unsafe_control_chars(raw_payload, allow_multiline_tabs=True):
+            return ValidationIssue(
+                category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                field="raw_payload",
+                message="raw_payload for source_type 'sysmon' contains disallowed control characters",
                 severity="error",
             )
     elif source_type == SourceTypeEnum.ZEEK:
@@ -218,6 +253,13 @@ def _check_payload_structure(
                     category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                     field="raw_payload",
                     message="raw_payload JSON for source_type 'zeek' must be a JSON object",
+                    severity="error",
+                )
+            if _contains_nul_byte(parsed):
+                return ValidationIssue(
+                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                    field="raw_payload",
+                    message="raw_payload JSON for source_type 'zeek' must not contain NUL bytes",
                     severity="error",
                 )
         elif has_unsafe_control_chars(raw_payload, allow_multiline_tabs=True):
@@ -493,6 +535,20 @@ def validate_ingestion_envelope(
 
     # Validate source_type and detect unsupported formats early
     raw_source_type = payload["source_type"]
+    if not isinstance(raw_source_type, (str, SourceTypeEnum)):
+        errors.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                field="source_type",
+                message="source_type must be a string",
+                severity="error",
+            )
+        )
+        return IngestionValidationResult(
+            valid=False,
+            disposition=IngestionDisposition.REJECTED,
+            errors=errors,
+        )
     try:
         source_type = (
             raw_source_type
@@ -529,7 +585,7 @@ def validate_ingestion_envelope(
             errors=errors,
         )
 
-    # Validate ingestion_id (UUID v4)
+    # Validate ingestion_id (canonical 36-char RFC 4122 UUID v4, normalized lowercase)
     ingestion_id = payload["ingestion_id"]
     valid_ingestion_id: Optional[str] = None
     if not _is_valid_uuid_v4(ingestion_id):
@@ -542,7 +598,7 @@ def validate_ingestion_envelope(
             )
         )
     else:
-        valid_ingestion_id = ingestion_id
+        valid_ingestion_id = ingestion_id.lower()
 
     # Validate sensor_id
     sensor_id = payload["sensor_id"]
@@ -675,7 +731,7 @@ def validate_ingestion_envelope(
     # Construct validated IngestionEnvelope via existing Pydantic schema
     try:
         envelope = IngestionEnvelope(
-            ingestion_id=payload["ingestion_id"],
+            ingestion_id=valid_ingestion_id or payload["ingestion_id"].lower(),
             source_type=source_type,
             sensor_id=payload["sensor_id"].strip(),
             ingest_time=payload["ingest_time"].strip(),
