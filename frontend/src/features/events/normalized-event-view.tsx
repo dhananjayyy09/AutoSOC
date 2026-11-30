@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { FileCode2, Layers } from "lucide-react"
+import { FileCode2, Layers, Network, ShieldCheck } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { SeverityBadge } from "@/components/ui/severity-badge"
@@ -10,6 +10,7 @@ import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
 import { NormalizationStatusBadge } from "./normalization-status-badge"
 import { EnrichmentContextPanel } from "./enrichment-context-panel"
+import { extractZeekConnectionDetails } from "./envelope-utils"
 import type { IngestedEventRecord, NormalizedSecurityEvent, SeverityLevel } from "@/types"
 
 interface NormalizedEventViewProps {
@@ -58,6 +59,29 @@ function FieldRow({ label, value, mono = false }: { label: string; value?: strin
       </dd>
     </div>
   )
+}
+
+function formatZeekTraffic(bytes: number | null, packets: number | null): string | null {
+  const parts: string[] = []
+  if (bytes !== null) parts.push(`${bytes} bytes`)
+  if (packets !== null) parts.push(`${packets} pkts`)
+  return parts.length > 0 ? parts.join(" · ") : null
+}
+
+function readMetadataText(
+  metadata: Record<string, unknown> | null | undefined,
+  key: string
+): string | null {
+  if (!metadata) return null
+  const val = metadata[key]
+  if (typeof val === "string") {
+    const trimmed = val.trim()
+    return trimmed.length > 0 ? trimmed : null
+  }
+  if (typeof val === "number" && Number.isFinite(val)) {
+    return String(val)
+  }
+  return null
 }
 
 export function NormalizedEventView({
@@ -247,6 +271,94 @@ export function NormalizedEventView({
           )}
         </section>
         </div>
+
+        {!isLoading && !error && normalizedEvent && (() => {
+          const zeekDetails = extractZeekConnectionDetails(normalizedEvent)
+          const meta = normalizedEvent.metadata ?? null
+          const sourceEventId = readMetadataText(meta, "source_event_id")
+          const pipelineVersion = readMetadataText(meta, "pipeline_version")
+          const ingestTime = readMetadataText(meta, "ingest_time") ?? rawEnvelope?.ingest_time ?? null
+          const provenanceSensorId = readMetadataText(meta, "sensor_id") ?? normalizedEvent.sensor_id ?? null
+          const provenanceRawHash = readMetadataText(meta, "raw_hash") ?? rawEnvelope?.raw_hash ?? null
+          const hasProvenance = Boolean(
+            zeekDetails || sourceEventId || pipelineVersion || ingestTime || provenanceSensorId || provenanceRawHash
+          )
+
+          return (
+            <>
+              {zeekDetails && (
+                <section
+                  aria-label="Zeek network connection details"
+                  className="space-y-3 rounded-md border bg-muted/20 p-4"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b pb-2">
+                    <h3 className="flex items-center gap-2 text-sm font-semibold">
+                      <Network className="h-4 w-4 text-primary" aria-hidden="true" />
+                      Zeek Network Connection Details
+                    </h3>
+                    {zeekDetails.connState && (
+                      <Badge variant="outline" className="font-mono text-xs">
+                        {zeekDetails.connState}
+                      </Badge>
+                    )}
+                  </div>
+                  <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <FieldRow label="Connection UID" value={zeekDetails.uid} mono />
+                    <FieldRow label="Protocol" value={zeekDetails.protocol} mono />
+                    <FieldRow label="Service" value={zeekDetails.service} mono />
+                    <FieldRow label="Connection State" value={zeekDetails.connState} mono />
+                    <FieldRow
+                      label="Duration"
+                      value={zeekDetails.durationSeconds !== null ? `${zeekDetails.durationSeconds}s` : null}
+                      mono
+                    />
+                    <FieldRow
+                      label="Origin (orig)"
+                      value={formatEndpoint(zeekDetails.origIp, zeekDetails.origPort)}
+                      mono
+                    />
+                    <FieldRow
+                      label="Destination (resp)"
+                      value={formatEndpoint(zeekDetails.respIp, zeekDetails.respPort)}
+                      mono
+                    />
+                    <FieldRow
+                      label="Origin Volume"
+                      value={formatZeekTraffic(zeekDetails.origBytes, zeekDetails.origPkts)}
+                      mono
+                    />
+                    <FieldRow
+                      label="Destination Volume"
+                      value={formatZeekTraffic(zeekDetails.respBytes, zeekDetails.respPkts)}
+                      mono
+                    />
+                  </dl>
+                </section>
+              )}
+
+              {hasProvenance && (
+                <section
+                  aria-label="Normalization provenance"
+                  className="space-y-3 rounded-md border bg-muted/20 p-4"
+                >
+                  <div className="flex items-center gap-2 border-b pb-2">
+                    <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+                    <h3 className="text-sm font-semibold">Normalization Provenance</h3>
+                  </div>
+                  <dl className="grid gap-3 sm:grid-cols-2">
+                    <FieldRow label="Source Event ID" value={sourceEventId} mono />
+                    <FieldRow label="Pipeline Version" value={pipelineVersion} mono />
+                    <FieldRow label="Provenance Sensor ID" value={provenanceSensorId} mono />
+                    <FieldRow label="Ingest Timestamp" value={ingestTime} mono />
+                    <div className="sm:col-span-2">
+                      <FieldRow label="Provenance Raw Hash" value={provenanceRawHash} mono />
+                    </div>
+                  </dl>
+                </section>
+              )}
+            </>
+          )
+        })()}
 
         {!isLoading && !error && normalizedEvent && (
           <EnrichmentContextPanel
