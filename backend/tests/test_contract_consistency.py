@@ -202,6 +202,7 @@ class TestEnumerationContracts(unittest.TestCase):
             "sysmon",
             "zeek",
             "suricata",
+            "auth",
             "windows_event_log",
             "auditd",
             "osquery",
