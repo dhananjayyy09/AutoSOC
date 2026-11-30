@@ -198,13 +198,18 @@ class DependencyHealthTracker:
             log_failure=False,
         )
 
-    def record_closed(self) -> None:
+    def record_closed(self, *, preserve_degraded: bool = False) -> None:
+        now = _utc_now_iso()
         with self._lock:
+            if preserve_degraded and self.last_status == "degraded":
+                return
             self.healthy = False
             self.last_status = "closed"
+            self.consecutive_failures = 0
             self.last_error_category = ErrorCategory.NOT_INITIALIZED.value
             self.last_error_type = "ClientClosed"
             self.last_error_summary = f"{self._name} client closed"
+            self.last_checked_at = now
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:

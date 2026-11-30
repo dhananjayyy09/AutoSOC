@@ -27,6 +27,8 @@ class QdrantService:
             self._generation += 1
             try:
                 await client.close()
+            except Exception as exc:
+                logger.warning("Error closing Qdrant client (%s).", type(exc).__name__)
             finally:
                 self._diagnostics.record_closed()
 

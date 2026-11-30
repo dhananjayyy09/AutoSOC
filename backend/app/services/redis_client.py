@@ -27,6 +27,8 @@ class RedisService:
             self._generation += 1
             try:
                 await client.aclose()
+            except Exception as exc:
+                logger.warning("Error closing Redis client (%s).", type(exc).__name__)
             finally:
                 self._diagnostics.record_closed()
 
