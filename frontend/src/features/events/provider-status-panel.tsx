@@ -32,6 +32,7 @@ interface ProviderStatusPanelProps {
   isLoading?: boolean
   error?: string | null
   errorCategory?: ApiFailureCategory | null
+  errorCorrelationId?: string | null
   onRetry?: () => void
   backendSupported?: boolean
 }
@@ -166,6 +167,7 @@ export function ProviderStatusPanel({
   isLoading = false,
   error = null,
   errorCategory = null,
+  errorCorrelationId = null,
   onRetry,
   backendSupported,
 }: ProviderStatusPanelProps) {
@@ -240,6 +242,7 @@ export function ProviderStatusPanel({
           <ErrorState
             title={getProviderErrorTitle(errorCategory)}
             description={error}
+            correlationId={errorCorrelationId}
             onRetry={onRetry}
             className="h-[140px]"
           />

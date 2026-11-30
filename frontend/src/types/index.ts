@@ -578,6 +578,7 @@ export interface AsyncState<T> {
   data: T | null;
   error: string | null;
   errorCategory?: ApiFailureCategory | null;
+  errorCorrelationId?: string | null;
   lastSuccessAt?: string | null;
 }
 

@@ -135,8 +135,17 @@ export function NormalizedEventExplorer({
   const [result, setResult] = React.useState<NormalizedEventListResult | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
   const [localRefreshTick, setLocalRefreshTick] = React.useState(0)
   const requestCounterRef = React.useRef(0)
+  const isMountedRef = React.useRef(true)
+
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const hasActiveFilters = Boolean(
     filters.appliedSearch ||
@@ -179,12 +188,13 @@ export function NormalizedEventExplorer({
 
     queryNormalizedEvents(params)
       .then((res) => {
-        if (requestCounterRef.current !== requestId) return
+        if (!isMountedRef.current || requestCounterRef.current !== requestId) return
         setResult(res)
         setError(null)
+        setErrorCorrelationId(null)
       })
       .catch((err) => {
-        if (requestCounterRef.current !== requestId) return
+        if (!isMountedRef.current || requestCounterRef.current !== requestId) return
         setResult(null)
         const classified = classifyApiFailure(err, "Unable to load normalized events.")
         setError(
@@ -192,9 +202,10 @@ export function NormalizedEventExplorer({
             ? "Unable to reach the backend event explorer endpoint."
             : classified.userMessage
         )
+        setErrorCorrelationId(classified.correlationId ?? null)
       })
       .finally(() => {
-        if (requestCounterRef.current === requestId) {
+        if (isMountedRef.current && requestCounterRef.current === requestId) {
           setIsLoading(false)
         }
       })
@@ -203,6 +214,7 @@ export function NormalizedEventExplorer({
   const handleRefresh = () => {
     setIsLoading(true)
     setError(null)
+    setErrorCorrelationId(null)
     setLocalRefreshTick((t) => t + 1)
   }
 
@@ -524,6 +536,7 @@ export function NormalizedEventExplorer({
           <ErrorState
             title="Unable to Query Normalized Events"
             description={error}
+            correlationId={errorCorrelationId}
             onRetry={handleRefresh}
             className="h-[260px]"
           />

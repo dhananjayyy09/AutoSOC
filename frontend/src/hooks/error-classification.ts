@@ -4,7 +4,10 @@ export interface ClassifiedApiError {
   category: ApiFailureCategory;
   label: string;
   userMessage: string;
+  correlationId?: string;
 }
+
+const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 /** True when the error is from an AbortController timeout or manual abort. */
 export function isAbortError(err: unknown): err is DOMException {
@@ -23,15 +26,24 @@ export function isNetworkError(err: unknown): boolean {
 interface HttpLikeError {
   status: number;
   userMessage?: string;
+  correlationId?: string;
 }
 
 function asHttpLikeError(err: unknown): HttpLikeError | null {
   if (!err || typeof err !== "object") return null;
-  const candidate = err as { name?: unknown; status?: unknown; userMessage?: unknown };
+  const candidate = err as {
+    name?: unknown;
+    status?: unknown;
+    userMessage?: unknown;
+    correlationId?: unknown;
+  };
   if (candidate.name === "ApiError" && typeof candidate.status === "number") {
+    const rawCid =
+      typeof candidate.correlationId === "string" ? candidate.correlationId.trim() : "";
     return {
       status: candidate.status,
       userMessage: typeof candidate.userMessage === "string" ? candidate.userMessage : undefined,
+      correlationId: VALID_CORRELATION_ID_RE.test(rawCid) ? rawCid : undefined,
     };
   }
   return null;
@@ -70,6 +82,7 @@ export function classifyApiFailure(
         userMessage:
           httpErr.userMessage ??
           "The submitted payload failed validation. Please review your input and try again.",
+        correlationId: httpErr.correlationId,
       };
     }
     if (httpErr.status >= 500) {
@@ -79,12 +92,14 @@ export function classifyApiFailure(
         userMessage:
           httpErr.userMessage ??
           "The server encountered an unexpected error. Please try again later.",
+        correlationId: httpErr.correlationId,
       };
     }
     return {
       category: "http",
       label: `HTTP ${httpErr.status}`,
       userMessage: httpErr.userMessage ?? `Unexpected error (HTTP ${httpErr.status}).`,
+      correlationId: httpErr.correlationId,
     };
   }
 
