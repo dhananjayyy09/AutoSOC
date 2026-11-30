@@ -68,11 +68,11 @@ class EventIngestionRequest(IngestionEnvelope):
             raise ValueError("sensor_id must be a string")
         if has_unsafe_control_chars(value):
             raise ValueError("sensor_id must not contain control characters")
+        if len(value) > 255:
+            raise ValueError("sensor_id must not exceed 255 characters")
         stripped = value.strip()
         if not stripped:
             raise ValueError("sensor_id must not be empty")
-        if len(stripped) > 255:
-            raise ValueError("sensor_id must not exceed 255 characters")
         return stripped
 
     @field_validator("ingest_time")

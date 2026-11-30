@@ -49,10 +49,16 @@ except ImportError:
                     raise ValueError(f"Missing required field: {attr_name}")
 
                 attr_type = annotations.get(attr_name)
-                if isinstance(val, bool) and (
-                    attr_type is int or int in getattr(attr_type, "__args__", ())
-                ):
-                    raise ValueError(f"Field '{attr_name}' must be an integer, not a boolean")
+                is_int_field = attr_type is int or int in getattr(attr_type, "__args__", ())
+                is_float_field = attr_type is float or float in getattr(attr_type, "__args__", ())
+                if isinstance(val, bool) and (is_int_field or is_float_field):
+                    raise ValueError(
+                        f"Field '{attr_name}' must be numeric, not a boolean"
+                    )
+                if isinstance(val, float) and is_int_field and not is_float_field:
+                    raise ValueError(
+                        f"Field '{attr_name}' must be an integer, not a float"
+                    )
                 if isinstance(attr_type, type) and issubclass(attr_type, Enum) and val is not None:
                     val = attr_type(val)
 
