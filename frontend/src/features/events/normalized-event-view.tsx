@@ -240,7 +240,26 @@ export function NormalizedEventView({
           )}
 
           {!isLoading && !error && normalizedEvent && (
-            <dl className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-3">
+              {(normalizedEvent.normalization_status === "failed" ||
+                normalizedEvent.normalization_status === "unsupported" ||
+                normalizedEvent.normalization_status === "rejected") && (
+                <div
+                  role="status"
+                  className={
+                    normalizedEvent.normalization_status === "unsupported"
+                      ? "rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200"
+                      : "rounded-md border border-red-500/40 bg-red-500/10 p-2.5 text-xs text-red-200"
+                  }
+                >
+                  {normalizedEvent.normalization_status === "unsupported"
+                    ? "Normalization is unsupported for this source or payload format. Unpopulated fields remain unset (—) without fabricated defaults."
+                    : normalizedEvent.normalization_status === "rejected"
+                      ? "This event payload was rejected during normalization. Unpopulated fields remain unset (—)."
+                      : "Parsing or normalization failed for this event. Unpopulated fields remain unset (—) cleanly without fabricated values."}
+                </div>
+              )}
+              <dl className="grid gap-3 sm:grid-cols-2">
               <FieldRow label="Event ID" value={normalizedEvent.event_id} mono />
               <FieldRow label="Event Timestamp" value={normalizedEvent.timestamp} mono />
               <FieldRow label="Source Type" value={normalizedEvent.source} mono />
@@ -274,7 +293,8 @@ export function NormalizedEventView({
                   </dd>
                 </div>
               )}
-            </dl>
+              </dl>
+            </div>
           )}
         </section>
         </div>
@@ -362,7 +382,9 @@ export function NormalizedEventView({
                       value={
                         dnsDetails.ttls.length > 0
                           ? dnsDetails.ttls.map((ttl) => `${ttl}s`).join(", ")
-                          : null
+                          : dnsDetails.hasTtlsField
+                            ? "No TTL values returned (0)"
+                            : null
                       }
                       mono
                     />

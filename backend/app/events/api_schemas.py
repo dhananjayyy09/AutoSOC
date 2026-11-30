@@ -33,7 +33,7 @@ from app.events.query_contract import (
     SortOrderEnum,
 )
 from app.events.schemas import IngestionEnvelope, SourceTypeEnum
-from app.events.validation import has_unsafe_control_chars
+from app.events.validation import _UUID_V4_CANONICAL_RE, has_unsafe_control_chars
 
 EventSortFieldEnum = NormalizedEventSortField
 
@@ -51,15 +51,15 @@ class EventIngestionRequest(IngestionEnvelope):
     @field_validator("ingestion_id")
     @classmethod
     def validate_ingestion_id(cls, value: str) -> str:
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError("ingestion_id must be a non-empty UUID v4 string")
+        if not isinstance(value, str) or not _UUID_V4_CANONICAL_RE.fullmatch(value):
+            raise ValueError("ingestion_id must be a valid RFC 4122 UUID v4")
         try:
             parsed = UUID(value)
         except ValueError as exc:
             raise ValueError("ingestion_id must be a valid RFC 4122 UUID v4") from exc
         if parsed.version != 4 or parsed.variant != RFC_4122:
             raise ValueError("ingestion_id must be a valid RFC 4122 UUID v4")
-        return value
+        return value.lower()
 
     @field_validator("sensor_id")
     @classmethod
@@ -107,6 +107,8 @@ class EventIngestionRequest(IngestionEnvelope):
     def validate_raw_payload(cls, value: str) -> str:
         if not isinstance(value, str) or not value.strip():
             raise ValueError("raw_payload must be a non-empty string")
+        if "\x00" in value:
+            raise ValueError("raw_payload must not contain NUL bytes")
         if len(value.encode("utf-8")) > MAX_RAW_PAYLOAD_BYTES:
             # Never echo raw_payload content in validation error messages
             raise ValueError(

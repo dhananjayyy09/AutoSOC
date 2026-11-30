@@ -1,13 +1,17 @@
 "use client"
 
 import * as React from "react"
-import { AlertCircle, CheckCircle2, Loader2, Send, RotateCcw } from "lucide-react"
+import { AlertCircle, CheckCircle2, Loader2, Send, RotateCcw, XCircle } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { ApiError, ingestSecurityEvent } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
-import { buildIngestionEnvelope } from "./envelope-utils"
+import {
+  buildIngestionEnvelope,
+  getUtf8ByteLength,
+  MAX_RAW_PAYLOAD_BYTES,
+} from "./envelope-utils"
 import { EnrichmentStatusBadge } from "./enrichment-status-badge"
 import { getNormalizationStatusPresentation } from "./normalization-status-badge"
 import type {
@@ -71,6 +75,147 @@ interface SubmissionError {
   message: string
   correlationId?: string
   fieldErrors?: BackendValidationErrorItem[]
+  retryable?: boolean
+}
+
+interface IngestionOutcomePresentation {
+  containerClass: string
+  heading: string
+  detailNote: string
+  noteClass: string
+  Icon: React.ComponentType<{ className?: string }>
+}
+
+function getIngestionOutcomePresentation(
+  result: EventIngestionResponse
+): IngestionOutcomePresentation {
+  const normStatus =
+    typeof result.normalization_status === "string"
+      ? result.normalization_status.trim().toLowerCase()
+      : ""
+  const ingStatus = result.status.trim().toLowerCase()
+  const isDupRaw = Boolean(result.possible_duplicate)
+
+  if (normStatus === "failed") {
+    return {
+      containerClass: "border-red-500/40 bg-red-500/10 text-red-300",
+      heading: "Event Ingested — Normalization Failed",
+      detailNote:
+        "The raw envelope was recorded for forensics, but backend normalization failed for this payload. No normalized event record was created.",
+      noteClass: "text-xs text-red-200/90",
+      Icon: XCircle,
+    }
+  }
+
+  if (normStatus === "rejected") {
+    return {
+      containerClass: "border-red-500/40 bg-red-500/10 text-red-300",
+      heading: "Event Ingested — Normalization Rejected",
+      detailNote:
+        "The raw envelope was recorded, but normalization rejected this payload.",
+      noteClass: "text-xs text-red-200/90",
+      Icon: XCircle,
+    }
+  }
+
+  if (normStatus === "unsupported") {
+    return {
+      containerClass: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+      heading: "Event Ingested — Normalization Unsupported",
+      detailNote:
+        "The raw envelope was recorded, but normalization for this source or payload format is unsupported. No normalized fields were fabricated.",
+      noteClass: "text-xs text-amber-200/90",
+      Icon: AlertCircle,
+    }
+  }
+
+  if (normStatus === "normalized_with_warnings") {
+    return {
+      containerClass: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+      heading: "Event Accepted for Ingestion — Normalized with Warnings",
+      detailNote: isDupRaw
+        ? "Duplicate raw_hash detected; event normalized with warnings listed below."
+        : "Raw envelope persisted and normalized with validation warnings listed below.",
+      noteClass: "text-xs text-amber-200/90",
+      Icon: AlertCircle,
+    }
+  }
+
+  if (normStatus === "normalized") {
+    if (isDupRaw) {
+      return {
+        containerClass: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+        heading: "Event Accepted for Ingestion — Duplicate Raw Evidence",
+        detailNote:
+          "Identical raw evidence (matching raw_hash) was previously ingested. Normalized event details are shown below.",
+        noteClass: "text-xs text-amber-200/90",
+        Icon: AlertCircle,
+      }
+    }
+    return {
+      containerClass: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+      heading: "Event Accepted for Ingestion — Normalized",
+      detailNote: "Raw telemetry envelope persisted and deterministically normalized.",
+      noteClass: "text-xs text-emerald-200/90",
+      Icon: CheckCircle2,
+    }
+  }
+
+  if (isDupRaw) {
+    return {
+      containerClass: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+      heading: "Event Accepted for Ingestion — Duplicate Raw Evidence",
+      detailNote:
+        "Identical raw evidence (matching raw_hash) was previously ingested.",
+      noteClass: "text-xs text-amber-200/90",
+      Icon: AlertCircle,
+    }
+  }
+
+  if (ingStatus === "accepted_with_warnings") {
+    return {
+      containerClass: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+      heading: "Event Accepted for Ingestion — Accepted with Warnings",
+      detailNote: "The raw telemetry envelope was accepted with validation warnings.",
+      noteClass: "text-xs text-amber-200/90",
+      Icon: AlertCircle,
+    }
+  }
+
+  return {
+    containerClass: "border-green-500/30 bg-green-500/10 text-green-400",
+    heading: "Event Accepted for Ingestion — Raw Envelope Stored",
+    detailNote:
+      "The raw telemetry envelope was persisted; no synchronous normalized event ID was returned.",
+    noteClass: "text-xs text-green-300/90",
+    Icon: CheckCircle2,
+  }
+}
+
+function classifyApiSubmissionError(err: ApiError): SubmissionError {
+  const fieldErrors = err.validationErrors
+  const title =
+    err.status === 400
+      ? "Bad Request"
+      : err.status === 409
+        ? "Duplicate Event"
+        : err.status === 413
+          ? "Payload Too Large"
+          : err.status === 422
+            ? "Validation Error"
+            : err.status === 503
+              ? "Service Unavailable"
+              : err.status >= 500
+                ? "Server Error"
+                : `Request Failed (HTTP ${err.status})`
+
+  return {
+    title,
+    message: err.userMessage,
+    correlationId: err.correlationId,
+    fieldErrors: fieldErrors.length > 0 ? fieldErrors : undefined,
+    retryable: err.status >= 500,
+  }
 }
 
 export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
@@ -112,6 +257,17 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
 
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return { valid: false, error: "Payload must be a JSON object (e.g. {\"source_type\": \"sysmon\", ...})." }
+    }
+
+    const envelope = parsed as Record<string, unknown>
+    if (typeof envelope.raw_payload === "string") {
+      const rawBytes = getUtf8ByteLength(envelope.raw_payload)
+      if (rawBytes > MAX_RAW_PAYLOAD_BYTES) {
+        return {
+          valid: false,
+          error: `Envelope raw_payload is ${rawBytes.toLocaleString()} bytes, exceeding the ${MAX_RAW_PAYLOAD_BYTES.toLocaleString()}-byte (64 KiB) backend limit.`,
+        }
+      }
     }
 
     return { valid: true, payload: parsed as EventIngestionRequest }
@@ -165,8 +321,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
     setSuccessResult(null)
   }
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
+  const submitEvent = async () => {
     if (isSubmitting || isSubmittingRef.current) return
 
     setValidationError(null)
@@ -196,6 +351,27 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
         )
         return
       }
+      const rawBytes = getUtf8ByteLength(rawJson)
+      if (rawBytes > MAX_RAW_PAYLOAD_BYTES) {
+        setValidationError(
+          `Raw payload is ${rawBytes.toLocaleString()} bytes, exceeding the ${MAX_RAW_PAYLOAD_BYTES.toLocaleString()}-byte (64 KiB) backend limit.`
+        )
+        return
+      }
+      if (selectedSource === "zeek") {
+        if (zeekLogType === "dns" && /^#path\s+conn\b/m.test(rawJson)) {
+          setValidationError(
+            "Payload contains '#path conn' while Zeek dns.log (TSV) is selected. Switch Zeek Log Type to conn.log or verify the payload."
+          )
+          return
+        }
+        if (zeekLogType === "conn" && /^#path\s+dns\b/m.test(rawJson)) {
+          setValidationError(
+            "Payload contains '#path dns' while Zeek conn.log (TSV) is selected. Switch Zeek Log Type to dns.log or verify the payload."
+          )
+          return
+        }
+      }
     }
 
     isSubmittingRef.current = true
@@ -212,19 +388,18 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       if (!isMountedRef.current) return
 
       if (err instanceof ApiError) {
-        const fieldErrors = err.validationErrors
+        setSubmissionError(classifyApiSubmissionError(err))
+      } else if (
+        err instanceof Error &&
+        (err.message.includes("Malformed response") ||
+          err.message.includes("Unexpected response") ||
+          err.message.includes("Invalid JSON response"))
+      ) {
         setSubmissionError({
-          title:
-            err.status === 422
-              ? "Validation Error"
-              : err.status === 409
-                ? "Duplicate Event"
-                : err.status === 503
-                  ? "Service Unavailable"
-                  : `Request Failed (HTTP ${err.status})`,
-          message: err.userMessage,
-          correlationId: err.correlationId,
-          fieldErrors: fieldErrors.length > 0 ? fieldErrors : undefined,
+          title: "Unexpected Response Format",
+          message:
+            "The ingestion endpoint returned an unexpected or incomplete response. Check Recent Ingestions before retrying to avoid duplicates.",
+          retryable: false,
         })
       } else {
         const classified = classifyApiFailure(
@@ -242,6 +417,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
             classified.category === "network"
               ? "Unable to reach the ingestion backend. Check your connection and try again."
               : classified.userMessage,
+          retryable: classified.category === "timeout" || classified.category === "network",
         })
       }
     } finally {
@@ -252,8 +428,14 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
     }
   }
 
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    await submitEvent()
+  }
+
   const hasInputError = Boolean(validationError)
   const errorId = "event-json-error"
+  const payloadByteCount = React.useMemo(() => getUtf8ByteLength(rawJson), [rawJson])
 
   const isZeekDns = selectedSource === "zeek" && zeekLogType === "dns"
   const activePayloadLabel = activeSourceOption
@@ -384,9 +566,21 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
               placeholder={activePlaceholder}
               className="flex min-h-[200px] w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             />
-            <p id="event-json-hint" className="text-xs text-muted-foreground">
-              {activeHint}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <p id="event-json-hint">{activeHint}</p>
+              <span
+                aria-label="Payload byte size"
+                className={
+                  activeSourceOption && payloadByteCount > MAX_RAW_PAYLOAD_BYTES
+                    ? "font-mono font-medium text-destructive"
+                    : "font-mono"
+                }
+              >
+                {activeSourceOption
+                  ? `${payloadByteCount.toLocaleString()} / ${MAX_RAW_PAYLOAD_BYTES.toLocaleString()} bytes (64 KiB max)`
+                  : `${payloadByteCount.toLocaleString()} bytes (${MAX_RAW_PAYLOAD_BYTES.toLocaleString()}-byte raw_payload limit)`}
+              </span>
+            </div>
             {isZeekDns && (
               <p className="rounded border bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
                 Expected directives: #separator \x09 · #path dns · #fields ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto trans_id query qtype_name rcode_name answers TTLs
@@ -411,17 +605,31 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
               aria-live="assertive"
               className="space-y-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
             >
-              <div className="flex items-start gap-2.5">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <div className="min-w-0 space-y-1">
-                  <p className="font-medium">{submissionError.title}</p>
-                  <p className="break-words text-destructive/90">{submissionError.message}</p>
-                  {submissionError.correlationId && (
-                    <p className="break-all font-mono text-xs text-destructive/80">
-                      Request ID: {submissionError.correlationId}
-                    </p>
-                  )}
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-medium">{submissionError.title}</p>
+                    <p className="break-words text-destructive/90">{submissionError.message}</p>
+                    {submissionError.correlationId && (
+                      <p className="break-all font-mono text-xs text-destructive/80">
+                        Request ID: {submissionError.correlationId}
+                      </p>
+                    )}
+                  </div>
                 </div>
+                {submissionError.retryable && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void submitEvent()}
+                    disabled={isSubmitting}
+                    className="h-7 shrink-0 border-destructive/40 bg-background/60 px-2.5 text-xs text-destructive hover:bg-destructive/15"
+                  >
+                    Retry Submission
+                  </Button>
+                )}
               </div>
               {submissionError.fieldErrors && (
                 <ul className="ml-6 list-disc space-y-1 text-xs text-destructive/90">
@@ -437,35 +645,20 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
           )}
 
           {successResult && (() => {
-            const isNormalizationIssue =
-              successResult.normalization_status === "unsupported" ||
-              successResult.normalization_status === "failed"
-            const headingText =
-              successResult.normalization_status === "unsupported"
-                ? "Event Ingested — Normalization Unsupported"
-                : successResult.normalization_status === "failed"
-                  ? "Event Ingested — Normalization Failed"
-                  : "Event Accepted for Ingestion"
+            const presentation = getIngestionOutcomePresentation(successResult)
+            const OutcomeIcon = presentation.Icon
             return (
               <div
                 role="status"
                 aria-live="polite"
-                className={
-                  isNormalizationIssue
-                    ? "space-y-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-300"
-                    : "space-y-2 rounded-md border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-400"
-                }
+                className={`space-y-2 rounded-md border p-3 text-sm ${presentation.containerClass}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-medium">
-                    {isNormalizationIssue ? (
-                      <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>{headingText}</span>
+                    <OutcomeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{presentation.heading}</span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {successResult.possible_duplicate && (
                       <Badge variant="outline" className="border-amber-500/40 text-amber-300">
                         duplicate raw_hash
@@ -497,16 +690,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                     )}
                   </div>
                 </div>
-                {successResult.normalization_status === "unsupported" && (
-                  <p className="text-xs text-amber-200/90">
-                    The raw envelope was recorded, but normalization for this source or payload format is unsupported. No normalized fields were fabricated.
-                  </p>
-                )}
-                {successResult.normalization_status === "failed" && (
-                  <p className="text-xs text-amber-200/90">
-                    The raw envelope was recorded, but backend normalization failed for this payload. Check any warnings below or review the submitted format.
-                  </p>
-                )}
+                <p className={presentation.noteClass}>{presentation.detailNote}</p>
                 <dl className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
                   <div>
                     <dt className="inline font-medium text-foreground">Ingestion ID: </dt>

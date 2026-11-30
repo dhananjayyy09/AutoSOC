@@ -8,8 +8,10 @@ threat classifications, or performing detection/enrichment.
 
 from datetime import datetime, timezone
 import ipaddress
+import math
 import ntpath
 import posixpath
+import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 import uuid
 
@@ -27,6 +29,7 @@ from app.events.schemas import (
 from app.events.validation import (
     ValidationErrorCategory,
     ValidationIssue,
+    has_unsafe_control_chars,
     validate_ingestion_envelope,
 )
 
@@ -133,8 +136,11 @@ def _format_utc_ms(dt: datetime) -> str:
 def _normalize_timestamp(value: Any) -> Optional[str]:
     """Convert ISO 8601 (with timezone) or Unix epoch float/int into ISO 8601 UTC."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        epoch = float(value)
+        if not math.isfinite(epoch) or epoch < 0.0:
+            return None
         try:
-            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+            dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
             return _format_utc_ms(dt)
         except (ValueError, OverflowError, OSError):
             return None
@@ -261,7 +267,9 @@ def _normalize_domain(value: Any) -> Optional[str]:
     if not isinstance(value, str):
         return None
     cleaned = value.strip().rstrip(".").lower()
-    return cleaned or None
+    if not cleaned or any(ch.isspace() for ch in cleaned) or has_unsafe_control_chars(cleaned):
+        return None
+    return cleaned
 
 
 def _extract_basename(path_value: Any) -> Tuple[Optional[str], Optional[str]]:
@@ -324,6 +332,85 @@ def _safe_int(value: Any) -> Optional[int]:
         return None
 
 
+def _safe_nonneg_int(value: Any) -> Optional[int]:
+    parsed = _safe_int(value)
+    if parsed is None or parsed < 0:
+        return None
+    return parsed
+
+
+def _sanitize_source_severity(
+    raw_value: Any, warnings: List[ValidationIssue]
+) -> Optional[Union[str, int]]:
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, bool) or not isinstance(raw_value, (str, int)):
+        warnings.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                field="metadata.source_severity",
+                message="Invalid source severity type; set to null",
+                severity="warning",
+            )
+        )
+        return None
+    if isinstance(raw_value, str):
+        cleaned = raw_value.strip()
+        if not cleaned or len(cleaned) > 128 or has_unsafe_control_chars(cleaned):
+            warnings.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                    field="metadata.source_severity",
+                    message="Unsafe or empty source severity string; set to null",
+                    severity="warning",
+                )
+            )
+            return None
+        return cleaned
+    return raw_value
+
+
+def _sanitize_host(
+    raw_host: Any, fallback_sensor_id: str, warnings: List[ValidationIssue]
+) -> str:
+    if isinstance(raw_host, str):
+        cleaned = raw_host.strip()
+        if cleaned and cleaned != "-":
+            if has_unsafe_control_chars(cleaned):
+                warnings.append(
+                    ValidationIssue(
+                        category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                        field="host",
+                        message="Source host contained unsafe control characters; using sensor_id",
+                        severity="warning",
+                    )
+                )
+                return fallback_sensor_id
+            return cleaned
+    return fallback_sensor_id
+
+
+def _sanitize_source_event_id(
+    raw_id: Any, warnings: List[ValidationIssue]
+) -> Optional[str]:
+    if raw_id is None or isinstance(raw_id, bool):
+        return None
+    cleaned = str(raw_id).strip()
+    if not cleaned or cleaned == "-":
+        return None
+    if len(cleaned) > 255 or has_unsafe_control_chars(cleaned):
+        warnings.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field="metadata.source_event_id",
+                message="Unsafe or oversized source_event_id; set to null",
+                severity="warning",
+            )
+        )
+        return None
+    return cleaned
+
+
 def _map_suricata(
     parsed: Dict[str, Any],
     envelope: Dict[str, Any],
@@ -339,8 +426,21 @@ def _map_suricata(
         )
 
     raw_event_type = parsed.get("event_type")
-    if isinstance(raw_event_type, str) and raw_event_type in _SURICATA_EVENT_TYPE_MAP:
-        event_type = _SURICATA_EVENT_TYPE_MAP[raw_event_type]
+    if (
+        not isinstance(raw_event_type, str)
+        or not raw_event_type.strip()
+        or has_unsafe_control_chars(raw_event_type)
+    ):
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+            field="event_type",
+            message="Suricata event missing valid string 'event_type'",
+            severity="error",
+        )
+
+    raw_event_type_clean = raw_event_type.strip()
+    if raw_event_type_clean in _SURICATA_EVENT_TYPE_MAP:
+        event_type = _SURICATA_EVENT_TYPE_MAP[raw_event_type_clean]
     else:
         event_type = "unknown"
         warnings.append(
@@ -373,24 +473,25 @@ def _map_suricata(
         file_hash = f"md5:{md5}"
         hashes_map = {"md5": md5}
 
-    source_severity = alert_obj.get("severity")
+    raw_source_severity = alert_obj.get("severity")
+    source_severity = _sanitize_source_severity(raw_source_severity, warnings)
     severity = 1
-    if raw_event_type == "alert" and isinstance(source_severity, int) and not isinstance(source_severity, bool):
+    if raw_event_type_clean == "alert" and isinstance(source_severity, int):
         severity = _SURICATA_SEVERITY_MAP.get(source_severity, 1)
 
-    host_val = parsed.get("host")
-    host = host_val.strip() if isinstance(host_val, str) and host_val.strip() else envelope["sensor_id"]
+    host = _sanitize_host(parsed.get("host"), envelope["sensor_id"], warnings)
 
     mapped_keys = {"timestamp", "event_type", "host", "src_ip", "dest_ip", "src_port", "dest_port", "proto"}
     source_fields = {k: v for k, v in parsed.items() if k not in mapped_keys}
-    if event_type == "unknown" and raw_event_type is not None:
-        source_fields["original_event_type"] = raw_event_type
+    if event_type == "unknown":
+        source_fields["original_event_type"] = raw_event_type_clean
 
     flow_id = parsed.get("flow_id")
-    source_event_id = (
+    source_event_id = _sanitize_source_event_id(
         f"flow_id:{str(flow_id).strip()}"
         if flow_id is not None and not isinstance(flow_id, bool) and str(flow_id).strip()
-        else None
+        else None,
+        warnings,
     )
 
     metadata: Dict[str, Any] = {
@@ -432,6 +533,13 @@ def _map_sysmon(
     warnings: List[ValidationIssue],
 ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
     event_id_str = str(parsed.get("EventID", "")).strip()
+    if not re.fullmatch(r"\d+", event_id_str) or int(event_id_str) <= 0:
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+            field="EventID",
+            message="Sysmon event missing valid positive integer 'System.EventID'",
+            severity="error",
+        )
     if event_id_str in _SYSMON_FILTERED_EVENT_IDS:
         return None, ValidationIssue(
             category=ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE,
@@ -463,8 +571,7 @@ def _map_sysmon(
         )
 
     event_data = parsed.get("EventData") if isinstance(parsed.get("EventData"), dict) else {}
-    computer = parsed.get("Computer")
-    host = computer.strip() if isinstance(computer, str) and computer.strip() else envelope["sensor_id"]
+    host = _sanitize_host(parsed.get("Computer"), envelope["sensor_id"], warnings)
 
     user, user_domain = _normalize_user(event_data.get("User"))
     process, process_path = _extract_basename(event_data.get("Image"))
@@ -496,12 +603,7 @@ def _map_sysmon(
 
     severity = _SYSMON_SEVERITY_MAP.get(event_type, 1)
 
-    raw_record_id = parsed.get("EventRecordID")
-    source_event_id = (
-        str(raw_record_id).strip() or None
-        if raw_record_id is not None and not isinstance(raw_record_id, bool)
-        else None
-    )
+    source_event_id = _sanitize_source_event_id(parsed.get("EventRecordID"), warnings)
 
     metadata: Dict[str, Any] = {
         "ingest_time": envelope["ingest_time"],
@@ -511,8 +613,8 @@ def _map_sysmon(
         "source_event_id": source_event_id,
         "process_path": process_path,
         "parent_process": parent_process,
-        "pid": _safe_int(event_data.get("ProcessId")),
-        "parent_pid": _safe_int(event_data.get("ParentProcessId")),
+        "pid": _safe_nonneg_int(event_data.get("ProcessId")),
+        "parent_pid": _safe_nonneg_int(event_data.get("ParentProcessId")),
         "user_domain": user_domain,
         "hashes": hashes_map,
         "source_fields": source_fields,
@@ -636,11 +738,7 @@ def _map_zeek(
         "pipeline_version": PIPELINE_VERSION,
         "raw_hash": envelope["raw_hash"],
         "sensor_id": envelope["sensor_id"],
-        "source_event_id": (
-            parsed["uid"].strip() or None
-            if isinstance(parsed.get("uid"), str)
-            else None
-        ),
+        "source_event_id": _sanitize_source_event_id(parsed.get("uid"), warnings),
         "hashes": hashes_map or None,
         "source_fields": source_fields,
         "tags": [],
@@ -700,25 +798,13 @@ def _map_auth(
         )
 
     event_type, severity = _AUTH_OUTCOME_MAP[outcome]
-    host_val = parsed.get("host")
-    host = (
-        host_val.strip()
-        if isinstance(host_val, str) and host_val.strip() and host_val.strip() != "-"
-        else envelope["sensor_id"]
-    )
+    host = _sanitize_host(parsed.get("host"), envelope["sensor_id"], warnings)
 
     raw_user = parsed.get("user")
     user, user_domain = _normalize_user(None if raw_user == "-" else raw_user)
     process, _ = _extract_basename(parsed.get("program"))
 
-    raw_src_event_id = parsed.get("source_event_id")
-    source_event_id = (
-        str(raw_src_event_id).strip() or None
-        if raw_src_event_id is not None and not isinstance(raw_src_event_id, bool)
-        else None
-    )
-    if source_event_id == "-":
-        source_event_id = None
+    source_event_id = _sanitize_source_event_id(parsed.get("source_event_id"), warnings)
 
     source_fields = {
         k: v
@@ -741,7 +827,7 @@ def _map_auth(
         "raw_hash": envelope["raw_hash"],
         "sensor_id": envelope["sensor_id"],
         "source_event_id": source_event_id,
-        "pid": _safe_int(parsed.get("pid")),
+        "pid": _safe_nonneg_int(parsed.get("pid")),
         "user_domain": user_domain,
         "source_fields": source_fields,
         "tags": [],
