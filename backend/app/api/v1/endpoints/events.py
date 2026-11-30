@@ -46,7 +46,10 @@ from app.events.normalization_service import NormalizationService
 from app.events.query_contract import (
     DEFAULT_QUERY_LIMIT,
     DEFAULT_QUERY_OFFSET,
+    MAX_DOMAIN_LENGTH,
     MAX_EVENT_TYPE_LENGTH,
+    MAX_HOST_LENGTH,
+    MAX_IP_LENGTH,
     MAX_QUERY_LIMIT,
     MAX_QUERY_OFFSET,
     MAX_SEARCH_LENGTH,
@@ -298,6 +301,31 @@ async def get_recent_normalized_events(
         le=5,
         description="Filter by exact severity level (1-5)",
     ),
+    host: Optional[str] = Query(
+        default=None,
+        max_length=MAX_HOST_LENGTH,
+        description="Filter by exact normalized source host (case-insensitive)",
+    ),
+    domain: Optional[str] = Query(
+        default=None,
+        max_length=MAX_DOMAIN_LENGTH,
+        description="Filter by canonicalized queried/contacted domain",
+    ),
+    ip: Optional[str] = Query(
+        default=None,
+        max_length=MAX_IP_LENGTH,
+        description="Filter by canonical IPv4/IPv6 matching source_ip or destination_ip",
+    ),
+    source_ip: Optional[str] = Query(
+        default=None,
+        max_length=MAX_IP_LENGTH,
+        description="Filter by canonical source IPv4/IPv6 address",
+    ),
+    destination_ip: Optional[str] = Query(
+        default=None,
+        max_length=MAX_IP_LENGTH,
+        description="Filter by canonical destination IPv4/IPv6 address",
+    ),
     start_time: Optional[str] = Query(
         default=None,
         description="Filter normalized event_timestamp >= start_time (ISO 8601 with timezone)",
@@ -320,10 +348,11 @@ async def get_recent_normalized_events(
         description="Sort direction (asc or desc)",
     ),
     db: AsyncSession = Depends(get_db),
+    normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> Any:
     """
-    Query normalized security events at the database level with canonical contract
-    validation (`query_contract.NormalizedEventQueryParams`), SQL filtering, search,
+    Query normalized security events with canonical contract validation
+    (`query_contract.NormalizedEventQueryParams`), service orchestration, SQL filtering,
     deterministic sorting, and offset pagination. Raw payloads are omitted.
     """
     try:
@@ -335,6 +364,11 @@ async def get_recent_normalized_events(
             event_category=event_category,
             event_type=event_type,
             severity=severity,
+            host=host,
+            domain=domain,
+            ip=ip,
+            source_ip=source_ip,
+            destination_ip=destination_ip,
             start_time=start_time,
             end_time=end_time,
             search=search,
@@ -355,9 +389,14 @@ async def get_recent_normalized_events(
             content={"message": "Validation error", "errors": errors},
         )
 
-    records, total = await query_normalized_events(db, query_params)
-    event_ids = [rec.event_id for rec in records if rec.event_id]
-    enrichment_map = await get_event_enrichments_by_event_ids(db, event_ids)
+    records, enrichment_map, total = (
+        await normalization_service.query_normalized_events_with_enrichments(
+            db,
+            query_params,
+            query_fn=query_normalized_events,
+            enrichments_fn=get_event_enrichments_by_event_ids,
+        )
+    )
     items = [
         _to_normalized_response(
             rec, enrichment_map.get(rec.event_id) if rec.event_id else None
@@ -459,12 +498,18 @@ async def list_event_enrichments(
 async def get_normalized_event(
     event_id: str,
     db: AsyncSession = Depends(get_db),
+    normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> NormalizedEventResponse:
     """Retrieve a single normalized security event by its stable event_id."""
-    record = await get_normalized_event_by_event_id(db, event_id)
-    if record is None:
+    found = await normalization_service.get_normalized_event_with_enrichment(
+        db,
+        event_id,
+        event_fn=get_normalized_event_by_event_id,
+        enrichment_fn=get_event_enrichment_by_event_id,
+    )
+    if found is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    enrichment_rec = await get_event_enrichment_by_event_id(db, event_id)
+    record, enrichment_rec = found
     return _to_normalized_response(record, enrichment_rec)
 
 
