@@ -46,6 +46,9 @@ class KafkaService:
                 self._generation += 1
                 self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
                 logger.info("Connected to Kafka successfully.")
+            except asyncio.CancelledError:
+                self.admin = None
+                raise
             except Exception as e:
                 category = classify_exception(e)
                 self._diagnostics.record_failure(
