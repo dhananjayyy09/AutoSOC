@@ -293,7 +293,17 @@ def _coerce_zeek_tsv_cell(
     is_collection = collection_inner_type is not None
 
     if raw_val == empty_field:
-        return True, ([] if is_collection else ""), None
+        if is_collection:
+            return True, [], None
+        if field_name in ("ts",) or declared_type == "time":
+            return True, raw_val, None
+        if field_name in _ZEEK_BOOL_FIELDS or declared_type == "bool":
+            return False, None, f"Empty placeholder not allowed in boolean Zeek TSV field '{field_name}'"
+        if field_name in _ZEEK_INT_COUNT_FIELDS or declared_type in ("count", "int"):
+            return False, None, f"Empty placeholder not allowed in numeric Zeek TSV field '{field_name}'"
+        if field_name in _ZEEK_FLOAT_NONNEG_FIELDS or declared_type in ("interval", "double"):
+            return False, None, f"Empty placeholder not allowed in numeric Zeek TSV field '{field_name}'"
+        return True, "", None
 
     if field_name == "ts" or declared_type == "time":
         try:
@@ -393,10 +403,14 @@ def _parse_zeek_tsv_header_and_row(
                     return False, None, "Malformed Zeek TSV '#unset_field' directive"
                 unset_field = parts[1]
             elif directive == "#path":
+                if declared_path is not None:
+                    return False, None, "Duplicate Zeek TSV '#path' directive"
                 if len(parts) != 2 or not parts[1].strip():
                     return False, None, "Malformed Zeek TSV '#path' directive"
                 declared_path = parts[1].strip().lower()
             elif directive == "#fields":
+                if fields is not None:
+                    return False, None, "Duplicate Zeek TSV '#fields' directive"
                 candidate_fields = parts[1:]
                 if not candidate_fields or any(not f or f != f.strip() for f in candidate_fields):
                     return False, None, "Malformed Zeek TSV '#fields' directive"
@@ -404,6 +418,8 @@ def _parse_zeek_tsv_header_and_row(
                     return False, None, "Duplicate columns in Zeek TSV '#fields' directive"
                 fields = candidate_fields
             elif directive == "#types":
+                if types is not None:
+                    return False, None, "Duplicate Zeek TSV '#types' directive"
                 candidate_types = parts[1:]
                 if not candidate_types or any(not _is_valid_zeek_type(t) for t in candidate_types):
                     return False, None, "Malformed Zeek TSV '#types' directive"
