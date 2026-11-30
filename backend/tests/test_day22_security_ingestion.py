@@ -57,7 +57,7 @@ class TestDay22SupportedTelemetryAndFocusedFixes(unittest.TestCase):
         self.normalizer = DeterministicEventNormalizer(parser=self.parser)
 
     def test_supported_sources_registry_and_valid_mappings(self) -> None:
-        self.assertEqual(SUPPORTED_PARSER_SOURCES, frozenset({"suricata", "sysmon", "zeek"}))
+        self.assertEqual(SUPPORTED_PARSER_SOURCES, frozenset({"suricata", "sysmon", "zeek", "auth"}))
 
         zeek_raw = json.dumps(
             {

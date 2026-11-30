@@ -664,6 +664,105 @@ def _map_zeek(
     }, None
 
 
+_AUTH_OUTCOME_MAP: Dict[str, Tuple[str, int]] = {
+    "success": ("auth.logon", 1),
+    "logoff": ("auth.logoff", 1),
+    "failure": ("auth.failure", 2),
+}
+
+
+def _map_auth(
+    parsed: Dict[str, Any],
+    envelope: Dict[str, Any],
+    warnings: List[ValidationIssue],
+) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
+    timestamp = _normalize_timestamp(parsed.get("timestamp"))
+    if timestamp is None:
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.INVALID_TIMESTAMP,
+            field="timestamp",
+            message="Auth event missing or invalid UTC ISO 8601 timestamp",
+            severity="error",
+        )
+
+    outcome = str(parsed.get("outcome", "")).strip().lower()
+    if outcome not in _AUTH_OUTCOME_MAP:
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+            field="outcome",
+            message="Auth event missing recognized authentication outcome",
+            severity="error",
+        )
+
+    event_type, severity = _AUTH_OUTCOME_MAP[outcome]
+    host_val = parsed.get("host")
+    host = (
+        host_val.strip()
+        if isinstance(host_val, str) and host_val.strip() and host_val.strip() != "-"
+        else envelope["sensor_id"]
+    )
+
+    raw_user = parsed.get("user")
+    user, user_domain = _normalize_user(None if raw_user == "-" else raw_user)
+    process, _ = _extract_basename(parsed.get("program"))
+
+    raw_src_event_id = parsed.get("source_event_id")
+    source_event_id = (
+        str(raw_src_event_id).strip() or None
+        if raw_src_event_id is not None and not isinstance(raw_src_event_id, bool)
+        else None
+    )
+    if source_event_id == "-":
+        source_event_id = None
+
+    source_fields = {
+        k: v
+        for k, v in parsed.items()
+        if k
+        in (
+            "auth_format",
+            "action",
+            "outcome",
+            "auth_method",
+            "invalid_user",
+            "program",
+        )
+        and v is not None
+    }
+
+    metadata: Dict[str, Any] = {
+        "ingest_time": envelope["ingest_time"],
+        "pipeline_version": PIPELINE_VERSION,
+        "raw_hash": envelope["raw_hash"],
+        "sensor_id": envelope["sensor_id"],
+        "source_event_id": source_event_id,
+        "pid": _safe_int(parsed.get("pid")),
+        "user_domain": user_domain,
+        "source_fields": source_fields,
+        "tags": [],
+    }
+
+    return {
+        "timestamp": timestamp,
+        "source": SourceTypeEnum.AUTH,
+        "event_category": _derive_event_category(event_type),
+        "event_type": event_type,
+        "host": host,
+        "severity": severity,
+        "user": user,
+        "source_ip": _normalize_ip(parsed.get("source_ip"), "source_ip", warnings),
+        "destination_ip": None,
+        "source_port": _normalize_port(parsed.get("source_port"), "source_port", warnings),
+        "destination_port": None,
+        "protocol": _normalize_protocol(parsed.get("protocol"), warnings),
+        "process": process,
+        "file_hash": None,
+        "domain": None,
+        "command_line": None,
+        "metadata": metadata,
+    }, None
+
+
 class DeterministicEventNormalizer:
     """
     Deterministic normalizer implementing EventNormalizerProtocol and providing
@@ -826,6 +925,8 @@ class DeterministicEventNormalizer:
             return _map_sysmon(parsed, envelope, warnings)
         if source_type == "zeek":
             return _map_zeek(parsed, envelope, warnings)
+        if source_type == "auth":
+            return _map_auth(parsed, envelope, warnings)
         return None, ValidationIssue(
             category=ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE,
             field="source_type",
