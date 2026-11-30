@@ -31,11 +31,15 @@ _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 _UNSAFE_CONTROL_CHAR_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
+_UNSAFE_MULTILINE_CONTROL_CHAR_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
+)
 
 
-def has_unsafe_control_chars(value: str) -> bool:
+def has_unsafe_control_chars(value: str, *, allow_multiline_tabs: bool = False) -> bool:
     """Return True when value contains ASCII/C1 control, zero-width, or Bidi override characters."""
-    return bool(_UNSAFE_CONTROL_CHAR_RE.search(value))
+    pattern = _UNSAFE_MULTILINE_CONTROL_CHAR_RE if allow_multiline_tabs else _UNSAFE_CONTROL_CHAR_RE
+    return bool(pattern.search(value))
 
 # Source types that have defined canonical ingestion formats vs. unsupported
 UNSUPPORTED_SOURCE_TYPES: Set[SourceTypeEnum] = {SourceTypeEnum.CUSTOM}
@@ -216,6 +220,13 @@ def _check_payload_structure(
                     message="raw_payload JSON for source_type 'zeek' must be a JSON object",
                     severity="error",
                 )
+        elif has_unsafe_control_chars(raw_payload, allow_multiline_tabs=True):
+            return ValidationIssue(
+                category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                field="raw_payload",
+                message="raw_payload TSV for source_type 'zeek' contains disallowed control characters",
+                severity="error",
+            )
     elif source_type == SourceTypeEnum.AUTH:
         if "\n" in stripped or "\r" in stripped or has_unsafe_control_chars(stripped):
             return ValidationIssue(
