@@ -623,8 +623,11 @@ def _map_zeek(
         "md5",
     }
     source_fields = {k: v for k, v in parsed.items() if k not in mapped_keys}
-    if parsed.get("log_format") == "zeek_tsv" and parsed.get("service"):
-        source_fields["service"] = parsed["service"]
+    if parsed.get("log_format") == "zeek_tsv":
+        if parsed.get("service"):
+            source_fields["service"] = parsed["service"]
+        if "query" in parsed:
+            source_fields["query"] = parsed["query"]
     if event_type == "unknown" and log_type is not None:
         source_fields["original_event_type"] = log_type
 

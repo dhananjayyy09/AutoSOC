@@ -1,10 +1,10 @@
 """
-AutoSOC - Deterministic Security Event Source Parser (Day 7 + Day 23 Auth + Day 24 Zeek conn.log TSV)
+AutoSOC - Deterministic Security Event Source Parser (Day 7 + Day 23 Auth + Day 24 conn.log + Day 25 dns.log)
 
 Implements SourceParserProtocol for explicitly supported telemetry formats:
 - suricata (EVE JSON)
 - sysmon (Windows Event XML)
-- zeek (Zeek JSON objects and bounded Zeek conn.log TSV)
+- zeek (Zeek JSON objects and bounded Zeek conn.log / dns.log TSV)
 - auth (Strict ISO-8601/timezone-offset Linux sshd/PAM syslog)
 
 Stateless, deterministic, no LLM usage, no network/DB calls, and sanitized errors.
@@ -107,10 +107,63 @@ _ZEEK_NON_CONN_FIELDS = frozenset(
     {"query", "qtype", "qtype_name", "method", "uri", "server_name", "cipher", "fuid", "mime_type", "note"}
 )
 _ZEEK_CONN_CONTEXT_FIELDS = frozenset({"uid", "id.orig_h", "id.resp_h", "proto", "conn_state"})
-_ZEEK_INT_COUNT_FIELDS = frozenset(
-    {"orig_bytes", "resp_bytes", "missed_bytes", "orig_pkts", "orig_ip_bytes", "resp_pkts", "resp_ip_bytes"}
+_ZEEK_DNS_DISTINGUISHING_FIELDS = frozenset(
+    {
+        "query",
+        "qtype",
+        "qtype_name",
+        "qclass",
+        "qclass_name",
+        "rcode",
+        "rcode_name",
+        "answers",
+        "TTLs",
+        "trans_id",
+        "rejected",
+    }
 )
-_ZEEK_FLOAT_NONNEG_FIELDS = frozenset({"duration"})
+_ZEEK_NON_DNS_FIELDS = frozenset(
+    {
+        "conn_state",
+        "orig_bytes",
+        "resp_bytes",
+        "history",
+        "method",
+        "uri",
+        "status_code",
+        "server_name",
+        "cipher",
+        "fuid",
+        "mime_type",
+        "note",
+    }
+)
+_ZEEK_OTHER_UNSUPPORTED_FIELDS = frozenset(
+    {"method", "uri", "status_code", "server_name", "cipher", "fuid", "mime_type", "note"}
+)
+_ZEEK_BOOL_FIELDS = frozenset({"local_orig", "local_resp", "AA", "TC", "RD", "RA", "rejected"})
+_ZEEK_INT_COUNT_FIELDS = frozenset(
+    {
+        "orig_bytes",
+        "resp_bytes",
+        "missed_bytes",
+        "orig_pkts",
+        "orig_ip_bytes",
+        "resp_pkts",
+        "resp_ip_bytes",
+        "trans_id",
+        "qclass",
+        "qtype",
+        "rcode",
+        "Z",
+    }
+)
+_ZEEK_FLOAT_NONNEG_FIELDS = frozenset({"duration", "rtt"})
+_ZEEK_COLLECTION_DEFAULT_INNER_TYPES: Dict[str, str] = {
+    "tunnel_parents": "string",
+    "answers": "string",
+    "TTLs": "interval",
+}
 
 
 def _is_valid_zeek_type(type_token: str) -> bool:
@@ -142,6 +195,62 @@ def _decode_zeek_separator(raw_spec: str) -> Optional[str]:
     return None
 
 
+def _coerce_zeek_collection_elements(
+    field_name: str,
+    raw_val: str,
+    inner_type: str,
+    *,
+    set_separator: str,
+) -> Tuple[bool, Optional[List[Any]], Optional[str]]:
+    if not raw_val:
+        return True, [], None
+
+    raw_items = raw_val.split(set_separator)
+    if inner_type in ("interval", "double"):
+        coerced_floats: List[float] = []
+        for item in raw_items:
+            if not item:
+                return False, None, f"Empty numeric element in Zeek TSV collection field '{field_name}'"
+            try:
+                fval = float(item)
+            except ValueError:
+                return False, None, f"Invalid numeric float element in Zeek TSV field '{field_name}'"
+            if not math.isfinite(fval):
+                return False, None, f"Non-finite numeric element in Zeek TSV field '{field_name}'"
+            if inner_type == "interval" and fval < 0.0:
+                return False, None, f"Negative interval element not allowed in Zeek TSV field '{field_name}'"
+            coerced_floats.append(fval)
+        return True, coerced_floats, None
+
+    if inner_type in ("count", "int"):
+        coerced_ints: List[int] = []
+        for item in raw_items:
+            if not re.fullmatch(r"-?\d+", item):
+                return False, None, f"Invalid numeric integer element in Zeek TSV field '{field_name}'"
+            num_val = int(item)
+            if inner_type == "count" and num_val < 0:
+                return False, None, f"Negative count element not allowed in Zeek TSV field '{field_name}'"
+            coerced_ints.append(num_val)
+        return True, coerced_ints, None
+
+    if inner_type == "bool":
+        coerced_bools: List[bool] = []
+        for item in raw_items:
+            if item == "T":
+                coerced_bools.append(True)
+            elif item == "F":
+                coerced_bools.append(False)
+            else:
+                return False, None, f"Invalid boolean element in Zeek TSV field '{field_name}'"
+        return True, coerced_bools, None
+
+    if inner_type == "port":
+        coerced_ports: List[Any] = [int(item) if re.fullmatch(r"-?\d+", item) else item for item in raw_items]
+        return True, coerced_ports, None
+
+    return True, raw_items, None
+
+
 def _coerce_zeek_tsv_cell(
     field_name: str,
     raw_val: str,
@@ -154,11 +263,17 @@ def _coerce_zeek_tsv_cell(
     if raw_val == unset_field:
         return True, None, None
 
-    is_empty = raw_val == empty_field
-    is_collection = bool(declared_type and declared_type.startswith(("set[", "vector["))) or (
-        field_name == "tunnel_parents"
+    is_bracket_collection = bool(
+        declared_type and declared_type.startswith(("set[", "vector[")) and declared_type.endswith("]")
     )
-    if is_empty:
+    collection_inner_type = (
+        declared_type[declared_type.find("[") + 1 : -1].strip()
+        if is_bracket_collection and declared_type is not None
+        else _ZEEK_COLLECTION_DEFAULT_INNER_TYPES.get(field_name)
+    )
+    is_collection = collection_inner_type is not None
+
+    if raw_val == empty_field:
         return True, ([] if is_collection else ""), None
 
     if field_name == "ts" or declared_type == "time":
@@ -175,40 +290,46 @@ def _coerce_zeek_tsv_cell(
             return True, int(raw_val), None
         return True, raw_val, None
 
-    if field_name in ("local_orig", "local_resp") or declared_type == "bool":
+    if is_collection and collection_inner_type is not None:
+        return _coerce_zeek_collection_elements(
+            field_name,
+            raw_val,
+            collection_inner_type,
+            set_separator=set_separator,
+        )
+
+    if field_name in _ZEEK_BOOL_FIELDS or declared_type == "bool":
         if raw_val == "T":
             return True, True, None
         if raw_val == "F":
             return True, False, None
-        return False, None, f"Invalid boolean value in Zeek conn.log field '{field_name}'"
+        return False, None, f"Invalid boolean value in Zeek TSV field '{field_name}'"
 
     if field_name in _ZEEK_INT_COUNT_FIELDS or declared_type in ("count", "int"):
         if not re.fullmatch(r"-?\d+", raw_val):
-            return False, None, f"Invalid numeric integer value in Zeek conn.log field '{field_name}'"
+            return False, None, f"Invalid numeric integer value in Zeek TSV field '{field_name}'"
         num_val = int(raw_val)
         if (declared_type == "count" or field_name in _ZEEK_INT_COUNT_FIELDS) and num_val < 0:
-            return False, None, f"Negative count not allowed in Zeek conn.log field '{field_name}'"
+            return False, None, f"Negative count not allowed in Zeek TSV field '{field_name}'"
         return True, num_val, None
 
     if field_name in _ZEEK_FLOAT_NONNEG_FIELDS or declared_type in ("interval", "double"):
         try:
             fval = float(raw_val)
         except ValueError:
-            return False, None, f"Invalid numeric float value in Zeek conn.log field '{field_name}'"
+            return False, None, f"Invalid numeric float value in Zeek TSV field '{field_name}'"
         if not math.isfinite(fval):
-            return False, None, f"Non-finite numeric value in Zeek conn.log field '{field_name}'"
+            return False, None, f"Non-finite numeric value in Zeek TSV field '{field_name}'"
         if (field_name in _ZEEK_FLOAT_NONNEG_FIELDS or declared_type == "interval") and fval < 0.0:
-            return False, None, f"Negative duration not allowed in Zeek conn.log field '{field_name}'"
+            return False, None, f"Negative interval not allowed in Zeek TSV field '{field_name}'"
         return True, fval, None
-
-    if is_collection:
-        parts = [p for p in raw_val.split(set_separator)] if raw_val else []
-        return True, parts, None
 
     return True, raw_val, None
 
 
-def _parse_zeek_tsv_conn(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+def _parse_zeek_tsv_header_and_row(
+    raw_payload: str,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
     if _ZEEK_CELL_CONTROL_RE.search(raw_payload):
         return False, None, "Zeek TSV payload contains disallowed control characters"
 
@@ -274,31 +395,14 @@ def _parse_zeek_tsv_conn(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any
 
         data_lines.append(line)
 
-    if declared_path is not None and declared_path != "conn":
-        return (
-            False,
-            None,
-            "Unsupported Zeek TSV log type; Day 24 TSV parser supports conn.log only",
-        )
-
     if fields is None:
         return False, None, "Zeek TSV payload missing required '#fields' directive"
 
     if types is not None and len(types) != len(fields):
         return False, None, "Zeek TSV '#types' column count does not match '#fields'"
 
-    field_set = set(fields)
-    if (field_set & _ZEEK_NON_CONN_FIELDS) or (
-        declared_path is None and not (field_set & _ZEEK_CONN_CONTEXT_FIELDS)
-    ):
-        return (
-            False,
-            None,
-            "Unsupported Zeek TSV log type; Day 24 TSV parser supports conn.log only",
-        )
-
     if not data_lines:
-        return False, None, "Zeek TSV payload missing connection data record"
+        return False, None, "Zeek TSV payload missing data record"
     if len(data_lines) > 1:
         return False, None, "Zeek TSV payload must contain a single data record per envelope"
 
@@ -310,8 +414,34 @@ def _parse_zeek_tsv_conn(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any
             f"Zeek TSV column count mismatch: expected {len(fields)}, got {len(cells)}",
         )
 
+    return (
+        True,
+        {
+            "declared_path": declared_path,
+            "fields": fields,
+            "types": types,
+            "cells": cells,
+            "set_separator": set_separator,
+            "empty_field": empty_field,
+            "unset_field": unset_field,
+        },
+        None,
+    )
+
+
+def _coerce_zeek_tsv_record(
+    log_type: str,
+    header_data: Dict[str, Any],
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    fields: List[str] = header_data["fields"]
+    types: Optional[List[str]] = header_data["types"]
+    cells: List[str] = header_data["cells"]
+    set_separator: str = header_data["set_separator"]
+    empty_field: str = header_data["empty_field"]
+    unset_field: str = header_data["unset_field"]
+
     parsed: Dict[str, Any] = {
-        "log_type": "conn",
+        "log_type": log_type,
         "log_format": "zeek_tsv",
     }
     for idx, field_name in enumerate(fields):
@@ -331,11 +461,113 @@ def _parse_zeek_tsv_conn(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any
     return True, parsed, None
 
 
+def _parse_zeek_tsv_conn(
+    raw_payload: str,
+    header_data: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    if header_data is None:
+        ok, header_data, err = _parse_zeek_tsv_header_and_row(raw_payload)
+        if not ok or header_data is None:
+            return False, None, err
+
+    declared_path: Optional[str] = header_data["declared_path"]
+    field_set = set(header_data["fields"])
+
+    if declared_path is not None and declared_path != "conn":
+        return (
+            False,
+            None,
+            "Unsupported Zeek TSV log type; conn.log adapter supports '#path conn' only",
+        )
+
+    if (field_set & _ZEEK_NON_CONN_FIELDS) or (
+        declared_path is None and not (field_set & _ZEEK_CONN_CONTEXT_FIELDS)
+    ):
+        return (
+            False,
+            None,
+            "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
+        )
+
+    return _coerce_zeek_tsv_record("conn", header_data)
+
+
+def _parse_zeek_tsv_dns(
+    raw_payload: str,
+    header_data: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    if header_data is None:
+        ok, header_data, err = _parse_zeek_tsv_header_and_row(raw_payload)
+        if not ok or header_data is None:
+            return False, None, err
+
+    declared_path: Optional[str] = header_data["declared_path"]
+    field_set = set(header_data["fields"])
+
+    if declared_path is not None and declared_path != "dns":
+        return (
+            False,
+            None,
+            "Unsupported Zeek TSV log type; dns.log adapter supports '#path dns' only",
+        )
+
+    if field_set & _ZEEK_NON_DNS_FIELDS:
+        return (
+            False,
+            None,
+            "Zeek dns.log TSV payload contains fields incompatible with '#path dns'",
+        )
+
+    if "ts" not in field_set:
+        return False, None, "Zeek dns.log TSV payload missing required 'ts' field"
+    if "query" not in field_set:
+        return False, None, "Zeek dns.log TSV payload missing required 'query' field"
+
+    return _coerce_zeek_tsv_record("dns", header_data)
+
+
+def _parse_zeek_tsv(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    ok, header_data, err = _parse_zeek_tsv_header_and_row(raw_payload)
+    if not ok or header_data is None:
+        return False, None, err
+
+    declared_path: Optional[str] = header_data["declared_path"]
+    field_set = set(header_data["fields"])
+
+    if declared_path == "conn":
+        return _parse_zeek_tsv_conn(raw_payload, header_data=header_data)
+    if declared_path == "dns":
+        return _parse_zeek_tsv_dns(raw_payload, header_data=header_data)
+    if declared_path is not None:
+        return (
+            False,
+            None,
+            "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
+        )
+
+    if field_set & _ZEEK_OTHER_UNSUPPORTED_FIELDS:
+        return (
+            False,
+            None,
+            "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
+        )
+    if (field_set & _ZEEK_DNS_DISTINGUISHING_FIELDS) and not (field_set & _ZEEK_NON_DNS_FIELDS):
+        return _parse_zeek_tsv_dns(raw_payload, header_data=header_data)
+    if field_set & _ZEEK_CONN_CONTEXT_FIELDS:
+        return _parse_zeek_tsv_conn(raw_payload, header_data=header_data)
+
+    return (
+        False,
+        None,
+        "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
+    )
+
+
 def _parse_zeek_payload(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
     stripped = raw_payload.strip()
     if stripped.startswith("{"):
         return _parse_zeek_json(raw_payload)
-    return _parse_zeek_tsv_conn(raw_payload)
+    return _parse_zeek_tsv(raw_payload)
 
 
 def _parse_zeek_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:

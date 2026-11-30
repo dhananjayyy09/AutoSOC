@@ -323,16 +323,16 @@ class TestDay24ZeekConnTsvValidationAndIsolation(unittest.TestCase):
         multi_row = _build_zeek_tsv(["ts", "uid", "proto"], ["1796057400.0", "U1", "tcp"]) + "\n1796057401.0\tU2\tudp"
         self.assertEqual(self.normalizer.normalize_envelope(_zeek_envelope(multi_row)).normalization_status, NormalizationStatusEnum.FAILED)
 
-        # Unsupported Zeek log formats (#path dns/http/ssl/files or DNS/HTTP #fields)
-        for path_name in ("dns", "http", "ssl", "files"):
+        # Unsupported Zeek log formats (#path http/ssl/files/notice or HTTP #fields)
+        for path_name in ("http", "ssl", "files", "notice"):
             unsup_path = _build_zeek_tsv(["ts", "uid", "proto"], ["1796057400.0", "U1", "udp"], path=path_name)
             res = self.normalizer.normalize_envelope(_zeek_envelope(unsup_path))
             self.assertEqual(res.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
             self.assertEqual(res.errors[0].category, ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE)
 
-        dns_no_path = _build_zeek_tsv(["ts", "uid", "query", "qtype_name"], ["1796057400.0", "UDns1", "ex.invalid", "A"], path=None)
-        res_dns = self.normalizer.normalize_envelope(_zeek_envelope(dns_no_path))
-        self.assertEqual(res_dns.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
+        http_no_path = _build_zeek_tsv(["ts", "uid", "method", "uri"], ["1796057400.0", "UHttp1", "GET", "/login"], path=None)
+        res_http = self.normalizer.normalize_envelope(_zeek_envelope(http_no_path))
+        self.assertEqual(res_http.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
 
     def test_oversized_zeek_tsv_payload_and_sanitized_errors(self) -> None:
         secret = "SYNTHETIC_ZEEK_SECRET_MUST_NOT_LEAK"
