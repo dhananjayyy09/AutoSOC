@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy import text
 from app.core.config import settings
-from app.core.diagnostics import DependencyHealthTracker, classify_exception
+from app.core.diagnostics import DependencyHealthTracker, LoopAsyncLock, classify_exception
 from app.db.base import Base
 
 logger = logging.getLogger("autosoc")
@@ -14,6 +14,7 @@ logger = logging.getLogger("autosoc")
 engine = create_async_engine(settings.async_database_uri, echo=False, pool_pre_ping=True)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 _db_diagnostics = DependencyHealthTracker("postgres")
+_db_lifecycle_lock = LoopAsyncLock()
 _db_connected: bool = False
 _db_generation: int = 0
 
@@ -78,36 +79,43 @@ async def init_db(timeout_seconds: Optional[float] = None) -> bool:
             else settings.INFRA_CONNECT_TIMEOUT_SECONDS
         ),
     )
-    start = time.perf_counter()
-    try:
-        await asyncio.wait_for(_init_db_schema(), timeout=timeout)
-        _db_generation += 1
-        _db_connected = True
-        _db_diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
-        logger.info("Connected to PostgreSQL and verified schema successfully.")
-        return True
-    except Exception as e:
-        category = classify_exception(e)
-        _db_diagnostics.record_failure(
-            category=category,
-            error_type=type(e).__name__,
-            summary=str(e) or type(e).__name__,
-            latency_ms=(time.perf_counter() - start) * 1000.0,
-            log_failure=False,
-        )
-        logger.error(
-            "Failed to connect to PostgreSQL [category=%s type=%s].",
-            category.value,
-            type(e).__name__,
-        )
-        return False
+    async with _db_lifecycle_lock.get():
+        start = time.perf_counter()
+        try:
+            await asyncio.wait_for(_init_db_schema(), timeout=timeout)
+            _db_generation += 1
+            _db_connected = True
+            _db_diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
+            logger.info("Connected to PostgreSQL and verified schema successfully.")
+            return True
+        except asyncio.CancelledError:
+            _db_connected = False
+            raise
+        except Exception as e:
+            _db_connected = False
+            category = classify_exception(e)
+            _db_diagnostics.record_failure(
+                category=category,
+                error_type=type(e).__name__,
+                summary=str(e) or type(e).__name__,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                log_failure=False,
+            )
+            logger.error(
+                "Failed to connect to PostgreSQL [category=%s type=%s].",
+                category.value,
+                type(e).__name__,
+            )
+            return False
 
 async def close_db():
     global _db_connected, _db_generation
-    logger.info("Disposing PostgreSQL engine connections.")
-    _db_generation += 1
-    was_connected = _db_connected
-    _db_connected = False
-    await engine.dispose()
-    if was_connected or _db_diagnostics.last_status != "degraded":
-        _db_diagnostics.record_closed()
+    async with _db_lifecycle_lock.get():
+        logger.info("Disposing PostgreSQL engine connections.")
+        _db_generation += 1
+        was_connected = _db_connected
+        _db_connected = False
+        try:
+            await engine.dispose()
+        finally:
+            _db_diagnostics.record_closed(preserve_degraded=not was_connected)
