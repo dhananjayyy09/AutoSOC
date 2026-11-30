@@ -301,12 +301,15 @@ def validate_event_metadata(
     for list_key in ("mitre_techniques", "tags"):
         if list_key in metadata and metadata[list_key] is not None:
             val = metadata[list_key]
-            if not isinstance(val, list) or not all(isinstance(item, str) for item in val):
+            if (
+                not isinstance(val, list)
+                or not all(isinstance(item, str) and not has_unsafe_control_chars(item) for item in val)
+            ):
                 issues.append(
                     ValidationIssue(
                         category=ValidationErrorCategory.INVALID_METADATA,
                         field=f"metadata.{list_key}",
-                        message=f"metadata.{list_key} must be an array of strings",
+                        message=f"metadata.{list_key} must be an array of sanitized strings",
                         severity="error",
                     )
                 )
