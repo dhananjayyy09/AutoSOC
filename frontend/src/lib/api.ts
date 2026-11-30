@@ -88,11 +88,10 @@ function extractSafeCorrelationId(response: Response): string | undefined {
   if (!response?.headers || typeof response.headers.get !== "function") {
     return undefined;
   }
-  const raw =
-    response.headers.get("x-request-id") ?? response.headers.get("x-correlation-id");
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  return VALID_CORRELATION_ID_RE.test(trimmed) ? trimmed : undefined;
+  const primary = response.headers.get("x-request-id")?.trim();
+  const fallback = response.headers.get("x-correlation-id")?.trim();
+  const candidate = primary ? primary : fallback;
+  return candidate && VALID_CORRELATION_ID_RE.test(candidate) ? candidate : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -721,9 +720,19 @@ function normalizeEnrichmentContext(
                     : typeof tiObj?.evidence === "string"
                       ? tiObj.evidence
                       : null;
-          const confidence =
+          const resolvedVerdict =
+            typeof item.verdict === "string"
+              ? item.verdict
+              : typeof item.reputation === "string"
+                ? item.reputation
+                : typeof tiObj?.verdict === "string"
+                  ? tiObj.verdict
+                  : null;
+          const isUnknownVerdict = resolvedVerdict?.trim().toLowerCase() === "unknown";
+          const rawConfidence =
             sanitizeNonNegativeNumber(item.confidence) ??
             sanitizeNonNegativeNumber(tiObj?.confidence);
+          const confidence = isUnknownVerdict ? null : rawConfidence;
           const cached =
             typeof item.cached === "boolean"
               ? item.cached
@@ -771,14 +780,7 @@ function normalizeEnrichmentContext(
                   : typeof item.verdict === "string"
                     ? item.verdict
                     : null,
-            verdict:
-              typeof item.verdict === "string"
-                ? item.verdict
-                : typeof item.reputation === "string"
-                  ? item.reputation
-                  : typeof tiObj?.verdict === "string"
-                    ? tiObj.verdict
-                    : null,
+            verdict: resolvedVerdict,
             provider: providerName,
             source_field: sourceField,
             enriched_at:

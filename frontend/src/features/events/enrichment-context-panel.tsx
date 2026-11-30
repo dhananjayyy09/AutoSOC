@@ -46,7 +46,7 @@ function isNonNegativeFiniteNumber(value: unknown): value is number {
 }
 
 function formatConfidence(confidence: number | null | undefined): string | null {
-  if (!isNonNegativeFiniteNumber(confidence)) return null
+  if (!isNonNegativeFiniteNumber(confidence) || confidence > 100) return null
   if (confidence <= 1) {
     return `${Math.round(confidence * 100)}%`
   }
@@ -381,7 +381,8 @@ export function EnrichmentContextPanel({
                   ? provObj.source_fields.join(", ")
                   : null)
               const evidenceText = obs.evidence_summary ?? provObj?.evidence ?? null
-              const confidenceText = formatConfidence(obs.confidence)
+              const isUnknownVerdict = obs.verdict?.trim().toLowerCase() === "unknown"
+              const confidenceText = isUnknownVerdict ? null : formatConfidence(obs.confidence)
               const provenanceTitle = [
                 provenanceSummary ? `Extracted from normalized field: ${provenanceSummary}` : null,
                 provObj?.method ? `Method: ${provObj.method}` : null,

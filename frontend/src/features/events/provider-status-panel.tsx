@@ -328,6 +328,8 @@ export function ProviderStatusPanel({
                     {provider.is_live === true &&
                       provider.enabled !== false &&
                       provider.configured !== false &&
+                      typeof provider.status === "string" &&
+                      !["disabled", "unconfigured"].includes(provider.status.trim().toLowerCase()) &&
                       !isMockOrFixtureProvider(provider) && (
                         <Badge variant="outline" className="text-[11px]">
                           Live TI
