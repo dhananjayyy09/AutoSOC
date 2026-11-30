@@ -3,7 +3,8 @@ import time
 from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.diagnostics import ErrorCategory, classify_exception
 from app.core.logging import (
@@ -23,6 +24,14 @@ def _sanitize_exception_message(exc: Exception) -> str:
     return raw if raw else type(exc).__name__
 
 
+def _correlation_headers(request: Request, extra: dict[str, str] | None = None) -> dict[str, str] | None:
+    headers = dict(extra) if extra else {}
+    cid = getattr(getattr(request, "state", None), "correlation_id", None)
+    if isinstance(cid, str) and cid:
+        headers.setdefault(CORRELATION_ID_HEADER, cid)
+    return headers or None
+
+
 # ---------------------------------------------------------------------------
 # Global unhandled-exception handler (500)
 # ---------------------------------------------------------------------------
@@ -38,12 +47,10 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
         type(exc).__name__,
         _sanitize_exception_message(exc),
     )
-    cid = getattr(getattr(request, "state", None), "correlation_id", None)
-    headers = {CORRELATION_ID_HEADER: cid} if isinstance(cid, str) and cid else None
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"message": "Internal Server Error"},
-        headers=headers,
+        headers=_correlation_headers(request),
     )
 
 
@@ -75,6 +82,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={"message": "Validation error", "errors": errors},
+        headers=_correlation_headers(request),
     )
 
 
@@ -94,11 +102,12 @@ async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail},
-            headers=getattr(exc, "headers", None),
+            headers=_correlation_headers(request, getattr(exc, "headers", None)),
         )
     return JSONResponse(
         status_code=status.HTTP_404_NOT_FOUND,
         content={"message": "Not found"},
+        headers=_correlation_headers(request),
     )
 
 
@@ -117,6 +126,7 @@ async def duplicate_ingestion_handler(request: Request, exc: Exception) -> JSONR
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
         content={"message": "Duplicate ingestion_id: event envelope already exists"},
+        headers=_correlation_headers(request),
     )
 
 
@@ -133,6 +143,7 @@ async def persistence_exception_handler(request: Request, exc: Exception) -> JSO
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"message": "Internal Server Error"},
+        headers=_correlation_headers(request),
     )
 
 
@@ -140,41 +151,63 @@ async def persistence_exception_handler(request: Request, exc: Exception) -> JSO
 # Request / response logging & correlation middleware
 # ---------------------------------------------------------------------------
 
-class RequestLoggingMiddleware(BaseHTTPMiddleware):
+class RequestLoggingMiddleware:
     """
-    Attach a validated per-request correlation ID and log HTTP method, path,
-    status code, and duration.
+    Pure ASGI middleware that attaches a validated per-request correlation ID
+    and logs HTTP method, path, status code, and duration while preserving
+    cancellation semantics.
 
     Sensitive headers (Authorization, Cookie, X-API-Key) and request bodies
     are intentionally NOT logged to avoid credential exposure.
     """
 
-    async def dispatch(self, request: Request, call_next):
-        raw_cid = request.headers.get(CORRELATION_ID_HEADER) or request.headers.get("X-Correlation-ID")
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        raw_cid = headers.get(CORRELATION_ID_HEADER) or headers.get("X-Correlation-ID")
         correlation_id = normalize_correlation_id(raw_cid)
-        request.state.correlation_id = correlation_id
+        state = scope.setdefault("state", {})
+        state["correlation_id"] = correlation_id
+
+        status_code: int | None = None
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+                mutable_headers = MutableHeaders(scope=message)
+                mutable_headers[CORRELATION_ID_HEADER] = correlation_id
+            await send(message)
+
         token = set_correlation_id(correlation_id)
         start = time.perf_counter()
         try:
             try:
-                response = await call_next(request)
+                await self.app(scope, receive, send_wrapper)
             except Exception as exc:
-                response = await global_exception_handler(request, exc)
+                if status_code is not None:
+                    raise
+                response = await global_exception_handler(Request(scope, receive=receive), exc)
+                await response(scope, receive, send_wrapper)
         finally:
             reset_correlation_id(token)
 
-        duration_ms = (time.perf_counter() - start) * 1000
-        response.headers[CORRELATION_ID_HEADER] = correlation_id
-        # Re-bind briefly so HTTP completion log line carries the request correlation_id
-        log_token = set_correlation_id(correlation_id)
-        try:
-            logger.info(
-                "HTTP %s %s -> %d (%.1fms)",
-                request.method,
-                request.url.path,
-                response.status_code,
-                duration_ms,
-            )
-        finally:
-            reset_correlation_id(log_token)
-        return response
+        if status_code is not None:
+            duration_ms = (time.perf_counter() - start) * 1000
+            log_token = set_correlation_id(correlation_id)
+            try:
+                logger.info(
+                    "HTTP %s %s -> %d (%.1fms)",
+                    scope.get("method", "GET"),
+                    scope.get("path", "/"),
+                    status_code,
+                    duration_ms,
+                )
+            finally:
+                reset_correlation_id(log_token)

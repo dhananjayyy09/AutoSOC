@@ -49,6 +49,14 @@ class QdrantService:
                 self._generation += 1
                 self._diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
                 logger.info("Connected to Qdrant successfully.")
+            except asyncio.CancelledError:
+                if client is not None:
+                    try:
+                        await client.close()
+                    except Exception:
+                        pass
+                self.client = None
+                raise
             except Exception as e:
                 category = classify_exception(e)
                 self._diagnostics.record_failure(
@@ -78,13 +86,7 @@ class QdrantService:
         client = self.client
         gen = self._generation
         if not client:
-            self._diagnostics.record_failure(
-                category=ErrorCategory.NOT_INITIALIZED,
-                error_type="ClientNotInitialized",
-                summary="Qdrant client is not initialized",
-                uninitialized=True,
-                log_failure=False,
-            )
+            self._diagnostics.record_uninitialized("Qdrant client is not initialized")
             return False
         start = time.perf_counter()
         try:
