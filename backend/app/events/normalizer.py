@@ -623,6 +623,8 @@ def _map_zeek(
         "md5",
     }
     source_fields = {k: v for k, v in parsed.items() if k not in mapped_keys}
+    if parsed.get("log_format") == "zeek_tsv" and parsed.get("service"):
+        source_fields["service"] = parsed["service"]
     if event_type == "unknown" and log_type is not None:
         source_fields["original_event_type"] = log_type
 
@@ -854,15 +856,28 @@ class DeterministicEventNormalizer:
 
         ok, parsed, parse_err = self._parser.parse(env.raw_payload, source_type)
         if not ok or parsed is None:
+            is_unsupported_format = (
+                source_type == "zeek"
+                and isinstance(parse_err, str)
+                and parse_err.startswith("Unsupported Zeek TSV")
+            )
             return NormalizationResult(
-                normalization_status=NormalizationStatusEnum.FAILED,
+                normalization_status=(
+                    NormalizationStatusEnum.UNSUPPORTED
+                    if is_unsupported_format
+                    else NormalizationStatusEnum.FAILED
+                ),
                 ingestion_id=env.ingestion_id,
                 sensor_id=env.sensor_id,
                 source_type=source_type,
                 raw_hash=env.raw_hash,
                 errors=[
                     ValidationIssue(
-                        category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                        category=(
+                            ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE
+                            if is_unsupported_format
+                            else ValidationErrorCategory.MALFORMED_PAYLOAD
+                        ),
                         field="raw_payload",
                         message=parse_err or "Failed to parse raw_payload",
                         severity="error",
