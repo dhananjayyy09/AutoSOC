@@ -151,7 +151,7 @@ ZEEK_DNS_TSV_CONTRACT: Dict[str, object] = {
     },
     "column_ordering": "header_driven",
     "timestamp_representation": "epoch_float_or_decimal_seconds -> ISO 8601 UTC",
-    "required_fields": ("ts",),
+    "required_fields": ("ts", "query"),
     "top_level_fields": (
         "ts",
         "id.orig_h",

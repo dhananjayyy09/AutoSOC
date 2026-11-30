@@ -9,8 +9,7 @@ Focused integration, contract, compatibility, safety, and regression tests:
   3. HTTP ingestion & retrieval API serialization (POST /api/v1/events/ingest,
      GET /api/v1/events/ingested, GET /api/v1/events/normalized/{event_id}),
      duplicate raw_hash flagging, and 409 duplicate ingestion_id conflict
-  4. Raw payload & SHA-256 provenance preservation (including current baseline behavior
-     while Pranjal's Day 25 DNS TSV parser is pending)
+  4. Raw payload & SHA-256 provenance preservation on integrated normalization success & failure
   5. Safe failure isolation on malformed DNS records without payload/secret leakage
   6. Unsupported Zeek paths (#path http/ssl/files/weird/notice) isolation
   7. Zero regression for existing Zeek conn.log TSV, Zeek JSON, and auth ingestion
@@ -144,6 +143,7 @@ def test_zeek_dns_tsv_contract_and_kafka_routing_compatibility():
     assert ZEEK_DNS_TSV_CONTRACT["log_path"] == "dns"
     assert ZEEK_DNS_TSV_CONTRACT["format"] == "zeek_dns_tsv"
     assert ZEEK_DNS_TSV_CONTRACT["column_ordering"] == "header_driven"
+    assert ZEEK_DNS_TSV_CONTRACT["required_fields"] == ("ts", "query")
     assert "zeek_dns_tsv" in ZEEK_DNS_TSV_CONTRACT["accepted_formats"]
     assert "zeek_conn_tsv" in ZEEK_DNS_TSV_CONTRACT["accepted_formats"]
     assert "zeek_json" in ZEEK_DNS_TSV_CONTRACT["accepted_formats"]
@@ -296,8 +296,8 @@ def test_zeek_dns_parser_output_matches_normalizer_and_persistence_model():
 
 
 def test_zeek_dns_tsv_ingestion_api_raw_evidence_and_duplicate_handling():
-    # 1. Baseline ingestion preserves raw evidence verbatim (currently unsupported until Pranjal's parser lands)
-    async def _run_baseline_preservation():
+    # 1. Integrated CRLF DNS TSV ingestion normalizes cleanly and preserves raw evidence verbatim
+    async def _run_integrated_crlf_preservation():
         ingestion_service = IngestionService()
         norm_service = NormalizationService()
         session = InMemoryFakeSession()
@@ -314,26 +314,22 @@ def test_zeek_dns_tsv_ingestion_api_raw_evidence_and_duplicate_handling():
         )
         assert isinstance(resp, EventIngestionResponse)
         assert resp.status == "accepted"
-        assert resp.normalization_status == NormalizationStatusEnum.UNSUPPORTED.value
-        assert resp.event_id is None
+        assert resp.normalization_status == NormalizationStatusEnum.NORMALIZED.value
+        assert resp.event_id is not None
         assert len(session.rows) == 1
         assert session.rows[0].raw_payload == env1["raw_payload"]
         assert session.rows[0].raw_hash == compute_raw_hash(env1["raw_payload"])
 
-    asyncio.run(_run_baseline_preservation())
+    asyncio.run(_run_integrated_crlf_preservation())
 
-    # 2. Full HTTP API cycle with contract-compliant parser double
+    # 2. Full HTTP API cycle through the REAL integrated NormalizationService (parser + normalizer)
     isolated_app = create_app()
     session = InMemoryFakeSession()
 
     async def _override_db():
         yield session
 
-    from app.api.v1.endpoints.events import get_normalization_service
-
-    contract_norm_service = NormalizationService(parser=_ContractCompliantDnsParserDouble())
     isolated_app.dependency_overrides[get_db] = _override_db
-    isolated_app.dependency_overrides[get_normalization_service] = lambda: contract_norm_service
 
     payload1 = _valid_envelope_payload(
         ingestion_id="33333333-3333-4333-8333-333333333333",
@@ -448,27 +444,24 @@ def test_malformed_dns_records_fail_safely_without_leaking_payload_and_unsupport
 
     # Invalid timestamp in parsed DNS payload fails normalization safely without losing raw evidence
     async def _run_malformed_timestamp_and_unsupported_paths():
-        bad_ts_parsed = _contract_parsed_dns_dict()
-        bad_ts_parsed["ts"] = "not-a-timestamp"
-        norm_bad_ts = NormalizationService(
-            parser=_ContractCompliantDnsParserDouble(parsed_override=bad_ts_parsed)
-        )
+        # Invalid timestamp in real DNS TSV payload fails normalization safely without losing raw evidence
+        bad_ts_tsv = _SAMPLE_ZEEK_DNS_TSV.replace("1796061600.125000", "not-a-timestamp")
+        real_norm = NormalizationService()
         ing_svc = IngestionService()
         raw_env = _valid_envelope_payload(
             ingestion_id=str(uuid4()),
             source_type="zeek",
-            raw_payload=_SAMPLE_ZEEK_DNS_TSV,
+            raw_payload=bad_ts_tsv,
         )
         r_bad = await ing_svc.ingest_envelope(
-            session, raw_env, normalization_service=norm_bad_ts
+            session, raw_env, normalization_service=real_norm
         )
         assert r_bad.status == "accepted"
         assert r_bad.normalization_status == "failed"
         assert r_bad.event_id is None
-        assert session.rows[-1].raw_payload == _SAMPLE_ZEEK_DNS_TSV
+        assert session.rows[-1].raw_payload == bad_ts_tsv
 
         # Unsupported Zeek paths (http, ssl, files, weird, notice) never enter DNS or conn parsing
-        real_norm = NormalizationService()
         for unsup_path in ("http", "ssl", "files", "weird", "notice"):
             unsup_tsv = "\n".join(
                 [

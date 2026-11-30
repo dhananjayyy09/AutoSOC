@@ -363,7 +363,15 @@ export function extractZeekDnsDetails(
     cleanZeekText(sourceFields._path)?.toLowerCase();
   const isZeekSource = String(event.source).toLowerCase() === "zeek";
 
-  const hasDnsSpecificFields =
+  if (
+    declaredLogType === "conn" ||
+    declaredLogType === "http" ||
+    declaredLogType === "ssl"
+  ) {
+    return null;
+  }
+
+  const hasExplicitDnsFields =
     qtype !== null ||
     qtypeName !== null ||
     qclass !== null ||
@@ -375,12 +383,17 @@ export function extractZeekDnsDetails(
     parsedAnswers.present ||
     ttls.length > 0 ||
     hasAnyQueryFlag ||
-    (isZeekSource && query !== null);
+    cleanZeekText(sourceFields.query) !== null;
+
+  const isNonDnsEventType =
+    Boolean(eventTypeLower) && eventTypeLower !== "network.dns";
 
   const isDnsEvent =
     declaredLogType === "dns" ||
     (isZeekSource && eventTypeLower === "network.dns") ||
-    (isZeekSource && hasDnsSpecificFields);
+    (isZeekSource &&
+      !isNonDnsEventType &&
+      (hasExplicitDnsFields || query !== null));
 
   if (!isDnsEvent) {
     return null;

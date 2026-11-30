@@ -104,7 +104,26 @@ _ZEEK_CELL_CONTROL_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
 _ZEEK_NON_CONN_FIELDS = frozenset(
-    {"query", "qtype", "qtype_name", "method", "uri", "server_name", "cipher", "fuid", "mime_type", "note"}
+    {
+        "query",
+        "qtype",
+        "qtype_name",
+        "qclass",
+        "qclass_name",
+        "rcode",
+        "rcode_name",
+        "answers",
+        "TTLs",
+        "trans_id",
+        "rejected",
+        "method",
+        "uri",
+        "server_name",
+        "cipher",
+        "fuid",
+        "mime_type",
+        "note",
+    }
 )
 _ZEEK_CONN_CONTEXT_FIELDS = frozenset({"uid", "id.orig_h", "id.resp_h", "proto", "conn_state"})
 _ZEEK_DNS_DISTINGUISHING_FIELDS = frozenset(
