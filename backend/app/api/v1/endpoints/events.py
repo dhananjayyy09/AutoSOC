@@ -46,7 +46,10 @@ from app.events.normalization_service import NormalizationService
 from app.events.query_contract import (
     DEFAULT_QUERY_LIMIT,
     DEFAULT_QUERY_OFFSET,
+    MAX_DOMAIN_FILTER_LENGTH,
     MAX_EVENT_TYPE_LENGTH,
+    MAX_HOST_FILTER_LENGTH,
+    MAX_IP_FILTER_LENGTH,
     MAX_QUERY_LIMIT,
     MAX_QUERY_OFFSET,
     MAX_SEARCH_LENGTH,
@@ -298,6 +301,26 @@ async def get_recent_normalized_events(
         le=5,
         description="Filter by exact severity level (1-5)",
     ),
+    host: Optional[str] = Query(
+        default=None,
+        max_length=MAX_HOST_FILTER_LENGTH,
+        description="Case-insensitive exact filter by normalized host",
+    ),
+    domain: Optional[str] = Query(
+        default=None,
+        max_length=MAX_DOMAIN_FILTER_LENGTH + 1,
+        description="Canonical FQDN filter by normalized domain",
+    ),
+    source_ip: Optional[str] = Query(
+        default=None,
+        max_length=MAX_IP_FILTER_LENGTH,
+        description="Exact canonical IPv4/IPv6 filter by source_ip",
+    ),
+    destination_ip: Optional[str] = Query(
+        default=None,
+        max_length=MAX_IP_FILTER_LENGTH,
+        description="Exact canonical IPv4/IPv6 filter by destination_ip",
+    ),
     start_time: Optional[str] = Query(
         default=None,
         description="Filter normalized event_timestamp >= start_time (ISO 8601 with timezone)",
@@ -335,6 +358,10 @@ async def get_recent_normalized_events(
             event_category=event_category,
             event_type=event_type,
             severity=severity,
+            host=host,
+            domain=domain,
+            source_ip=source_ip,
+            destination_ip=destination_ip,
             start_time=start_time,
             end_time=end_time,
             search=search,

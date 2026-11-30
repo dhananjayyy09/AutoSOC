@@ -11,6 +11,7 @@ frontend query controls. Does not execute database queries or expose raw_payload
 
 from datetime import datetime, timezone
 from enum import Enum
+import ipaddress
 import re
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
@@ -22,10 +23,14 @@ from app.events.schemas import (
     NormalizationStatusEnum,
     SourceTypeEnum,
 )
-from app.events.validation import ValidationErrorCategory, ValidationIssue
+from app.events.validation import (
+    ValidationErrorCategory,
+    ValidationIssue,
+    has_unsafe_control_chars,
+)
 
 if PYDANTIC_V2:
-    from pydantic import model_validator
+    from pydantic import ConfigDict, model_validator
 
 DEFAULT_QUERY_LIMIT = 20
 MAX_QUERY_LIMIT = 100
@@ -33,6 +38,9 @@ DEFAULT_QUERY_OFFSET = 0
 MAX_QUERY_OFFSET = 10_000
 MAX_SEARCH_LENGTH = 128
 MAX_EVENT_TYPE_LENGTH = 64
+MAX_HOST_FILTER_LENGTH = 255
+MAX_DOMAIN_FILTER_LENGTH = 253
+MAX_IP_FILTER_LENGTH = 45
 
 _EVENT_TYPE_PATTERN = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 
@@ -141,13 +149,25 @@ def _validate_enum_field(value: Any, enum_cls: Any, field_name: str) -> Any:
         if not cleaned:
             return None
         try:
-            return enum_cls(cleaned)
+            return enum_cls(cleaned.lower())
         except ValueError as exc:
             allowed = ", ".join(m.value for m in enum_cls)
             raise ValueError(
                 f"Invalid {field_name} '{cleaned}'; allowed values: {allowed}"
             ) from exc
     raise ValueError(f"{field_name} must be a valid string enum value")
+
+
+def _validate_ip_filter(value: Any, field_name: str) -> Optional[str]:
+    cleaned = _clean_optional_str(value, field_name)
+    if cleaned is None:
+        return None
+    if len(cleaned) > MAX_IP_FILTER_LENGTH or has_unsafe_control_chars(cleaned):
+        raise ValueError(f"{field_name} must be a valid IPv4 or IPv6 address")
+    try:
+        return str(ipaddress.ip_address(cleaned))
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a valid IPv4 or IPv6 address") from exc
 
 
 def escape_like_pattern(search_term: str) -> str:
@@ -167,6 +187,9 @@ class NormalizedEventQueryParams(BaseModel):
     Validated query contract for `GET /api/v1/events/normalized`.
     """
 
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
     source_type: Optional[SourceTypeEnum] = Field(
         default=None, description="Filter by telemetry source type"
     )
@@ -181,6 +204,18 @@ class NormalizedEventQueryParams(BaseModel):
     )
     severity: Optional[int] = Field(
         default=None, ge=1, le=5, description="Filter by normalized severity (1-5)"
+    )
+    host: Optional[str] = Field(
+        default=None, description="Case-insensitive exact host filter"
+    )
+    domain: Optional[str] = Field(
+        default=None, description="Canonical lowercase FQDN filter"
+    )
+    source_ip: Optional[str] = Field(
+        default=None, description="Canonical IPv4 or IPv6 source_ip filter"
+    )
+    destination_ip: Optional[str] = Field(
+        default=None, description="Canonical IPv4 or IPv6 destination_ip filter"
     )
     start_time: Optional[str] = Field(
         default=None, description="Inclusive lower UTC ISO 8601 bound on event_timestamp"
@@ -242,6 +277,38 @@ class NormalizedEventQueryParams(BaseModel):
                 self.severity, "severity", min_val=1, max_val=5
             )
 
+        cleaned_host = _clean_optional_str(self.host, "host")
+        if cleaned_host is not None:
+            if len(cleaned_host) > MAX_HOST_FILTER_LENGTH:
+                raise ValueError(
+                    f"host must not exceed {MAX_HOST_FILTER_LENGTH} characters"
+                )
+            if has_unsafe_control_chars(cleaned_host):
+                raise ValueError("host must not contain unsafe control characters")
+            self.host = cleaned_host.lower()
+        else:
+            self.host = None
+
+        cleaned_domain = _clean_optional_str(self.domain, "domain")
+        if cleaned_domain is not None:
+            if has_unsafe_control_chars(cleaned_domain) or any(
+                ch.isspace() for ch in cleaned_domain
+            ):
+                raise ValueError("domain must not contain whitespace or control characters")
+            canonical_domain = cleaned_domain.rstrip(".").lower()
+            if (
+                not canonical_domain
+                or canonical_domain in ("-", "(empty)")
+                or len(canonical_domain) > MAX_DOMAIN_FILTER_LENGTH
+            ):
+                raise ValueError("domain must be a valid non-empty domain name")
+            self.domain = canonical_domain
+        else:
+            self.domain = None
+
+        self.source_ip = _validate_ip_filter(self.source_ip, "source_ip")
+        self.destination_ip = _validate_ip_filter(self.destination_ip, "destination_ip")
+
         self.start_time = _parse_utc_query_timestamp(self.start_time, "start_time")
         self.end_time = _parse_utc_query_timestamp(self.end_time, "end_time")
         if self.start_time is not None and self.end_time is not None:
@@ -254,6 +321,8 @@ class NormalizedEventQueryParams(BaseModel):
                 raise ValueError(
                     f"search must not exceed {MAX_SEARCH_LENGTH} characters"
                 )
+            if has_unsafe_control_chars(cleaned_search):
+                raise ValueError("search must not contain unsafe control characters")
             self.search = cleaned_search
         else:
             self.search = None
@@ -297,11 +366,23 @@ class NormalizedEventQueryParams(BaseModel):
             for int_field in ("severity", "limit", "offset"):
                 if int_field in cleaned and isinstance(cleaned[int_field], bool):
                     raise ValueError(f"{int_field} must be an integer")
-            for opt_str_field in (
+            for enum_str_field in (
                 "source_type",
                 "normalization_status",
                 "event_category",
+                "sort_by",
+                "sort_order",
+            ):
+                enum_val = cleaned.get(enum_str_field)
+                if isinstance(enum_val, str):
+                    stripped_enum = enum_val.strip()
+                    cleaned[enum_str_field] = stripped_enum.lower() if stripped_enum else None
+            for opt_str_field in (
                 "event_type",
+                "host",
+                "domain",
+                "source_ip",
+                "destination_ip",
                 "start_time",
                 "end_time",
                 "search",
@@ -319,6 +400,10 @@ class NormalizedEventQueryParams(BaseModel):
     else:
 
         def __init__(self, **data: Any) -> None:
+            allowed_keys = set(self.__class__.__annotations__.keys())
+            unknown_keys = sorted(k for k in data.keys() if k not in allowed_keys)
+            if unknown_keys:
+                raise ValueError(f"Unsupported query parameter '{unknown_keys[0]}'")
             # Allow string values for enums in fallback before _apply_and_validate runs
             raw_overrides: Dict[str, Any] = {}
             for enum_key in (
