@@ -13,6 +13,7 @@ export { NormalizedEventExplorer, getNormalizedEventKey } from "./normalized-eve
 export {
   buildIngestionEnvelope,
   extractZeekConnectionDetails,
+  extractZeekDnsDetails,
 } from "./envelope-utils";
 export {
   ingestSecurityEvent,
@@ -38,7 +39,10 @@ export {
 export type {
   SecurityEventSource,
   SupportedParserSource,
+  ZeekLogType,
   ZeekConnectionDetails,
+  ZeekDnsQueryFlags,
+  ZeekDnsDetails,
   EventIngestionRequest,
   EventIngestionResponse,
   IngestedEventRecord,
