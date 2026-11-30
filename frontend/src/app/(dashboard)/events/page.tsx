@@ -105,11 +105,18 @@ export default function EventsPage() {
       setNormalizedEvent(resolved)
     } catch (err) {
       if (!isMountedRef.current || requestCounterRef.current !== requestId) return
+      const isNotFound =
+        err &&
+        typeof err === "object" &&
+        (err as { name?: unknown; status?: unknown }).name === "ApiError" &&
+        (err as { status?: unknown }).status === 404
       const classified = classifyApiFailure(err, "Unable to load normalized event details.")
       setNormalizedError(
-        classified.category === "network"
-          ? "Unable to reach the backend normalization endpoint."
-          : classified.userMessage
+        isNotFound
+          ? "Normalized event record was not found (HTTP 404). It may not be indexed or has been removed."
+          : classified.category === "network"
+            ? "Unable to reach the backend normalization endpoint."
+            : classified.userMessage
       )
       setNormalizedErrorCorrelationId(classified.correlationId ?? null)
     } finally {
@@ -150,11 +157,18 @@ export default function EventsPage() {
         setNormalizedEvent(detail)
       } catch (err) {
         if (!isMountedRef.current || requestCounterRef.current !== requestId) return
+        const isNotFound =
+          err &&
+          typeof err === "object" &&
+          (err as { name?: unknown; status?: unknown }).name === "ApiError" &&
+          (err as { status?: unknown }).status === 404
         const classified = classifyApiFailure(err, "Unable to load normalized event details.")
         setNormalizedError(
-          classified.category === "network"
-            ? "Unable to reach the backend normalization endpoint."
-            : classified.userMessage
+          isNotFound
+            ? `Normalized event '${evt.event_id}' was not found (HTTP 404).`
+            : classified.category === "network"
+              ? "Unable to reach the backend normalization endpoint."
+              : classified.userMessage
         )
         setNormalizedErrorCorrelationId(classified.correlationId ?? null)
       } finally {

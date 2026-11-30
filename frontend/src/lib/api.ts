@@ -1010,6 +1010,20 @@ export function mapNormalizedEventResponse(
   };
 }
 
+function sanitizeQueryLimit(limit: unknown): number {
+  if (typeof limit !== "number" || !Number.isFinite(limit)) {
+    return DEFAULT_RECENT_EVENTS_LIMIT;
+  }
+  return Math.max(1, Math.min(Math.floor(limit), MAX_QUERY_LIMIT));
+}
+
+function sanitizeQueryOffset(offset: unknown): number {
+  if (typeof offset !== "number" || !Number.isFinite(offset)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(Math.floor(offset), MAX_QUERY_OFFSET));
+}
+
 /**
  * Builds a URL query string for GET /api/v1/events/normalized from non-empty params.
  */
@@ -1017,14 +1031,12 @@ export function buildNormalizedEventsQueryString(
   params: NormalizedEventsQueryParams = {}
 ): string {
   const searchParams = new URLSearchParams();
-  const safeLimit = Math.max(1, Math.min(params.limit ?? DEFAULT_RECENT_EVENTS_LIMIT, MAX_QUERY_LIMIT));
+  const safeLimit = sanitizeQueryLimit(params.limit);
   searchParams.set("limit", String(safeLimit));
 
-  if (typeof params.offset === "number" && !Number.isNaN(params.offset)) {
-    const safeOffset = Math.max(0, Math.min(Math.floor(params.offset), MAX_QUERY_OFFSET));
-    if (safeOffset > 0) {
-      searchParams.set("offset", String(safeOffset));
-    }
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  if (safeOffset > 0) {
+    searchParams.set("offset", String(safeOffset));
   }
 
   const trimmedSearch = params.search?.trim();
@@ -1032,16 +1044,19 @@ export function buildNormalizedEventsQueryString(
     searchParams.set("search", trimmedSearch.slice(0, MAX_SEARCH_LENGTH));
   }
 
-  if (params.source_type) {
-    searchParams.set("source_type", params.source_type);
+  const trimmedSource = params.source_type?.trim();
+  if (trimmedSource) {
+    searchParams.set("source_type", trimmedSource);
   }
 
-  if (params.normalization_status) {
-    searchParams.set("normalization_status", params.normalization_status);
+  const trimmedNormStatus = params.normalization_status?.trim();
+  if (trimmedNormStatus) {
+    searchParams.set("normalization_status", trimmedNormStatus);
   }
 
-  if (params.event_category) {
-    searchParams.set("event_category", params.event_category);
+  const trimmedCategory = params.event_category?.trim();
+  if (trimmedCategory) {
+    searchParams.set("event_category", trimmedCategory);
   }
 
   const cleanedEventType = params.event_type?.trim().toLowerCase();
@@ -1049,7 +1064,12 @@ export function buildNormalizedEventsQueryString(
     searchParams.set("event_type", cleanedEventType.slice(0, MAX_EVENT_TYPE_LENGTH));
   }
 
-  if (typeof params.severity === "number" && params.severity >= 1 && params.severity <= 5) {
+  if (
+    typeof params.severity === "number" &&
+    Number.isInteger(params.severity) &&
+    params.severity >= 1 &&
+    params.severity <= 5
+  ) {
     searchParams.set("severity", String(params.severity));
   }
 
@@ -1081,11 +1101,8 @@ export function buildNormalizedEventsQueryString(
 export const queryNormalizedEvents = async (
   params: NormalizedEventsQueryParams = {}
 ): Promise<NormalizedEventListResult> => {
-  const safeLimit = Math.max(1, Math.min(params.limit ?? DEFAULT_RECENT_EVENTS_LIMIT, MAX_QUERY_LIMIT));
-  const safeOffset =
-    typeof params.offset === "number" && !Number.isNaN(params.offset)
-      ? Math.max(0, Math.min(Math.floor(params.offset), MAX_QUERY_OFFSET))
-      : 0;
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  const safeOffset = sanitizeQueryOffset(params.offset);
   const queryString = buildNormalizedEventsQueryString({
     ...params,
     limit: safeLimit,
