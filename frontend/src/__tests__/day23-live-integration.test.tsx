@@ -324,5 +324,9 @@ describe('Day 23 Event Ingestion & Normalized Event Integration (mocked HTTP)', 
       expect(screen.getByText('RFC 5737 test address')).toBeInTheDocument()
       expect(screen.getByText('2026-11-30T16:10:02Z')).toBeInTheDocument()
     })
+
+    // Reconciled Day 23 'auth' source filter option aligns with backend SourceTypeEnum.AUTH
+    const sourceFilter = screen.getByLabelText(/source/i) as HTMLSelectElement
+    expect(Array.from(sourceFilter.options).map((o) => o.value)).toContain('auth')
   })
 })

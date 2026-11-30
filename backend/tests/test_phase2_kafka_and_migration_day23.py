@@ -36,18 +36,19 @@ def test_kafka_raw_topic_and_partition_key_contracts():
     assert resolve_raw_topic(SourceTypeEnum.SYSMON) == KafkaTopic.RAW_SYSMON
     assert resolve_raw_topic(SourceTypeEnum.ZEEK) == KafkaTopic.RAW_ZEEK
     assert resolve_raw_topic(SourceTypeEnum.SURICATA) == KafkaTopic.RAW_SURICATA
-    assert resolve_raw_topic(SourceTypeEnum.WINDOWS_EVENT_LOG) == KafkaTopic.RAW_AUTH
-    assert resolve_raw_topic(SourceTypeEnum.AUDITD) == KafkaTopic.RAW_AUTH
+    assert resolve_raw_topic(SourceTypeEnum.AUTH) == KafkaTopic.RAW_AUTH
+    assert resolve_raw_topic(SourceTypeEnum.WINDOWS_EVENT_LOG) == KafkaTopic.UNSUPPORTED
+    assert resolve_raw_topic(SourceTypeEnum.AUDITD) == KafkaTopic.UNSUPPORTED
     assert resolve_raw_topic(SourceTypeEnum.CUSTOM) == KafkaTopic.UNSUPPORTED
     assert resolve_raw_topic(SourceTypeEnum.OSQUERY) == KafkaTopic.UNSUPPORTED
     assert resolve_raw_topic("unknown_source") == KafkaTopic.UNSUPPORTED
 
     key = build_kafka_message_key(
-        sensor_id="dc-win-01",
-        source_type="windows_event_log",
+        sensor_id="bastion-01",
+        source_type="auth",
         raw_hash="sha256:" + ("a" * 64),
     )
-    assert key == "windows_event_log:dc-win-01"
+    assert key == "auth:bastion-01"
 
     env = IngestionEnvelope(**_valid_envelope_payload(source_type="suricata", raw_payload='{"event_type":"alert"}'))
     msg = RawKafkaMessageContract(
@@ -136,9 +137,33 @@ def test_kafka_dead_letter_routing_preserves_raw_evidence_and_redacts_secrets():
     )
     assert unsup_dlq.target_topic == KafkaTopic.UNSUPPORTED
 
+    # Auth has an implemented parser -> PARSE failures route to autosoc.errors.parse;
+    # windows_event_log/auditd remain unsupported -> PARSE stage redirects to autosoc.unsupported.
+    auth_parse_dlq = resolve_failure_route(
+        stage=PipelineFailureStage.PARSE,
+        error_category="malformed_payload",
+        error_summary="Malformed Linux sshd syslog line",
+        raw_payload="bad auth line",
+        source_type="auth",
+        source_topic=KafkaTopic.RAW_AUTH.value,
+    )
+    assert auth_parse_dlq.target_topic == KafkaTopic.ERRORS_PARSE
+    assert auth_parse_dlq.failure_stage == PipelineFailureStage.PARSE
+
+    win_parse_dlq = resolve_failure_route(
+        stage=PipelineFailureStage.PARSE,
+        error_category="unsupported_source_type",
+        error_summary="Windows Event Log parser not yet implemented",
+        raw_payload="<Event/>",
+        source_type="windows_event_log",
+    )
+    assert win_parse_dlq.target_topic == KafkaTopic.UNSUPPORTED
+    assert win_parse_dlq.failure_stage == PipelineFailureStage.UNSUPPORTED
+
 
 def test_fourth_source_auth_contract_and_safe_persistence_before_parser_rollout():
-    assert AUTH_SOURCE_COORDINATION_CONTRACT["source_type"] == "windows_event_log"
+    assert AUTH_SOURCE_COORDINATION_CONTRACT["source_type"] == "auth"
+    assert AUTH_SOURCE_COORDINATION_CONTRACT["parser_implemented"] is True
     assert AUTH_SOURCE_COORDINATION_CONTRACT["kafka_topic"] == KafkaTopic.RAW_AUTH.value
     assert AUTH_SOURCE_COORDINATION_CONTRACT["event_category"] == "auth"
     assert set(AUTH_SOURCE_COORDINATION_CONTRACT["event_types"]) == {
@@ -146,6 +171,10 @@ def test_fourth_source_auth_contract_and_safe_persistence_before_parser_rollout(
         "auth.logoff",
         "auth.failure",
     }
+    assert AUTH_SOURCE_COORDINATION_CONTRACT["planned_future_sources"] == (
+        "windows_event_log",
+        "auditd",
+    )
 
     # Verify IngestionService currently preserves raw windows_event_log XML evidence cleanly
     # while NormalizationService deterministically marks it 'unsupported' without dropping raw data.

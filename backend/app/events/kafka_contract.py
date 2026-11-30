@@ -13,6 +13,7 @@ from typing import Dict, Optional, Tuple, Union
 from pydantic import BaseModel, Field
 
 from app.core.logging import normalize_correlation_id, sanitize_log_text
+from app.events.parser import SUPPORTED_PARSER_SOURCES
 from app.events.schemas import IngestionEnvelope, SourceTypeEnum
 from app.events.validation import MAX_RAW_PAYLOAD_BYTES, compute_raw_hash
 
@@ -51,8 +52,7 @@ RAW_SOURCE_TOPIC_MAP: Dict[SourceTypeEnum, KafkaTopic] = {
     SourceTypeEnum.SYSMON: KafkaTopic.RAW_SYSMON,
     SourceTypeEnum.ZEEK: KafkaTopic.RAW_ZEEK,
     SourceTypeEnum.SURICATA: KafkaTopic.RAW_SURICATA,
-    SourceTypeEnum.WINDOWS_EVENT_LOG: KafkaTopic.RAW_AUTH,
-    SourceTypeEnum.AUDITD: KafkaTopic.RAW_AUTH,
+    SourceTypeEnum.AUTH: KafkaTopic.RAW_AUTH,
 }
 
 STAGE_TO_FAILURE_TOPIC: Dict[PipelineFailureStage, KafkaTopic] = {
@@ -62,35 +62,22 @@ STAGE_TO_FAILURE_TOPIC: Dict[PipelineFailureStage, KafkaTopic] = {
     PipelineFailureStage.UNSUPPORTED: KafkaTopic.UNSUPPORTED,
 }
 
-# Coordinated Day 23 / Phase 2 contract summary for the 4th telemetry source
-# matching docs/security/security-data-contract.md §6.5 (parser rollout in Day 24+).
+# Reconciled Day 23 contract summary: 'auth' (Linux sshd/PAM syslog) is implemented
+# and routes to autosoc.raw.auth, while windows_event_log and auditd remain distinct
+# unsupported source identifiers targeting autosoc.unsupported until Day 24+ parsers exist.
 AUTH_SOURCE_COORDINATION_CONTRACT: Dict[str, object] = {
-    "source_type": SourceTypeEnum.WINDOWS_EVENT_LOG.value,
-    "sibling_linux_source": SourceTypeEnum.AUDITD.value,
+    "source_type": SourceTypeEnum.AUTH.value,
+    "parser_implemented": True,
     "kafka_topic": KafkaTopic.RAW_AUTH.value,
-    "payload_format": "Windows Event Log XML (<Event><System>...</System><EventData>...</EventData></Event>)",
-    "required_xml_elements": ("System.EventID", "System.TimeCreated", "System.Computer"),
-    "optional_event_data_fields": (
-        "TargetUserName",
-        "TargetDomainName",
-        "SubjectUserName",
-        "IpAddress",
-        "IpPort",
-        "LogonType",
-        "AuthenticationPackageName",
-        "Status",
-        "SubStatus",
-        "WorkstationName",
-    ),
+    "payload_format": "Strict ISO 8601/timezone-offset Linux sshd/PAM syslog (linux_sshd_syslog)",
     "event_category": "auth",
     "event_types": ("auth.logon", "auth.logoff", "auth.failure"),
-    "supported_event_ids": ("4624", "4625", "4634", "4648", "4768", "4769", "4776"),
-    "timestamp_mapping": "System.TimeCreated/@SystemTime -> ISO 8601 UTC",
-    "source_identity_mapping": {
-        "host": "System.Computer (fallback to IngestionEnvelope.sensor_id)",
-        "source_event_id": "System.EventRecordID (blank -> null)",
-        "user": "lowercase TargetUserName; domain -> metadata.user_domain",
-    },
+    "planned_future_sources": (
+        SourceTypeEnum.WINDOWS_EVENT_LOG.value,
+        SourceTypeEnum.AUDITD.value,
+    ),
+    "planned_future_windows_event_ids": ("4624", "4625", "4634", "4648", "4768", "4769", "4776"),
+    "deferred_parsers_routed_to": KafkaTopic.UNSUPPORTED.value,
 }
 
 
@@ -180,7 +167,14 @@ def resolve_raw_topic(source_type: Union[SourceTypeEnum, str]) -> KafkaTopic:
 def _normalize_stage_and_topic(
     stage: PipelineFailureStage, source_type: Optional[str]
 ) -> Tuple[PipelineFailureStage, KafkaTopic]:
-    if stage == PipelineFailureStage.UNSUPPORTED or resolve_raw_topic(source_type or "") == KafkaTopic.UNSUPPORTED and stage == PipelineFailureStage.PARSE:
+    normalized_source = str(source_type or "").strip().lower()
+    if stage == PipelineFailureStage.UNSUPPORTED or (
+        stage == PipelineFailureStage.PARSE
+        and (
+            normalized_source not in SUPPORTED_PARSER_SOURCES
+            or resolve_raw_topic(normalized_source) == KafkaTopic.UNSUPPORTED
+        )
+    ):
         return PipelineFailureStage.UNSUPPORTED, KafkaTopic.UNSUPPORTED
     return stage, STAGE_TO_FAILURE_TOPIC[stage]
 

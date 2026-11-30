@@ -103,6 +103,7 @@ export type SecurityEventSource =
   | "sysmon"
   | "zeek"
   | "suricata"
+  | "auth"
   | "windows_event_log"
   | "auditd"
   | "osquery"
