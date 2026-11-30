@@ -36,6 +36,8 @@ export default function EventsPage() {
   const [retryEnrichmentError, setRetryEnrichmentError] = React.useState<string | null>(null)
   const requestCounterRef = React.useRef(0)
   const isMountedRef = React.useRef(true)
+  const isRetryingEnrichmentRef = React.useRef(false)
+  const retryEnrichmentCounterRef = React.useRef(0)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -169,11 +171,14 @@ export default function EventsPage() {
   }
 
   const handleRetryEnrichment = React.useCallback(async (eventId: string) => {
+    if (isRetryingEnrichmentRef.current) return
+    isRetryingEnrichmentRef.current = true
+    const retryId = ++retryEnrichmentCounterRef.current
     setIsRetryingEnrichment(true)
     setRetryEnrichmentError(null)
     try {
       const updatedEnrichment = await retryNormalizedEventEnrichment(eventId, true)
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current || retryEnrichmentCounterRef.current !== retryId) return
       setNormalizedEvent((prev) => {
         if (!prev || prev.event_id !== eventId) return prev
         return {
@@ -184,7 +189,7 @@ export default function EventsPage() {
       })
       void executeProvidersStatus()
     } catch (err) {
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current || retryEnrichmentCounterRef.current !== retryId) return
       const classified = classifyApiFailure(err, "Unable to retry enrichment for this event.")
       const cidSuffix = classified.correlationId ? ` (Request ID: ${classified.correlationId})` : ""
       setRetryEnrichmentError(
@@ -193,6 +198,7 @@ export default function EventsPage() {
           : classified.userMessage) + cidSuffix
       )
     } finally {
+      isRetryingEnrichmentRef.current = false
       if (isMountedRef.current) {
         setIsRetryingEnrichment(false)
       }
