@@ -97,6 +97,9 @@ _ZEEK_NOTICE_SEVERITY_MAP: Dict[str, int] = {
     "critical": 4,
 }
 
+_UNSET_PLACEHOLDERS = frozenset({"-", "(empty)"})
+_HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{8,128}$")
+
 
 class NormalizationResult(BaseModel):
     """Structured normalization outcome shared by backend and frontend."""
@@ -266,8 +269,16 @@ def _normalize_protocol(
 def _normalize_domain(value: Any) -> Optional[str]:
     if not isinstance(value, str):
         return None
-    cleaned = value.strip().rstrip(".").lower()
-    if not cleaned or any(ch.isspace() for ch in cleaned) or has_unsafe_control_chars(cleaned):
+    raw_stripped = value.strip()
+    if not raw_stripped or raw_stripped.lower() in _UNSET_PLACEHOLDERS:
+        return None
+    cleaned = raw_stripped.rstrip(".").lower()
+    if (
+        not cleaned
+        or cleaned in _UNSET_PLACEHOLDERS
+        or any(ch.isspace() for ch in cleaned)
+        or has_unsafe_control_chars(cleaned)
+    ):
         return None
     return cleaned
 
@@ -276,6 +287,8 @@ def _extract_basename(path_value: Any) -> Tuple[Optional[str], Optional[str]]:
     if not isinstance(path_value, str) or not path_value.strip():
         return None, None
     full_path = path_value.strip()
+    if full_path.lower() in _UNSET_PLACEHOLDERS or has_unsafe_control_chars(full_path):
+        return None, None
     if "\\" in full_path:
         basename = ntpath.basename(full_path)
     else:
@@ -287,9 +300,15 @@ def _normalize_user(value: Any) -> Tuple[Optional[str], Optional[str]]:
     if not isinstance(value, str) or not value.strip():
         return None, None
     raw = value.strip()
+    if raw.lower() in _UNSET_PLACEHOLDERS or has_unsafe_control_chars(raw):
+        return None, None
     if "\\" in raw:
         domain_part, user_part = raw.split("\\", 1)
-        return (user_part.lower() or None), (domain_part or None)
+        user_clean = user_part.strip().lower()
+        domain_clean = domain_part.strip()
+        if not user_clean or user_clean in _UNSET_PLACEHOLDERS:
+            return None, None
+        return user_clean, (domain_clean if domain_clean and domain_clean.lower() not in _UNSET_PLACEHOLDERS else None)
     return raw.lower(), None
 
 
@@ -304,6 +323,8 @@ def _derive_event_category(event_type: str) -> EventCategoryEnum:
 def _parse_sysmon_hashes(hashes_str: Any) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
     if not isinstance(hashes_str, str) or not hashes_str.strip():
         return None, None
+    if hashes_str.strip().lower() in _UNSET_PLACEHOLDERS:
+        return None, None
     hashes_map: Dict[str, str] = {}
     for part in hashes_str.split(","):
         if "=" not in part:
@@ -311,7 +332,7 @@ def _parse_sysmon_hashes(hashes_str: Any) -> Tuple[Optional[str], Optional[Dict[
         algo, digest = part.split("=", 1)
         algo_clean = algo.strip().lower()
         digest_clean = digest.strip().lower()
-        if algo_clean and digest_clean:
+        if algo_clean and _HEX_DIGEST_RE.fullmatch(digest_clean):
             hashes_map[algo_clean] = digest_clean
 
     if not hashes_map:
@@ -439,8 +460,9 @@ def _map_suricata(
         )
 
     raw_event_type_clean = raw_event_type.strip()
-    if raw_event_type_clean in _SURICATA_EVENT_TYPE_MAP:
-        event_type = _SURICATA_EVENT_TYPE_MAP[raw_event_type_clean]
+    raw_event_type_lower = raw_event_type_clean.lower()
+    if raw_event_type_lower in _SURICATA_EVENT_TYPE_MAP:
+        event_type = _SURICATA_EVENT_TYPE_MAP[raw_event_type_lower]
     else:
         event_type = "unknown"
         warnings.append(
@@ -464,11 +486,11 @@ def _map_suricata(
 
     file_hash: Optional[str] = None
     hashes_map: Optional[Dict[str, str]] = None
-    if isinstance(fileinfo_obj.get("sha256"), str) and fileinfo_obj["sha256"].strip():
+    if isinstance(fileinfo_obj.get("sha256"), str) and _HEX_DIGEST_RE.fullmatch(fileinfo_obj["sha256"].strip().lower()):
         sha = fileinfo_obj["sha256"].strip().lower()
         file_hash = f"sha256:{sha}"
         hashes_map = {"sha256": sha}
-    elif isinstance(fileinfo_obj.get("md5"), str) and fileinfo_obj["md5"].strip():
+    elif isinstance(fileinfo_obj.get("md5"), str) and _HEX_DIGEST_RE.fullmatch(fileinfo_obj["md5"].strip().lower()):
         md5 = fileinfo_obj["md5"].strip().lower()
         file_hash = f"md5:{md5}"
         hashes_map = {"md5": md5}
@@ -476,7 +498,7 @@ def _map_suricata(
     raw_source_severity = alert_obj.get("severity")
     source_severity = _sanitize_source_severity(raw_source_severity, warnings)
     severity = 1
-    if raw_event_type_clean == "alert" and isinstance(source_severity, int):
+    if raw_event_type_lower == "alert" and isinstance(source_severity, int):
         severity = _SURICATA_SEVERITY_MAP.get(source_severity, 1)
 
     host = _sanitize_host(parsed.get("host"), envelope["sensor_id"], warnings)
@@ -643,9 +665,12 @@ def _map_sysmon(
 
 
 def _infer_zeek_log_type(parsed: Dict[str, Any]) -> Optional[str]:
-    explicit = parsed.get("_path") or parsed.get("log_type")
-    if isinstance(explicit, str) and explicit.strip():
-        return explicit.strip().lower()
+    for key in ("_path", "log_type"):
+        explicit = parsed.get(key)
+        if isinstance(explicit, str):
+            cleaned_explicit = explicit.strip().lower()
+            if cleaned_explicit and cleaned_explicit not in _UNSET_PLACEHOLDERS:
+                return cleaned_explicit
     if "query" in parsed:
         return "dns"
     if "method" in parsed and "uri" in parsed:
@@ -695,7 +720,7 @@ def _map_zeek(
     hashes_map: Dict[str, str] = {}
     for algo in ("sha256", "sha1", "md5"):
         val = parsed.get(algo)
-        if isinstance(val, str) and val.strip():
+        if isinstance(val, str) and _HEX_DIGEST_RE.fullmatch(val.strip().lower()):
             hashes_map[algo] = val.strip().lower()
     for preferred in ("sha256", "sha1", "md5"):
         if preferred in hashes_map:

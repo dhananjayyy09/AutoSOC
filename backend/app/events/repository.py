@@ -28,6 +28,7 @@ from app.events.query_contract import (
     escape_like_pattern,
 )
 from app.events.schemas import IngestionEnvelope
+from app.events.validation import _UUID_V4_CANONICAL_RE
 
 logger = logging.getLogger("autosoc")
 
@@ -225,10 +226,13 @@ async def get_normalized_event_by_event_id(
     session: AsyncSession, event_id: str
 ) -> Optional[NormalizedEvent]:
     """Retrieve a single NormalizedEvent by its stable event_id."""
+    lookup_id = event_id.strip() if isinstance(event_id, str) else event_id
+    if isinstance(lookup_id, str) and _UUID_V4_CANONICAL_RE.fullmatch(lookup_id):
+        lookup_id = lookup_id.lower()
     try:
         return await session.scalar(
             select(NormalizedEvent)
-            .where(NormalizedEvent.event_id == event_id)
+            .where(NormalizedEvent.event_id == lookup_id)
             .limit(1)
         )
     except SQLAlchemyError as exc:

@@ -16,7 +16,11 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
-from app.events.normalizer import DeterministicEventNormalizer, NormalizationResult
+from app.events.normalizer import (
+    DeterministicEventNormalizer,
+    NormalizationResult,
+    _normalize_timestamp,
+)
 from app.events.parser import DeterministicSourceParser
 from app.events.protocols import (
     EventNormalizerProtocol,
@@ -79,30 +83,31 @@ def _build_outcome_record(
     partial: Optional[Dict[str, Any]] = None,
 ) -> NormalizedEvent:
     partial_data = partial or {}
+    base_metadata: Dict[str, Any] = {
+        "ingest_time": raw_envelope.ingest_time,
+        "raw_hash": raw_envelope.raw_hash,
+    }
+    raw_meta = partial_data.get("metadata")
+    if isinstance(raw_meta, dict):
+        merged_metadata = dict(raw_meta)
+        merged_metadata.setdefault("ingest_time", raw_envelope.ingest_time)
+        merged_metadata.setdefault("raw_hash", raw_envelope.raw_hash)
+    else:
+        merged_metadata = base_metadata
+
+    # Failed/unsupported records must never expose unvalidated or contradictory
+    # normalized classification fields (event_timestamp, event_category, event_type, host).
     return NormalizedEvent(
         event_id=None,
         raw_envelope_id=raw_envelope.id,
         ingestion_id=raw_envelope.ingestion_id,
         source_type=raw_envelope.source_type,
         sensor_id=raw_envelope.sensor_id,
-        event_timestamp=partial_data.get("timestamp")
-        if isinstance(partial_data.get("timestamp"), str)
-        else None,
-        event_category=partial_data.get("event_category")
-        if isinstance(partial_data.get("event_category"), str)
-        else None,
-        event_type=partial_data.get("event_type")
-        if isinstance(partial_data.get("event_type"), str)
-        else None,
-        host=partial_data.get("host")
-        if isinstance(partial_data.get("host"), str)
-        else None,
-        event_metadata=partial_data.get("metadata")
-        if isinstance(partial_data.get("metadata"), dict)
-        else {
-            "ingest_time": raw_envelope.ingest_time,
-            "raw_hash": raw_envelope.raw_hash,
-        },
+        event_timestamp=None,
+        event_category=None,
+        event_type=None,
+        host=None,
+        event_metadata=merged_metadata,
         normalization_status=normalization_status,
         normalization_errors=list(errors or []),
         normalization_warnings=list(warnings or []),
@@ -305,16 +310,20 @@ class NormalizationService:
             if warnings
             else NormalizationStatusEnum.NORMALIZED.value
         )
+        canonical_timestamp = (
+            _normalize_timestamp(dumped["timestamp"]) or dumped["timestamp"].strip()
+        )
+        canonical_event_type = dumped["event_type"].strip().lower()
         record = NormalizedEvent(
             event_id=dumped["event_id"],
             raw_envelope_id=raw_envelope.id,
             ingestion_id=raw_envelope.ingestion_id,
-            event_timestamp=dumped["timestamp"],
+            event_timestamp=canonical_timestamp,
             source_type=dumped["source"],
             sensor_id=raw_envelope.sensor_id,
             event_category=dumped["event_category"],
-            event_type=dumped["event_type"],
-            host=dumped["host"],
+            event_type=canonical_event_type,
+            host=dumped["host"].strip(),
             user_name=dumped.get("user"),
             source_ip=dumped.get("source_ip"),
             destination_ip=dumped.get("destination_ip"),
@@ -378,5 +387,5 @@ class NormalizationService:
         record = await repo_get_event(session, clean_event_id)
         if record is None:
             return None
-        enrichment_rec = await repo_get_enrichment(session, clean_event_id)
+        enrichment_rec = await repo_get_enrichment(session, record.event_id or clean_event_id)
         return record, enrichment_rec

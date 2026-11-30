@@ -31,7 +31,7 @@ from app.events.validation import (
 )
 
 if PYDANTIC_V2:
-    from pydantic import model_validator
+    from pydantic import ConfigDict, model_validator
 
 DEFAULT_QUERY_LIMIT = 20
 MAX_QUERY_LIMIT = 100
@@ -42,6 +42,9 @@ MAX_EVENT_TYPE_LENGTH = 64
 MAX_HOST_LENGTH = MAX_SENSOR_ID_LENGTH
 MAX_DOMAIN_LENGTH = 253
 MAX_IP_LENGTH = 45
+MAX_HOST_FILTER_LENGTH = MAX_HOST_LENGTH
+MAX_DOMAIN_FILTER_LENGTH = MAX_DOMAIN_LENGTH
+MAX_IP_FILTER_LENGTH = MAX_IP_LENGTH
 
 _EVENT_TYPE_PATTERN = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 
@@ -120,13 +123,19 @@ def _clean_sanitized_filter_str(
 
 
 def _parse_canonical_domain(value: Any, field_name: str) -> Optional[str]:
-    cleaned = _clean_sanitized_filter_str(value, field_name, max_length=MAX_DOMAIN_LENGTH)
+    cleaned = _clean_optional_str(value, field_name)
     if cleaned is None:
         return None
+    if has_unsafe_control_chars(cleaned):
+        raise ValueError(f"{field_name} must not contain control characters")
     if any(ch.isspace() for ch in cleaned):
         raise ValueError(f"{field_name} must not contain whitespace")
     normalized = cleaned.rstrip(".").lower()
-    if not normalized:
+    if (
+        not normalized
+        or normalized in ("-", "(empty)")
+        or len(normalized) > MAX_DOMAIN_LENGTH
+    ):
         raise ValueError(f"{field_name} must be a valid domain name")
     return normalized
 
@@ -185,7 +194,7 @@ def _validate_enum_field(value: Any, enum_cls: Any, field_name: str) -> Any:
         if not cleaned:
             return None
         try:
-            return enum_cls(cleaned)
+            return enum_cls(cleaned.lower())
         except ValueError as exc:
             allowed = ", ".join(m.value for m in enum_cls)
             raise ValueError(
@@ -210,6 +219,9 @@ class NormalizedEventQueryParams(BaseModel):
     """
     Validated query contract for `GET /api/v1/events/normalized`.
     """
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
 
     source_type: Optional[SourceTypeEnum] = Field(
         default=None, description="Filter by telemetry source type"
@@ -321,6 +333,8 @@ class NormalizedEventQueryParams(BaseModel):
                 raise ValueError(
                     f"search must not exceed {MAX_SEARCH_LENGTH} characters"
                 )
+            if has_unsafe_control_chars(cleaned_search):
+                raise ValueError("search must not contain unsafe control characters")
             self.search = cleaned_search
         else:
             self.search = None
@@ -364,10 +378,18 @@ class NormalizedEventQueryParams(BaseModel):
             for int_field in ("severity", "limit", "offset"):
                 if int_field in cleaned and isinstance(cleaned[int_field], bool):
                     raise ValueError(f"{int_field} must be an integer")
-            for opt_str_field in (
+            for enum_str_field in (
                 "source_type",
                 "normalization_status",
                 "event_category",
+                "sort_by",
+                "sort_order",
+            ):
+                enum_val = cleaned.get(enum_str_field)
+                if isinstance(enum_val, str):
+                    stripped_enum = enum_val.strip()
+                    cleaned[enum_str_field] = stripped_enum.lower() if stripped_enum else None
+            for opt_str_field in (
                 "event_type",
                 "host",
                 "domain",
@@ -391,6 +413,10 @@ class NormalizedEventQueryParams(BaseModel):
     else:
 
         def __init__(self, **data: Any) -> None:
+            allowed_keys = set(self.__class__.__annotations__.keys())
+            unknown_keys = sorted(k for k in data.keys() if k not in allowed_keys)
+            if unknown_keys:
+                raise ValueError(f"Unsupported query parameter '{unknown_keys[0]}'")
             # Allow string values for enums in fallback before _apply_and_validate runs
             raw_overrides: Dict[str, Any] = {}
             for enum_key in (

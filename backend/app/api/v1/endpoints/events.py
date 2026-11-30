@@ -308,7 +308,7 @@ async def get_recent_normalized_events(
     ),
     domain: Optional[str] = Query(
         default=None,
-        max_length=MAX_DOMAIN_LENGTH,
+        max_length=MAX_DOMAIN_LENGTH + 1,
         description="Filter by canonicalized queried/contacted domain",
     ),
     ip: Optional[str] = Query(
