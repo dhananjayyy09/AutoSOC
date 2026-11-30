@@ -160,6 +160,11 @@ def _parse_iso8601_utc(value: Any) -> Optional[datetime]:
     return dt
 
 
+def _reject_json_constant(token: str) -> None:
+    """Reject non-standard RFC 8259 JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"Non-standard JSON constant {token!r} is not allowed")
+
+
 def _check_payload_structure(
     source_type: SourceTypeEnum, raw_payload: str
 ) -> Optional[ValidationIssue]:
@@ -170,8 +175,8 @@ def _check_payload_structure(
     stripped = raw_payload.strip()
     if source_type == SourceTypeEnum.SURICATA:
         try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
+            parsed = json.loads(stripped, parse_constant=_reject_json_constant)
+        except (json.JSONDecodeError, ValueError):
             return ValidationIssue(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
@@ -196,8 +201,8 @@ def _check_payload_structure(
     elif source_type == SourceTypeEnum.ZEEK:
         if stripped.startswith("{"):
             try:
-                parsed = json.loads(stripped)
-            except json.JSONDecodeError:
+                parsed = json.loads(stripped, parse_constant=_reject_json_constant)
+            except (json.JSONDecodeError, ValueError):
                 return ValidationIssue(
                     category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                     field="raw_payload",
@@ -631,7 +636,11 @@ def validate_ingestion_envelope(
 
     # Optional metadata sanity check if caller includes an auxiliary metadata bag
     if "metadata" in payload and payload["metadata"] is not None:
-        errors.extend(validate_event_metadata(payload["metadata"]))
+        errors.extend(
+            validate_event_metadata(
+                payload["metadata"], expected_raw_hash=valid_raw_hash
+            )
+        )
 
     if errors:
         return IngestionValidationResult(
@@ -650,7 +659,7 @@ def validate_ingestion_envelope(
             ingestion_id=payload["ingestion_id"],
             source_type=source_type,
             sensor_id=payload["sensor_id"].strip(),
-            ingest_time=payload["ingest_time"],
+            ingest_time=payload["ingest_time"].strip(),
             raw_hash=payload["raw_hash"],
             raw_payload=payload["raw_payload"],
         )

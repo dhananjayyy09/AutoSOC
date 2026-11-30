@@ -93,7 +93,7 @@ class EventIngestionRequest(IngestionEnvelope):
             raise ValueError("ingest_time must be a valid ISO 8601 UTC timestamp") from exc
         if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
             raise ValueError("ingest_time must be a valid ISO 8601 UTC timestamp")
-        return value
+        return stripped
 
     @field_validator("raw_hash")
     @classmethod
