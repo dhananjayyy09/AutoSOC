@@ -27,7 +27,7 @@ export function RecentEventsList({
   onSelectEvent,
 }: RecentEventsListProps) {
   const fetcher = React.useCallback(() => fetchRecentEvents(limit), [limit])
-  const { status, data, error, execute } = useApiRequest<IngestedEventRecord[]>(fetcher)
+  const { status, data, error, errorCorrelationId, execute } = useApiRequest<IngestedEventRecord[]>(fetcher)
 
   React.useEffect(() => {
     void execute()
@@ -68,6 +68,7 @@ export function RecentEventsList({
           <ErrorState
             title="Unable to Load Recent Events"
             description={error ?? "Could not retrieve ingested events from the backend."}
+            correlationId={errorCorrelationId}
             onRetry={() => void execute()}
             className="h-[280px]"
           />

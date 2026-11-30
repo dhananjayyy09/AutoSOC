@@ -17,6 +17,7 @@ interface EventIngestionFormProps {
 interface SubmissionError {
   title: string
   message: string
+  correlationId?: string
   fieldErrors?: BackendValidationErrorItem[]
 }
 
@@ -101,6 +102,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                 ? "Duplicate Event"
                 : `Request Failed (HTTP ${err.status})`,
           message: err.userMessage,
+          correlationId: err.correlationId,
           fieldErrors: fieldErrors.length > 0 ? fieldErrors : undefined,
         })
       } else {
@@ -184,9 +186,14 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
             >
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <div className="space-y-1">
+                <div className="min-w-0 space-y-1">
                   <p className="font-medium">{submissionError.title}</p>
-                  <p className="text-destructive/90">{submissionError.message}</p>
+                  <p className="break-words text-destructive/90">{submissionError.message}</p>
+                  {submissionError.correlationId && (
+                    <p className="break-all font-mono text-xs text-destructive/80">
+                      Request ID: {submissionError.correlationId}
+                    </p>
+                  )}
                 </div>
               </div>
               {submissionError.fieldErrors && (

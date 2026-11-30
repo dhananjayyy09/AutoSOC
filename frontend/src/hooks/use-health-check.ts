@@ -8,6 +8,7 @@ export function useHealthCheck(intervalMs?: number) {
   const [isRetrying, setIsRetrying] = React.useState(false)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const [errorCategory, setErrorCategory] = React.useState<ApiFailureCategory | null>(null)
+  const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
   const [lastSuccessAt, setLastSuccessAt] = React.useState<string | null>(null)
   const [isStale, setIsStale] = React.useState(false)
   const isMountedRef = React.useRef(true)
@@ -29,6 +30,7 @@ export function useHealthCheck(intervalMs?: number) {
         setStatus("connected")
         setErrorMessage(null)
         setErrorCategory(null)
+        setErrorCorrelationId(null)
         setLastSuccessAt(new Date().toISOString())
         setIsStale(false)
         return
@@ -42,9 +44,11 @@ export function useHealthCheck(intervalMs?: number) {
         )
         setErrorMessage(classified.userMessage)
         setErrorCategory(classified.category)
+        setErrorCorrelationId(classified.correlationId ?? null)
       } else {
         setErrorMessage(null)
         setErrorCategory(null)
+        setErrorCorrelationId(null)
       }
     },
     []
@@ -67,6 +71,9 @@ export function useHealthCheck(intervalMs?: number) {
     isRetryingRef.current = true
     setIsRetrying(true)
     setStatus("loading")
+    setErrorMessage(null)
+    setErrorCategory(null)
+    setErrorCorrelationId(null)
     try {
       await performCheck()
     } finally {
@@ -99,5 +106,14 @@ export function useHealthCheck(intervalMs?: number) {
     }
   }, [intervalMs, status, performCheck])
 
-  return { status, isRetrying, retry, errorMessage, errorCategory, lastSuccessAt, isStale }
+  return {
+    status,
+    isRetrying,
+    retry,
+    errorMessage,
+    errorCategory,
+    errorCorrelationId,
+    lastSuccessAt,
+    isStale,
+  }
 }

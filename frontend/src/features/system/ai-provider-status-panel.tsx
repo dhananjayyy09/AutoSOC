@@ -88,7 +88,7 @@ export function AiProviderStatusPanel({
     [fetcher, endpoint]
   )
 
-  const { status, data, error, execute } = useApiRequest<AiProviderStatusResult>(requestFn)
+  const { status, data, error, errorCorrelationId, execute } = useApiRequest<AiProviderStatusResult>(requestFn)
 
   React.useEffect(() => {
     if (autoFetch) {
@@ -159,6 +159,7 @@ export function AiProviderStatusPanel({
           <ErrorState
             title="Unable to check AI provider status"
             description={error ?? "An unexpected error occurred while checking AI provider status."}
+            correlationId={errorCorrelationId}
             onRetry={() => void execute()}
             isRetrying={isLoading}
             className="h-[140px]"

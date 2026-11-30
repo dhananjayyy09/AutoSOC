@@ -9,6 +9,7 @@ export function useReadiness(intervalMs?: number) {
   const [isRetrying, setIsRetrying] = React.useState(false)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const [errorCategory, setErrorCategory] = React.useState<ApiFailureCategory | null>(null)
+  const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
   const [lastSuccessAt, setLastSuccessAt] = React.useState<string | null>(null)
   const [isStale, setIsStale] = React.useState(false)
   const isMountedRef = React.useRef(true)
@@ -32,6 +33,7 @@ export function useReadiness(intervalMs?: number) {
       setIsStale(false)
       setErrorMessage(null)
       setErrorCategory(null)
+      setErrorCorrelationId(null)
       return
     }
 
@@ -43,9 +45,11 @@ export function useReadiness(intervalMs?: number) {
       )
       setErrorMessage(classified.userMessage)
       setErrorCategory(classified.category)
+      setErrorCorrelationId(classified.correlationId ?? null)
     } else {
       setErrorMessage(null)
       setErrorCategory(null)
+      setErrorCorrelationId(null)
     }
   }, [])
 
@@ -67,6 +71,9 @@ export function useReadiness(intervalMs?: number) {
     setIsRetrying(true)
     setState("loading")
     setData(undefined)
+    setErrorMessage(null)
+    setErrorCategory(null)
+    setErrorCorrelationId(null)
     try {
       await performCheck()
     } finally {
@@ -99,5 +106,15 @@ export function useReadiness(intervalMs?: number) {
     }
   }, [intervalMs, state, performCheck])
 
-  return { state, data, isRetrying, retry, errorMessage, errorCategory, lastSuccessAt, isStale }
+  return {
+    state,
+    data,
+    isRetrying,
+    retry,
+    errorMessage,
+    errorCategory,
+    errorCorrelationId,
+    lastSuccessAt,
+    isStale,
+  }
 }
