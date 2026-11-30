@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { ApiError, ingestSecurityEvent } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
+import { EnrichmentStatusBadge } from "./enrichment-status-badge"
 import { getNormalizationStatusPresentation } from "./normalization-status-badge"
 import type { BackendValidationErrorItem, EventIngestionRequest, EventIngestionResponse } from "@/types"
 
@@ -28,6 +29,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
   const [submissionError, setSubmissionError] = React.useState<SubmissionError | null>(null)
   const [successResult, setSuccessResult] = React.useState<EventIngestionResponse | null>(null)
   const isMountedRef = React.useRef(true)
+  const isSubmittingRef = React.useRef(false)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -50,7 +52,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
     }
 
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return { valid: false, error: "Payload must be a JSON object (e.g. {\"source\": \"sysmon\", ...})." }
+      return { valid: false, error: "Payload must be a JSON object (e.g. {\"source_type\": \"sysmon\", ...})." }
     }
 
     return { valid: true, payload: parsed as EventIngestionRequest }
@@ -71,7 +73,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (isSubmitting) return
+    if (isSubmitting || isSubmittingRef.current) return
 
     setValidationError(null)
     setSubmissionError(null)
@@ -83,6 +85,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       return
     }
 
+    isSubmittingRef.current = true
     setIsSubmitting(true)
     try {
       const response = await ingestSecurityEvent(validation.payload)
@@ -100,7 +103,9 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
               ? "Validation Error"
               : err.status === 409
                 ? "Duplicate Event"
-                : `Request Failed (HTTP ${err.status})`,
+                : err.status === 503
+                  ? "Service Unavailable"
+                  : `Request Failed (HTTP ${err.status})`,
           message: err.userMessage,
           correlationId: err.correlationId,
           fieldErrors: fieldErrors.length > 0 ? fieldErrors : undefined,
@@ -124,6 +129,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
         })
       }
     } finally {
+      isSubmittingRef.current = false
       if (isMountedRef.current) {
         setIsSubmitting(false)
       }
@@ -246,6 +252,9 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                     >
                       {successResult.normalization_status}
                     </Badge>
+                  )}
+                  {successResult.enrichment_status && (
+                    <EnrichmentStatusBadge status={successResult.enrichment_status} />
                   )}
                 </div>
               </div>
