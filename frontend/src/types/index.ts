@@ -112,6 +112,9 @@ export type SecurityEventSource =
 /** Sources backed by active deterministic backend parsers. */
 export type SupportedParserSource = "zeek" | "suricata" | "sysmon" | "auth";
 
+/** Supported Zeek log sub-formats submitted under source_type "zeek". */
+export type ZeekLogType = "conn" | "dns";
+
 /** Normalized Zeek connection fields extracted safely from event + metadata.source_fields. */
 export interface ZeekConnectionDetails {
   uid: string | null;
@@ -127,6 +130,40 @@ export interface ZeekConnectionDetails {
   respBytes: number | null;
   origPkts: number | null;
   respPkts: number | null;
+}
+
+/** Optional DNS header/response flags parsed from Zeek dns.log source_fields. */
+export interface ZeekDnsQueryFlags {
+  aa: boolean | null;
+  tc: boolean | null;
+  rd: boolean | null;
+  ra: boolean | null;
+  z: number | null;
+  rejected: boolean | null;
+}
+
+/** Normalized Zeek DNS telemetry extracted safely from event + metadata.source_fields. */
+export interface ZeekDnsDetails {
+  uid: string | null;
+  query: string | null;
+  qtype: number | null;
+  qtypeName: string | null;
+  qclass: number | null;
+  qclassName: string | null;
+  rcode: number | null;
+  rcodeName: string | null;
+  origIp: string | null;
+  origPort: number | null;
+  respIp: string | null;
+  respPort: number | null;
+  protocol: string | null;
+  transId: number | null;
+  rttSeconds: number | null;
+  answers: string[];
+  hasAnswersField: boolean;
+  ttls: number[];
+  queryFlags: ZeekDnsQueryFlags;
+  hasAnyQueryFlag: boolean;
 }
 
 /** Structured field validation error item returned by FastAPI 422 handler. */

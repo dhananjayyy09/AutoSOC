@@ -15,6 +15,7 @@ import type {
   EventIngestionRequest,
   EventIngestionResponse,
   SupportedParserSource,
+  ZeekLogType,
 } from "@/types"
 
 type IngestionSourceSelection = "" | SupportedParserSource
@@ -27,10 +28,13 @@ interface SourceOption {
   placeholder: string
 }
 
+const ZEEK_DNS_TSV_EXAMPLE =
+  "#separator \\x09\n#set_separator\t,\n#empty_field\t(empty)\n#unset_field\t-\n#path\tdns\n#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\ttrans_id\trtt\tquery\tqclass\tqclass_name\tqtype\tqtype_name\trcode\trcode_name\tAA\tTC\tRD\tRA\tZ\tanswers\tTTLs\trejected\n#types\ttime\tstring\taddr\tport\taddr\tport\tenum\tcount\tinterval\tstring\tcount\tstring\tcount\tstring\tcount\tstring\tbool\tbool\tbool\tbool\tcount\tvector[string]\tvector[interval]\tbool\n1732530000.123456\tC9xY1z2AbCdEf345\t10.0.1.15\t53535\t10.0.0.53\t53\tudp\t41234\t0.012\tapi.example.com\t1\tC_INTERNET\t1\tA\t0\tNOERROR\tF\tF\tT\tT\t0\t93.184.216.34\t300.0\tF"
+
 const SUPPORTED_INGESTION_SOURCES: readonly SourceOption[] = [
   {
     value: "zeek",
-    label: "Zeek conn.log (TSV)",
+    label: "Zeek (conn.log / dns.log TSV)",
     defaultSensorId: "zeek-sensor-01",
     hint: "Paste raw Zeek conn.log TSV (#separator, #fields, and one data row) or a Zeek JSON object.",
     placeholder: "#separator \\x09\n#path\tconn\n#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tservice\tduration\torig_bytes\tresp_bytes\tconn_state\torig_pkts\tresp_pkts\n1732530000.123456\tCHhAvVGS1DHFjwGM9\t10.0.1.15\t51234\t198.51.100.42\t443\ttcp\ttls\t1.25\t512\t1024\tSF\t6\t8",
@@ -71,6 +75,7 @@ interface SubmissionError {
 
 export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
   const [selectedSource, setSelectedSource] = React.useState<IngestionSourceSelection>("")
+  const [zeekLogType, setZeekLogType] = React.useState<ZeekLogType>("conn")
   const [sensorId, setSensorId] = React.useState("sensor-01")
   const [rawJson, setRawJson] = React.useState("")
   const [isSubmitting, setIsSubmitting] = React.useState(false)
@@ -126,6 +131,21 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
     if (successResult) setSuccessResult(null)
   }
 
+  const handleZeekLogTypeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextType = e.target.value === "dns" ? "dns" : "conn"
+    setZeekLogType(nextType)
+    if (validationError) setValidationError(null)
+    if (submissionError) setSubmissionError(null)
+    if (successResult) setSuccessResult(null)
+  }
+
+  const handleInsertDnsSample = () => {
+    setRawJson(ZEEK_DNS_TSV_EXAMPLE)
+    if (validationError) setValidationError(null)
+    if (submissionError) setSubmissionError(null)
+    if (successResult) setSuccessResult(null)
+  }
+
   const handleSensorIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSensorId(e.target.value)
     if (validationError) setValidationError(null)
@@ -169,7 +189,9 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       if (!rawJson.trim()) {
         setValidationError(
           selectedSource === "zeek"
-            ? "Raw Zeek conn.log payload is required."
+            ? zeekLogType === "dns"
+              ? "Raw Zeek dns.log payload is required."
+              : "Raw Zeek conn.log payload is required."
             : "Raw telemetry payload is required."
         )
         return
@@ -233,12 +255,29 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
   const hasInputError = Boolean(validationError)
   const errorId = "event-json-error"
 
+  const isZeekDns = selectedSource === "zeek" && zeekLogType === "dns"
+  const activePayloadLabel = activeSourceOption
+    ? selectedSource === "zeek"
+      ? `Raw Payload (${zeekLogType === "dns" ? "Zeek dns.log (TSV)" : "Zeek conn.log (TSV)"})`
+      : `Raw Payload (${activeSourceOption.label})`
+    : "Event Payload (JSON)"
+  const activeHint = activeSourceOption
+    ? isZeekDns
+      ? "Paste raw Zeek dns.log TSV (#separator, #path dns, #fields, #types, and one data row) or a Zeek DNS JSON object."
+      : activeSourceOption.hint
+    : "Enter a valid JSON object matching the backend ingestion schema."
+  const activePlaceholder = activeSourceOption
+    ? isZeekDns
+      ? ZEEK_DNS_TSV_EXAMPLE
+      : activeSourceOption.placeholder
+    : '{\n  "ingestion_id": "11111111-1111-4111-8111-111111111111",\n  "source_type": "sysmon",\n  "sensor_id": "sensor-01",\n  "ingest_time": "2026-11-25T10:00:00Z",\n  "raw_hash": "sha256:...",\n  "raw_payload": "<Event>...</Event>"\n}'
+
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-lg">Submit Security Event</CardTitle>
         <CardDescription>
-          Submit a full ingestion envelope JSON or select a supported telemetry parser such as Zeek conn.log (TSV).
+          Submit a full ingestion envelope JSON or select a supported telemetry parser such as Zeek (conn.log / dns.log TSV).
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -268,6 +307,28 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
               </select>
             </div>
 
+            {selectedSource === "zeek" && (
+              <div className="space-y-2">
+                <label
+                  htmlFor="zeek-log-type"
+                  className="block text-sm font-medium leading-none"
+                >
+                  Zeek Log Type
+                </label>
+                <select
+                  id="zeek-log-type"
+                  name="zeekLogType"
+                  value={zeekLogType}
+                  onChange={handleZeekLogTypeChange}
+                  disabled={isSubmitting}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <option value="conn">Zeek conn.log (TSV)</option>
+                  <option value="dns">Zeek dns.log (TSV)</option>
+                </select>
+              </div>
+            )}
+
             {activeSourceOption && (
               <div className="space-y-2">
                 <label
@@ -291,12 +352,26 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
           </div>
 
           <div className="space-y-2">
-            <label
-              htmlFor="event-json-input"
-              className="block text-sm font-medium leading-none"
-            >
-              {activeSourceOption ? `Raw Payload (${activeSourceOption.label})` : "Event Payload (JSON)"}
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="event-json-input"
+                className="block text-sm font-medium leading-none"
+              >
+                {activePayloadLabel}
+              </label>
+              {isZeekDns && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleInsertDnsSample}
+                  disabled={isSubmitting}
+                  className="h-7 px-2 text-xs"
+                >
+                  Load Example DNS TSV
+                </Button>
+              )}
+            </div>
             <textarea
               id="event-json-input"
               name="eventJson"
@@ -306,18 +381,17 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
               disabled={isSubmitting}
               aria-invalid={hasInputError}
               aria-describedby={hasInputError ? errorId : "event-json-hint"}
-              placeholder={
-                activeSourceOption
-                  ? activeSourceOption.placeholder
-                  : '{\n  "ingestion_id": "11111111-1111-4111-8111-111111111111",\n  "source_type": "sysmon",\n  "sensor_id": "sensor-01",\n  "ingest_time": "2026-11-25T10:00:00Z",\n  "raw_hash": "sha256:...",\n  "raw_payload": "<Event>...</Event>"\n}'
-              }
+              placeholder={activePlaceholder}
               className="flex min-h-[200px] w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             />
             <p id="event-json-hint" className="text-xs text-muted-foreground">
-              {activeSourceOption
-                ? activeSourceOption.hint
-                : "Enter a valid JSON object matching the backend ingestion schema."}
+              {activeHint}
             </p>
+            {isZeekDns && (
+              <p className="rounded border bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+                Expected directives: #separator \x09 · #path dns · #fields ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto trans_id query qtype_name rcode_name answers TTLs
+              </p>
+            )}
           </div>
 
           {validationError && (
