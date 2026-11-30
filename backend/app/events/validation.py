@@ -10,24 +10,40 @@ normalization, detection, or database persistence.
 from datetime import datetime, timezone, timedelta
 from enum import Enum
 import hashlib
+import ipaddress
 import json
 import re
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, runtime_checkable
 import uuid
 
+from app.events.protocols import EventValidatorProtocol
 from app.events.schemas import (
     BaseModel,
+    EventCategoryEnum,
     EventMetadata,
     Field,
     IngestionEnvelope,
+    ProtocolEnum,
     SourceTypeEnum,
 )
 
 MAX_RAW_PAYLOAD_BYTES = 65_536  # 64 KiB per security-event-model.md §4.17
 MAX_SENSOR_ID_LENGTH = 255
 DEFAULT_FUTURE_SKEW_SECONDS = 300  # 5 minutes per security-data-contract.md §4B
+DEFAULT_STALE_DAYS = 30
 
 _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+_UUID_V4_CANONICAL_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+_FILE_HASH_PREFIX_RE = re.compile(r"^(?:sha256|sha1|md5|sha512):[0-9a-f]{8,128}$", re.IGNORECASE)
+_ALLOWED_CATEGORIES_BY_SOURCE: Dict[str, Set[str]] = {
+    "suricata": {"network", "file", "alert", "unknown"},
+    "zeek": {"network", "file", "alert", "unknown"},
+    "sysmon": {"process", "network", "file", "registry", "unknown"},
+    "auth": {"auth", "network", "unknown"},
+}
 _UNSAFE_CONTROL_CHAR_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
@@ -136,8 +152,8 @@ def compute_raw_hash(raw_payload: str) -> str:
 
 
 def _is_valid_uuid_v4(value: Any) -> bool:
-    """Return True if value is a string representing a valid RFC 4122 UUID v4."""
-    if not isinstance(value, str):
+    """Return True if value is a canonical 36-char RFC 4122 UUID v4 string."""
+    if not isinstance(value, str) or not _UUID_V4_CANONICAL_RE.match(value):
         return False
     try:
         parsed = uuid.UUID(value)
@@ -381,12 +397,23 @@ def validate_event_metadata(
 
     if "source_severity" in metadata and metadata["source_severity"] is not None:
         src_sev = metadata["source_severity"]
-        if isinstance(src_sev, bool) or not isinstance(src_sev, (str, int)):
+        if (
+            isinstance(src_sev, bool)
+            or not isinstance(src_sev, (str, int))
+            or (
+                isinstance(src_sev, str)
+                and (
+                    not src_sev.strip()
+                    or len(src_sev) > 128
+                    or has_unsafe_control_chars(src_sev)
+                )
+            )
+        ):
             issues.append(
                 ValidationIssue(
                     category=ValidationErrorCategory.INVALID_METADATA,
                     field="metadata.source_severity",
-                    message="metadata.source_severity must be a string or integer",
+                    message="metadata.source_severity must be a sanitized bounded string or integer",
                     severity="error",
                 )
             )
@@ -407,14 +434,21 @@ def validate_event_metadata(
     if "hashes" in metadata and metadata["hashes"] is not None:
         hashes_val = metadata["hashes"]
         if not isinstance(hashes_val, dict) or any(
-            not isinstance(hk, str) or not hk.strip() or not isinstance(hv, str) or not hv.strip()
+            not isinstance(hk, str)
+            or not hk.strip()
+            or len(hk) > 32
+            or has_unsafe_control_chars(hk)
+            or not isinstance(hv, str)
+            or not hv.strip()
+            or len(hv) > 256
+            or has_unsafe_control_chars(hv)
             for hk, hv in hashes_val.items()
         ):
             issues.append(
                 ValidationIssue(
                     category=ValidationErrorCategory.INVALID_METADATA,
                     field="metadata.hashes",
-                    message="metadata.hashes must map non-empty algorithm names to hash strings",
+                    message="metadata.hashes must map sanitized algorithm names to hash strings",
                     severity="error",
                 )
             )
@@ -767,3 +801,183 @@ class IngestionEnvelopeValidator:
             result.disposition = IngestionDisposition.ACCEPTED_WITH_WARNINGS
 
         return result
+
+
+def validate_normalized_event_semantics(
+    normalized_event: Any,
+    *,
+    max_skew_seconds: int = DEFAULT_FUTURE_SKEW_SECONDS,
+    max_stale_days: int = DEFAULT_STALE_DAYS,
+    check_staleness: bool = False,
+    now_utc: Optional[datetime] = None,
+) -> Tuple[str, List[str]]:
+    """
+    Validate a NormalizedSecurityEvent dictionary against Stage 4 schema & semantic
+    rules (docs/security/security-data-contract.md §4A & §4B).
+
+    Returns `(disposition, messages)` matching EventValidatorProtocol:
+      - 'unsupported' for unknown or unimplemented sources
+      - 'rejected' for blocking schema or contradictory semantic violations
+      - 'accepted_with_warnings' for non-fatal semantic warnings
+      - 'accepted' when all checks pass cleanly
+    """
+    if not isinstance(normalized_event, dict):
+        return IngestionDisposition.REJECTED.value, ["Normalized event must be a JSON object"]
+
+    errors: List[str] = []
+    warnings: List[str] = []
+
+    raw_source = normalized_event.get("source")
+    source_val = raw_source.value if isinstance(raw_source, SourceTypeEnum) else str(raw_source or "").strip().lower()
+    if source_val not in {s.value for s in SourceTypeEnum} or source_val in {
+        s.value for s in UNSUPPORTED_SOURCE_TYPES
+    }:
+        return IngestionDisposition.UNSUPPORTED.value, [
+            "Event source is unsupported for normalized semantic validation"
+        ]
+
+    for req_str in ("event_id", "ingestion_id", "timestamp", "event_type", "host", "raw_event"):
+        val = normalized_event.get(req_str)
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"Required normalized field '{req_str}' must be a non-empty string")
+
+    ev_id = normalized_event.get("event_id")
+    ing_id = normalized_event.get("ingestion_id")
+    if isinstance(ev_id, str) and isinstance(ing_id, str) and ev_id.strip() and ev_id.strip() == ing_id.strip():
+        errors.append("event_id and ingestion_id must be distinct identifiers")
+
+    host_val = normalized_event.get("host")
+    if isinstance(host_val, str) and has_unsafe_control_chars(host_val):
+        errors.append("host contains unsafe control characters")
+
+    ev_dt = _parse_iso8601_utc(normalized_event.get("timestamp"))
+    if ev_dt is None:
+        errors.append("timestamp must be a valid ISO 8601 UTC timestamp")
+
+    raw_cat = normalized_event.get("event_category")
+    cat_val = raw_cat.value if isinstance(raw_cat, EventCategoryEnum) else str(raw_cat or "").strip().lower()
+    if cat_val not in {c.value for c in EventCategoryEnum}:
+        errors.append("event_category must be a recognized EventCategoryEnum member")
+
+    ev_type = str(normalized_event.get("event_type") or "").strip()
+    if ev_type:
+        if has_unsafe_control_chars(ev_type) or any(ch.isspace() for ch in ev_type):
+            errors.append("event_type must not contain whitespace or control characters")
+        elif ev_type == "unknown":
+            if cat_val != EventCategoryEnum.UNKNOWN.value:
+                errors.append("event_type 'unknown' contradicts non-'unknown' event_category")
+        elif "." in ev_type:
+            prefix, subtype = ev_type.split(".", 1)
+            if not prefix or not subtype:
+                errors.append("event_type dot-notation requires category and subtype")
+            elif prefix in {c.value for c in EventCategoryEnum} and cat_val != prefix:
+                errors.append(
+                    f"event_category '{cat_val}' contradicts event_type '{ev_type}'"
+                )
+
+    allowed_cats = _ALLOWED_CATEGORIES_BY_SOURCE.get(source_val)
+    if allowed_cats is not None and cat_val in {c.value for c in EventCategoryEnum} and cat_val not in allowed_cats:
+        errors.append(
+            f"Contradictory source '{source_val}' and event_category '{cat_val}'"
+        )
+
+    severity = normalized_event.get("severity")
+    if isinstance(severity, bool) or not isinstance(severity, int) or not (1 <= severity <= 5):
+        errors.append("severity must be an integer within [1, 5]")
+
+    for ip_field in ("source_ip", "destination_ip"):
+        ip_val = normalized_event.get(ip_field)
+        if ip_val is not None:
+            if not isinstance(ip_val, str):
+                errors.append(f"{ip_field} must be an IPv4/IPv6 string or null")
+            else:
+                try:
+                    ipaddress.ip_address(ip_val.strip())
+                except ValueError:
+                    errors.append(f"{ip_field} must be a valid IPv4 or IPv6 address")
+
+    for port_field in ("source_port", "destination_port"):
+        port_val = normalized_event.get(port_field)
+        if port_val is not None:
+            if isinstance(port_val, bool) or not isinstance(port_val, int) or not (0 <= port_val <= 65535):
+                errors.append(f"{port_field} must be an integer within [0, 65535]")
+
+    proto_val = normalized_event.get("protocol")
+    if proto_val is not None:
+        proto_str = proto_val.value if isinstance(proto_val, ProtocolEnum) else str(proto_val).strip().lower()
+        if proto_str not in {p.value for p in ProtocolEnum}:
+            errors.append("protocol must be a recognized ProtocolEnum member")
+
+    file_hash_val = normalized_event.get("file_hash")
+    if file_hash_val is not None:
+        if not isinstance(file_hash_val, str) or has_unsafe_control_chars(file_hash_val) or not _FILE_HASH_PREFIX_RE.match(file_hash_val.strip()):
+            errors.append("file_hash must match '<algorithm>:<hex>' when present")
+
+    metadata = normalized_event.get("metadata")
+    if not isinstance(metadata, dict):
+        errors.append("metadata must be a JSON object")
+    elif any(k in metadata for k in ("ingest_time", "pipeline_version", "raw_hash")):
+        for issue in validate_event_metadata(metadata):
+            errors.append(issue.message)
+
+    if errors:
+        return IngestionDisposition.REJECTED.value, errors
+
+    # Stage 4B non-blocking semantic completeness & clock checks
+    src_ip = normalized_event.get("source_ip")
+    dst_ip = normalized_event.get("destination_ip")
+    src_port = normalized_event.get("source_port")
+    dst_port = normalized_event.get("destination_port")
+    if (src_port is not None and src_ip is None) or (dst_port is not None and dst_ip is None):
+        warnings.append("port_ip_mismatch: port present without corresponding IP address")
+
+    if cat_val == EventCategoryEnum.NETWORK.value and src_ip is None and dst_ip is None and normalized_event.get("domain") is None:
+        warnings.append("network_incomplete: network event lacks source_ip, destination_ip, and domain")
+
+    if cat_val == EventCategoryEnum.PROCESS.value and not normalized_event.get("process"):
+        warnings.append("process_incomplete: process event lacks executable basename")
+
+    if ev_dt is not None:
+        ref_dt = now_utc or (
+            _parse_iso8601_utc(metadata.get("ingest_time")) if isinstance(metadata, dict) else None
+        )
+        if ref_dt is not None:
+            if ev_dt > ref_dt + timedelta(seconds=max_skew_seconds):
+                warnings.append("timestamp_future: event timestamp exceeds future skew tolerance")
+            if check_staleness and ev_dt < ref_dt - timedelta(days=max_stale_days):
+                warnings.append("timestamp_stale: event timestamp exceeds retention window")
+
+    if warnings:
+        return IngestionDisposition.ACCEPTED_WITH_WARNINGS.value, warnings
+    return IngestionDisposition.ACCEPTED.value, []
+
+
+class SemanticEventValidator:
+    """
+    Stage 4 EventValidatorProtocol implementation separating normalized schema and
+    semantic validation from transport-envelope checks.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_skew_seconds: int = DEFAULT_FUTURE_SKEW_SECONDS,
+        max_stale_days: int = DEFAULT_STALE_DAYS,
+        check_staleness: bool = False,
+        now_utc: Optional[datetime] = None,
+    ) -> None:
+        self._max_skew_seconds = max_skew_seconds
+        self._max_stale_days = max_stale_days
+        self._check_staleness = check_staleness
+        self._now_utc = now_utc
+
+    async def validate(
+        self, normalized_event: Dict[str, Any]
+    ) -> Tuple[str, List[str]]:
+        return validate_normalized_event_semantics(
+            normalized_event,
+            max_skew_seconds=self._max_skew_seconds,
+            max_stale_days=self._max_stale_days,
+            check_staleness=self._check_staleness,
+            now_utc=self._now_utc,
+        )

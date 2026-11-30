@@ -8,9 +8,15 @@ Conforms to docs/security/security-event-model.md and docs/security/security-dat
 
 from enum import Enum
 import math
+import re
 from typing import Optional, List, Dict, Any, Union
 from uuid import UUID
 from datetime import datetime, timedelta
+
+_SCHEMA_CONTROL_CHAR_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
+)
+_EVENT_CATEGORY_VALUES = ("process", "network", "file", "registry", "auth", "alert", "unknown")
 
 try:
     from pydantic import BaseModel, Field, ConfigDict, model_validator
@@ -322,6 +328,24 @@ class NormalizedSecurityEvent(BaseModel):
                 raise ValueError(f"Required field '{req_str}' must be a non-empty string")
         if self.event_id.strip() == self.ingestion_id.strip():
             raise ValueError("event_id and ingestion_id must be distinct identifiers")
+        if _SCHEMA_CONTROL_CHAR_RE.search(self.host):
+            raise ValueError("host must not contain unsafe control characters")
+        self.event_type = self.event_type.strip()
+        if _SCHEMA_CONTROL_CHAR_RE.search(self.event_type) or any(
+            ch.isspace() for ch in self.event_type
+        ):
+            raise ValueError("event_type must be a sanitized lowercase token without whitespace")
+        if self.event_type == "unknown":
+            if self.event_category != EventCategoryEnum.UNKNOWN:
+                raise ValueError("event_type 'unknown' requires event_category 'unknown'")
+        elif "." in self.event_type:
+            prefix, subtype = self.event_type.split(".", 1)
+            if not prefix or not subtype:
+                raise ValueError("event_type dot-notation requires non-empty category and subtype")
+            if prefix in _EVENT_CATEGORY_VALUES and self.event_category.value != prefix:
+                raise ValueError(
+                    f"event_category '{self.event_category.value}' contradicts event_type '{self.event_type}'"
+                )
         if not _is_valid_utc_iso8601(self.timestamp):
             raise ValueError("timestamp must be a valid ISO 8601 UTC timestamp")
         self.timestamp = self.timestamp.strip()
