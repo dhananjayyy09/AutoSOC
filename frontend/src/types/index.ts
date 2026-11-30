@@ -162,6 +162,7 @@ export interface ZeekDnsDetails {
   answers: string[];
   hasAnswersField: boolean;
   ttls: number[];
+  hasTtlsField: boolean;
   queryFlags: ZeekDnsQueryFlags;
   hasAnyQueryFlag: boolean;
 }

@@ -14,6 +14,8 @@ export {
   buildIngestionEnvelope,
   extractZeekConnectionDetails,
   extractZeekDnsDetails,
+  getUtf8ByteLength,
+  MAX_RAW_PAYLOAD_BYTES,
 } from "./envelope-utils";
 export {
   ingestSecurityEvent,
