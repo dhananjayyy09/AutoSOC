@@ -764,7 +764,11 @@ function normalizeEnrichmentContext(
                   ? tiObj.lookup_timestamp
                   : typeof tiObj?.looked_up_at === "string"
                     ? tiObj.looked_up_at
-                    : null;
+                    : provObj &&
+                        typeof (provObj as unknown as Record<string, unknown>).lookup_timestamp ===
+                          "string"
+                      ? ((provObj as unknown as Record<string, unknown>).lookup_timestamp as string)
+                      : null;
           const evidenceSummary =
             item.evidence_summary === null
               ? null

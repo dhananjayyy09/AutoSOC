@@ -36,6 +36,21 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
   - Optional (`null` when absent): `user`, `source_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `process`, `file_hash`, `domain`, `command_line`.
 - **Error & Correlation Guarantees:** Validation failures return HTTP `422` (`Validation error` with sanitized `field`/`message`/`type`), duplicate `ingestion_id` returns HTTP `409`, database errors return sanitized HTTP `500`, and all responses preserve `X-Request-ID`.
 
-### 3. Schema Migration Strategy (Day 22 Assessment)
+### 3. Schema Migration Strategy (Day 22–23 Assessment)
 - Current Phase 1/Day 22 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`) are backed by idempotent SQL scripts (`backend/app/db/migrations/001`–`004.sql`) matching ORM models in `backend/app/events/models.py` and verified at startup by `init_db()`.
-- `alembic` is not yet installed in `backend/requirements.txt` or `.venv`; initializing Alembic (`alembic init` + baseline revision stamped to existing tables with `alembic stamp head`) is recommended before incremental `ALTER TABLE` schema changes in Week 5/6.
+- Live PostgreSQL schema comparison confirms identical column sets across `raw_event_envelopes`, `normalized_events`, and `event_enrichments`, alongside index/constraint naming differences between `001`–`004.sql` (`uq_raw_event_envelopes_ingestion_id`, `ix_normalized_events_status`) and `Base.metadata.create_all` (`ix_normalized_events_normalization_status`).
+- **Alembic Blocker & Safe Baseline Sequence:** `alembic` is not yet listed in `backend/requirements.txt` or installed in `.venv`, so Alembic was not initialized speculatively. Before Week 5/6 schema evolution:
+  1. Add pinned `alembic` to `backend/requirements.txt` and install into `.venv`.
+  2. Run `alembic init backend/alembic` configured to read `app.db.base.Base.metadata` and `settings.async_database_uri`.
+  3. Author a reviewed baseline revision `0001_phase1_day22_baseline` (do NOT run unreviewed `--autogenerate` against live DB) invoking idempotent DDL matching `001`–`004.sql`.
+  4. On **existing databases**: run `alembic stamp head` (non-destructive; preserves live tables/data). On **fresh databases**: run `alembic upgrade head` (and guard `init_db()` schema sync once Alembic owns DDL).
+
+### 4. Kafka Topic & Error-Routing Contracts (Day 23 — Contract Only)
+- Implemented as pure Pydantic contracts & routing helpers in `backend/app/events/kafka_contract.py` (no live Kafka consumers, producers, or DLQ workers yet; live broker `autosoc_kafka` currently has `0` active topics provisioned):
+  - **Raw Topics (Parser-Backed Sources Only):** `autosoc.raw.sysmon` (`sysmon`), `autosoc.raw.zeek` (`zeek`), `autosoc.raw.suricata` (`suricata`), `autosoc.raw.auth` (`auth` — Linux `sshd`/PAM syslog implemented in Day 23).
+  - **Error / Dead-Letter / Unsupported Topics:** `autosoc.errors.ingestion` (transient infra outage -> `retryable=true`; malformed envelope -> `terminal`), `autosoc.errors.parse` (`terminal`, parser-backed sources only), `autosoc.errors.validation` (`terminal`), `autosoc.unsupported` (`windows_event_log`, `auditd`, `osquery`, `custom`, unknown -> `terminal`).
+  - **Keys, Correlation & Provenance:** Partition keys derive deterministically via `build_kafka_message_key()` (`<source_type>:<sensor_id>`), preserving `KafkaCorrelationMetadata` (`correlation_id`, `ingestion_id`, `raw_hash`, `ingest_time`, `pipeline_stage`, `attempt`) and `raw_payload` / `payload_size_bytes` / `raw_truncated` with secret redaction via `sanitize_log_text()`.
+
+### 5. Fourth Telemetry Source Contract Reconciliation (Day 23 — Authentication Telemetry)
+- **Implemented Day 23 Source (`auth`):** `SourceTypeEnum.AUTH = "auth"` parses strict ISO 8601/timezone-offset Linux `sshd`/PAM authentication syslog lines (`linux_sshd_syslog`) in `parser.py` and maps `auth.logon`, `auth.logoff`, and `auth.failure` under `event_category="auth"` in `normalizer.py`.
+- **Distinct Unimplemented Auth Sources (`windows_event_log`, `auditd`):** Kept separate from `auth` per `docs/security/security-data-contract.md` §6.5. Until dedicated parsers are added in Day 24+, `IngestionService` persists raw `windows_event_log` and `auditd` envelopes verbatim in `raw_event_envelopes` while `NormalizationService` deterministically marks `normalization_status="unsupported"` (and `kafka_contract.py` routes them to `autosoc.unsupported`).

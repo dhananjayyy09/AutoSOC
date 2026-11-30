@@ -156,6 +156,7 @@ class SourceTypeEnum(str, Enum):
     SYSMON = "sysmon"
     ZEEK = "zeek"
     SURICATA = "suricata"
+    AUTH = "auth"
     WINDOWS_EVENT_LOG = "windows_event_log"
     AUDITD = "auditd"
     OSQUERY = "osquery"

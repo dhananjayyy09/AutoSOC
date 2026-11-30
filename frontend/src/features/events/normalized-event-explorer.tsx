@@ -69,6 +69,7 @@ const SOURCE_OPTIONS: { value: SecurityEventSource; label: string }[] = [
   { value: "sysmon", label: "Sysmon" },
   { value: "zeek", label: "Zeek" },
   { value: "suricata", label: "Suricata" },
+  { value: "auth", label: "Auth" },
   { value: "windows_event_log", label: "Windows Event Log" },
   { value: "auditd", label: "Auditd" },
   { value: "osquery", label: "Osquery" },

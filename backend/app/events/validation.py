@@ -216,6 +216,14 @@ def _check_payload_structure(
                     message="raw_payload JSON for source_type 'zeek' must be a JSON object",
                     severity="error",
                 )
+    elif source_type == SourceTypeEnum.AUTH:
+        if "\n" in stripped or "\r" in stripped or has_unsafe_control_chars(stripped):
+            return ValidationIssue(
+                category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                field="raw_payload",
+                message="raw_payload for source_type 'auth' must be a sanitized single-line syslog record",
+                severity="error",
+            )
     return None
 
 
