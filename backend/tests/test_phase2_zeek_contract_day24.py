@@ -50,7 +50,7 @@ _SAMPLE_ZEEK_CONN_TSV = "\n".join(
         "#unset_field\t-",
         "#path\tconn",
         "#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tservice\tduration\tconn_state",
-        "#types\ttime\tstring\taddr\tport\taddr\tport\ttransport_proto\tstring\tinterval\tstring",
+        "#types\ttime\tstring\taddr\tport\taddr\tport\tenum\tstring\tinterval\tstring",
         "1732960800.123456\tCZeekDay2401\t192.0.2.15\t51234\t198.51.100.20\t443\ttcp\t-\t0.420000\tSF",
     ]
 )
@@ -60,7 +60,7 @@ _REORDERED_ZEEK_CONN_TSV = "\n".join(
         r"#separator \x09",
         "#unset_field\t-",
         "#fields\tproto\tuid\tid.resp_h\tid.resp_p\tid.orig_h\tid.orig_p\tts\tconn_state",
-        "#types\ttransport_proto\tstring\taddr\tport\taddr\tport\ttime\tstring",
+        "#types\tenum\tstring\taddr\tport\taddr\tport\ttime\tstring",
         "udp\tCZeekDay2402\t8.8.8.8\t53\t10.0.0.5\t55123\t1732960801.000000\tSF",
     ]
 )
@@ -169,6 +169,8 @@ def test_zeek_conn_tsv_ingestion_preserves_raw_evidence_and_api_dtos():
         assert isinstance(resp1, EventIngestionResponse)
         assert resp1.source_type == SourceTypeEnum.ZEEK
         assert resp1.status == "accepted"
+        assert resp1.normalization_status == "normalized"
+        assert resp1.event_id is not None
         assert resp1.possible_duplicate is False
         assert len(session.rows) == 1
         assert session.rows[0].raw_payload == _SAMPLE_ZEEK_CONN_TSV
@@ -188,6 +190,8 @@ def test_zeek_conn_tsv_ingestion_preserves_raw_evidence_and_api_dtos():
             normalization_service=norm_service,
         )
         assert resp2.possible_duplicate is False
+        assert resp2.normalization_status == "normalized"
+        assert resp2.event_id is not None
 
         payload3 = _valid_envelope_payload(
             ingestion_id="66666666-6666-4666-8666-666666666666",

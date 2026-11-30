@@ -397,6 +397,61 @@ class TestDay24RawEvidencePreservationOnFailure(unittest.TestCase):
 
         asyncio.run(_run())
 
+    @unittest.skipUnless(PYDANTIC_V2 and HAS_SERVICE_DEPS, "Requires Pydantic v2 and SQLAlchemy test session")
+    def test_crlf_zeek_conn_tsv_end_to_end_api_json_serialization(self) -> None:
+        from fastapi.testclient import TestClient
+        from main import create_app
+        from app.db.session import get_db
+
+        row = [
+            "1796057400.250000", "CZeekCrlf24", "192.0.2.15", "54321",
+            "198.51.100.20", "443", "tcp", "tls", "1.525", "1200", "4800",
+            "SF", "T", "F", "0", "ShADadFf", "10", "1720", "8", "5216", "(empty)",
+        ]
+        crlf_tsv = _build_zeek_tsv(STANDARD_CONN_FIELDS, row, types=STANDARD_CONN_TYPES).replace("\n", "\r\n")
+        env = _zeek_envelope(crlf_tsv, sensor_id="zeek-crlf-01")
+
+        # Exact same CRLF payload validated, persisted, normalized, and serialized over HTTP JSON
+        val = validate_ingestion_envelope(env)
+        self.assertTrue(val.valid)
+
+        isolated_app = create_app()
+        session = InMemoryFakeSession()
+
+        async def _override_db():
+            yield session
+
+        isolated_app.dependency_overrides[get_db] = _override_db
+        with TestClient(isolated_app, raise_server_exceptions=False) as client:
+            r_post = client.post("/api/v1/events/ingest", json=env, headers={"X-Request-ID": "day24-crlf-01"})
+            self.assertEqual(r_post.status_code, 201)
+            body = r_post.json()
+            self.assertEqual(body["normalization_status"], "normalized")
+            event_id = body["event_id"]
+
+            r_detail = client.get(f"/api/v1/events/normalized/{event_id}")
+            self.assertEqual(r_detail.status_code, 200)
+            detail = r_detail.json()
+            self.assertEqual(detail["source_type"], "zeek")
+            self.assertEqual(detail["event_category"], "network")
+            self.assertEqual(detail["event_type"], "network.connection")
+            self.assertEqual(detail["source_ip"], "192.0.2.15")
+            self.assertEqual(detail["destination_ip"], "198.51.100.20")
+            self.assertEqual(detail["source_port"], 54321)
+            self.assertEqual(detail["destination_port"], 443)
+            self.assertEqual(detail["protocol"], "tls")
+            meta = detail["metadata"]
+            self.assertEqual(meta["source_event_id"], "CZeekCrlf24")
+            self.assertEqual(meta["raw_hash"], env["raw_hash"])
+            src_fields = meta["source_fields"]
+            self.assertEqual(src_fields["service"], "tls")
+            self.assertEqual(src_fields["conn_state"], "SF")
+            self.assertEqual(src_fields["duration"], 1.525)
+            self.assertEqual(src_fields["orig_bytes"], 1200)
+            self.assertEqual(src_fields["resp_bytes"], 4800)
+            self.assertEqual(src_fields["orig_pkts"], 10)
+            self.assertEqual(src_fields["resp_pkts"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

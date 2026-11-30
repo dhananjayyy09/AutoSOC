@@ -32,8 +32,8 @@ const SUPPORTED_INGESTION_SOURCES: readonly SourceOption[] = [
     value: "zeek",
     label: "Zeek conn.log (TSV)",
     defaultSensorId: "zeek-sensor-01",
-    hint: "Paste raw Zeek conn.log TSV line(s) (or a Zeek JSON object). Submitted verbatim inside an AutoSOC ingestion envelope.",
-    placeholder: "1732530000.123456\tCHhAvVGS1DHFjwGM9\t10.0.1.15\t51234\t198.51.100.42\t443\ttcp\tssl\t1.25\t512\t1024\tSF\t-\t-\t0\tShADdaFf\t6\t612\t8\t1152\t-",
+    hint: "Paste raw Zeek conn.log TSV (#separator, #fields, and one data row) or a Zeek JSON object.",
+    placeholder: "#separator \\x09\n#path\tconn\n#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tservice\tduration\torig_bytes\tresp_bytes\tconn_state\torig_pkts\tresp_pkts\n1732530000.123456\tCHhAvVGS1DHFjwGM9\t10.0.1.15\t51234\t198.51.100.42\t443\ttcp\ttls\t1.25\t512\t1024\tSF\t6\t8",
   },
   {
     value: "suricata",
@@ -53,8 +53,8 @@ const SUPPORTED_INGESTION_SOURCES: readonly SourceOption[] = [
     value: "auth",
     label: "Auth Log (Syslog / Auth)",
     defaultSensorId: "auth-sensor-01",
-    hint: "Paste raw authentication syslog lines (e.g. sshd/sudo) to wrap in an ingestion envelope.",
-    placeholder: "Nov 25 10:00:00 host-01 sshd[1234]: Failed password for invalid user admin from 203.0.113.10 port 54321 ssh2",
+    hint: "Paste raw ISO 8601 Linux sshd/PAM syslog lines to wrap in an ingestion envelope.",
+    placeholder: "2026-11-30T10:00:00Z host-01 sshd[1234]: Failed password for invalid user admin from 203.0.113.10 port 54321 ssh2",
   },
 ]
 

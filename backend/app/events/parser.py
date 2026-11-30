@@ -101,7 +101,7 @@ _ZEEK_ALLOWED_TYPES = frozenset(
     }
 )
 _ZEEK_CELL_CONTROL_RE = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
 _ZEEK_NON_CONN_FIELDS = frozenset(
     {"query", "qtype", "qtype_name", "method", "uri", "server_name", "cipher", "fuid", "mime_type", "note"}
