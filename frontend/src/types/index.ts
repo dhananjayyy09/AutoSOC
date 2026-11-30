@@ -220,6 +220,36 @@ export type NormalizedEventSortField =
   | "normalization_status";
 
 /**
+ * Raw enrichment wire contract returned inside NormalizedEventResponse and
+ * `/api/v1/events/normalized/{event_id}/enrichment` (matches backend EventEnrichmentResponse).
+ * Normalized at the API boundary into EventEnrichmentContext for presentation components.
+ */
+export interface EventEnrichmentWireResponse {
+  enrichment_id: string;
+  event_id: string;
+  ingestion_id: string;
+  provider: string;
+  provider_version: string;
+  enrichment_status: EnrichmentStatus;
+  live_lookup_performed: boolean;
+  observable_count: number;
+  observables: Record<string, unknown>[];
+  context?: EventEnrichmentContextSections | null;
+  enrichment_data?: {
+    observable_count?: number;
+    observables?: Record<string, unknown>[];
+    context?: EventEnrichmentContextSections | null;
+  } | null;
+  provenance: EventEnrichmentProvenance;
+  warnings: string[];
+  errors: string[];
+  attempt_count: number;
+  enriched_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
  * Backend wire contract for GET /api/v1/events/normalized and /normalized/{event_id}.
  * Matches backend/app/events/api_schemas.py NormalizedEventResponse (omits raw payloads).
  */
@@ -249,7 +279,7 @@ export interface NormalizedEventResponse {
   normalization_errors: string[];
   normalization_warnings: string[];
   enrichment_status?: string | null;
-  enrichment?: EventEnrichmentContext | null;
+  enrichment?: EventEnrichmentWireResponse | EventEnrichmentContext | null;
   created_at: string;
 }
 
