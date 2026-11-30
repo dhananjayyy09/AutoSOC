@@ -1,0 +1,204 @@
+"""
+AutoSOC - Security Event Ingestion Service (Day 22 — Phase 2 Foundation)
+
+Establishes a clean application-service boundary between FastAPI HTTP controllers
+(`app.api.v1.endpoints.events`) and PostgreSQL repository persistence
+(`app.events.repository`):
+  1. Validates raw IngestionEnvelope payloads against contract boundaries without
+     echoing raw_payload content in errors.
+  2. Persists immutable RawEventEnvelope records independently with SHA-256
+     provenance and duplicate raw_hash flagging.
+  3. Dispatches optional post-persist deterministic normalization and enrichment in
+     fault-isolated stages so downstream processing errors never discard or roll
+     back received raw evidence.
+"""
+
+from datetime import datetime, timezone
+import logging
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.events.api_schemas import (
+    EventIngestionResponse,
+    IngestedEventListResponse,
+    IngestedEventSummary,
+    build_payload_preview,
+)
+from app.events.enrichment_contract import EnrichmentStatusEnum
+from app.events.enrichment_service import EnrichmentService
+from app.events.models import NormalizedEvent, RawEventEnvelope
+from app.events.normalization_service import NormalizationService
+from app.events.repository import list_recent_envelopes, persist_raw_envelope
+from app.events.schemas import SourceTypeEnum
+from app.events.validation import (
+    MAX_RAW_PAYLOAD_BYTES,
+    IngestionValidationResult,
+    ValidationErrorCategory,
+    validate_ingestion_envelope,
+)
+
+logger = logging.getLogger("autosoc")
+
+
+def format_utc_iso(dt: datetime) -> str:
+    """Serialize a datetime to canonical ISO 8601 UTC string ending in 'Z'."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class IngestionValidationFailedError(Exception):
+    """Raised when an incoming ingestion payload violates contract boundaries."""
+
+    def __init__(self, errors: List[Dict[str, str]]) -> None:
+        self.errors = errors
+        super().__init__("Validation error")
+
+
+class IngestionService:
+    """
+    Application service coordinating raw security-event receipt, validation,
+    immutable raw-envelope persistence, and isolated post-persist processing.
+    """
+
+    def validate_envelope_payload(self, payload: Any) -> IngestionValidationResult:
+        """Validate envelope structure, timestamps, SHA-256 integrity, and size limits."""
+        result = validate_ingestion_envelope(payload)
+        if not result.valid or result.envelope is None:
+            errors = [
+                {
+                    "field": (
+                        issue.field
+                        if issue.field.startswith("body")
+                        else f"body -> {issue.field}"
+                    ),
+                    "message": issue.message,
+                    "type": issue.category.value,
+                }
+                for issue in result.errors
+            ]
+            raise IngestionValidationFailedError(errors)
+
+        if result.raw_truncated:
+            raise IngestionValidationFailedError(
+                [
+                    {
+                        "field": "body -> raw_payload",
+                        "message": f"raw_payload exceeds maximum size of {MAX_RAW_PAYLOAD_BYTES} bytes",
+                        "type": ValidationErrorCategory.PAYLOAD_TRUNCATED.value,
+                    }
+                ]
+            )
+
+        return result
+
+    async def persist_raw_receipt(
+        self,
+        session: AsyncSession,
+        validation_result: IngestionValidationResult,
+    ) -> RawEventEnvelope:
+        """Persist a validated RawEventEnvelope verbatim before normalization."""
+        if validation_result.envelope is None:
+            raise IngestionValidationFailedError(
+                [
+                    {
+                        "field": "body",
+                        "message": "Validated envelope is missing",
+                        "type": ValidationErrorCategory.INVALID_SCHEMA_TYPE.value,
+                    }
+                ]
+            )
+        return await persist_raw_envelope(
+            session,
+            validation_result.envelope,
+            processing_status=validation_result.disposition.value,
+        )
+
+    async def ingest_envelope(
+        self,
+        session: AsyncSession,
+        payload: Any,
+        *,
+        normalization_service: Optional[NormalizationService] = None,
+        enrichment_service: Optional[EnrichmentService] = None,
+    ) -> EventIngestionResponse:
+        """
+        Execute Stage 1 raw receipt & persistence, then run fault-isolated
+        post-persist normalization and optional enrichment.
+        """
+        validation_result = self.validate_envelope_payload(payload)
+        record = await self.persist_raw_receipt(session, validation_result)
+
+        event_id: Optional[str] = None
+        norm_status: Optional[str] = None
+        enrichment_status: Optional[str] = None
+        norm_record: Optional[NormalizedEvent] = None
+
+        if normalization_service is not None:
+            norm_status = "failed"
+            try:
+                norm_record = await normalization_service.normalize_and_persist(
+                    session, record
+                )
+                event_id = norm_record.event_id
+                norm_status = norm_record.normalization_status
+            except Exception as exc:
+                logger.error(
+                    "Post-ingest normalization failed for ingestion_id=%s: %s",
+                    record.ingestion_id,
+                    type(exc).__name__,
+                )
+
+        if (
+            enrichment_service is not None
+            and event_id is not None
+            and norm_record is not None
+        ):
+            try:
+                enrich_record = await enrichment_service.enrich_normalized_event(
+                    session, norm_record
+                )
+                if enrich_record is not None:
+                    enrichment_status = enrich_record.enrichment_status
+            except Exception as exc:
+                enrichment_status = EnrichmentStatusEnum.FAILED.value
+                logger.error(
+                    "Post-ingest enrichment failed for ingestion_id=%s: %s",
+                    record.ingestion_id,
+                    type(exc).__name__,
+                )
+
+        return EventIngestionResponse(
+            ingestion_id=record.ingestion_id,
+            event_id=event_id,
+            source_type=SourceTypeEnum(record.source_type),
+            status=record.processing_status,
+            normalization_status=norm_status,
+            enrichment_status=enrichment_status,
+            possible_duplicate=record.possible_duplicate,
+            received_at=format_utc_iso(record.received_at),
+            warnings=[w.message for w in validation_result.warnings],
+        )
+
+    async def list_recent_ingested(
+        self, session: AsyncSession, *, limit: int = 20
+    ) -> IngestedEventListResponse:
+        """Retrieve bounded recent raw event receipts with safe payload previews."""
+        records = await list_recent_envelopes(session, limit=limit)
+        items = [
+            IngestedEventSummary(
+                ingestion_id=rec.ingestion_id,
+                source_type=SourceTypeEnum(rec.source_type),
+                sensor_id=rec.sensor_id,
+                ingest_time=rec.ingest_time,
+                raw_hash=rec.raw_hash,
+                payload_size_bytes=rec.payload_size_bytes,
+                raw_payload_preview=build_payload_preview(rec.raw_payload),
+                possible_duplicate=rec.possible_duplicate,
+                status=rec.processing_status,
+                received_at=format_utc_iso(rec.received_at),
+            )
+            for rec in records
+        ]
+        return IngestedEventListResponse(items=items, count=len(items), limit=limit)

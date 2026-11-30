@@ -93,7 +93,7 @@ def _parse_sysmon_xml(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]],
         if name == "TimeCreated":
             parsed["TimeCreated"] = child.attrib.get("SystemTime") or (child.text or "").strip() or None
         elif name in ("EventID", "EventRecordID", "Computer", "Channel", "Level"):
-            parsed[name] = (child.text or "").strip() if child.text else None
+            parsed[name] = (child.text or "").strip() or None
 
     if not parsed.get("EventID"):
         return False, None, "Sysmon XML missing required 'System.EventID' element"

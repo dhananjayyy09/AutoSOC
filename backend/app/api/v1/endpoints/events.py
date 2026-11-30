@@ -10,7 +10,7 @@ Exposes endpoints for:
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
@@ -25,10 +25,8 @@ from app.events.api_schemas import (
     EventEnrichmentResponse,
     EventIngestionResponse,
     IngestedEventListResponse,
-    IngestedEventSummary,
     NormalizedEventListResponse,
     NormalizedEventResponse,
-    build_payload_preview,
 )
 from app.events.enrichment_contract import (
     ENRICHMENT_PIPELINE_VERSION,
@@ -38,6 +36,11 @@ from app.events.enrichment_contract import (
     NormalizedEventEnrichmentPayload,
 )
 from app.events.enrichment_service import EnrichmentService
+from app.events.ingestion_service import (
+    IngestionService,
+    IngestionValidationFailedError,
+    format_utc_iso,
+)
 from app.events.models import EventEnrichment, NormalizedEvent
 from app.events.normalization_service import NormalizationService
 from app.events.query_contract import (
@@ -55,7 +58,6 @@ from app.events.repository import (
     get_event_enrichment_by_event_id,
     get_event_enrichments_by_event_ids,
     get_normalized_event_by_event_id,
-    list_recent_envelopes,
     persist_raw_envelope,
     query_event_enrichments,
     query_normalized_events,
@@ -70,17 +72,18 @@ from app.threat_intelligence import (
     ThreatIntelOrchestrator,
     ThreatIntelProvidersStatusResponse,
 )
-from app.events.validation import (
-    MAX_RAW_PAYLOAD_BYTES,
-    ValidationErrorCategory,
-    validate_ingestion_envelope,
-)
 
 logger = logging.getLogger("autosoc")
 
 router = APIRouter()
+_default_ingestion_service = IngestionService()
 _default_normalization_service = NormalizationService()
 _default_enrichment_service = EnrichmentService()
+
+
+def get_ingestion_service() -> IngestionService:
+    """FastAPI dependency provider returning the active IngestionService."""
+    return _default_ingestion_service
 
 
 def get_normalization_service() -> NormalizationService:
@@ -94,9 +97,7 @@ def get_enrichment_service() -> EnrichmentService:
 
 
 def _format_utc_iso(dt: datetime) -> str:
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return format_utc_iso(dt)
 
 
 def _to_enrichment_response(rec: EventEnrichment) -> EventEnrichmentResponse:
@@ -209,100 +210,27 @@ def _to_normalized_response(
 async def ingest_event_envelope(
     payload: Dict[str, Any] = Body(...),
     db: AsyncSession = Depends(get_db),
+    ingestion_service: IngestionService = Depends(get_ingestion_service),
     normalization_service: NormalizationService = Depends(get_normalization_service),
     enrichment_service: EnrichmentService = Depends(get_enrichment_service),
 ) -> Any:
     """
     Accept a raw security-event envelope conforming to the IngestionEnvelope contract,
-    validate it, persist it unmodified in PostgreSQL, and then run deterministic
-    normalization without risking raw source evidence on normalization failure.
+    delegate validation and raw persistence to IngestionService, and trigger
+    fault-isolated post-persist normalization and enrichment.
     """
-    validation_result = validate_ingestion_envelope(payload)
-
-    if not validation_result.valid or validation_result.envelope is None:
-        errors = [
-            {
-                "field": (
-                    issue.field
-                    if issue.field.startswith("body")
-                    else f"body -> {issue.field}"
-                ),
-                "message": issue.message,
-                "type": issue.category.value,
-            }
-            for issue in validation_result.errors
-        ]
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"message": "Validation error", "errors": errors},
-        )
-
-    if validation_result.raw_truncated:
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={
-                "message": "Validation error",
-                "errors": [
-                    {
-                        "field": "body -> raw_payload",
-                        "message": f"raw_payload exceeds maximum size of {MAX_RAW_PAYLOAD_BYTES} bytes",
-                        "type": ValidationErrorCategory.PAYLOAD_TRUNCATED.value,
-                    }
-                ],
-            },
-        )
-
-    record = await persist_raw_envelope(
-        db,
-        validation_result.envelope,
-        processing_status=validation_result.disposition.value,
-    )
-
-    # Trigger deterministic normalization only AFTER raw event persistence succeeds.
-    # Normalization failure never rolls back or removes the accepted RawEventEnvelope.
-    event_id = None
-    norm_status = "failed"
-    enrichment_status: Optional[str] = None
-    norm_record: Optional[NormalizedEvent] = None
     try:
-        norm_record = await normalization_service.normalize_and_persist(
-            db, record
+        return await ingestion_service.ingest_envelope(
+            db,
+            payload,
+            normalization_service=normalization_service,
+            enrichment_service=enrichment_service,
         )
-        event_id = norm_record.event_id
-        norm_status = norm_record.normalization_status
-    except Exception as exc:
-        logger.error(
-            "Post-ingest normalization failed for ingestion_id=%s: %s",
-            record.ingestion_id,
-            type(exc).__name__,
+    except IngestionValidationFailedError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": exc.errors},
         )
-
-    if event_id is not None and norm_record is not None:
-        try:
-            enrich_record = await enrichment_service.enrich_normalized_event(
-                db, norm_record
-            )
-            if enrich_record is not None:
-                enrichment_status = enrich_record.enrichment_status
-        except Exception as exc:
-            enrichment_status = EnrichmentStatusEnum.FAILED.value
-            logger.error(
-                "Post-ingest enrichment failed for ingestion_id=%s: %s",
-                record.ingestion_id,
-                type(exc).__name__,
-            )
-
-    return EventIngestionResponse(
-        ingestion_id=record.ingestion_id,
-        event_id=event_id,
-        source_type=SourceTypeEnum(record.source_type),
-        status=record.processing_status,
-        normalization_status=norm_status,
-        enrichment_status=enrichment_status,
-        possible_duplicate=record.possible_duplicate,
-        received_at=_format_utc_iso(record.received_at),
-        warnings=[w.message for w in validation_result.warnings],
-    )
 
 
 @router.get(
@@ -319,28 +247,13 @@ async def get_recent_ingested_events(
         description="Maximum number of recent ingested envelopes to return (1-100)",
     ),
     db: AsyncSession = Depends(get_db),
+    ingestion_service: IngestionService = Depends(get_ingestion_service),
 ) -> IngestedEventListResponse:
     """
     Retrieve recently ingested raw event envelopes in deterministic descending order
     (`received_at DESC, id DESC`). Payloads are bounded to safe previews.
     """
-    records = await list_recent_envelopes(db, limit=limit)
-    items = [
-        IngestedEventSummary(
-            ingestion_id=rec.ingestion_id,
-            source_type=SourceTypeEnum(rec.source_type),
-            sensor_id=rec.sensor_id,
-            ingest_time=rec.ingest_time,
-            raw_hash=rec.raw_hash,
-            payload_size_bytes=rec.payload_size_bytes,
-            raw_payload_preview=build_payload_preview(rec.raw_payload),
-            possible_duplicate=rec.possible_duplicate,
-            status=rec.processing_status,
-            received_at=_format_utc_iso(rec.received_at),
-        )
-        for rec in records
-    ]
-    return IngestedEventListResponse(items=items, count=len(items), limit=limit)
+    return await ingestion_service.list_recent_ingested(db, limit=limit)
 
 
 @router.get(
