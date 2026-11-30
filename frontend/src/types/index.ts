@@ -109,6 +109,26 @@ export type SecurityEventSource =
   | "osquery"
   | "custom";
 
+/** Sources backed by active deterministic backend parsers. */
+export type SupportedParserSource = "zeek" | "suricata" | "sysmon" | "auth";
+
+/** Normalized Zeek connection fields extracted safely from event + metadata.source_fields. */
+export interface ZeekConnectionDetails {
+  uid: string | null;
+  origIp: string | null;
+  origPort: number | null;
+  respIp: string | null;
+  respPort: number | null;
+  protocol: string | null;
+  service: string | null;
+  connState: string | null;
+  durationSeconds: number | null;
+  origBytes: number | null;
+  respBytes: number | null;
+  origPkts: number | null;
+  respPkts: number | null;
+}
+
 /** Structured field validation error item returned by FastAPI 422 handler. */
 export interface BackendValidationErrorItem {
   field?: string;

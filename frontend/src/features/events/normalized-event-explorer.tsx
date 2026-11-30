@@ -66,13 +66,10 @@ const DEFAULT_FILTERS: FilterState = {
 }
 
 const SOURCE_OPTIONS: { value: SecurityEventSource; label: string }[] = [
+  { value: "zeek", label: "Zeek conn.log (TSV)" },
   { value: "sysmon", label: "Sysmon" },
-  { value: "zeek", label: "Zeek" },
   { value: "suricata", label: "Suricata" },
   { value: "auth", label: "Auth" },
-  { value: "windows_event_log", label: "Windows Event Log" },
-  { value: "auditd", label: "Auditd" },
-  { value: "osquery", label: "Osquery" },
   { value: "custom", label: "Custom" },
 ]
 
@@ -582,6 +579,16 @@ export function NormalizedEventExplorer({
                 const sevLevel = mapNumericSeverity(evt.severity)
                 const categoryAndType =
                   [evt.event_category, evt.event_type].filter(Boolean).join(" / ") || "—"
+                const originEndpoint = evt.source_ip
+                  ? `${evt.source_ip}${evt.source_port !== null && evt.source_port !== undefined ? `:${evt.source_port}` : ""}`
+                  : null
+                const destEndpoint = evt.destination_ip
+                  ? `${evt.destination_ip}${evt.destination_port !== null && evt.destination_port !== undefined ? `:${evt.destination_port}` : ""}`
+                  : null
+                const endpointSummary =
+                  originEndpoint && destEndpoint
+                    ? `${originEndpoint} → ${destEndpoint}`
+                    : originEndpoint || destEndpoint || null
 
                 return (
                   <TableRow key={key} data-state={isSelected ? "selected" : undefined}>
@@ -589,7 +596,14 @@ export function NormalizedEventExplorer({
                       {evt.timestamp || evt.created_at || "—"}
                     </TableCell>
                     <TableCell className="font-mono text-xs">{evt.source || "—"}</TableCell>
-                    <TableCell className="text-xs">{categoryAndType}</TableCell>
+                    <TableCell className="text-xs">
+                      <div>{categoryAndType}</div>
+                      {endpointSummary && (
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          {endpointSummary}
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell className="font-mono text-xs">{evt.host || "—"}</TableCell>
                     <TableCell>
                       {sevLevel ? (
