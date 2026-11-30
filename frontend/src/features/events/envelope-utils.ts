@@ -77,6 +77,9 @@ function sha256HexFallback(bytes: Uint8Array): string {
     .join("");
 }
 
+/** Maximum raw payload size in UTF-8 bytes matching backend MAX_RAW_PAYLOAD_BYTES. */
+export const MAX_RAW_PAYLOAD_BYTES = 65_536;
+
 function encodeUtf8(rawText: string): Uint8Array {
   if (typeof TextEncoder !== "undefined") {
     return new TextEncoder().encode(rawText);
@@ -87,6 +90,11 @@ function encodeUtf8(rawText: string): Uint8Array {
     bytes[i] = utf8.charCodeAt(i);
   }
   return bytes;
+}
+
+/** Returns exact UTF-8 byte length for payload-size checks aligned with the backend. */
+export function getUtf8ByteLength(rawText: string): number {
+  return encodeUtf8(rawText).length;
 }
 
 /** Computes lowercase SHA-256 hex digest of UTF-8 text without Node built-ins. */
@@ -224,6 +232,12 @@ export function extractZeekConnectionDetails(
     return null;
   }
 
+  const normStatusLower = String(event.normalization_status ?? "").trim().toLowerCase();
+  const isUnnormalizedFailure =
+    normStatusLower === "failed" ||
+    normStatusLower === "unsupported" ||
+    normStatusLower === "rejected";
+
   const hasZeekSpecificFields =
     cleanZeekText(sourceFields.uid) !== null ||
     connState !== null ||
@@ -232,6 +246,10 @@ export function extractZeekConnectionDetails(
     respBytes !== null ||
     origPkts !== null ||
     respPkts !== null;
+
+  if (isUnnormalizedFailure && !hasZeekSpecificFields) {
+    return null;
+  }
 
   if (!isZeekSource && !hasZeekSpecificFields) {
     return null;
@@ -293,23 +311,28 @@ function parseZeekStringList(value: unknown): { items: string[]; present: boolea
   return { items: [], present: false };
 }
 
-function parseZeekNumberList(value: unknown): number[] {
+function parseZeekNumberList(value: unknown): { items: number[]; present: boolean } {
   if (Array.isArray(value)) {
-    return value
+    const cleaned = value
       .map((entry) => parseNonNegativeNumber(entry))
       .filter((entry): entry is number => entry !== null);
+    return { items: cleaned, present: true };
   }
   if (typeof value === "string") {
     const trimmed = value.trim();
-    if (!trimmed || trimmed === "-" || trimmed === "(empty)") {
-      return [];
+    if (!trimmed || trimmed === "-") {
+      return { items: [], present: false };
     }
-    return trimmed
+    if (trimmed === "(empty)") {
+      return { items: [], present: true };
+    }
+    const cleaned = trimmed
       .split(",")
       .map((entry) => parseNonNegativeNumber(entry))
       .filter((entry): entry is number => entry !== null);
+    return { items: cleaned, present: cleaned.length > 0 };
   }
-  return [];
+  return { items: [], present: false };
 }
 
 /**
@@ -339,7 +362,8 @@ export function extractZeekDnsDetails(
   const transId = parseZeekInteger(sourceFields.trans_id);
   const rttSeconds = parseNonNegativeNumber(sourceFields.rtt);
   const parsedAnswers = parseZeekStringList(sourceFields.answers);
-  const ttls = parseZeekNumberList(sourceFields.TTLs ?? sourceFields.ttls);
+  const parsedTtls = parseZeekNumberList(sourceFields.TTLs ?? sourceFields.ttls);
+  const ttls = parsedTtls.items;
 
   const queryFlags = {
     aa: parseZeekBool(sourceFields.AA ?? sourceFields.aa),
@@ -371,6 +395,12 @@ export function extractZeekDnsDetails(
     return null;
   }
 
+  const normStatusLower = String(event.normalization_status ?? "").trim().toLowerCase();
+  const isUnnormalizedFailure =
+    normStatusLower === "failed" ||
+    normStatusLower === "unsupported" ||
+    normStatusLower === "rejected";
+
   const hasExplicitDnsFields =
     qtype !== null ||
     qtypeName !== null ||
@@ -381,9 +411,13 @@ export function extractZeekDnsDetails(
     transId !== null ||
     rttSeconds !== null ||
     parsedAnswers.present ||
-    ttls.length > 0 ||
+    parsedTtls.present ||
     hasAnyQueryFlag ||
     cleanZeekText(sourceFields.query) !== null;
+
+  if (isUnnormalizedFailure && !hasExplicitDnsFields && cleanZeekText(event.domain) === null) {
+    return null;
+  }
 
   const isNonDnsEventType =
     Boolean(eventTypeLower) && eventTypeLower !== "network.dns";
@@ -418,6 +452,7 @@ export function extractZeekDnsDetails(
     answers: parsedAnswers.items,
     hasAnswersField: parsedAnswers.present,
     ttls,
+    hasTtlsField: parsedTtls.present,
     queryFlags,
     hasAnyQueryFlag,
   };

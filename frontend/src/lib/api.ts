@@ -121,24 +121,37 @@ export class ApiError extends Error {
     if (this.status === 503) return "One or more backend services are currently unavailable.";
     if (this.status >= 500) return "The server encountered an unexpected error. Please try again later.";
     if (this.status === 422) return "The submitted payload failed validation. Please review your input and try again.";
+    if (this.status === 413) return "Payload too large: the submitted payload exceeds the maximum allowed size (64 KiB raw payload limit).";
     if (this.status === 409) return "Duplicate ingestion ID: an event envelope with this ingestion_id already exists.";
+    if (this.status === 400) return "Bad request (HTTP 400): the backend could not process the submitted request format.";
     if (this.status === 404) return "The requested endpoint or resource was not found.";
     if (this.status === 401 || this.status === 403) return "You do not have permission to perform this action.";
     return `Unexpected error (HTTP ${this.status}).`;
   }
 
-  /** Extracts safe field-level validation errors from a 422 response, if present. */
+  /** Extracts safe field-level validation errors from a 422/400 response, if present. */
   get validationErrors(): BackendValidationErrorItem[] {
     if (!this.data || typeof this.data !== "object") return [];
     const payload = this.data as Record<string, unknown>;
-    if (!Array.isArray(payload.errors)) return [];
-    return payload.errors
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-      .map((item) => ({
-        field: typeof item.field === "string" ? item.field : undefined,
-        message: sanitizeOperationalText(item.message, 160) ?? "Invalid value",
-        type: typeof item.type === "string" ? item.type : undefined,
-      }));
+    if (Array.isArray(payload.errors)) {
+      return payload.errors
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          field: typeof item.field === "string" ? item.field : undefined,
+          message: sanitizeOperationalText(item.message, 160) ?? "Invalid value",
+          type: typeof item.type === "string" ? item.type : undefined,
+        }));
+    }
+    if (Array.isArray(payload.detail)) {
+      return payload.detail
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          field: Array.isArray(item.loc) ? item.loc.map(String).join(" -> ") : undefined,
+          message: sanitizeOperationalText(item.msg ?? item.message, 160) ?? "Invalid value",
+          type: typeof item.type === "string" ? item.type : undefined,
+        }));
+    }
+    return [];
   }
 }
 
@@ -479,6 +492,8 @@ export const MAX_QUERY_OFFSET = 10_000;
 export const MAX_SEARCH_LENGTH = 128;
 export const MAX_EVENT_TYPE_LENGTH = 64;
 
+export const MAX_RAW_PAYLOAD_BYTES = 65_536;
+
 /**
  * Submits a JSON security event payload to POST /api/v1/events/ingest.
  * Throws ApiError on HTTP 4xx/5xx or network/abort errors on transport failure.
@@ -492,7 +507,9 @@ export const ingestSecurityEvent = async (
     typeof res !== "object" ||
     Array.isArray(res) ||
     typeof res.ingestion_id !== "string" ||
-    !res.ingestion_id.trim()
+    !res.ingestion_id.trim() ||
+    typeof res.status !== "string" ||
+    !res.status.trim()
   ) {
     throw new Error("Malformed response from event ingestion endpoint");
   }
