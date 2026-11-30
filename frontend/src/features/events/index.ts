@@ -11,6 +11,10 @@ export { ProviderStatusPanel } from "./provider-status-panel";
 export { NormalizedEventView } from "./normalized-event-view";
 export { NormalizedEventExplorer, getNormalizedEventKey } from "./normalized-event-explorer";
 export {
+  buildIngestionEnvelope,
+  extractZeekConnectionDetails,
+} from "./envelope-utils";
+export {
   ingestSecurityEvent,
   fetchRecentEvents,
   fetchNormalizedEvents,
@@ -33,6 +37,8 @@ export {
 } from "@/lib/api";
 export type {
   SecurityEventSource,
+  SupportedParserSource,
+  ZeekConnectionDetails,
   EventIngestionRequest,
   EventIngestionResponse,
   IngestedEventRecord,

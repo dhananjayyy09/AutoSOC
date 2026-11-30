@@ -7,9 +7,56 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { ApiError, ingestSecurityEvent } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
+import { buildIngestionEnvelope } from "./envelope-utils"
 import { EnrichmentStatusBadge } from "./enrichment-status-badge"
 import { getNormalizationStatusPresentation } from "./normalization-status-badge"
-import type { BackendValidationErrorItem, EventIngestionRequest, EventIngestionResponse } from "@/types"
+import type {
+  BackendValidationErrorItem,
+  EventIngestionRequest,
+  EventIngestionResponse,
+  SupportedParserSource,
+} from "@/types"
+
+type IngestionSourceSelection = "" | SupportedParserSource
+
+interface SourceOption {
+  value: SupportedParserSource
+  label: string
+  defaultSensorId: string
+  hint: string
+  placeholder: string
+}
+
+const SUPPORTED_INGESTION_SOURCES: readonly SourceOption[] = [
+  {
+    value: "zeek",
+    label: "Zeek conn.log (TSV)",
+    defaultSensorId: "zeek-sensor-01",
+    hint: "Paste raw Zeek conn.log TSV line(s) (or a Zeek JSON object). Submitted verbatim inside an AutoSOC ingestion envelope.",
+    placeholder: "1732530000.123456\tCHhAvVGS1DHFjwGM9\t10.0.1.15\t51234\t198.51.100.42\t443\ttcp\tssl\t1.25\t512\t1024\tSF\t-\t-\t0\tShADdaFf\t6\t612\t8\t1152\t-",
+  },
+  {
+    value: "suricata",
+    label: "Suricata (EVE JSON)",
+    defaultSensorId: "suricata-sensor-01",
+    hint: "Paste raw Suricata EVE JSON telemetry to wrap in an ingestion envelope.",
+    placeholder: '{"timestamp":"2026-11-25T10:00:00Z","event_type":"alert","src_ip":"10.0.1.15","dest_ip":"198.51.100.42"}',
+  },
+  {
+    value: "sysmon",
+    label: "Sysmon (XML / JSON)",
+    defaultSensorId: "sysmon-sensor-01",
+    hint: "Paste raw Sysmon XML or JSON event telemetry to wrap in an ingestion envelope.",
+    placeholder: "<Event><System><EventID>1</EventID></System></Event>",
+  },
+  {
+    value: "auth",
+    label: "Auth Log (Syslog / Auth)",
+    defaultSensorId: "auth-sensor-01",
+    hint: "Paste raw authentication syslog lines (e.g. sshd/sudo) to wrap in an ingestion envelope.",
+    placeholder: "Nov 25 10:00:00 host-01 sshd[1234]: Failed password for invalid user admin from 203.0.113.10 port 54321 ssh2",
+  },
+]
 
 interface EventIngestionFormProps {
   onSuccess?: (response: EventIngestionResponse) => void
@@ -23,6 +70,8 @@ interface SubmissionError {
 }
 
 export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
+  const [selectedSource, setSelectedSource] = React.useState<IngestionSourceSelection>("")
+  const [sensorId, setSensorId] = React.useState("sensor-01")
   const [rawJson, setRawJson] = React.useState("")
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [validationError, setValidationError] = React.useState<string | null>(null)
@@ -37,6 +86,11 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       isMountedRef.current = false
     }
   }, [])
+
+  const activeSourceOption = React.useMemo(
+    () => SUPPORTED_INGESTION_SOURCES.find((option) => option.value === selectedSource) ?? null,
+    [selectedSource]
+  )
 
   const validateJsonInput = (input: string): { valid: true; payload: EventIngestionRequest } | { valid: false; error: string } => {
     const trimmed = input.trim()
@@ -56,6 +110,26 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
     }
 
     return { valid: true, payload: parsed as EventIngestionRequest }
+  }
+
+  const handleSourceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextSource = e.target.value as IngestionSourceSelection
+    setSelectedSource(nextSource)
+    if (nextSource) {
+      const option = SUPPORTED_INGESTION_SOURCES.find((item) => item.value === nextSource)
+      if (option) {
+        setSensorId(option.defaultSensorId)
+      }
+    }
+    if (validationError) setValidationError(null)
+    if (submissionError) setSubmissionError(null)
+    if (successResult) setSuccessResult(null)
+  }
+
+  const handleSensorIdChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setSensorId(e.target.value)
+    if (validationError) setValidationError(null)
+    if (submissionError) setSubmissionError(null)
   }
 
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -79,16 +153,36 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
     setSubmissionError(null)
     setSuccessResult(null)
 
-    const validation = validateJsonInput(rawJson)
-    if (!validation.valid) {
-      setValidationError(validation.error)
-      return
+    let directPayload: EventIngestionRequest | null = null
+    if (!selectedSource) {
+      const validation = validateJsonInput(rawJson)
+      if (!validation.valid) {
+        setValidationError(validation.error)
+        return
+      }
+      directPayload = validation.payload
+    } else {
+      if (!sensorId.trim()) {
+        setValidationError("Sensor ID is required when submitting raw telemetry.")
+        return
+      }
+      if (!rawJson.trim()) {
+        setValidationError(
+          selectedSource === "zeek"
+            ? "Raw Zeek conn.log payload is required."
+            : "Raw telemetry payload is required."
+        )
+        return
+      }
     }
 
     isSubmittingRef.current = true
     setIsSubmitting(true)
     try {
-      const response = await ingestSecurityEvent(validation.payload)
+      const payload = directPayload
+        ? directPayload
+        : await buildIngestionEnvelope(selectedSource as SupportedParserSource, sensorId.trim(), rawJson)
+      const response = await ingestSecurityEvent(payload)
       if (!isMountedRef.current) return
       setSuccessResult(response)
       onSuccess?.(response)
@@ -144,17 +238,64 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       <CardHeader>
         <CardTitle className="text-lg">Submit Security Event</CardTitle>
         <CardDescription>
-          Send a JSON security event payload to the backend ingestion API.
+          Submit a full ingestion envelope JSON or select a supported telemetry parser such as Zeek conn.log (TSV).
         </CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <label
+                htmlFor="ingestion-source-type"
+                className="block text-sm font-medium leading-none"
+              >
+                Telemetry Format
+              </label>
+              <select
+                id="ingestion-source-type"
+                name="sourceType"
+                value={selectedSource}
+                onChange={handleSourceChange}
+                disabled={isSubmitting}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <option value="">Full Envelope JSON (Manual)</option>
+                {SUPPORTED_INGESTION_SOURCES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {activeSourceOption && (
+              <div className="space-y-2">
+                <label
+                  htmlFor="ingestion-sensor-id"
+                  className="block text-sm font-medium leading-none"
+                >
+                  Sensor ID
+                </label>
+                <input
+                  id="ingestion-sensor-id"
+                  name="sensorId"
+                  type="text"
+                  value={sensorId}
+                  onChange={handleSensorIdChange}
+                  disabled={isSubmitting}
+                  placeholder={activeSourceOption.defaultSensorId}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 font-mono text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </div>
+            )}
+          </div>
+
           <div className="space-y-2">
             <label
               htmlFor="event-json-input"
               className="block text-sm font-medium leading-none"
             >
-              Event Payload (JSON)
+              {activeSourceOption ? `Raw Payload (${activeSourceOption.label})` : "Event Payload (JSON)"}
             </label>
             <textarea
               id="event-json-input"
@@ -165,11 +306,17 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
               disabled={isSubmitting}
               aria-invalid={hasInputError}
               aria-describedby={hasInputError ? errorId : "event-json-hint"}
-              placeholder={'{\n  "ingestion_id": "11111111-1111-4111-8111-111111111111",\n  "source_type": "sysmon",\n  "sensor_id": "sensor-01",\n  "ingest_time": "2026-11-25T10:00:00Z",\n  "raw_hash": "sha256:...",\n  "raw_payload": "<Event>...</Event>"\n}'}
+              placeholder={
+                activeSourceOption
+                  ? activeSourceOption.placeholder
+                  : '{\n  "ingestion_id": "11111111-1111-4111-8111-111111111111",\n  "source_type": "sysmon",\n  "sensor_id": "sensor-01",\n  "ingest_time": "2026-11-25T10:00:00Z",\n  "raw_hash": "sha256:...",\n  "raw_payload": "<Event>...</Event>"\n}'
+              }
               className="flex min-h-[200px] w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-sm leading-relaxed shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             />
             <p id="event-json-hint" className="text-xs text-muted-foreground">
-              Enter a valid JSON object matching the backend ingestion schema.
+              {activeSourceOption
+                ? activeSourceOption.hint
+                : "Enter a valid JSON object matching the backend ingestion schema."}
             </p>
           </div>
 
@@ -215,89 +362,118 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
             </div>
           )}
 
-          {successResult && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="space-y-2 rounded-md border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-400"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-medium">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Event Accepted for Ingestion</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {successResult.possible_duplicate && (
-                    <Badge variant="outline" className="border-amber-500/40 text-amber-300">
-                      duplicate raw_hash
-                    </Badge>
-                  )}
-                  <Badge
-                    variant="outline"
-                    className={
-                      successResult.status === "accepted_with_warnings"
-                        ? "border-amber-500/40 text-amber-300"
-                        : "border-green-500/40 text-green-300"
-                    }
-                  >
-                    {successResult.status}
-                  </Badge>
-                  {successResult.normalization_status && (
+          {successResult && (() => {
+            const isNormalizationIssue =
+              successResult.normalization_status === "unsupported" ||
+              successResult.normalization_status === "failed"
+            const headingText =
+              successResult.normalization_status === "unsupported"
+                ? "Event Ingested — Normalization Unsupported"
+                : successResult.normalization_status === "failed"
+                  ? "Event Ingested — Normalization Failed"
+                  : "Event Accepted for Ingestion"
+            return (
+              <div
+                role="status"
+                aria-live="polite"
+                className={
+                  isNormalizationIssue
+                    ? "space-y-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-300"
+                    : "space-y-2 rounded-md border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-400"
+                }
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-medium">
+                    {isNormalizationIssue ? (
+                      <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{headingText}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {successResult.possible_duplicate && (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-300">
+                        duplicate raw_hash
+                      </Badge>
+                    )}
                     <Badge
                       variant="outline"
                       className={
-                        getNormalizationStatusPresentation(successResult.normalization_status)
-                          .className
+                        successResult.status === "accepted_with_warnings"
+                          ? "border-amber-500/40 text-amber-300"
+                          : "border-green-500/40 text-green-300"
                       }
                     >
-                      {successResult.normalization_status}
+                      {successResult.status}
                     </Badge>
-                  )}
-                  {successResult.enrichment_status && (
-                    <EnrichmentStatusBadge status={successResult.enrichment_status} />
-                  )}
+                    {successResult.normalization_status && (
+                      <Badge
+                        variant="outline"
+                        className={
+                          getNormalizationStatusPresentation(successResult.normalization_status)
+                            .className
+                        }
+                      >
+                        {successResult.normalization_status}
+                      </Badge>
+                    )}
+                    {successResult.enrichment_status && (
+                      <EnrichmentStatusBadge status={successResult.enrichment_status} />
+                    )}
+                  </div>
                 </div>
+                {successResult.normalization_status === "unsupported" && (
+                  <p className="text-xs text-amber-200/90">
+                    The raw envelope was recorded, but normalization for this source or payload format is unsupported. No normalized fields were fabricated.
+                  </p>
+                )}
+                {successResult.normalization_status === "failed" && (
+                  <p className="text-xs text-amber-200/90">
+                    The raw envelope was recorded, but backend normalization failed for this payload. Check any warnings below or review the submitted format.
+                  </p>
+                )}
+                <dl className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                  <div>
+                    <dt className="inline font-medium text-foreground">Ingestion ID: </dt>
+                    <dd className="inline break-all font-mono">{successResult.ingestion_id}</dd>
+                  </div>
+                  {successResult.source_type && (
+                    <div>
+                      <dt className="inline font-medium text-foreground">Source Type: </dt>
+                      <dd className="inline font-mono">{successResult.source_type}</dd>
+                    </div>
+                  )}
+                  {successResult.event_id && (
+                    <div>
+                      <dt className="inline font-medium text-foreground">Event ID: </dt>
+                      <dd className="inline break-all font-mono">{successResult.event_id}</dd>
+                    </div>
+                  )}
+                  {(successResult.received_at || successResult.ingest_time || successResult.timestamp) && (
+                    <div>
+                      <dt className="inline font-medium text-foreground">
+                        {successResult.received_at ? "Received At: " : "Ingest Time: "}
+                      </dt>
+                      <dd className="inline font-mono">
+                        {successResult.received_at || successResult.ingest_time || successResult.timestamp}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+                {successResult.warnings && successResult.warnings.length > 0 && (
+                  <ul className="ml-5 list-disc space-y-0.5 text-xs text-amber-300">
+                    {successResult.warnings.map((warning, idx) => (
+                      <li key={idx}>{warning}</li>
+                    ))}
+                  </ul>
+                )}
+                {successResult.message && (
+                  <p className="text-xs text-muted-foreground">{successResult.message}</p>
+                )}
               </div>
-              <dl className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                <div>
-                  <dt className="inline font-medium text-foreground">Ingestion ID: </dt>
-                  <dd className="inline font-mono">{successResult.ingestion_id}</dd>
-                </div>
-                {successResult.source_type && (
-                  <div>
-                    <dt className="inline font-medium text-foreground">Source Type: </dt>
-                    <dd className="inline font-mono">{successResult.source_type}</dd>
-                  </div>
-                )}
-                {successResult.event_id && (
-                  <div>
-                    <dt className="inline font-medium text-foreground">Event ID: </dt>
-                    <dd className="inline font-mono">{successResult.event_id}</dd>
-                  </div>
-                )}
-                {(successResult.received_at || successResult.ingest_time || successResult.timestamp) && (
-                  <div>
-                    <dt className="inline font-medium text-foreground">
-                      {successResult.received_at ? "Received At: " : "Ingest Time: "}
-                    </dt>
-                    <dd className="inline font-mono">
-                      {successResult.received_at || successResult.ingest_time || successResult.timestamp}
-                    </dd>
-                  </div>
-                )}
-              </dl>
-              {successResult.warnings && successResult.warnings.length > 0 && (
-                <ul className="ml-5 list-disc space-y-0.5 text-xs text-amber-300">
-                  {successResult.warnings.map((warning, idx) => (
-                    <li key={idx}>{warning}</li>
-                  ))}
-                </ul>
-              )}
-              {successResult.message && (
-                <p className="text-xs text-muted-foreground">{successResult.message}</p>
-              )}
-            </div>
-          )}
+            )
+          })()}
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <Button
