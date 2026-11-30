@@ -3,6 +3,7 @@ import type {
   NormalizedSecurityEvent,
   SupportedParserSource,
   ZeekConnectionDetails,
+  ZeekDnsDetails,
 } from "@/types";
 
 const SHA256_K = new Uint32Array([
@@ -206,6 +207,23 @@ export function extractZeekConnectionDetails(
   const respPkts = parseNonNegativeNumber(sourceFields.resp_pkts);
 
   const isZeekSource = String(event.source).toLowerCase() === "zeek";
+  const declaredLogType =
+    cleanZeekText(sourceFields.log_type)?.toLowerCase() ??
+    cleanZeekText(sourceFields._path)?.toLowerCase();
+  const isPureDnsEvent =
+    (declaredLogType === "dns" ||
+      String(event.event_type ?? "").trim().toLowerCase() === "network.dns") &&
+    connState === null &&
+    durationSeconds === null &&
+    origBytes === null &&
+    respBytes === null &&
+    origPkts === null &&
+    respPkts === null;
+
+  if (isPureDnsEvent) {
+    return null;
+  }
+
   const hasZeekSpecificFields =
     cleanZeekText(sourceFields.uid) !== null ||
     connState !== null ||
@@ -233,5 +251,174 @@ export function extractZeekConnectionDetails(
     respBytes,
     origPkts,
     respPkts,
+  };
+}
+
+function parseZeekInteger(value: unknown): number | null {
+  const num = parseNonNegativeNumber(value);
+  return num !== null && Number.isInteger(num) ? num : null;
+}
+
+function parseZeekBool(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed === "t" || trimmed === "true") return true;
+    if (trimmed === "f" || trimmed === "false") return false;
+  }
+  return null;
+}
+
+function parseZeekStringList(value: unknown): { items: string[]; present: boolean } {
+  if (Array.isArray(value)) {
+    const cleaned = value
+      .map((entry) => cleanZeekText(typeof entry === "number" ? String(entry) : entry))
+      .filter((entry): entry is string => entry !== null);
+    return { items: cleaned, present: true };
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === "-") {
+      return { items: [], present: false };
+    }
+    if (trimmed === "(empty)") {
+      return { items: [], present: true };
+    }
+    const cleaned = trimmed
+      .split(",")
+      .map((entry) => cleanZeekText(entry))
+      .filter((entry): entry is string => entry !== null);
+    return { items: cleaned, present: cleaned.length > 0 };
+  }
+  return { items: [], present: false };
+}
+
+function parseZeekNumberList(value: unknown): number[] {
+  if (Array.isArray(value)) {
+    return value
+      .map((entry) => parseNonNegativeNumber(entry))
+      .filter((entry): entry is number => entry !== null);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === "-" || trimmed === "(empty)") {
+      return [];
+    }
+    return trimmed
+      .split(",")
+      .map((entry) => parseNonNegativeNumber(entry))
+      .filter((entry): entry is number => entry !== null);
+  }
+  return [];
+}
+
+/**
+ * Extracts Zeek DNS query and response telemetry safely from top-level normalized
+ * fields and `metadata.source_fields` / `metadata.source_event_id`, ignoring unset
+ * placeholders (`-`, `(empty)`, null, undefined) without fabricating missing data.
+ */
+export function extractZeekDnsDetails(
+  event: NormalizedSecurityEvent
+): ZeekDnsDetails | null {
+  const metadata =
+    event.metadata && typeof event.metadata === "object"
+      ? (event.metadata as Record<string, unknown>)
+      : {};
+  const sourceFields =
+    metadata.source_fields && typeof metadata.source_fields === "object" && !Array.isArray(metadata.source_fields)
+      ? (metadata.source_fields as Record<string, unknown>)
+      : {};
+
+  const query = cleanZeekText(event.domain) ?? cleanZeekText(sourceFields.query);
+  const qtype = parseZeekInteger(sourceFields.qtype);
+  const qtypeName = cleanZeekText(sourceFields.qtype_name);
+  const qclass = parseZeekInteger(sourceFields.qclass);
+  const qclassName = cleanZeekText(sourceFields.qclass_name);
+  const rcode = parseZeekInteger(sourceFields.rcode);
+  const rcodeName = cleanZeekText(sourceFields.rcode_name);
+  const transId = parseZeekInteger(sourceFields.trans_id);
+  const rttSeconds = parseNonNegativeNumber(sourceFields.rtt);
+  const parsedAnswers = parseZeekStringList(sourceFields.answers);
+  const ttls = parseZeekNumberList(sourceFields.TTLs ?? sourceFields.ttls);
+
+  const queryFlags = {
+    aa: parseZeekBool(sourceFields.AA ?? sourceFields.aa),
+    tc: parseZeekBool(sourceFields.TC ?? sourceFields.tc),
+    rd: parseZeekBool(sourceFields.RD ?? sourceFields.rd),
+    ra: parseZeekBool(sourceFields.RA ?? sourceFields.ra),
+    z: parseZeekInteger(sourceFields.Z ?? sourceFields.z),
+    rejected: parseZeekBool(sourceFields.rejected),
+  };
+  const hasAnyQueryFlag =
+    queryFlags.aa !== null ||
+    queryFlags.tc !== null ||
+    queryFlags.rd !== null ||
+    queryFlags.ra !== null ||
+    queryFlags.z !== null ||
+    queryFlags.rejected !== null;
+
+  const eventTypeLower = String(event.event_type ?? "").trim().toLowerCase();
+  const declaredLogType =
+    cleanZeekText(sourceFields.log_type)?.toLowerCase() ??
+    cleanZeekText(sourceFields._path)?.toLowerCase();
+  const isZeekSource = String(event.source).toLowerCase() === "zeek";
+
+  if (
+    declaredLogType === "conn" ||
+    declaredLogType === "http" ||
+    declaredLogType === "ssl"
+  ) {
+    return null;
+  }
+
+  const hasExplicitDnsFields =
+    qtype !== null ||
+    qtypeName !== null ||
+    qclass !== null ||
+    qclassName !== null ||
+    rcode !== null ||
+    rcodeName !== null ||
+    transId !== null ||
+    rttSeconds !== null ||
+    parsedAnswers.present ||
+    ttls.length > 0 ||
+    hasAnyQueryFlag ||
+    cleanZeekText(sourceFields.query) !== null;
+
+  const isNonDnsEventType =
+    Boolean(eventTypeLower) && eventTypeLower !== "network.dns";
+
+  const isDnsEvent =
+    declaredLogType === "dns" ||
+    (isZeekSource && eventTypeLower === "network.dns") ||
+    (isZeekSource &&
+      !isNonDnsEventType &&
+      (hasExplicitDnsFields || query !== null));
+
+  if (!isDnsEvent) {
+    return null;
+  }
+
+  return {
+    uid: cleanZeekText(metadata.source_event_id) ?? cleanZeekText(sourceFields.uid),
+    query,
+    qtype,
+    qtypeName,
+    qclass,
+    qclassName,
+    rcode,
+    rcodeName,
+    origIp: cleanZeekText(event.source_ip) ?? cleanZeekText(sourceFields["id.orig_h"]),
+    origPort: parseValidPort(event.source_port) ?? parseValidPort(sourceFields["id.orig_p"]),
+    respIp: cleanZeekText(event.destination_ip) ?? cleanZeekText(sourceFields["id.resp_h"]),
+    respPort: parseValidPort(event.destination_port) ?? parseValidPort(sourceFields["id.resp_p"]),
+    protocol: cleanZeekText(sourceFields.proto) ?? cleanZeekText(event.protocol),
+    transId,
+    rttSeconds,
+    answers: parsedAnswers.items,
+    hasAnswersField: parsedAnswers.present,
+    ttls,
+    queryFlags,
+    hasAnyQueryFlag,
   };
 }

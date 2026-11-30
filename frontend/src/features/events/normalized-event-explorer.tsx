@@ -11,6 +11,7 @@ import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
 import { NormalizationStatusBadge } from "./normalization-status-badge"
 import { EnrichmentStatusBadge } from "./enrichment-status-badge"
+import { extractZeekDnsDetails } from "./envelope-utils"
 import {
   DEFAULT_RECENT_EVENTS_LIMIT,
   MAX_QUERY_OFFSET,
@@ -66,7 +67,7 @@ const DEFAULT_FILTERS: FilterState = {
 }
 
 const SOURCE_OPTIONS: { value: SecurityEventSource; label: string }[] = [
-  { value: "zeek", label: "Zeek conn.log (TSV)" },
+  { value: "zeek", label: "Zeek (conn.log / dns.log)" },
   { value: "sysmon", label: "Sysmon" },
   { value: "suricata", label: "Suricata" },
   { value: "auth", label: "Auth" },
@@ -589,6 +590,22 @@ export function NormalizedEventExplorer({
                   originEndpoint && destEndpoint
                     ? `${originEndpoint} → ${destEndpoint}`
                     : originEndpoint || destEndpoint || null
+                const dnsDetails = extractZeekDnsDetails(evt)
+                const dnsSummaryParts = dnsDetails
+                  ? [
+                      dnsDetails.query,
+                      dnsDetails.qtypeName ??
+                        (dnsDetails.qtype !== null ? `qtype:${dnsDetails.qtype}` : null),
+                      dnsDetails.rcodeName ??
+                        (dnsDetails.rcode !== null ? `rcode:${dnsDetails.rcode}` : null),
+                      dnsDetails.hasAnswersField
+                        ? `${dnsDetails.answers.length} ${
+                            dnsDetails.answers.length === 1 ? "answer" : "answers"
+                          }`
+                        : null,
+                    ].filter((part): part is string => Boolean(part))
+                  : []
+                const dnsSummary = dnsSummaryParts.length > 0 ? dnsSummaryParts.join(" · ") : null
 
                 return (
                   <TableRow key={key} data-state={isSelected ? "selected" : undefined}>
@@ -598,6 +615,11 @@ export function NormalizedEventExplorer({
                     <TableCell className="font-mono text-xs">{evt.source || "—"}</TableCell>
                     <TableCell className="text-xs">
                       <div>{categoryAndType}</div>
+                      {dnsSummary && (
+                        <div className="font-mono text-[11px] text-foreground/90">
+                          {dnsSummary}
+                        </div>
+                      )}
                       {endpointSummary && (
                         <div className="font-mono text-[11px] text-muted-foreground">
                           {endpointSummary}

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { FileCode2, Layers, Network, ShieldCheck } from "lucide-react"
+import { FileCode2, Globe, Layers, Network, ShieldCheck } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { SeverityBadge } from "@/components/ui/severity-badge"
@@ -10,7 +10,7 @@ import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
 import { NormalizationStatusBadge } from "./normalization-status-badge"
 import { EnrichmentContextPanel } from "./enrichment-context-panel"
-import { extractZeekConnectionDetails } from "./envelope-utils"
+import { extractZeekConnectionDetails, extractZeekDnsDetails } from "./envelope-utils"
 import type { IngestedEventRecord, NormalizedSecurityEvent, SeverityLevel } from "@/types"
 
 interface NormalizedEventViewProps {
@@ -66,6 +66,13 @@ function formatZeekTraffic(bytes: number | null, packets: number | null): string
   if (bytes !== null) parts.push(`${bytes} bytes`)
   if (packets !== null) parts.push(`${packets} pkts`)
   return parts.length > 0 ? parts.join(" · ") : null
+}
+
+function formatCodeAndName(code: number | null, name: string | null): string | null {
+  if (name && code !== null) return `${name} (${code})`
+  if (name) return name
+  if (code !== null) return String(code)
+  return null
 }
 
 function readMetadataText(
@@ -274,6 +281,7 @@ export function NormalizedEventView({
 
         {!isLoading && !error && normalizedEvent && (() => {
           const zeekDetails = extractZeekConnectionDetails(normalizedEvent)
+          const dnsDetails = extractZeekDnsDetails(normalizedEvent)
           const meta = normalizedEvent.metadata ?? null
           const sourceEventId = readMetadataText(meta, "source_event_id")
           const pipelineVersion = readMetadataText(meta, "pipeline_version")
@@ -281,11 +289,127 @@ export function NormalizedEventView({
           const provenanceSensorId = readMetadataText(meta, "sensor_id") ?? normalizedEvent.sensor_id ?? null
           const provenanceRawHash = readMetadataText(meta, "raw_hash") ?? rawEnvelope?.raw_hash ?? null
           const hasProvenance = Boolean(
-            zeekDetails || sourceEventId || pipelineVersion || ingestTime || provenanceSensorId || provenanceRawHash
+            zeekDetails || dnsDetails || sourceEventId || pipelineVersion || ingestTime || provenanceSensorId || provenanceRawHash
           )
+
+          const dnsFlagBadges: string[] = []
+          if (dnsDetails?.hasAnyQueryFlag) {
+            if (dnsDetails.queryFlags.aa !== null) dnsFlagBadges.push(`AA=${dnsDetails.queryFlags.aa ? "T" : "F"}`)
+            if (dnsDetails.queryFlags.tc !== null) dnsFlagBadges.push(`TC=${dnsDetails.queryFlags.tc ? "T" : "F"}`)
+            if (dnsDetails.queryFlags.rd !== null) dnsFlagBadges.push(`RD=${dnsDetails.queryFlags.rd ? "T" : "F"}`)
+            if (dnsDetails.queryFlags.ra !== null) dnsFlagBadges.push(`RA=${dnsDetails.queryFlags.ra ? "T" : "F"}`)
+            if (dnsDetails.queryFlags.z !== null) dnsFlagBadges.push(`Z=${dnsDetails.queryFlags.z}`)
+            if (dnsDetails.queryFlags.rejected !== null) dnsFlagBadges.push(`rejected=${dnsDetails.queryFlags.rejected ? "T" : "F"}`)
+          }
 
           return (
             <>
+              {dnsDetails && (
+                <section
+                  aria-label="Zeek DNS details"
+                  className="space-y-3 rounded-md border bg-muted/20 p-4"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b pb-2">
+                    <h3 className="flex items-center gap-2 text-sm font-semibold">
+                      <Globe className="h-4 w-4 text-primary" aria-hidden="true" />
+                      Zeek DNS Query & Response Details
+                    </h3>
+                    {(dnsDetails.rcodeName || dnsDetails.rcode !== null) && (
+                      <Badge variant="outline" className="font-mono text-xs">
+                        {formatCodeAndName(dnsDetails.rcode, dnsDetails.rcodeName)}
+                      </Badge>
+                    )}
+                  </div>
+                  <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="sm:col-span-2">
+                      <FieldRow label="DNS Query" value={dnsDetails.query} mono />
+                    </div>
+                    <FieldRow
+                      label="Query Type"
+                      value={formatCodeAndName(dnsDetails.qtype, dnsDetails.qtypeName)}
+                      mono
+                    />
+                    <FieldRow
+                      label="Query Class"
+                      value={formatCodeAndName(dnsDetails.qclass, dnsDetails.qclassName)}
+                      mono
+                    />
+                    <FieldRow
+                      label="Response Code"
+                      value={formatCodeAndName(dnsDetails.rcode, dnsDetails.rcodeName)}
+                      mono
+                    />
+                    <FieldRow label="Transaction ID" value={dnsDetails.transId} mono />
+                    <FieldRow label="Protocol" value={dnsDetails.protocol} mono />
+                    <FieldRow label="Connection UID" value={dnsDetails.uid} mono />
+                    <FieldRow
+                      label="Origin (orig)"
+                      value={formatEndpoint(dnsDetails.origIp, dnsDetails.origPort)}
+                      mono
+                    />
+                    <FieldRow
+                      label="Destination (resp)"
+                      value={formatEndpoint(dnsDetails.respIp, dnsDetails.respPort)}
+                      mono
+                    />
+                    <FieldRow
+                      label="RTT"
+                      value={dnsDetails.rttSeconds !== null ? `${dnsDetails.rttSeconds}s` : null}
+                      mono
+                    />
+                    <FieldRow
+                      label="TTLs"
+                      value={
+                        dnsDetails.ttls.length > 0
+                          ? dnsDetails.ttls.map((ttl) => `${ttl}s`).join(", ")
+                          : null
+                      }
+                      mono
+                    />
+                    <div className="sm:col-span-2 lg:col-span-4 space-y-1">
+                      <dt className="text-xs font-medium text-muted-foreground">Answers</dt>
+                      <dd className="text-xs text-foreground">
+                        {dnsDetails.answers.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {dnsDetails.answers.map((answer, idx) => (
+                              <Badge
+                                key={`${answer}-${idx}`}
+                                variant="secondary"
+                                className="font-mono text-xs break-all"
+                              >
+                                {answer}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : dnsDetails.hasAnswersField ? (
+                          <span className="text-muted-foreground">
+                            No answer records returned (0)
+                          </span>
+                        ) : (
+                          <span>—</span>
+                        )}
+                      </dd>
+                    </div>
+                    {dnsFlagBadges.length > 0 && (
+                      <div className="sm:col-span-2 lg:col-span-4 space-y-1">
+                        <dt className="text-xs font-medium text-muted-foreground">Query Flags</dt>
+                        <dd className="flex flex-wrap gap-1.5">
+                          {dnsFlagBadges.map((flagText) => (
+                            <Badge
+                              key={flagText}
+                              variant="outline"
+                              className="font-mono text-xs"
+                            >
+                              {flagText}
+                            </Badge>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                </section>
+              )}
+
               {zeekDetails && (
                 <section
                   aria-label="Zeek network connection details"
