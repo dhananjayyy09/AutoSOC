@@ -297,6 +297,15 @@ class ThreatIntelLookupResult(BaseModel):
 
     if PYDANTIC_V2:
 
+        @field_validator("confidence", "score", "processing_duration_ms", "retry_count", mode="before")
+        @classmethod
+        def reject_boolean_numeric_fields(cls, value: Any) -> Any:
+            if isinstance(value, bool):
+                raise ValueError("Numeric field must not be a boolean")
+            if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+                raise ValueError("Numeric field must be finite")
+            return value
+
         @field_validator("categories")
         @classmethod
         def validate_categories(cls, value: List[str]) -> List[str]:
@@ -327,6 +336,16 @@ class ThreatIntelLookupResult(BaseModel):
                 raise ValueError("confidence must be finite within [0.0, 1.0]")
         if self.score is not None and isinstance(self.score, bool):
             raise ValueError("score must be an integer, not a boolean")
+        if isinstance(self.retry_count, bool):
+            raise ValueError("retry_count must be an integer, not a boolean")
+        if self.processing_duration_ms is not None:
+            if isinstance(self.processing_duration_ms, bool) or not isinstance(
+                self.processing_duration_ms, (int, float)
+            ):
+                raise ValueError("processing_duration_ms must be numeric")
+            fdur = float(self.processing_duration_ms)
+            if math.isnan(fdur) or math.isinf(fdur) or fdur < 0.0:
+                raise ValueError("processing_duration_ms must be finite and non-negative")
         if contains_forbidden_ti_keys(self.attributes) or contains_forbidden_ti_keys(self.references):
             raise ValueError("Forbidden raw payload key found in TI result")
         if self.verdict == ObservableVerdictEnum.UNKNOWN:
