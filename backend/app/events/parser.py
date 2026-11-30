@@ -26,10 +26,15 @@ def _strip_xml_ns(tag: str) -> str:
     return tag
 
 
+def _reject_json_constant(token: str) -> None:
+    """Reject non-standard RFC 8259 JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"Non-standard JSON constant {token!r} is not allowed")
+
+
 def _parse_suricata_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
     try:
-        parsed = json.loads(raw_payload.strip())
-    except json.JSONDecodeError:
+        parsed = json.loads(raw_payload.strip(), parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError):
         return False, None, "Malformed Suricata EVE JSON payload"
 
     if not isinstance(parsed, dict):
@@ -47,8 +52,8 @@ def _parse_zeek_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], 
             "Unsupported Zeek payload format; Day 7 parser supports Zeek JSON objects only",
         )
     try:
-        parsed = json.loads(stripped)
-    except json.JSONDecodeError:
+        parsed = json.loads(stripped, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError):
         return False, None, "Malformed Zeek JSON payload"
 
     if not isinstance(parsed, dict):

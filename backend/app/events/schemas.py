@@ -7,6 +7,7 @@ Conforms to docs/security/security-event-model.md and docs/security/security-dat
 """
 
 from enum import Enum
+import math
 from typing import Optional, List, Dict, Any, Union
 from uuid import UUID
 from datetime import datetime, timedelta
@@ -18,15 +19,52 @@ except ImportError:
     PYDANTIC_V2 = False
 
     class _FieldInfo:
-        def __init__(self, default=..., default_factory=None, ge=None, le=None, description=None):
+        def __init__(
+            self,
+            default=...,
+            default_factory=None,
+            ge=None,
+            le=None,
+            gt=None,
+            lt=None,
+            min_length=None,
+            max_length=None,
+            description=None,
+        ):
             self.default = default
             self.default_factory = default_factory
             self.ge = ge
             self.le = le
+            self.gt = gt
+            self.lt = lt
+            self.min_length = min_length
+            self.max_length = max_length
             self.description = description
 
-    def Field(default=..., *, default_factory=None, ge=None, le=None, description=None, **kwargs: Any) -> Any:
-        return _FieldInfo(default=default, default_factory=default_factory, ge=ge, le=le, description=description)
+    def Field(
+        default=...,
+        *,
+        default_factory=None,
+        ge=None,
+        le=None,
+        gt=None,
+        lt=None,
+        min_length=None,
+        max_length=None,
+        description=None,
+        **kwargs: Any,
+    ) -> Any:
+        return _FieldInfo(
+            default=default,
+            default_factory=default_factory,
+            ge=ge,
+            le=le,
+            gt=gt,
+            lt=lt,
+            min_length=min_length,
+            max_length=max_length,
+            description=description,
+        )
 
     class BaseModel:
         def __init__(self, **data: Any):
@@ -62,11 +100,22 @@ except ImportError:
                 if isinstance(attr_type, type) and issubclass(attr_type, Enum) and val is not None:
                     val = attr_type(val)
 
-                if isinstance(field_def, _FieldInfo):
-                    if val is not None and field_def.ge is not None and val < field_def.ge:
+                if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+                    raise ValueError(f"Field '{attr_name}' must be a finite number")
+
+                if isinstance(field_def, _FieldInfo) and val is not None:
+                    if field_def.ge is not None and val < field_def.ge:
                         raise ValueError(f"{attr_name} must be >= {field_def.ge}, got {val}")
-                    if val is not None and field_def.le is not None and val > field_def.le:
+                    if field_def.le is not None and val > field_def.le:
                         raise ValueError(f"{attr_name} must be <= {field_def.le}, got {val}")
+                    if field_def.gt is not None and val <= field_def.gt:
+                        raise ValueError(f"{attr_name} must be > {field_def.gt}, got {val}")
+                    if field_def.lt is not None and val >= field_def.lt:
+                        raise ValueError(f"{attr_name} must be < {field_def.lt}, got {val}")
+                    if field_def.min_length is not None and hasattr(val, "__len__") and len(val) < field_def.min_length:
+                        raise ValueError(f"{attr_name} must have length >= {field_def.min_length}")
+                    if field_def.max_length is not None and hasattr(val, "__len__") and len(val) > field_def.max_length:
+                        raise ValueError(f"{attr_name} must have length <= {field_def.max_length}")
 
                 setattr(self, attr_name, val)
 
@@ -274,6 +323,7 @@ class NormalizedSecurityEvent(BaseModel):
             raise ValueError("event_id and ingestion_id must be distinct identifiers")
         if not _is_valid_utc_iso8601(self.timestamp):
             raise ValueError("timestamp must be a valid ISO 8601 UTC timestamp")
+        self.timestamp = self.timestamp.strip()
         if not isinstance(self.metadata, dict):
             raise ValueError("metadata must be a JSON object")
 
