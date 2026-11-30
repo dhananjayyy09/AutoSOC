@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import re
 from typing import List, Optional
@@ -11,6 +12,47 @@ logger = logging.getLogger("autosoc")
 _TI_PROVIDER_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$")
 _SUPPORTED_LLM_PROVIDERS = frozenset({"ollama", "fixture"})
 _VALID_APP_ENVS = frozenset({"development", "testing", "staging", "production"})
+_FORBIDDEN_ENDPOINT_CHARS = frozenset("@/?#\\;,'\"")
+
+
+def _has_unsafe_chars(value: str, *, allow_colon_brackets: bool = False) -> bool:
+    for ch in value:
+        if ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in _FORBIDDEN_ENDPOINT_CHARS:
+            return True
+        if not allow_colon_brackets and ch in ":[]":
+            return True
+    return False
+
+
+def _validate_dns_or_ipv4_host(host: str) -> None:
+    if not host or host.startswith(".") or host.endswith(".") or ".." in host:
+        raise ValueError(f"Invalid hostname format: {host!r}")
+    if _has_unsafe_chars(host, allow_colon_brackets=False):
+        raise ValueError(f"Invalid characters in hostname: {host!r}")
+
+
+def _validate_http_base_url(value: Optional[str], field_name: str) -> Optional[str]:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+        raise ValueError(f"{field_name} must not contain whitespace or control characters")
+    parsed = urlsplit(stripped)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        raise ValueError(f"{field_name} must be an http or https URL with host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{field_name} has an invalid TCP port") from exc
+    if port is not None and (port < 1 or port > 65535):
+        raise ValueError(f"{field_name} port out of range [1, 65535]")
+    if parsed.username or parsed.password:
+        raise ValueError(f"{field_name} must not embed URL credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError(f"{field_name} must not contain query parameters or fragments")
+    return f"{parsed.scheme.lower()}://{parsed.netloc}{parsed.path}".rstrip("/")
 
 
 class Settings(BaseSettings):
@@ -115,6 +157,13 @@ class Settings(BaseSettings):
             raise ValueError("Port must be an integer between 1 and 65535, not boolean")
         return value
 
+    @field_validator("INFRA_CONNECT_TIMEOUT_SECONDS", "INFRA_HEALTH_TIMEOUT_SECONDS", mode="before")
+    @classmethod
+    def validate_timeout_not_bool(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Timeout must be a positive numeric duration, not boolean")
+        return value
+
     @field_validator(
         "POSTGRES_SERVER",
         "POSTGRES_USER",
@@ -133,8 +182,15 @@ class Settings(BaseSettings):
     @field_validator("POSTGRES_SERVER", "REDIS_HOST", "QDRANT_HOST")
     @classmethod
     def validate_safe_host_field(cls, value: str) -> str:
-        if any(ch.isspace() or ch in "@/?#" for ch in value):
-            raise ValueError("Configuration host field must not contain whitespace or URI delimiter characters")
+        if value.startswith("["):
+            if not value.endswith("]") or _has_unsafe_chars(value, allow_colon_brackets=True):
+                raise ValueError(f"Invalid bracketed IPv6 host value: {value!r}")
+            try:
+                ipaddress.IPv6Address(value[1:-1])
+            except ValueError as exc:
+                raise ValueError(f"Invalid bracketed IPv6 host value: {value!r}") from exc
+            return value
+        _validate_dns_or_ipv4_host(value)
         return value
 
     @field_validator("KAFKA_BROKERS")
@@ -143,14 +199,20 @@ class Settings(BaseSettings):
         parts = [part.strip() for part in value.split(",")]
         if not parts or any(not p for p in parts):
             raise ValueError("KAFKA_BROKERS must not contain empty broker entries")
+        deduped: List[str] = []
+        seen = set()
         for broker in parts:
-            if any(ch.isspace() for ch in broker):
-                raise ValueError(f"Kafka broker endpoint must not contain whitespace: {broker!r}")
+            if _has_unsafe_chars(broker, allow_colon_brackets=True):
+                raise ValueError(f"Invalid characters in Kafka broker endpoint {broker!r}")
             if broker.startswith("["):
                 # Bracketed IPv6 host or [ipv6]:port
                 host_part, sep, rest = broker[1:].partition("]")
                 if not sep or not host_part:
                     raise ValueError(f"Invalid bracketed IPv6 Kafka broker endpoint {broker!r}")
+                try:
+                    ipaddress.IPv6Address(host_part)
+                except ValueError as exc:
+                    raise ValueError(f"Invalid IPv6 host in Kafka broker endpoint {broker!r}") from exc
                 if rest:
                     if not rest.startswith(":") or not rest[1:].isdigit():
                         raise ValueError(f"Invalid Kafka broker endpoint {broker!r}")
@@ -161,10 +223,17 @@ class Settings(BaseSettings):
                 host, _, port_str = broker.rpartition(":")
                 if not host.strip() or not port_str.isdigit():
                     raise ValueError(f"Invalid Kafka broker endpoint {broker!r}")
+                _validate_dns_or_ipv4_host(host.strip())
                 port_num = int(port_str)
                 if port_num < 1 or port_num > 65535:
                     raise ValueError(f"Kafka broker port out of range [1, 65535]: {broker!r}")
-        return ",".join(parts)
+            else:
+                _validate_dns_or_ipv4_host(broker)
+            norm_key = broker.lower()
+            if norm_key not in seen:
+                seen.add(norm_key)
+                deduped.append(broker)
+        return ",".join(deduped)
 
     # Threat Intelligence Providers (Day 10)
     TI_ENABLED: bool = False
@@ -220,19 +289,7 @@ class Settings(BaseSettings):
     @field_validator("LLM_BASE_URL")
     @classmethod
     def validate_llm_base_url(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            return None
-        parsed = urlsplit(stripped)
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-            raise ValueError("LLM_BASE_URL must be an http or https URL with host")
-        if parsed.username or parsed.password:
-            raise ValueError("LLM_BASE_URL must not embed URL credentials")
-        if parsed.query or parsed.fragment:
-            raise ValueError("LLM_BASE_URL must not contain query parameters or fragments")
-        return f"{parsed.scheme.lower()}://{parsed.netloc}{parsed.path}".rstrip("/")
+        return _validate_http_base_url(value, "LLM_BASE_URL")
 
     @property
     def enabled_ti_providers(self) -> List[str]:
@@ -264,19 +321,7 @@ class Settings(BaseSettings):
     @field_validator("TI_GENERIC_BASE_URL")
     @classmethod
     def validate_ti_generic_base_url(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            return None
-        parsed = urlsplit(stripped)
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-            raise ValueError("TI_GENERIC_BASE_URL must be an http or https URL with host")
-        if parsed.username or parsed.password:
-            raise ValueError("TI_GENERIC_BASE_URL must not embed URL credentials")
-        if parsed.query or parsed.fragment:
-            raise ValueError("TI_GENERIC_BASE_URL must not contain query parameters or fragments")
-        return f"{parsed.scheme.lower()}://{parsed.netloc}{parsed.path}".rstrip("/")
+        return _validate_http_base_url(value, "TI_GENERIC_BASE_URL")
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),

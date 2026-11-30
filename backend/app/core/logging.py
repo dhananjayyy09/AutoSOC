@@ -8,7 +8,7 @@ from typing import Any, Optional
 _correlation_id_ctx: ContextVar[str] = ContextVar("autosoc_correlation_id", default="-")
 _VALID_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
-_URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+:[^/\s@]+@")
+_URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]*:[^/\s@]+@")
 _BEARER_TOKEN_RE = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
 _KV_SECRET_RE = re.compile(
     r"(token|api[_-]?key|apikey|secret|password|authorization|x-api-key)\s*[:=]\s*\S+",
@@ -59,6 +59,8 @@ class CorrelationContextFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.correlation_id = get_correlation_id()
+        if isinstance(record.msg, str):
+            record.msg = sanitize_log_text(record.msg, max_length=1024)
         if record.args:
             if isinstance(record.args, tuple):
                 record.args = tuple(
@@ -70,8 +72,6 @@ class CorrelationContextFilter(logging.Filter):
                     k: (sanitize_log_text(v, max_length=512) if isinstance(v, str) else v)
                     for k, v in record.args.items()
                 }
-        elif isinstance(record.msg, str):
-            record.msg = sanitize_log_text(record.msg, max_length=1024)
         return True
 
 

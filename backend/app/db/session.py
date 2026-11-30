@@ -14,6 +14,8 @@ logger = logging.getLogger("autosoc")
 engine = create_async_engine(settings.async_database_uri, echo=False, pool_pre_ping=True)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 _db_diagnostics = DependencyHealthTracker("postgres")
+_db_connected: bool = False
+_db_generation: int = 0
 
 
 def get_db_diagnostics() -> Dict[str, Any]:
@@ -31,6 +33,7 @@ async def _ping_db() -> None:
         await conn.execute(text("SELECT 1"))
 
 async def check_health(timeout_seconds: Optional[float] = None) -> bool:
+    global _db_connected
     timeout = max(
         0.1,
         float(
@@ -39,18 +42,23 @@ async def check_health(timeout_seconds: Optional[float] = None) -> bool:
             else settings.INFRA_HEALTH_TIMEOUT_SECONDS
         ),
     )
+    gen = _db_generation
     start = time.perf_counter()
     try:
         await asyncio.wait_for(_ping_db(), timeout=timeout)
+        if _db_generation != gen:
+            return False
+        _db_connected = True
         _db_diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
         return True
     except Exception as exc:
-        _db_diagnostics.record_failure(
-            category=classify_exception(exc),
-            error_type=type(exc).__name__,
-            summary=str(exc) or type(exc).__name__,
-            latency_ms=(time.perf_counter() - start) * 1000.0,
-        )
+        if _db_generation == gen:
+            _db_diagnostics.record_failure(
+                category=classify_exception(exc),
+                error_type=type(exc).__name__,
+                summary=str(exc) or type(exc).__name__,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+            )
         return False
 
 async def _init_db_schema() -> None:
@@ -61,6 +69,7 @@ async def _init_db_schema() -> None:
         await conn.run_sync(Base.metadata.create_all)
 
 async def init_db(timeout_seconds: Optional[float] = None) -> bool:
+    global _db_connected, _db_generation
     timeout = max(
         0.1,
         float(
@@ -72,6 +81,8 @@ async def init_db(timeout_seconds: Optional[float] = None) -> bool:
     start = time.perf_counter()
     try:
         await asyncio.wait_for(_init_db_schema(), timeout=timeout)
+        _db_generation += 1
+        _db_connected = True
         _db_diagnostics.record_success(latency_ms=(time.perf_counter() - start) * 1000.0)
         logger.info("Connected to PostgreSQL and verified schema successfully.")
         return True
@@ -92,6 +103,11 @@ async def init_db(timeout_seconds: Optional[float] = None) -> bool:
         return False
 
 async def close_db():
+    global _db_connected, _db_generation
     logger.info("Disposing PostgreSQL engine connections.")
+    _db_generation += 1
+    was_connected = _db_connected
+    _db_connected = False
     await engine.dispose()
-    _db_diagnostics.record_closed()
+    if was_connected or _db_diagnostics.last_status != "degraded":
+        _db_diagnostics.record_closed()

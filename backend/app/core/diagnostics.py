@@ -179,6 +179,25 @@ class DependencyHealthTracker:
                 sanitized_summary,
             )
 
+    def record_uninitialized(self, summary: str) -> None:
+        """Record not-initialized state unless startup degradation or closed state already exists."""
+        now = _utc_now_iso()
+        with self._lock:
+            if self.last_status in ("degraded", "closed"):
+                self.total_checks += 1
+                self.last_checked_at = now
+                if self.last_status == "degraded":
+                    self.total_failures += 1
+                    self.consecutive_failures += 1
+                return
+        self.record_failure(
+            category=ErrorCategory.NOT_INITIALIZED,
+            error_type="ClientNotInitialized",
+            summary=summary,
+            uninitialized=True,
+            log_failure=False,
+        )
+
     def record_closed(self) -> None:
         with self._lock:
             self.healthy = False

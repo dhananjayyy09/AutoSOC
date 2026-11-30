@@ -70,13 +70,7 @@ class KafkaService:
         admin = self.admin
         gen = self._generation
         if admin is None:
-            self._diagnostics.record_failure(
-                category=ErrorCategory.NOT_INITIALIZED,
-                error_type="ClientNotInitialized",
-                summary="Kafka AdminClient is not initialized",
-                uninitialized=True,
-                log_failure=False,
-            )
+            self._diagnostics.record_uninitialized("Kafka AdminClient is not initialized")
             return False
         health_timeout = float(settings.INFRA_HEALTH_TIMEOUT_SECONDS)
         start = time.perf_counter()
