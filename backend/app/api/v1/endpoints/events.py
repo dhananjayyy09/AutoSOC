@@ -13,7 +13,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,6 +71,7 @@ from app.events.schemas import (
     NormalizationStatusEnum,
     SourceTypeEnum,
 )
+from app.events.validation import has_unsafe_control_chars
 from app.threat_intelligence import (
     ThreatIntelOrchestrator,
     ThreatIntelProvidersStatusResponse,
@@ -82,6 +83,9 @@ router = APIRouter()
 _default_ingestion_service = IngestionService()
 _default_normalization_service = NormalizationService()
 _default_enrichment_service = EnrichmentService()
+_ALLOWED_NORMALIZED_QUERY_KEYS = frozenset(
+    NormalizedEventQueryParams.__annotations__.keys()
+)
 
 
 def get_ingestion_service() -> IngestionService:
@@ -266,6 +270,7 @@ async def get_recent_ingested_events(
     summary="Query and Paginate Normalized Security Events",
 )
 async def get_recent_normalized_events(
+    request: Request,
     limit: int = Query(
         default=DEFAULT_QUERY_LIMIT,
         ge=1,
@@ -355,6 +360,31 @@ async def get_recent_normalized_events(
     (`query_contract.NormalizedEventQueryParams`), service orchestration, SQL filtering,
     deterministic sorting, and offset pagination. Raw payloads are omitted.
     """
+    unknown_keys = sorted(
+        k
+        for k in request.query_params.keys()
+        if k not in _ALLOWED_NORMALIZED_QUERY_KEYS
+    )
+    if unknown_keys:
+        errors = []
+        for key in unknown_keys:
+            safe_key = (
+                key
+                if len(key) <= 64 and not has_unsafe_control_chars(key)
+                else "unsupported"
+            )
+            errors.append(
+                {
+                    "field": f"query -> {safe_key}",
+                    "message": f"Unsupported query parameter '{safe_key}'",
+                    "type": "extra_forbidden",
+                }
+            )
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": errors},
+        )
+
     try:
         query_params = NormalizedEventQueryParams(
             limit=limit,

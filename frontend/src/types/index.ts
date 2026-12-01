@@ -362,6 +362,11 @@ export interface NormalizedEventsQueryParams {
   event_category?: EventCategory | string;
   event_type?: string;
   severity?: number;
+  host?: string;
+  domain?: string;
+  ip?: string;
+  source_ip?: string;
+  destination_ip?: string;
   start_time?: string;
   end_time?: string;
   sort_by?: NormalizedEventSortField;

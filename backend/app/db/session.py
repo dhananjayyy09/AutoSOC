@@ -65,9 +65,16 @@ async def check_health(timeout_seconds: Optional[float] = None) -> bool:
 async def _init_db_schema() -> None:
     # Ensure ORM models are imported and registered before metadata sync
     import app.events.models  # noqa: F401
+
+    def _sync_schema_and_indexes(sync_conn: Any) -> None:
+        Base.metadata.create_all(sync_conn)
+        for table in Base.metadata.tables.values():
+            for idx in table.indexes:
+                idx.create(sync_conn, checkfirst=True)
+
     async with engine.begin() as conn:
         await conn.execute(text("SELECT 1"))
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_sync_schema_and_indexes)
 
 async def init_db(timeout_seconds: Optional[float] = None) -> bool:
     global _db_connected, _db_generation

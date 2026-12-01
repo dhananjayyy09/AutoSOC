@@ -15,7 +15,10 @@ import { extractZeekDnsDetails } from "./envelope-utils"
 import {
   ApiError,
   DEFAULT_RECENT_EVENTS_LIMIT,
+  MAX_DOMAIN_LENGTH,
   MAX_EVENT_TYPE_LENGTH,
+  MAX_HOST_LENGTH,
+  MAX_IP_LENGTH,
   MAX_QUERY_LIMIT,
   MAX_QUERY_OFFSET,
   MAX_SEARCH_LENGTH,
@@ -41,6 +44,11 @@ interface NormalizedEventExplorerProps {
 interface FilterState {
   appliedSearch: string
   appliedEventType: string
+  appliedHost: string
+  appliedDomain: string
+  appliedIp: string
+  appliedSourceIp: string
+  appliedDestinationIp: string
   source_type: string
   normalization_status: string
   event_category: string
@@ -54,10 +62,68 @@ interface FilterState {
 }
 
 const EVENT_TYPE_REGEX = /^[a-z0-9_]+(\.[a-z0-9_]+)*$/
+const UNSAFE_CONTROL_CHAR_REGEX =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/
+
+function isValidIpv4Literal(value: string): boolean {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) return false
+  const octets = value.split(".")
+  return octets.every((part) => {
+    if (part.length > 1 && part.startsWith("0")) return false
+    const n = Number(part)
+    return Number.isInteger(n) && n >= 0 && n <= 255
+  })
+}
+
+function isValidIpLiteral(value: string): boolean {
+  if (!value || value.length > MAX_IP_LENGTH || /\s/.test(value)) return false
+  if (isValidIpv4Literal(value)) return true
+  if (!value.includes(":") || value.includes("/") || value.includes("%")) return false
+
+  const doubleColonParts = value.split("::")
+  if (doubleColonParts.length > 2) return false
+
+  const leftRaw = doubleColonParts[0] ? doubleColonParts[0].split(":") : []
+  const rightRaw =
+    doubleColonParts.length === 2 && doubleColonParts[1]
+      ? doubleColonParts[1].split(":")
+      : []
+
+  if (
+    (doubleColonParts[0] !== "" && leftRaw.some((g) => g.length === 0)) ||
+    (doubleColonParts.length === 2 &&
+      doubleColonParts[1] !== "" &&
+      rightRaw.some((g) => g.length === 0))
+  ) {
+    return false
+  }
+
+  let hextetCount = 0
+  const allGroups = [...leftRaw, ...rightRaw]
+  for (let i = 0; i < allGroups.length; i += 1) {
+    const group = allGroups[i]
+    const isLast = i === allGroups.length - 1
+    if (isLast && group.includes(".")) {
+      if (!isValidIpv4Literal(group)) return false
+      hextetCount += 2
+    } else if (/^[0-9a-fA-F]{1,4}$/.test(group)) {
+      hextetCount += 1
+    } else {
+      return false
+    }
+  }
+
+  return doubleColonParts.length === 2 ? hextetCount < 8 : hextetCount === 8
+}
 
 const DEFAULT_FILTERS: FilterState = {
   appliedSearch: "",
   appliedEventType: "",
+  appliedHost: "",
+  appliedDomain: "",
+  appliedIp: "",
+  appliedSourceIp: "",
+  appliedDestinationIp: "",
   source_type: "",
   normalization_status: "",
   event_category: "",
@@ -131,6 +197,11 @@ export function NormalizedEventExplorer({
 }: NormalizedEventExplorerProps) {
   const [searchInput, setSearchInput] = React.useState("")
   const [eventTypeInput, setEventTypeInput] = React.useState("")
+  const [hostInput, setHostInput] = React.useState("")
+  const [domainInput, setDomainInput] = React.useState("")
+  const [ipInput, setIpInput] = React.useState("")
+  const [sourceIpInput, setSourceIpInput] = React.useState("")
+  const [destinationIpInput, setDestinationIpInput] = React.useState("")
   const [startLocalInput, setStartLocalInput] = React.useState("")
   const [endLocalInput, setEndLocalInput] = React.useState("")
   const [filterValidationError, setFilterValidationError] = React.useState<string | null>(null)
@@ -154,6 +225,11 @@ export function NormalizedEventExplorer({
   const hasActiveFilters = Boolean(
     filters.appliedSearch ||
       filters.appliedEventType ||
+      filters.appliedHost ||
+      filters.appliedDomain ||
+      filters.appliedIp ||
+      filters.appliedSourceIp ||
+      filters.appliedDestinationIp ||
       filters.source_type ||
       filters.normalization_status ||
       filters.event_category ||
@@ -172,6 +248,11 @@ export function NormalizedEventExplorer({
       offset: state.offset,
       search: state.appliedSearch || undefined,
       event_type: state.appliedEventType || undefined,
+      host: state.appliedHost || undefined,
+      domain: state.appliedDomain || undefined,
+      ip: state.appliedIp || undefined,
+      source_ip: state.appliedSourceIp || undefined,
+      destination_ip: state.appliedDestinationIp || undefined,
       source_type: state.source_type || undefined,
       normalization_status: state.normalization_status || undefined,
       event_category: state.event_category || undefined,
@@ -266,6 +347,10 @@ export function NormalizedEventExplorer({
       )
       return
     }
+    if (trimmedSearch && UNSAFE_CONTROL_CHAR_REGEX.test(trimmedSearch)) {
+      setFilterValidationError("Search query must not contain control characters.")
+      return
+    }
 
     const cleanedEventType = eventTypeInput.trim().toLowerCase()
     if (cleanedEventType.length > MAX_EVENT_TYPE_LENGTH) {
@@ -278,6 +363,55 @@ export function NormalizedEventExplorer({
       setFilterValidationError(
         "Event Type must use lowercase dot-notation (e.g. alert.ids or process.create)."
       )
+      return
+    }
+
+    const trimmedHost = hostInput.trim()
+    if (trimmedHost.length > MAX_HOST_LENGTH) {
+      setFilterValidationError(
+        `Host filter must not exceed ${MAX_HOST_LENGTH} characters.`
+      )
+      return
+    }
+    if (trimmedHost && UNSAFE_CONTROL_CHAR_REGEX.test(trimmedHost)) {
+      setFilterValidationError("Host filter must not contain control characters.")
+      return
+    }
+
+    const rawDomain = domainInput.trim()
+    let canonicalDomain = ""
+    if (rawDomain) {
+      if (UNSAFE_CONTROL_CHAR_REGEX.test(rawDomain) || /\s/.test(rawDomain)) {
+        setFilterValidationError("Domain filter must not contain whitespace or control characters.")
+        return
+      }
+      canonicalDomain = rawDomain.replace(/\.+$/, "").toLowerCase()
+      if (
+        !canonicalDomain ||
+        canonicalDomain === "-" ||
+        canonicalDomain === "(empty)" ||
+        canonicalDomain.length > MAX_DOMAIN_LENGTH
+      ) {
+        setFilterValidationError("Domain filter must be a valid domain name.")
+        return
+      }
+    }
+
+    const trimmedIp = ipInput.trim()
+    if (trimmedIp && !isValidIpLiteral(trimmedIp)) {
+      setFilterValidationError("IP filter must be a valid IPv4 or IPv6 address.")
+      return
+    }
+
+    const trimmedSourceIp = sourceIpInput.trim()
+    if (trimmedSourceIp && !isValidIpLiteral(trimmedSourceIp)) {
+      setFilterValidationError("Source IP filter must be a valid IPv4 or IPv6 address.")
+      return
+    }
+
+    const trimmedDestIp = destinationIpInput.trim()
+    if (trimmedDestIp && !isValidIpLiteral(trimmedDestIp)) {
+      setFilterValidationError("Destination IP filter must be a valid IPv4 or IPv6 address.")
       return
     }
 
@@ -304,6 +438,11 @@ export function NormalizedEventExplorer({
       ...prev,
       appliedSearch: trimmedSearch,
       appliedEventType: cleanedEventType,
+      appliedHost: trimmedHost,
+      appliedDomain: canonicalDomain,
+      appliedIp: trimmedIp,
+      appliedSourceIp: trimmedSourceIp,
+      appliedDestinationIp: trimmedDestIp,
       start_time: startIso ?? "",
       end_time: endIso ?? "",
       offset: 0,
@@ -313,6 +452,11 @@ export function NormalizedEventExplorer({
   const handleClearFilters = () => {
     setSearchInput("")
     setEventTypeInput("")
+    setHostInput("")
+    setDomainInput("")
+    setIpInput("")
+    setSourceIpInput("")
+    setDestinationIpInput("")
     setStartLocalInput("")
     setEndLocalInput("")
     setFilterValidationError(null)
@@ -366,6 +510,11 @@ export function NormalizedEventExplorer({
               !hasActiveFilters &&
               !searchInput &&
               !eventTypeInput &&
+              !hostInput &&
+              !domainInput &&
+              !ipInput &&
+              !sourceIpInput &&
+              !destinationIpInput &&
               !startLocalInput &&
               !endLocalInput
             }
@@ -422,8 +571,50 @@ export function NormalizedEventExplorer({
               </Button>
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Search matches host, domain, source/destination IP, user, process, file hash, command line, and event/ingestion IDs.
+              Free-text search matches substrings across host, domain, IPs, user, process, file hash, command line, and IDs; use the structured fields below for exact canonical host, domain, or IP matching.
             </p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <input
+                type="text"
+                aria-label="Filter by host"
+                placeholder="Host (exact)"
+                value={hostInput}
+                onChange={(e) => setHostInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by domain"
+                placeholder="Domain (exact FQDN)"
+                value={domainInput}
+                onChange={(e) => setDomainInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by any IP address"
+                placeholder="Any IP (src or dst)"
+                value={ipInput}
+                onChange={(e) => setIpInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by originating IP"
+                placeholder="Originating IP (source_ip)"
+                value={sourceIpInput}
+                onChange={(e) => setSourceIpInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by destination IP"
+                placeholder="Destination IP"
+                value={destinationIpInput}
+                onChange={(e) => setDestinationIpInput(e.target.value)}
+                className={selectClass}
+              />
+            </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <label htmlFor="explorer-start-time">From (UTC/local):</label>
               <input

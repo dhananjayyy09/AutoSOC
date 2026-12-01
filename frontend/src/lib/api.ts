@@ -412,10 +412,10 @@ export const checkReadiness = async (): Promise<ReadinessResult> => {
           : undefined;
       const detail = (
         payload &&
-        "detail" in payload &&
-        typeof payload.detail === "object" &&
-        payload.detail !== null &&
-        !Array.isArray(payload.detail)
+          "detail" in payload &&
+          typeof payload.detail === "object" &&
+          payload.detail !== null &&
+          !Array.isArray(payload.detail)
           ? payload.detail
           : payload
       ) as Record<string, unknown> | undefined;
@@ -491,6 +491,9 @@ export const MAX_QUERY_LIMIT = 100;
 export const MAX_QUERY_OFFSET = 10_000;
 export const MAX_SEARCH_LENGTH = 128;
 export const MAX_EVENT_TYPE_LENGTH = 64;
+export const MAX_HOST_LENGTH = 255;
+export const MAX_DOMAIN_LENGTH = 253;
+export const MAX_IP_LENGTH = 45;
 
 export const MAX_RAW_PAYLOAD_BYTES = 65_536;
 
@@ -715,200 +718,200 @@ function normalizeEnrichmentContext(
 
   const observables: EventObservableEnrichment[] = rawObservables
     ? rawObservables
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-        .map((item) => {
-          const parsedProv = parseObservableProvenance(item.provenance);
-          const provObj =
-            parsedProv && typeof parsedProv === "object" ? parsedProv : null;
-          const normalizedValue =
-            typeof item.normalized_value === "string" ? item.normalized_value : undefined;
-          const originalValue =
-            typeof item.original_value === "string" ? item.original_value : null;
-          const observableValue =
-            typeof item.observable === "string"
-              ? item.observable
-              : normalizedValue ??
-                originalValue ??
-                (typeof item.value === "string" ? item.value : "");
-          const sourceField =
-            typeof item.source_field === "string"
-              ? item.source_field
-              : provObj?.source_fields && provObj.source_fields.length > 0
-                ? provObj.source_fields.join(", ")
-                : typeof parsedProv === "string"
-                  ? parsedProv
-                  : null;
-          const providerName =
-            typeof item.provider === "string"
-              ? item.provider
-              : provObj?.provider ??
-                (typeof item.source === "string" ? item.source : null);
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item) => {
+        const parsedProv = parseObservableProvenance(item.provenance);
+        const provObj =
+          parsedProv && typeof parsedProv === "object" ? parsedProv : null;
+        const normalizedValue =
+          typeof item.normalized_value === "string" ? item.normalized_value : undefined;
+        const originalValue =
+          typeof item.original_value === "string" ? item.original_value : null;
+        const observableValue =
+          typeof item.observable === "string"
+            ? item.observable
+            : normalizedValue ??
+            originalValue ??
+            (typeof item.value === "string" ? item.value : "");
+        const sourceField =
+          typeof item.source_field === "string"
+            ? item.source_field
+            : provObj?.source_fields && provObj.source_fields.length > 0
+              ? provObj.source_fields.join(", ")
+              : typeof parsedProv === "string"
+                ? parsedProv
+                : null;
+        const providerName =
+          typeof item.provider === "string"
+            ? item.provider
+            : provObj?.provider ??
+            (typeof item.source === "string" ? item.source : null);
 
-          const itemContextObj =
+        const itemContextObj =
+          item.context && typeof item.context === "object"
+            ? (item.context as Record<string, unknown>)
+            : null;
+        const tiListFromContext = Array.isArray(itemContextObj?.threat_intel)
+          ? (itemContextObj?.threat_intel.filter(
+            (entry): entry is Record<string, unknown> =>
+              Boolean(entry && typeof entry === "object")
+          ) ?? [])
+          : [];
+        const tiObj =
+          item.threat_intel && typeof item.threat_intel === "object"
+            ? (item.threat_intel as Record<string, unknown>)
+            : itemContextObj?.threat_intel &&
+              typeof itemContextObj.threat_intel === "object" &&
+              !Array.isArray(itemContextObj.threat_intel)
+              ? (itemContextObj.threat_intel as Record<string, unknown>)
+              : tiListFromContext[0] ?? null;
+        const lookupStatus =
+          typeof item.lookup_status === "string"
+            ? item.lookup_status
+            : typeof tiObj?.lookup_status === "string"
+              ? tiObj.lookup_status
+              : typeof tiObj?.status === "string"
+                ? tiObj.status
+                : provObj && typeof (provObj as unknown as Record<string, unknown>).lookup_status === "string"
+                  ? ((provObj as unknown as Record<string, unknown>).lookup_status as string)
+                  : null;
+        const lookupTimestamp =
+          typeof item.lookup_timestamp === "string"
+            ? item.lookup_timestamp
+            : typeof item.looked_up_at === "string"
+              ? item.looked_up_at
+              : typeof tiObj?.lookup_timestamp === "string"
+                ? tiObj.lookup_timestamp
+                : typeof tiObj?.looked_up_at === "string"
+                  ? tiObj.looked_up_at
+                  : provObj &&
+                    typeof (provObj as unknown as Record<string, unknown>).lookup_timestamp ===
+                    "string"
+                    ? ((provObj as unknown as Record<string, unknown>).lookup_timestamp as string)
+                    : null;
+        const evidenceSummary =
+          item.evidence_summary === null
+            ? null
+            : typeof item.evidence_summary === "string"
+              ? item.evidence_summary
+              : typeof item.evidence === "string"
+                ? item.evidence
+                : typeof tiObj?.evidence_summary === "string"
+                  ? tiObj.evidence_summary
+                  : typeof tiObj?.evidence === "string"
+                    ? tiObj.evidence
+                    : null;
+        const resolvedVerdict =
+          typeof item.verdict === "string"
+            ? item.verdict
+            : typeof item.reputation === "string"
+              ? item.reputation
+              : typeof tiObj?.verdict === "string"
+                ? tiObj.verdict
+                : null;
+        const isUnknownVerdict = resolvedVerdict?.trim().toLowerCase() === "unknown";
+        const rawConfidence =
+          sanitizeNonNegativeNumber(item.confidence) ??
+          sanitizeNonNegativeNumber(tiObj?.confidence);
+        const confidence = isUnknownVerdict ? null : rawConfidence;
+        const cached =
+          typeof item.cached === "boolean"
+            ? item.cached
+            : typeof item.cache_hit === "boolean"
+              ? item.cache_hit
+              : typeof tiObj?.cached === "boolean"
+                ? tiObj.cached
+                : typeof tiObj?.cache_hit === "boolean"
+                  ? tiObj.cache_hit
+                  : lookupStatus === "cache_hit"
+                    ? true
+                    : null;
+        const obsLiveLookup =
+          typeof item.live_lookup_performed === "boolean"
+            ? item.live_lookup_performed
+            : typeof tiObj?.live_lookup_performed === "boolean"
+              ? tiObj.live_lookup_performed
+              : provObj?.live_lookup_performed ?? null;
+        const references = Array.isArray(item.references)
+          ? item.references
+            .filter((ref): ref is Record<string, unknown> => Boolean(ref && typeof ref === "object"))
+            .map((ref) => ({
+              source_name: typeof ref.source_name === "string" ? ref.source_name : "",
+              reference_id: typeof ref.reference_id === "string" ? ref.reference_id : null,
+              reference_url: typeof ref.reference_url === "string" ? ref.reference_url : null,
+            }))
+            .filter((ref) => ref.source_name.length > 0)
+          : undefined;
+
+        return {
+          observable: observableValue,
+          normalized_value: normalizedValue,
+          original_value: originalValue,
+          observable_type:
+            typeof item.observable_type === "string"
+              ? item.observable_type
+              : typeof item.type === "string"
+                ? item.type
+                : "unknown",
+          classification:
+            typeof item.classification === "string"
+              ? item.classification
+              : typeof item.context === "string"
+                ? item.context
+                : typeof item.verdict === "string"
+                  ? item.verdict
+                  : null,
+          verdict: resolvedVerdict,
+          provider: providerName,
+          source_field: sourceField,
+          enriched_at:
+            typeof item.enriched_at === "string"
+              ? item.enriched_at
+              : typeof item.timestamp === "string"
+                ? item.timestamp
+                : parentEnrichedAt,
+          lookup_status: lookupStatus,
+          lookup_timestamp: lookupTimestamp,
+          evidence_summary: evidenceSummary,
+          confidence,
+          cached,
+          live_lookup_performed: obsLiveLookup,
+          is_mock:
+            typeof item.is_mock === "boolean"
+              ? item.is_mock
+              : typeof tiObj?.is_mock === "boolean"
+                ? tiObj.is_mock
+                : null,
+          processing_duration_ms:
+            sanitizeNonNegativeNumber(item.processing_duration_ms) ??
+            sanitizeNonNegativeNumber(tiObj?.processing_duration_ms),
+          error_category:
+            sanitizeFailureCategory(item.error_category) ??
+            sanitizeFailureCategory(tiObj?.error_category),
+          failure_category:
+            sanitizeFailureCategory(item.failure_category) ??
+            sanitizeFailureCategory(item.error_category) ??
+            sanitizeFailureCategory(tiObj?.failure_category) ??
+            sanitizeFailureCategory(tiObj?.error_category),
+          retry_count:
+            sanitizeNonNegativeNumber(item.retry_count) ??
+            sanitizeNonNegativeNumber(tiObj?.retry_count),
+          retry_exhausted:
+            typeof item.retry_exhausted === "boolean"
+              ? item.retry_exhausted
+              : typeof tiObj?.retry_exhausted === "boolean"
+                ? tiObj.retry_exhausted
+                : null,
+          references,
+          tags: asStringArray(item.tags),
+          provenance: parsedProv,
+          context:
             item.context && typeof item.context === "object"
               ? (item.context as Record<string, unknown>)
-              : null;
-          const tiListFromContext = Array.isArray(itemContextObj?.threat_intel)
-            ? (itemContextObj?.threat_intel.filter(
-                (entry): entry is Record<string, unknown> =>
-                  Boolean(entry && typeof entry === "object")
-              ) ?? [])
-            : [];
-          const tiObj =
-            item.threat_intel && typeof item.threat_intel === "object"
-              ? (item.threat_intel as Record<string, unknown>)
-              : itemContextObj?.threat_intel &&
-                  typeof itemContextObj.threat_intel === "object" &&
-                  !Array.isArray(itemContextObj.threat_intel)
-                ? (itemContextObj.threat_intel as Record<string, unknown>)
-                : tiListFromContext[0] ?? null;
-          const lookupStatus =
-            typeof item.lookup_status === "string"
-              ? item.lookup_status
-              : typeof tiObj?.lookup_status === "string"
-                ? tiObj.lookup_status
-                : typeof tiObj?.status === "string"
-                  ? tiObj.status
-                  : provObj && typeof (provObj as unknown as Record<string, unknown>).lookup_status === "string"
-                    ? ((provObj as unknown as Record<string, unknown>).lookup_status as string)
-                    : null;
-          const lookupTimestamp =
-            typeof item.lookup_timestamp === "string"
-              ? item.lookup_timestamp
-              : typeof item.looked_up_at === "string"
-                ? item.looked_up_at
-                : typeof tiObj?.lookup_timestamp === "string"
-                  ? tiObj.lookup_timestamp
-                  : typeof tiObj?.looked_up_at === "string"
-                    ? tiObj.looked_up_at
-                    : provObj &&
-                        typeof (provObj as unknown as Record<string, unknown>).lookup_timestamp ===
-                          "string"
-                      ? ((provObj as unknown as Record<string, unknown>).lookup_timestamp as string)
-                      : null;
-          const evidenceSummary =
-            item.evidence_summary === null
-              ? null
-              : typeof item.evidence_summary === "string"
-                ? item.evidence_summary
-                : typeof item.evidence === "string"
-                  ? item.evidence
-                  : typeof tiObj?.evidence_summary === "string"
-                    ? tiObj.evidence_summary
-                    : typeof tiObj?.evidence === "string"
-                      ? tiObj.evidence
-                      : null;
-          const resolvedVerdict =
-            typeof item.verdict === "string"
-              ? item.verdict
-              : typeof item.reputation === "string"
-                ? item.reputation
-                : typeof tiObj?.verdict === "string"
-                  ? tiObj.verdict
-                  : null;
-          const isUnknownVerdict = resolvedVerdict?.trim().toLowerCase() === "unknown";
-          const rawConfidence =
-            sanitizeNonNegativeNumber(item.confidence) ??
-            sanitizeNonNegativeNumber(tiObj?.confidence);
-          const confidence = isUnknownVerdict ? null : rawConfidence;
-          const cached =
-            typeof item.cached === "boolean"
-              ? item.cached
-              : typeof item.cache_hit === "boolean"
-                ? item.cache_hit
-                : typeof tiObj?.cached === "boolean"
-                  ? tiObj.cached
-                  : typeof tiObj?.cache_hit === "boolean"
-                    ? tiObj.cache_hit
-                    : lookupStatus === "cache_hit"
-                      ? true
-                      : null;
-          const obsLiveLookup =
-            typeof item.live_lookup_performed === "boolean"
-              ? item.live_lookup_performed
-              : typeof tiObj?.live_lookup_performed === "boolean"
-                ? tiObj.live_lookup_performed
-                : provObj?.live_lookup_performed ?? null;
-          const references = Array.isArray(item.references)
-            ? item.references
-                .filter((ref): ref is Record<string, unknown> => Boolean(ref && typeof ref === "object"))
-                .map((ref) => ({
-                  source_name: typeof ref.source_name === "string" ? ref.source_name : "",
-                  reference_id: typeof ref.reference_id === "string" ? ref.reference_id : null,
-                  reference_url: typeof ref.reference_url === "string" ? ref.reference_url : null,
-                }))
-                .filter((ref) => ref.source_name.length > 0)
-            : undefined;
-
-          return {
-            observable: observableValue,
-            normalized_value: normalizedValue,
-            original_value: originalValue,
-            observable_type:
-              typeof item.observable_type === "string"
-                ? item.observable_type
-                : typeof item.type === "string"
-                  ? item.type
-                  : "unknown",
-            classification:
-              typeof item.classification === "string"
-                ? item.classification
-                : typeof item.context === "string"
-                  ? item.context
-                  : typeof item.verdict === "string"
-                    ? item.verdict
-                    : null,
-            verdict: resolvedVerdict,
-            provider: providerName,
-            source_field: sourceField,
-            enriched_at:
-              typeof item.enriched_at === "string"
-                ? item.enriched_at
-                : typeof item.timestamp === "string"
-                  ? item.timestamp
-                  : parentEnrichedAt,
-            lookup_status: lookupStatus,
-            lookup_timestamp: lookupTimestamp,
-            evidence_summary: evidenceSummary,
-            confidence,
-            cached,
-            live_lookup_performed: obsLiveLookup,
-            is_mock:
-              typeof item.is_mock === "boolean"
-                ? item.is_mock
-                : typeof tiObj?.is_mock === "boolean"
-                  ? tiObj.is_mock
-                  : null,
-            processing_duration_ms:
-              sanitizeNonNegativeNumber(item.processing_duration_ms) ??
-              sanitizeNonNegativeNumber(tiObj?.processing_duration_ms),
-            error_category:
-              sanitizeFailureCategory(item.error_category) ??
-              sanitizeFailureCategory(tiObj?.error_category),
-            failure_category:
-              sanitizeFailureCategory(item.failure_category) ??
-              sanitizeFailureCategory(item.error_category) ??
-              sanitizeFailureCategory(tiObj?.failure_category) ??
-              sanitizeFailureCategory(tiObj?.error_category),
-            retry_count:
-              sanitizeNonNegativeNumber(item.retry_count) ??
-              sanitizeNonNegativeNumber(tiObj?.retry_count),
-            retry_exhausted:
-              typeof item.retry_exhausted === "boolean"
-                ? item.retry_exhausted
-                : typeof tiObj?.retry_exhausted === "boolean"
-                  ? tiObj.retry_exhausted
-                  : null,
-            references,
-            tags: asStringArray(item.tags),
-            provenance: parsedProv,
-            context:
-              item.context && typeof item.context === "object"
-                ? (item.context as Record<string, unknown>)
-                : undefined,
-          };
-        })
-        .filter((item) => item.observable.length > 0)
+              : undefined,
+        };
+      })
+      .filter((item) => item.observable.length > 0)
     : [];
 
   const resolvedStatus =
@@ -1071,6 +1074,31 @@ export function buildNormalizedEventsQueryString(
     params.severity <= 5
   ) {
     searchParams.set("severity", String(params.severity));
+  }
+
+  const trimmedHost = params.host?.trim();
+  if (trimmedHost) {
+    searchParams.set("host", trimmedHost.slice(0, MAX_HOST_LENGTH));
+  }
+
+  const cleanedDomain = params.domain?.trim().replace(/\.+$/, "").toLowerCase();
+  if (cleanedDomain) {
+    searchParams.set("domain", cleanedDomain.slice(0, MAX_DOMAIN_LENGTH));
+  }
+
+  const trimmedIp = params.ip?.trim();
+  if (trimmedIp) {
+    searchParams.set("ip", trimmedIp.slice(0, MAX_IP_LENGTH));
+  }
+
+  const trimmedSourceIp = params.source_ip?.trim();
+  if (trimmedSourceIp) {
+    searchParams.set("source_ip", trimmedSourceIp.slice(0, MAX_IP_LENGTH));
+  }
+
+  const trimmedDestIp = params.destination_ip?.trim();
+  if (trimmedDestIp) {
+    searchParams.set("destination_ip", trimmedDestIp.slice(0, MAX_IP_LENGTH));
   }
 
   const trimmedStart = params.start_time?.trim();
@@ -1309,7 +1337,7 @@ export function normalizeProviderStatus(raw: unknown): ThreatIntelProviderStatus
     obj.failure_category ?? obj.last_failure_category ?? obj.error_category;
   const sanitizedFailure =
     typeof rawFailureCategory === "string" &&
-    rawFailureCategory.trim().toLowerCase() === "none"
+      rawFailureCategory.trim().toLowerCase() === "none"
       ? null
       : sanitizeFailureCategory(rawFailureCategory);
 

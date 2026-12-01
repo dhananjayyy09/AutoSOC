@@ -639,12 +639,13 @@ def test_live_postgres_query_pagination_filters_search_sort_and_raw_exclusion(
     )
     assert r_sqli.status_code == 200 and r_sqli.json()["total"] == 0
 
-    # Removed min_severity parameter is ignored per FastAPI extra-query policy (does not error)
+    # Unsupported / removed min_severity parameter is rejected at HTTP boundary (422)
     r_removed = client.get(
         "/api/v1/events/normalized",
         params={"search": _PG_TEST_SENSOR_PREFIX, "min_severity": 99},
     )
-    assert r_removed.status_code == 200 and r_removed.json()["total"] == 5
+    assert r_removed.status_code == 422
+    assert r_removed.json()["message"] == "Validation error"
 
     # 7. Sorting across all 6 approved sort_by columns (NULLS LAST + id tie-breaker)
     r_sort_desc = client.get(

@@ -401,6 +401,10 @@ def test_mocked_failed_outcomes_do_not_leak_unvalidated_classification_fields() 
         {"domain": "-"},
         {"host": "bad\x00host"},
         {"start_time": "2026-11-30T15:00:00Z", "end_time": "2026-11-30T14:00:00Z"},
+        {"min_severity": 2},
+        {"tenant_id": "org-alpha"},
+        {"raw_payload": "secret"},
+        {"unsupported_filter": "value"},
     ],
 )
 def test_mocked_api_rejects_invalid_day27_filters_with_422(bad_params: Dict[str, Any]) -> None:
@@ -739,3 +743,11 @@ def test_live_pg_exact_ip_domain_host_combinations_null_isolation_and_tie_pagina
     det_upper = client.get(f"/api/v1/events/normalized/{first_event_id.upper()}")
     assert det_upper.status_code == 200
     assert det_upper.json()["event_id"] == first_event_id
+
+    # 10. HTTP boundary rejects undeclared query parameters rather than ignoring them
+    r_unknown = client.get(
+        "/api/v1/events/normalized",
+        params={"search": _DAY27_SENSOR_PREFIX, "unknown_param": "abc"},
+    )
+    assert r_unknown.status_code == 422
+    assert r_unknown.json()["message"] == "Validation error"

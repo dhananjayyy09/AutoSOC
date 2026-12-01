@@ -109,6 +109,32 @@ describe("Day 27 — Explorer Query Serialization", () => {
     expect(invalidParams.get("limit")).toBe("20")
     expect(invalidParams.get("offset")).toBeNull()
   })
+
+  it("serializes structured host, canonical domain, ip, source_ip, and destination_ip filters without unsupported keys", () => {
+    const qs = buildNormalizedEventsQueryString({
+      limit: 25,
+      offset: 50,
+      host: "  FW-Edge-01.Corp.Local  ",
+      domain: "  API.EXAMPLE.NET...  ",
+      ip: " 192.0.2.55 ",
+      source_ip: " 10.0.1.50 ",
+      destination_ip: " 2001:db8::53 ",
+    })
+    const params = new URLSearchParams(qs)
+    expect(params.get("limit")).toBe("25")
+    expect(params.get("offset")).toBe("50")
+    expect(params.get("host")).toBe("FW-Edge-01.Corp.Local")
+    expect(params.get("domain")).toBe("api.example.net")
+    expect(params.get("ip")).toBe("192.0.2.55")
+    expect(params.get("source_ip")).toBe("10.0.1.50")
+    expect(params.get("destination_ip")).toBe("2001:db8::53")
+    expect(params.has("min_severity")).toBe(false)
+    expect(params.has("raw_payload")).toBe(false)
+
+    // Dot-only domain normalizes to empty and is omitted
+    const emptyDomainQs = buildNormalizedEventsQueryString({ domain: "..." })
+    expect(new URLSearchParams(emptyDomainQs).has("domain")).toBe(false)
+  })
 })
 
 describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mocked API)", () => {
@@ -326,5 +352,163 @@ describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mo
     expect(await screen.findByText("No raw envelope attached")).toBeInTheDocument()
     expect(screen.getByRole("region", { name: /normalization provenance/i })).toBeInTheDocument()
     expect(screen.getByText("suricata-901")).toBeInTheDocument()
+  })
+
+  it("submits structured host/domain/IP filters combined with search, resets offset, validates invalid inputs, and ignores stale responses (mocked)", async () => {
+    const page1Evt = makeNormalizedEvent({ host: "fw-page1" })
+    const filteredEvt = makeNormalizedEvent({
+      event_id: "evt-day27-filtered",
+      host: "zeek-sensor-alpha",
+      domain: "c2.day27.example.invalid",
+      source_ip: "2001:db8::55",
+      destination_ip: "198.51.100.88",
+    })
+
+    mockedQuery
+      .mockResolvedValueOnce({
+        items: [page1Evt],
+        count: 1,
+        total: 40,
+        limit: 20,
+        offset: 0,
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [page1Evt],
+        count: 1,
+        total: 40,
+        limit: 20,
+        offset: 20,
+        has_more: false,
+      })
+
+    render(<NormalizedEventExplorer />)
+    expect(await screen.findByText("fw-page1")).toBeInTheDocument()
+
+    // Move to page 2 (offset=20) so we can verify structured filter submission resets offset=0
+    fireEvent.click(screen.getByRole("button", { name: /next page/i }))
+    await waitFor(() => {
+      expect(mockedQuery).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 20 }))
+    })
+
+    // Client-side validation rejects invalid domain, invalid IPv4/IPv6, and overlong host without calling API
+    const callsBeforeInvalid = mockedQuery.mock.calls.length
+
+    fireEvent.change(screen.getByLabelText(/^filter by domain$/i), {
+      target: { value: "..." },
+    })
+    fireEvent.click(screen.getByRole("button", { name: /^search$/i }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/valid domain name/i)
+
+    fireEvent.change(screen.getByLabelText(/^filter by domain$/i), {
+      target: { value: "C2.DAY27.EXAMPLE.INVALID." },
+    })
+    fireEvent.change(screen.getByLabelText(/filter by originating ip/i), {
+      target: { value: "999.999.1.1" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: /^search$/i }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /source ip filter must be a valid ipv4 or ipv6 address/i
+    )
+
+    fireEvent.change(screen.getByLabelText(/^filter by host$/i), {
+      target: { value: "h".repeat(256) },
+    })
+    fireEvent.change(screen.getByLabelText(/filter by originating ip/i), {
+      target: { value: "2001:0db8::55" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: /^search$/i }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/must not exceed 255 characters/i)
+    expect(mockedQuery).toHaveBeenCalledTimes(callsBeforeInvalid)
+
+    // Stale-request race check: launch a slow structured query, then immediately launch a newer structured query
+    let resolveStale!: (val: NormalizedEventListResult) => void
+    mockedQuery
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve
+          })
+      )
+      .mockResolvedValueOnce({
+        items: [filteredEvt],
+        count: 1,
+        total: 1,
+        limit: 20,
+        offset: 0,
+        has_more: false,
+      })
+
+    fireEvent.change(screen.getByLabelText(/^filter by host$/i), {
+      target: { value: "  zeek-sensor-alpha  " },
+    })
+    fireEvent.change(screen.getByLabelText(/filter by any ip address/i), {
+      target: { value: "198.51.100.88" },
+    })
+    fireEvent.change(screen.getByLabelText(/filter by destination ip/i), {
+      target: { value: "198.51.100.88" },
+    })
+    fireEvent.change(screen.getByLabelText(/search normalized events/i), {
+      target: { value: "c2.day27" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: /^search$/i }))
+
+    // Immediately trigger a second query (source_type change) before the first resolves
+    fireEvent.change(screen.getByLabelText(/filter by source type/i), {
+      target: { value: "suricata" },
+    })
+
+    await waitFor(() => {
+      expect(mockedQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          search: "c2.day27",
+          host: "zeek-sensor-alpha",
+          domain: "c2.day27.example.invalid",
+          ip: "198.51.100.88",
+          source_ip: "2001:0db8::55",
+          destination_ip: "198.51.100.88",
+          source_type: "suricata",
+          offset: 0,
+        })
+      )
+    })
+    expect(await screen.findByText("zeek-sensor-alpha")).toBeInTheDocument()
+
+    // Resolve earlier stale response with empty items — must be ignored!
+    resolveStale({
+      items: [],
+      count: 0,
+      total: 0,
+      limit: 20,
+      offset: 0,
+      has_more: false,
+    })
+    expect(screen.getByText("zeek-sensor-alpha")).toBeInTheDocument()
+
+    // Clear Filters resets all structured inputs and shows active-filter empty state when structured filter returns 0
+    mockedQuery.mockResolvedValueOnce({
+      items: [],
+      count: 0,
+      total: 0,
+      limit: 20,
+      offset: 0,
+      has_more: false,
+    })
+    fireEvent.click(screen.getByRole("button", { name: /clear filters/i }))
+    await waitFor(() => {
+      expect(mockedQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          search: undefined,
+          host: undefined,
+          domain: undefined,
+          ip: undefined,
+          source_ip: undefined,
+          destination_ip: undefined,
+          source_type: undefined,
+          offset: 0,
+        })
+      )
+    })
+    expect(await screen.findByText("No normalized events yet")).toBeInTheDocument()
   })
 })
