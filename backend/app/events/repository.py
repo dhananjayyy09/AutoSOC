@@ -28,6 +28,7 @@ from app.events.query_contract import (
     escape_like_pattern,
 )
 from app.events.schemas import IngestionEnvelope
+from app.events.validation import _UUID_V4_CANONICAL_RE
 
 logger = logging.getLogger("autosoc")
 
@@ -225,10 +226,13 @@ async def get_normalized_event_by_event_id(
     session: AsyncSession, event_id: str
 ) -> Optional[NormalizedEvent]:
     """Retrieve a single NormalizedEvent by its stable event_id."""
+    lookup_id = event_id.strip() if isinstance(event_id, str) else event_id
+    if isinstance(lookup_id, str) and _UUID_V4_CANONICAL_RE.fullmatch(lookup_id):
+        lookup_id = lookup_id.lower()
     try:
         return await session.scalar(
             select(NormalizedEvent)
-            .where(NormalizedEvent.event_id == event_id)
+            .where(NormalizedEvent.event_id == lookup_id)
             .limit(1)
         )
     except SQLAlchemyError as exc:
@@ -286,6 +290,21 @@ def _build_normalized_event_filters(params: NormalizedEventQueryParams) -> List[
         filters.append(NormalizedEvent.event_type == params.event_type)
     if params.severity is not None:
         filters.append(NormalizedEvent.severity == params.severity)
+    if params.host is not None:
+        filters.append(func.lower(NormalizedEvent.host) == params.host.lower())
+    if params.domain is not None:
+        filters.append(NormalizedEvent.domain == params.domain)
+    if params.ip is not None:
+        filters.append(
+            or_(
+                NormalizedEvent.source_ip == params.ip,
+                NormalizedEvent.destination_ip == params.ip,
+            )
+        )
+    if params.source_ip is not None:
+        filters.append(NormalizedEvent.source_ip == params.source_ip)
+    if params.destination_ip is not None:
+        filters.append(NormalizedEvent.destination_ip == params.destination_ip)
     if params.start_time is not None:
         filters.append(NormalizedEvent.event_timestamp >= params.start_time)
     if params.end_time is not None:
@@ -325,6 +344,10 @@ async def query_normalized_events(
             data_stmt = data_stmt.where(*filters)
 
         total_raw = await session.scalar(count_stmt)
+        if total_raw is not None:
+            total = int(total_raw)
+            if total == 0 or params.offset >= total:
+                return [], total
         data_stmt = (
             data_stmt.order_by(*order_clauses)
             .limit(params.limit)

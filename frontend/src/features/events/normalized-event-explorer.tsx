@@ -13,8 +13,15 @@ import { NormalizationStatusBadge } from "./normalization-status-badge"
 import { EnrichmentStatusBadge } from "./enrichment-status-badge"
 import { extractZeekDnsDetails } from "./envelope-utils"
 import {
+  ApiError,
   DEFAULT_RECENT_EVENTS_LIMIT,
+  MAX_DOMAIN_LENGTH,
+  MAX_EVENT_TYPE_LENGTH,
+  MAX_HOST_LENGTH,
+  MAX_IP_LENGTH,
+  MAX_QUERY_LIMIT,
   MAX_QUERY_OFFSET,
+  MAX_SEARCH_LENGTH,
   queryNormalizedEvents,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
@@ -37,6 +44,11 @@ interface NormalizedEventExplorerProps {
 interface FilterState {
   appliedSearch: string
   appliedEventType: string
+  appliedHost: string
+  appliedDomain: string
+  appliedIp: string
+  appliedSourceIp: string
+  appliedDestinationIp: string
   source_type: string
   normalization_status: string
   event_category: string
@@ -50,10 +62,68 @@ interface FilterState {
 }
 
 const EVENT_TYPE_REGEX = /^[a-z0-9_]+(\.[a-z0-9_]+)*$/
+const UNSAFE_CONTROL_CHAR_REGEX =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/
+
+function isValidIpv4Literal(value: string): boolean {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) return false
+  const octets = value.split(".")
+  return octets.every((part) => {
+    if (part.length > 1 && part.startsWith("0")) return false
+    const n = Number(part)
+    return Number.isInteger(n) && n >= 0 && n <= 255
+  })
+}
+
+function isValidIpLiteral(value: string): boolean {
+  if (!value || value.length > MAX_IP_LENGTH || /\s/.test(value)) return false
+  if (isValidIpv4Literal(value)) return true
+  if (!value.includes(":") || value.includes("/") || value.includes("%")) return false
+
+  const doubleColonParts = value.split("::")
+  if (doubleColonParts.length > 2) return false
+
+  const leftRaw = doubleColonParts[0] ? doubleColonParts[0].split(":") : []
+  const rightRaw =
+    doubleColonParts.length === 2 && doubleColonParts[1]
+      ? doubleColonParts[1].split(":")
+      : []
+
+  if (
+    (doubleColonParts[0] !== "" && leftRaw.some((g) => g.length === 0)) ||
+    (doubleColonParts.length === 2 &&
+      doubleColonParts[1] !== "" &&
+      rightRaw.some((g) => g.length === 0))
+  ) {
+    return false
+  }
+
+  let hextetCount = 0
+  const allGroups = [...leftRaw, ...rightRaw]
+  for (let i = 0; i < allGroups.length; i += 1) {
+    const group = allGroups[i]
+    const isLast = i === allGroups.length - 1
+    if (isLast && group.includes(".")) {
+      if (!isValidIpv4Literal(group)) return false
+      hextetCount += 2
+    } else if (/^[0-9a-fA-F]{1,4}$/.test(group)) {
+      hextetCount += 1
+    } else {
+      return false
+    }
+  }
+
+  return doubleColonParts.length === 2 ? hextetCount < 8 : hextetCount === 8
+}
 
 const DEFAULT_FILTERS: FilterState = {
   appliedSearch: "",
   appliedEventType: "",
+  appliedHost: "",
+  appliedDomain: "",
+  appliedIp: "",
+  appliedSourceIp: "",
+  appliedDestinationIp: "",
   source_type: "",
   normalization_status: "",
   event_category: "",
@@ -127,6 +197,11 @@ export function NormalizedEventExplorer({
 }: NormalizedEventExplorerProps) {
   const [searchInput, setSearchInput] = React.useState("")
   const [eventTypeInput, setEventTypeInput] = React.useState("")
+  const [hostInput, setHostInput] = React.useState("")
+  const [domainInput, setDomainInput] = React.useState("")
+  const [ipInput, setIpInput] = React.useState("")
+  const [sourceIpInput, setSourceIpInput] = React.useState("")
+  const [destinationIpInput, setDestinationIpInput] = React.useState("")
   const [startLocalInput, setStartLocalInput] = React.useState("")
   const [endLocalInput, setEndLocalInput] = React.useState("")
   const [filterValidationError, setFilterValidationError] = React.useState<string | null>(null)
@@ -134,6 +209,7 @@ export function NormalizedEventExplorer({
   const [result, setResult] = React.useState<NormalizedEventListResult | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [errorTitle, setErrorTitle] = React.useState<string>("Unable to Query Normalized Events")
   const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
   const [localRefreshTick, setLocalRefreshTick] = React.useState(0)
   const requestCounterRef = React.useRef(0)
@@ -149,6 +225,11 @@ export function NormalizedEventExplorer({
   const hasActiveFilters = Boolean(
     filters.appliedSearch ||
       filters.appliedEventType ||
+      filters.appliedHost ||
+      filters.appliedDomain ||
+      filters.appliedIp ||
+      filters.appliedSourceIp ||
+      filters.appliedDestinationIp ||
       filters.source_type ||
       filters.normalization_status ||
       filters.event_category ||
@@ -167,6 +248,11 @@ export function NormalizedEventExplorer({
       offset: state.offset,
       search: state.appliedSearch || undefined,
       event_type: state.appliedEventType || undefined,
+      host: state.appliedHost || undefined,
+      domain: state.appliedDomain || undefined,
+      ip: state.appliedIp || undefined,
+      source_ip: state.appliedSourceIp || undefined,
+      destination_ip: state.appliedDestinationIp || undefined,
       source_type: state.source_type || undefined,
       normalization_status: state.normalization_status || undefined,
       event_category: state.event_category || undefined,
@@ -182,37 +268,62 @@ export function NormalizedEventExplorer({
   }, [])
 
   React.useEffect(() => {
+    let cancelled = false
     const requestId = ++requestCounterRef.current
     const params = buildApiParams(filters)
 
     queryNormalizedEvents(params)
       .then((res) => {
-        if (!isMountedRef.current || requestCounterRef.current !== requestId) return
+        if (cancelled || !isMountedRef.current || requestCounterRef.current !== requestId) return
         setResult(res)
         setError(null)
+        setErrorTitle("Unable to Query Normalized Events")
         setErrorCorrelationId(null)
       })
       .catch((err) => {
-        if (!isMountedRef.current || requestCounterRef.current !== requestId) return
+        if (cancelled || !isMountedRef.current || requestCounterRef.current !== requestId) return
         setResult(null)
         const classified = classifyApiFailure(err, "Unable to load normalized events.")
-        setError(
+        let detailMessage =
           classified.category === "network"
             ? "Unable to reach the backend event explorer endpoint."
             : classified.userMessage
-        )
+        if (err instanceof ApiError && err.validationErrors.length > 0) {
+          const summary = err.validationErrors
+            .slice(0, 2)
+            .map((item) => (item.field ? `${item.field}: ${item.message}` : item.message))
+            .join("; ")
+          if (summary) {
+            detailMessage = `${detailMessage} (${summary})`
+          }
+        }
+        const nextTitle =
+          err instanceof ApiError && (err.status === 400 || err.status === 422)
+            ? "Invalid Explorer Filter"
+            : classified.category === "network" ||
+                classified.category === "timeout" ||
+                (err instanceof ApiError && err.status === 503)
+              ? "Explorer Backend Unavailable"
+              : "Unable to Query Normalized Events"
+        setErrorTitle(nextTitle)
+        setError(detailMessage)
         setErrorCorrelationId(classified.correlationId ?? null)
       })
       .finally(() => {
-        if (isMountedRef.current && requestCounterRef.current === requestId) {
+        if (!cancelled && isMountedRef.current && requestCounterRef.current === requestId) {
           setIsLoading(false)
         }
       })
+
+    return () => {
+      cancelled = true
+    }
   }, [filters, refreshTrigger, localRefreshTick, buildApiParams])
 
   const handleRefresh = () => {
     setIsLoading(true)
     setError(null)
+    setErrorTitle("Unable to Query Normalized Events")
     setErrorCorrelationId(null)
     setLocalRefreshTick((t) => t + 1)
   }
@@ -229,11 +340,78 @@ export function NormalizedEventExplorer({
     e.preventDefault()
     setFilterValidationError(null)
 
+    const trimmedSearch = searchInput.trim()
+    if (trimmedSearch.length > MAX_SEARCH_LENGTH) {
+      setFilterValidationError(
+        `Search query must not exceed ${MAX_SEARCH_LENGTH} characters.`
+      )
+      return
+    }
+    if (trimmedSearch && UNSAFE_CONTROL_CHAR_REGEX.test(trimmedSearch)) {
+      setFilterValidationError("Search query must not contain control characters.")
+      return
+    }
+
     const cleanedEventType = eventTypeInput.trim().toLowerCase()
+    if (cleanedEventType.length > MAX_EVENT_TYPE_LENGTH) {
+      setFilterValidationError(
+        `Event Type must not exceed ${MAX_EVENT_TYPE_LENGTH} characters.`
+      )
+      return
+    }
     if (cleanedEventType && !EVENT_TYPE_REGEX.test(cleanedEventType)) {
       setFilterValidationError(
         "Event Type must use lowercase dot-notation (e.g. alert.ids or process.create)."
       )
+      return
+    }
+
+    const trimmedHost = hostInput.trim()
+    if (trimmedHost.length > MAX_HOST_LENGTH) {
+      setFilterValidationError(
+        `Host filter must not exceed ${MAX_HOST_LENGTH} characters.`
+      )
+      return
+    }
+    if (trimmedHost && UNSAFE_CONTROL_CHAR_REGEX.test(trimmedHost)) {
+      setFilterValidationError("Host filter must not contain control characters.")
+      return
+    }
+
+    const rawDomain = domainInput.trim()
+    let canonicalDomain = ""
+    if (rawDomain) {
+      if (UNSAFE_CONTROL_CHAR_REGEX.test(rawDomain) || /\s/.test(rawDomain)) {
+        setFilterValidationError("Domain filter must not contain whitespace or control characters.")
+        return
+      }
+      canonicalDomain = rawDomain.replace(/\.+$/, "").toLowerCase()
+      if (
+        !canonicalDomain ||
+        canonicalDomain === "-" ||
+        canonicalDomain === "(empty)" ||
+        canonicalDomain.length > MAX_DOMAIN_LENGTH
+      ) {
+        setFilterValidationError("Domain filter must be a valid domain name.")
+        return
+      }
+    }
+
+    const trimmedIp = ipInput.trim()
+    if (trimmedIp && !isValidIpLiteral(trimmedIp)) {
+      setFilterValidationError("IP filter must be a valid IPv4 or IPv6 address.")
+      return
+    }
+
+    const trimmedSourceIp = sourceIpInput.trim()
+    if (trimmedSourceIp && !isValidIpLiteral(trimmedSourceIp)) {
+      setFilterValidationError("Source IP filter must be a valid IPv4 or IPv6 address.")
+      return
+    }
+
+    const trimmedDestIp = destinationIpInput.trim()
+    if (trimmedDestIp && !isValidIpLiteral(trimmedDestIp)) {
+      setFilterValidationError("Destination IP filter must be a valid IPv4 or IPv6 address.")
       return
     }
 
@@ -258,8 +436,13 @@ export function NormalizedEventExplorer({
     setError(null)
     setFilters((prev) => ({
       ...prev,
-      appliedSearch: searchInput.trim(),
+      appliedSearch: trimmedSearch,
       appliedEventType: cleanedEventType,
+      appliedHost: trimmedHost,
+      appliedDomain: canonicalDomain,
+      appliedIp: trimmedIp,
+      appliedSourceIp: trimmedSourceIp,
+      appliedDestinationIp: trimmedDestIp,
       start_time: startIso ?? "",
       end_time: endIso ?? "",
       offset: 0,
@@ -269,6 +452,11 @@ export function NormalizedEventExplorer({
   const handleClearFilters = () => {
     setSearchInput("")
     setEventTypeInput("")
+    setHostInput("")
+    setDomainInput("")
+    setIpInput("")
+    setSourceIpInput("")
+    setDestinationIpInput("")
     setStartLocalInput("")
     setEndLocalInput("")
     setFilterValidationError(null)
@@ -292,6 +480,8 @@ export function NormalizedEventExplorer({
   const count = result?.count ?? items.length
   const total = result?.total
   const currentPage = Math.floor(filters.offset / filters.limit) + 1
+  const totalPages =
+    typeof total === "number" && total >= 0 ? Math.max(1, Math.ceil(total / filters.limit)) : null
   const canPrev = filters.offset > 0 && !isLoading
   const canNext =
     !isLoading &&
@@ -320,6 +510,11 @@ export function NormalizedEventExplorer({
               !hasActiveFilters &&
               !searchInput &&
               !eventTypeInput &&
+              !hostInput &&
+              !domainInput &&
+              !ipInput &&
+              !sourceIpInput &&
+              !destinationIpInput &&
               !startLocalInput &&
               !endLocalInput
             }
@@ -357,7 +552,7 @@ export function NormalizedEventExplorer({
                 <input
                   type="search"
                   aria-label="Search normalized events"
-                  placeholder="Search host, IP, event type, process, domain, or ID..."
+                  placeholder="Search host, domain, source/dest IP, event type, process, or ID..."
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -374,6 +569,51 @@ export function NormalizedEventExplorer({
               <Button type="submit" size="sm" disabled={isLoading}>
                 Search
               </Button>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Free-text search matches substrings across host, domain, IPs, user, process, file hash, command line, and IDs; use the structured fields below for exact canonical host, domain, or IP matching.
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <input
+                type="text"
+                aria-label="Filter by host"
+                placeholder="Host (exact)"
+                value={hostInput}
+                onChange={(e) => setHostInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by domain"
+                placeholder="Domain (exact FQDN)"
+                value={domainInput}
+                onChange={(e) => setDomainInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by any IP address"
+                placeholder="Any IP (src or dst)"
+                value={ipInput}
+                onChange={(e) => setIpInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by originating IP"
+                placeholder="Originating IP (source_ip)"
+                value={sourceIpInput}
+                onChange={(e) => setSourceIpInput(e.target.value)}
+                className={selectClass}
+              />
+              <input
+                type="text"
+                aria-label="Filter by destination IP"
+                placeholder="Destination IP"
+                value={destinationIpInput}
+                onChange={(e) => setDestinationIpInput(e.target.value)}
+                className={selectClass}
+              />
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <label htmlFor="explorer-start-time">From (UTC/local):</label>
@@ -504,7 +744,8 @@ export function NormalizedEventExplorer({
                     of <strong className="text-foreground">{total}</strong> total
                   </>
                 ) : null}
-                {" · "}Page {currentPage}
+                {" · "}
+                {totalPages !== null ? `Page ${currentPage} of ${totalPages}` : `Page ${currentPage}`}
               </span>
             ) : (
               <span>Querying normalized events...</span>
@@ -522,42 +763,64 @@ export function NormalizedEventExplorer({
               <option value={10}>10</option>
               <option value={20}>20</option>
               <option value={50}>50</option>
+              <option value={MAX_QUERY_LIMIT}>{MAX_QUERY_LIMIT}</option>
             </select>
           </div>
         </div>
 
         {/* Content Area */}
-        {isLoading && result === null && (
-          <LoadingState text="Querying normalized security events..." className="h-[260px]" />
-        )}
+        <div aria-busy={isLoading} className="space-y-2">
+          {isLoading && result !== null && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-md border border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground"
+            >
+              Updating normalized event results...
+            </div>
+          )}
 
-        {!isLoading && error && (
-          <ErrorState
-            title="Unable to Query Normalized Events"
-            description={error}
-            correlationId={errorCorrelationId}
-            onRetry={handleRefresh}
-            className="h-[260px]"
-          />
-        )}
+          {isLoading && result === null && (
+            <LoadingState text="Querying normalized security events..." className="h-[260px]" />
+          )}
 
-        {!isLoading && !error && items.length === 0 && hasActiveFilters && (
-          <EmptyState
-            title="No matching normalized events"
-            description="No normalized events matched your current search or filter criteria."
-            actionLabel="Clear Filters"
-            onAction={handleClearFilters}
-            className="h-[260px]"
-          />
-        )}
+          {!isLoading && error && (
+            <ErrorState
+              title={errorTitle}
+              description={error}
+              correlationId={errorCorrelationId}
+              onRetry={handleRefresh}
+              className="h-[260px]"
+            />
+          )}
 
-        {!isLoading && !error && items.length === 0 && !hasActiveFilters && (
-          <EmptyState
-            title="No normalized events yet"
-            description="Submit a security event envelope above to persist and normalize it."
-            className="h-[260px]"
-          />
-        )}
+          {!isLoading && !error && items.length === 0 && filters.offset > 0 && (
+            <EmptyState
+              title="No normalized events on this page"
+              description="The requested page offset is beyond the matching results."
+              actionLabel="Return to Page 1"
+              onAction={() => handleFilterChange("offset", 0)}
+              className="h-[260px]"
+            />
+          )}
+
+          {!isLoading && !error && items.length === 0 && filters.offset === 0 && hasActiveFilters && (
+            <EmptyState
+              title="No matching normalized events"
+              description="No normalized events matched your current search or filter criteria."
+              actionLabel="Clear Filters"
+              onAction={handleClearFilters}
+              className="h-[260px]"
+            />
+          )}
+
+          {!isLoading && !error && items.length === 0 && !hasActiveFilters && (
+            <EmptyState
+              title="No normalized events yet"
+              description="Submit a security event envelope above to persist and normalize it."
+              className="h-[260px]"
+            />
+          )}
 
         {!error && items.length > 0 && (
           <Table aria-label="Normalized security events explorer">
@@ -620,6 +883,11 @@ export function NormalizedEventExplorer({
                           {dnsSummary}
                         </div>
                       )}
+                      {!dnsSummary && evt.domain && (
+                        <div className="font-mono text-[11px] text-foreground/90">
+                          {evt.domain}
+                        </div>
+                      )}
                       {endpointSummary && (
                         <div className="font-mono text-[11px] text-muted-foreground">
                           {endpointSummary}
@@ -667,6 +935,7 @@ export function NormalizedEventExplorer({
             </TableBody>
           </Table>
         )}
+        </div>
 
         {/* Pagination Controls */}
         <div className="flex items-center justify-between border-t pt-3">
