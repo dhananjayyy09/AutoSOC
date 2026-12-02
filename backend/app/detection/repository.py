@@ -21,11 +21,13 @@ from app.core.logging import sanitize_log_text
 from app.detection.contracts import (
     DETECTION_SORT_TO_COLUMN_NAME,
     DetectionCandidate,
+    DetectionLifecycleHistoryQueryParams,
     DetectionQueryParams,
     DetectionSortField,
     DetectionStatusEnum,
+    is_valid_status_transition,
 )
-from app.detection.models import DetectionRecord
+from app.detection.models import DetectionLifecycleHistoryRecord, DetectionRecord
 from app.events.models import NormalizedEvent
 from app.events.query_contract import SortOrderEnum
 
@@ -36,6 +38,17 @@ _ELIGIBLE_STATUS_VALUES = ("normalized", "normalized_with_warnings")
 
 class DetectionPersistenceError(Exception):
     """Raised when reading or writing detection findings in PostgreSQL fails."""
+
+
+class InvalidDetectionTransitionError(Exception):
+    """Raised when a requested detection status transition violates lifecycle policy."""
+
+    def __init__(self, current_status: str, target_status: str) -> None:
+        self.current_status = current_status
+        self.target_status = target_status
+        super().__init__(
+            f"Invalid lifecycle transition from '{current_status}' to '{target_status}'"
+        )
 
 
 async def _safe_rollback(session: AsyncSession) -> None:
@@ -293,3 +306,137 @@ async def get_detection_by_id(
         await _safe_rollback(session)
         _log_db_error("get_detection_by_id", exc, detection_id=detection_id)
         raise DetectionPersistenceError("Detection retrieval failure") from exc
+
+
+async def update_detection_status(
+    session: AsyncSession,
+    detection_id: str,
+    target_status: DetectionStatusEnum,
+    *,
+    reason: Optional[str] = None,
+    actor: Optional[str] = None,
+) -> Optional[Tuple[DetectionRecord, Optional[DetectionLifecycleHistoryRecord], bool]]:
+    """
+    Atomically transition a persisted detection's status and append a lifecycle
+    history entry in one database transaction.
+
+    Returns:
+      - `None` if `detection_id` is not found.
+      - `(record, None, True)` for idempotent updates to the already-current status.
+      - `(record, history_record, False)` when a transition is committed.
+    """
+    try:
+        record = await session.scalar(
+            select(DetectionRecord)
+            .where(DetectionRecord.detection_id == detection_id)
+            .with_for_update()
+            .limit(1)
+        )
+        if record is None:
+            return None
+
+        try:
+            current_status = DetectionStatusEnum(record.status)
+        except ValueError as exc:
+            await _safe_rollback(session)
+            _log_db_error(
+                "update_detection_status_invalid_stored_status",
+                exc,
+                detection_id=detection_id,
+            )
+            raise DetectionPersistenceError("Stored detection has invalid status") from exc
+
+        if current_status == target_status:
+            return record, None, True
+
+        if not is_valid_status_transition(current_status, target_status):
+            raise InvalidDetectionTransitionError(current_status.value, target_status.value)
+
+        now_utc = datetime.now(timezone.utc)
+        record.status = target_status.value
+        record.status_updated_at = now_utc
+        record.status_updated_by = actor
+        record.updated_at = now_utc
+
+        history_entry = DetectionLifecycleHistoryRecord(
+            history_id=str(uuid4()),
+            detection_id=record.detection_id,
+            previous_status=current_status.value,
+            new_status=target_status.value,
+            changed_at=now_utc,
+            actor=actor,
+            reason=reason,
+        )
+        session.add(history_entry)
+        await session.commit()
+        await session.refresh(record)
+        await session.refresh(history_entry)
+        logger.info(
+            "Updated detection lifecycle detection_id=%s %s -> %s",
+            record.detection_id,
+            current_status.value,
+            target_status.value,
+        )
+        return record, history_entry, False
+    except InvalidDetectionTransitionError:
+        raise
+    except SQLAlchemyError as exc:
+        await _safe_rollback(session)
+        _log_db_error("update_detection_status", exc, detection_id=detection_id)
+        raise DetectionPersistenceError("Detection lifecycle update failure") from exc
+
+
+async def query_detection_lifecycle_history(
+    session: AsyncSession,
+    detection_id: str,
+    params: DetectionLifecycleHistoryQueryParams,
+) -> Tuple[Optional[DetectionRecord], List[DetectionLifecycleHistoryRecord], int]:
+    """
+    Retrieve deterministic paginated lifecycle history for `detection_id`.
+    Returns `(None, [], 0)` when the target detection does not exist.
+    """
+    try:
+        detection = await session.scalar(
+            select(DetectionRecord)
+            .where(DetectionRecord.detection_id == detection_id)
+            .limit(1)
+        )
+        if detection is None:
+            return None, [], 0
+
+        total_raw = await session.scalar(
+            select(func.count(DetectionLifecycleHistoryRecord.id)).where(
+                DetectionLifecycleHistoryRecord.detection_id == detection_id
+            )
+        )
+        if total_raw is not None:
+            total = int(total_raw)
+            if total == 0 or params.offset >= total:
+                return detection, [], total
+
+        if params.sort_order == SortOrderEnum.DESC:
+            order_clauses = (
+                DetectionLifecycleHistoryRecord.changed_at.desc(),
+                DetectionLifecycleHistoryRecord.id.desc(),
+            )
+        else:
+            order_clauses = (
+                DetectionLifecycleHistoryRecord.changed_at.asc(),
+                DetectionLifecycleHistoryRecord.id.asc(),
+            )
+
+        stmt = (
+            select(DetectionLifecycleHistoryRecord)
+            .where(DetectionLifecycleHistoryRecord.detection_id == detection_id)
+            .order_by(*order_clauses)
+            .limit(params.limit)
+            .offset(params.offset)
+        )
+        res = await session.scalars(stmt)
+        items = list(res.all())
+        total = int(total_raw) if total_raw is not None else len(items)
+        return detection, items, total
+    except SQLAlchemyError as exc:
+        await _safe_rollback(session)
+        _log_db_error("query_detection_lifecycle_history", exc, detection_id=detection_id)
+        raise DetectionPersistenceError("Detection lifecycle history retrieval failure") from exc

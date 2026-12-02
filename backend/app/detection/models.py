@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    ForeignKey,
     Index,
     Integer,
     JSON,
@@ -40,6 +41,12 @@ class DetectionRecord(Base):
     rule_name: Mapped[str] = mapped_column(String(255), nullable=False)
     severity: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
+    status_updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    status_updated_by: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
+    )
 
     detection_timestamp: Mapped[str] = mapped_column(String(64), nullable=False)
     first_observed_timestamp: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -79,9 +86,51 @@ class DetectionRecord(Base):
         UniqueConstraint("dedup_key", name="uq_detections_dedup_key"),
         CheckConstraint("severity >= 1 AND severity <= 5", name="ck_detections_severity_range"),
         CheckConstraint("matched_event_count >= 1", name="ck_detections_matched_count_pos"),
+        CheckConstraint(
+            "status IN ('open', 'acknowledged', 'closed', 'false_positive')",
+            name="ck_detections_status_valid",
+        ),
         Index("idx_detections_created_at_id", "created_at", "id"),
         Index("idx_detections_detection_timestamp_id", "detection_timestamp", "id"),
         Index("idx_detections_rule_id", "rule_id"),
         Index("idx_detections_severity", "severity"),
         Index("idx_detections_status", "status"),
+    )
+
+
+class DetectionLifecycleHistoryRecord(Base):
+    """Append-only audit trail recording verified detection lifecycle transitions."""
+
+    __tablename__ = "detection_lifecycle_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    history_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    detection_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("detections.detection_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    previous_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    actor: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("history_id", name="uq_detection_lifecycle_history_id"),
+        CheckConstraint(
+            "previous_status IN ('open', 'acknowledged', 'closed', 'false_positive')",
+            name="ck_dlh_prev_status_valid",
+        ),
+        CheckConstraint(
+            "new_status IN ('open', 'acknowledged', 'closed', 'false_positive')",
+            name="ck_dlh_new_status_valid",
+        ),
+        CheckConstraint("previous_status <> new_status", name="ck_dlh_status_changed"),
+        Index("idx_dlh_detection_changed_id", "detection_id", "changed_at", "id"),
     )
