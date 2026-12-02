@@ -13,12 +13,16 @@ import type {
   DetectionEvaluationRequest,
   DetectionEvaluationResponse,
   DetectionEvidenceRef,
+  DetectionLifecycleHistoryEntry,
+  DetectionLifecycleHistoryResponse,
+  DetectionLifecycleStatus,
   DetectionListResponse,
   DetectionQueryParams,
   DetectionResponse,
   DetectionRuleErrorSummary,
   DetectionRuleListResponse,
   DetectionRuleSummary,
+  DetectionStatusUpdateRequest,
   EventEnrichmentContext,
   EventEnrichmentContextSections,
   EventEnrichmentProvenance,
@@ -320,6 +324,23 @@ export class ApiClient {
     );
   }
 
+  static async patch<T = unknown>(
+    endpoint: string,
+    body?: unknown,
+    options: RequestInit = {},
+    timeoutMs = DEFAULT_TIMEOUT_MS
+  ): Promise<T> {
+    return this.request<T>(
+      endpoint,
+      {
+        ...options,
+        method: "PATCH",
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+      timeoutMs
+    );
+  }
+
   static async delete<T = unknown>(
     endpoint: string,
     options: RequestInit = {},
@@ -495,6 +516,8 @@ export const EVENTS_NORMALIZED_ENDPOINT = "/api/v1/events/normalized";
 export const DETECTIONS_ENDPOINT = "/api/v1/detections";
 export const DETECTION_RULES_ENDPOINT = "/api/v1/detections/rules";
 export const DETECTION_EVALUATE_ENDPOINT = "/api/v1/detections/evaluate";
+export const DETECTION_STATUS_ENDPOINT_SUFFIX = "/status";
+export const DETECTION_HISTORY_ENDPOINT_SUFFIX = "/history";
 export const TI_PROVIDERS_STATUS_ENDPOINT = "/api/v1/events/threat-intelligence/providers";
 /** Day 12+ backend LLM provider operational status endpoint (mounted at /api/v1/llm/status). */
 export const AI_PROVIDER_STATUS_ENDPOINT = "/api/v1/llm/status";
@@ -506,6 +529,7 @@ export const MAX_EVENT_TYPE_LENGTH = 64;
 export const MAX_RULE_ID_LENGTH = 64;
 export const DEFAULT_DETECTIONS_EVALUATE_LIMIT = 500;
 export const MAX_DETECTIONS_EVALUATE_LIMIT = 2000;
+export const MAX_DETECTION_STATUS_REASON_LENGTH = 500;
 export const MAX_HOST_LENGTH = 255;
 export const MAX_DOMAIN_LENGTH = 253;
 export const MAX_IP_LENGTH = 45;
@@ -1685,6 +1709,15 @@ function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
       typeof obj.status === "string" && obj.status.trim()
         ? obj.status.trim().toLowerCase()
         : "open",
+    status_updated_at:
+      typeof obj.status_updated_at === "string" && obj.status_updated_at.trim()
+        ? obj.status_updated_at.trim()
+        : null,
+    status_updated_by: sanitizeOperationalText(obj.status_updated_by, 128),
+    status_reason: sanitizeOperationalText(
+      obj.status_reason,
+      MAX_DETECTION_STATUS_REASON_LENGTH
+    ),
     created_at: typeof obj.created_at === "string" ? obj.created_at : "",
     updated_at: typeof obj.updated_at === "string" ? obj.updated_at : "",
   };
@@ -1941,4 +1974,197 @@ export const evaluateDetections = async (
     rule_errors: ruleErrors,
     detections,
   };
+};
+
+// ---------------------------------------------------------------------------
+// Detection Lifecycle Management Endpoints (Day 29)
+// Reconciled canonical backend contract (`backend/app/api/v1/endpoints/detections.py`):
+//   - GET   /api/v1/detections/{detection_id}/history
+//   - PATCH /api/v1/detections/{detection_id}/status
+// ---------------------------------------------------------------------------
+
+const VALID_LIFECYCLE_STATUSES: ReadonlySet<DetectionLifecycleStatus> = new Set([
+  "open",
+  "acknowledged",
+  "closed",
+  "false_positive",
+]);
+
+const LIFECYCLE_REASON_CONTROL_CHAR_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+
+function normalizeDetectionLifecycleHistoryEntry(
+  raw: unknown,
+  fallbackDetectionId: string
+): DetectionLifecycleHistoryEntry | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const previousStatus =
+    typeof obj.previous_status === "string" ? obj.previous_status.trim().toLowerCase() : "";
+  const newStatus =
+    typeof obj.new_status === "string" ? obj.new_status.trim().toLowerCase() : "";
+  if (!previousStatus || !newStatus) return null;
+
+  const detectionId =
+    typeof obj.detection_id === "string" && obj.detection_id.trim()
+      ? obj.detection_id.trim()
+      : fallbackDetectionId;
+
+  const historyId =
+    typeof obj.history_id === "string" && obj.history_id.trim() ? obj.history_id.trim() : null;
+  const changedAt =
+    typeof obj.changed_at === "string" && obj.changed_at.trim() ? obj.changed_at.trim() : null;
+
+  return {
+    history_id: historyId,
+    detection_id: detectionId,
+    previous_status: previousStatus,
+    new_status: newStatus,
+    changed_at: changedAt,
+    actor: sanitizeOperationalText(obj.actor, 128),
+    reason: sanitizeOperationalText(obj.reason, MAX_DETECTION_STATUS_REASON_LENGTH),
+  };
+}
+
+/**
+ * Fetches chronological lifecycle transition history for a persisted detection from
+ * GET /api/v1/detections/{detection_id}/history.
+ */
+export const fetchDetectionLifecycleHistory = async (
+  detectionId: string
+): Promise<DetectionLifecycleHistoryResponse> => {
+  const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
+  if (!trimmedId) {
+    throw new Error("Detection ID is required");
+  }
+
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${DETECTIONS_ENDPOINT}/${encodeURIComponent(trimmedId)}${DETECTION_HISTORY_ENDPOINT_SUFFIX}`,
+    { cache: "no-store" }
+  );
+
+  if (!res || typeof res !== "object" || Array.isArray(res) || !Array.isArray(res.items)) {
+    throw new Error("Malformed response from detection lifecycle history endpoint");
+  }
+
+  const normalized = res.items
+    .map((item) => normalizeDetectionLifecycleHistoryEntry(item, trimmedId))
+    .filter((entry): entry is DetectionLifecycleHistoryEntry => entry !== null);
+
+  if (res.items.length > 0 && normalized.length === 0) {
+    throw new Error("Malformed response from detection lifecycle history endpoint");
+  }
+
+  // Sort chronologically (oldest -> newest) when changed_at timestamps are valid,
+  // preserving original relative order when changed_at is absent or equal.
+  const sortedItems = normalized
+    .map((entry, idx) => {
+      const parsedMs = entry.changed_at ? Date.parse(entry.changed_at) : Number.NaN;
+      return {
+        entry,
+        idx,
+        parsedMs: Number.isNaN(parsedMs) ? null : parsedMs,
+      };
+    })
+    .sort((a, b) => {
+      if (a.parsedMs !== null && b.parsedMs !== null && a.parsedMs !== b.parsedMs) {
+        return a.parsedMs - b.parsedMs;
+      }
+      return a.idx - b.idx;
+    })
+    .map((wrapped) => wrapped.entry);
+
+  const count = sanitizeNonNegativeNumber(res.count) ?? sortedItems.length;
+  const total = sanitizeNonNegativeNumber(res.total) ?? count;
+  const offset = sanitizeNonNegativeNumber(res.offset) ?? 0;
+  const limit = sanitizeNonNegativeNumber(res.limit);
+  const hasMore =
+    typeof res.has_more === "boolean" ? res.has_more : offset + sortedItems.length < total;
+
+  return {
+    detection_id:
+      typeof res.detection_id === "string" && res.detection_id.trim()
+        ? res.detection_id.trim()
+        : trimmedId,
+    current_status:
+      typeof res.current_status === "string" && res.current_status.trim()
+        ? res.current_status.trim().toLowerCase()
+        : undefined,
+    items: sortedItems,
+    count,
+    total,
+    ...(limit !== null ? { limit } : {}),
+    offset,
+    has_more: hasMore,
+  };
+};
+
+/**
+ * Persists a detection lifecycle transition via
+ * PATCH /api/v1/detections/{detection_id}/status.
+ * Validates the backend DetectionStatusUpdateResponse envelope and unwraps
+ * the nested `detection` object without fabricating or coercing state.
+ */
+export const updateDetectionStatus = async (
+  detectionId: string,
+  payload: DetectionStatusUpdateRequest
+): Promise<DetectionResponse> => {
+  const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
+  if (!trimmedId) {
+    throw new Error("Detection ID is required");
+  }
+
+  const rawStatus = typeof payload?.status === "string" ? payload.status : "";
+  if (!VALID_LIFECYCLE_STATUSES.has(rawStatus as DetectionLifecycleStatus)) {
+    throw new Error("Invalid detection lifecycle status requested");
+  }
+
+  const body: DetectionStatusUpdateRequest = {
+    status: rawStatus as DetectionLifecycleStatus,
+  };
+  if (typeof payload.reason === "string") {
+    if (LIFECYCLE_REASON_CONTROL_CHAR_RE.test(payload.reason)) {
+      throw new Error("Reason must not contain control characters");
+    }
+    const trimmedReason = payload.reason.trim();
+    if (trimmedReason) {
+      if (
+        payload.reason.length > MAX_DETECTION_STATUS_REASON_LENGTH ||
+        trimmedReason.length > MAX_DETECTION_STATUS_REASON_LENGTH
+      ) {
+        throw new Error(
+          `Reason must not exceed ${MAX_DETECTION_STATUS_REASON_LENGTH} characters`
+        );
+      }
+      body.reason = trimmedReason;
+    }
+  }
+
+  const res = await ApiClient.patch<Record<string, unknown>>(
+    `${DETECTIONS_ENDPOINT}/${encodeURIComponent(trimmedId)}${DETECTION_STATUS_ENDPOINT_SUFFIX}`,
+    body
+  );
+
+  if (!res || typeof res !== "object" || Array.isArray(res) || !("detection" in res)) {
+    throw new Error("Malformed response from detection lifecycle update endpoint");
+  }
+
+  const previousStatus =
+    typeof res.previous_status === "string" ? res.previous_status.trim() : "";
+  const currentStatus =
+    typeof res.current_status === "string" ? res.current_status.trim() : "";
+  if (
+    !previousStatus ||
+    !currentStatus ||
+    typeof res.transitioned !== "boolean" ||
+    typeof res.idempotent !== "boolean"
+  ) {
+    throw new Error("Malformed response from detection lifecycle update endpoint");
+  }
+
+  const mapped = normalizeDetectionRecord(res.detection);
+  if (!mapped) {
+    throw new Error("Malformed response from detection lifecycle update endpoint");
+  }
+  return mapped;
 };

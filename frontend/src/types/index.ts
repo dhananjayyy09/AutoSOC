@@ -755,12 +755,15 @@ export interface HuntingCampaign {
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic Detection Foundation Contracts (Day 28)
-// Aligned with backend/app/detection/contracts.py & endpoints/detections.py
+// Deterministic Detection & Lifecycle Contracts (Day 28–29)
+// Aligned with backend/app/detection/contracts.py & Day 29 lifecycle assumptions
 // ---------------------------------------------------------------------------
 
-/** Lifecycle status of deterministic detection findings (DetectionStatusEnum). */
-export type DetectionStatus = "open" | "acknowledged" | "closed" | "false_positive";
+/** Canonical Day 29 detection lifecycle statuses. */
+export type DetectionLifecycleStatus = "open" | "acknowledged" | "closed" | "false_positive";
+
+/** Lifecycle status of deterministic detection findings. */
+export type DetectionStatus = DetectionLifecycleStatus;
 
 /** Supported deterministic evaluation modes (DetectionRuleTypeEnum). */
 export type DetectionRuleType = "single_event" | "time_window";
@@ -823,8 +826,50 @@ export interface DetectionResponse {
   evidence_event_ids: string[];
   evidence_refs: DetectionEvidenceRef[];
   status: DetectionStatus | (string & {});
+  status_updated_at?: string | null;
+  status_updated_by?: string | null;
+  status_reason?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Chronological audit entry from GET /api/v1/detections/{detection_id}/history. */
+export interface DetectionLifecycleHistoryEntry {
+  history_id?: string | null;
+  detection_id: string;
+  previous_status: DetectionStatus | (string & {});
+  new_status: DetectionStatus | (string & {});
+  changed_at?: string | null;
+  actor?: string | null;
+  reason?: string | null;
+}
+
+/** Response envelope from GET /api/v1/detections/{detection_id}/history. */
+export interface DetectionLifecycleHistoryResponse {
+  detection_id?: string;
+  current_status?: DetectionStatus | (string & {});
+  items: DetectionLifecycleHistoryEntry[];
+  count: number;
+  total?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
+}
+
+/** Request payload accepted by PATCH /api/v1/detections/{detection_id}/status. */
+export interface DetectionStatusUpdateRequest {
+  status: DetectionLifecycleStatus;
+  reason?: string | null;
+}
+
+/** Response envelope returned by PATCH /api/v1/detections/{detection_id}/status. */
+export interface DetectionStatusUpdateResponse {
+  detection: DetectionResponse;
+  previous_status: DetectionStatus | (string & {});
+  current_status: DetectionStatus | (string & {});
+  transitioned: boolean;
+  idempotent: boolean;
+  history_entry: DetectionLifecycleHistoryEntry | null;
 }
 
 /** Bounded, paginated list returned by GET /api/v1/detections. */

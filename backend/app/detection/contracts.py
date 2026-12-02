@@ -8,7 +8,8 @@ LLM, ML, or external threat-intelligence dependencies.
 
 from enum import Enum
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -27,6 +28,7 @@ from app.events.validation import has_unsafe_control_chars
 
 MAX_RULE_ID_LENGTH = 64
 MAX_SUMMARY_LENGTH = 512
+MAX_LIFECYCLE_REASON_LENGTH = 500
 DEFAULT_EVALUATION_EVENT_LIMIT = 500
 MAX_EVALUATION_EVENT_LIMIT = 2000
 
@@ -34,12 +36,75 @@ _RULE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 class DetectionStatusEnum(str, Enum):
-    """Lifecycle status of deterministic detection findings."""
+    """
+    Lifecycle status of deterministic detection findings.
+
+    Baseline Day 28 (`005_create_detections.sql` and frontend contracts) uses
+    `open` as the canonical initial status for newly created detections.
+    """
 
     OPEN = "open"
     ACKNOWLEDGED = "acknowledged"
     CLOSED = "closed"
     FALSE_POSITIVE = "false_positive"
+
+
+# Explicit Day 29 detection lifecycle state machine:
+# Forward triage transitions only; reopening from terminal states (`closed`,
+# `false_positive`) is rejected because AutoSOC does not yet have authenticated
+# RBAC identities or case-reopen governance workflows.
+ALLOWED_STATUS_TRANSITIONS: Dict[
+    DetectionStatusEnum, FrozenSet[DetectionStatusEnum]
+] = {
+    DetectionStatusEnum.OPEN: frozenset(
+        {
+            DetectionStatusEnum.ACKNOWLEDGED,
+            DetectionStatusEnum.CLOSED,
+            DetectionStatusEnum.FALSE_POSITIVE,
+        }
+    ),
+    DetectionStatusEnum.ACKNOWLEDGED: frozenset(
+        {
+            DetectionStatusEnum.CLOSED,
+            DetectionStatusEnum.FALSE_POSITIVE,
+        }
+    ),
+    DetectionStatusEnum.CLOSED: frozenset(),
+    DetectionStatusEnum.FALSE_POSITIVE: frozenset(),
+}
+
+
+def is_valid_status_transition(
+    current_status: DetectionStatusEnum, target_status: DetectionStatusEnum
+) -> bool:
+    """Return True when transitioning from `current_status` to `target_status` is allowed."""
+    if current_status == target_status:
+        return True
+    return target_status in ALLOWED_STATUS_TRANSITIONS.get(current_status, frozenset())
+
+
+def get_allowed_next_statuses(
+    current_status: DetectionStatusEnum,
+) -> List[DetectionStatusEnum]:
+    """Return deterministic ordered list of valid next lifecycle statuses."""
+    allowed = ALLOWED_STATUS_TRANSITIONS.get(current_status, frozenset())
+    return [s for s in DetectionStatusEnum if s in allowed]
+
+
+def parse_detection_uuid(value: Any) -> Optional[str]:
+    """Validate and return canonical lowercase UUID string or None if invalid."""
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped or len(stripped) > 64 or has_unsafe_control_chars(stripped):
+        return None
+    try:
+        parsed = UUID(stripped)
+    except ValueError:
+        return None
+    if parsed.version != 4 or str(parsed) != stripped.lower():
+        return None
+    return stripped.lower()
 
 
 class DetectionRuleTypeEnum(str, Enum):
@@ -163,6 +228,8 @@ class DetectionResponse(BaseModel):
     evidence_event_ids: List[str]
     evidence_refs: List[DetectionEvidenceRef]
     status: DetectionStatusEnum
+    status_updated_at: Optional[str] = None
+    status_updated_by: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -314,3 +381,117 @@ class DetectionQueryParams(BaseModel):
             self.offset, "offset", min_val=0, max_val=MAX_QUERY_OFFSET
         )
         return self
+
+
+class DetectionLifecycleHistoryEntry(BaseModel):
+    """Immutable audit record of a single detection status transition."""
+
+    history_id: str
+    detection_id: str
+    previous_status: DetectionStatusEnum
+    new_status: DetectionStatusEnum
+    changed_at: str
+    actor: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class DetectionStatusUpdateRequest(BaseModel):
+    """
+    Validated payload for `PATCH /api/v1/detections/{detection_id}/status`.
+    Forbids extra fields and rejects non-canonical status aliases or coercion.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: DetectionStatusEnum
+    reason: Optional[str] = Field(default=None, max_length=MAX_LIFECYCLE_REASON_LENGTH)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_coercion(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw_status = data.get("status")
+        if isinstance(raw_status, str) and raw_status not in {
+            s.value for s in DetectionStatusEnum
+        }:
+            raise ValueError(
+                "status must be one of canonical lowercase values: open, acknowledged, closed, false_positive"
+            )
+        raw_reason = data.get("reason")
+        if isinstance(raw_reason, str) and len(raw_reason) > MAX_LIFECYCLE_REASON_LENGTH:
+            raise ValueError(
+                f"reason must be at most {MAX_LIFECYCLE_REASON_LENGTH} characters"
+            )
+        return data
+
+    @model_validator(mode="after")
+    def _validate_reason(self) -> "DetectionStatusUpdateRequest":
+        if self.reason is not None:
+            if has_unsafe_control_chars(self.reason):
+                raise ValueError("reason must not contain unsafe control characters")
+            stripped = self.reason.strip()
+            if not stripped:
+                self.reason = None
+            elif len(stripped) > MAX_LIFECYCLE_REASON_LENGTH:
+                raise ValueError(
+                    f"reason must be at most {MAX_LIFECYCLE_REASON_LENGTH} characters"
+                )
+            else:
+                self.reason = stripped
+        return self
+
+
+class DetectionStatusUpdateResponse(BaseModel):
+    """Response emitted after applying (or idempotently re-confirming) a status update."""
+
+    detection: DetectionResponse
+    previous_status: DetectionStatusEnum
+    current_status: DetectionStatusEnum
+    transitioned: bool
+    idempotent: bool
+    history_entry: Optional[DetectionLifecycleHistoryEntry] = None
+
+
+class DetectionLifecycleHistoryQueryParams(BaseModel):
+    """Validated query parameters for `GET /api/v1/detections/{detection_id}/history`."""
+
+    sort_order: SortOrderEnum = SortOrderEnum.ASC
+    limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
+    offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_booleans(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        for int_field in ("limit", "offset"):
+            if int_field in data and isinstance(data[int_field], bool):
+                raise ValueError(f"{int_field} must be an integer")
+        return data
+
+    @model_validator(mode="after")
+    def _validate_all(self) -> "DetectionLifecycleHistoryQueryParams":
+        sort_raw = (
+            self.sort_order.lower() if isinstance(self.sort_order, str) else self.sort_order
+        )
+        sort_val = _validate_enum_field(sort_raw, SortOrderEnum, "sort_order")
+        self.sort_order = sort_val if sort_val is not None else SortOrderEnum.ASC
+        self.limit = _validate_int_bound(self.limit, "limit", min_val=1, max_val=MAX_QUERY_LIMIT)
+        self.offset = _validate_int_bound(
+            self.offset, "offset", min_val=0, max_val=MAX_QUERY_OFFSET
+        )
+        return self
+
+
+class DetectionLifecycleHistoryListResponse(BaseModel):
+    """Paginated lifecycle history response for a single detection."""
+
+    detection_id: str
+    current_status: DetectionStatusEnum
+    items: List[DetectionLifecycleHistoryEntry]
+    count: int
+    total: int = Field(default=0, ge=0)
+    limit: int
+    offset: int = Field(default=0, ge=0)
+    has_more: bool = False

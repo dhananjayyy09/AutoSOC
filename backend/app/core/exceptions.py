@@ -147,6 +147,29 @@ async def persistence_exception_handler(request: Request, exc: Exception) -> JSO
     )
 
 
+async def invalid_detection_transition_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Return a consistent 409 Conflict for disallowed detection lifecycle transitions."""
+    current_status = sanitize_log_text(getattr(exc, "current_status", ""), max_length=32)
+    target_status = sanitize_log_text(getattr(exc, "target_status", ""), max_length=32)
+    logger.warning(
+        "Invalid detection transition conflict on %s %s (%s -> %s) [category=%s]",
+        request.method,
+        request.url.path,
+        current_status,
+        target_status,
+        ErrorCategory.CONFLICT_ERROR.value,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={
+            "message": (
+                f"Invalid lifecycle transition from '{current_status}' to '{target_status}'"
+            )
+        },
+        headers=_correlation_headers(request),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Request / response logging & correlation middleware
 # ---------------------------------------------------------------------------

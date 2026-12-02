@@ -14,6 +14,7 @@ import {
   ApiError,
   evaluateDetections,
   fetchDetectionById,
+  fetchDetectionLifecycleHistory,
   fetchDetectionRules,
   queryDetections,
 } from "@/lib/api"
@@ -34,6 +35,7 @@ jest.mock("@/lib/api", () => {
     ...actual,
     queryDetections: jest.fn(),
     fetchDetectionById: jest.fn(),
+    fetchDetectionLifecycleHistory: jest.fn(),
     fetchDetectionRules: jest.fn(),
     evaluateDetections: jest.fn(),
   }
@@ -44,6 +46,9 @@ const actualApi = jest.requireActual<typeof import("@/lib/api")>("@/lib/api")
 const mockedQueryDetections = queryDetections as jest.MockedFunction<typeof queryDetections>
 const mockedFetchDetectionById = fetchDetectionById as jest.MockedFunction<
   typeof fetchDetectionById
+>
+const mockedFetchHistory = fetchDetectionLifecycleHistory as jest.MockedFunction<
+  typeof fetchDetectionLifecycleHistory
 >
 const mockedFetchDetectionRules = fetchDetectionRules as jest.MockedFunction<
   typeof fetchDetectionRules
@@ -537,6 +542,7 @@ describe("Day 28 — DetectionDashboard, Rules, Detail, and Manual Evaluation (M
           makeDetection({ detection_id: "d-1", severity: 5, status: "open" }),
           makeDetection({ detection_id: "d-2", severity: 4, status: "acknowledged" }),
           makeDetection({ detection_id: "d-3", severity: 3, status: "closed" }),
+          makeDetection({ detection_id: "d-4", severity: 2, status: "false_positive" }),
         ],
         { total: 10, limit: 20, offset: 0, has_more: false }
       )
@@ -550,9 +556,10 @@ describe("Day 28 — DetectionDashboard, Rules, Detail, and Manual Evaluation (M
     expect(screen.getByTestId("kpi-open-detections")).toHaveTextContent("1")
     expect(screen.getByTestId("kpi-acknowledged-detections")).toHaveTextContent("1")
     expect(screen.getByTestId("kpi-closed-detections")).toHaveTextContent("1")
+    expect(screen.getByTestId("kpi-false-positive-detections")).toHaveTextContent("1")
     expect(screen.getByTestId("severity-dist-5")).toHaveTextContent("1")
     expect(screen.getByTestId("severity-dist-4")).toHaveTextContent("1")
-    expect(screen.getByText(/Current page breakdown \(3 of 10 total detections\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/Current page breakdown \(4 of 10 total detections\)/i)).toBeInTheDocument()
 
     // Registered rules displayed accurately
     const rulesList = await screen.findByRole("list", {
@@ -586,6 +593,7 @@ describe("Day 28 — DetectionDashboard, Rules, Detail, and Manual Evaluation (M
     expect(await screen.findByText(/Detection Service Unavailable/i)).toBeInTheDocument()
     expect(screen.getByTestId("kpi-total-detections")).toHaveTextContent("—")
     expect(screen.getByTestId("kpi-open-detections")).toHaveTextContent("—")
+    expect(screen.getByTestId("kpi-false-positive-detections")).toHaveTextContent("—")
     expect(screen.getByTestId("severity-dist-5")).toHaveTextContent("—")
   })
 
@@ -598,6 +606,7 @@ describe("Day 28 — DetectionDashboard, Rules, Detail, and Manual Evaluation (M
 
     mockedFetchDetectionRules.mockResolvedValue(makeRulesResponse())
     mockedQueryDetections.mockResolvedValue(makeListResponse([summaryDetection]))
+    mockedFetchHistory.mockResolvedValue({ items: [], count: 0 })
     mockedFetchDetectionById
       .mockRejectedValueOnce(
         new ApiError(404, "Not Found", undefined, "cid-404-detail")
