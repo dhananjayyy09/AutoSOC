@@ -207,7 +207,12 @@ describe("Day 28 — Detection API Client & Query Contracts (Mocked HTTP)", () =
 
   it("fetchDetectionRules and fetchDetectionById normalize valid responses and reject invalid data", async () => {
     const rule = makeRule()
-    const det = makeDetection({ host: null, source_ip: null, domain: "bad.example.com" })
+    const det = makeDetection({
+      detection_id: "det/with spaces",
+      host: null,
+      source_ip: null,
+      domain: "bad.example.com",
+    })
 
     const getSpy = jest
       .spyOn(actualApi.ApiClient, "get")

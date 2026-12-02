@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { ArrowLeft, ExternalLink, ShieldAlert } from "lucide-react"
+import { AlertTriangle, ArrowLeft, ExternalLink, ShieldAlert } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -11,23 +11,46 @@ import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
 import { DetectionStatusBadge, mapDetectionSeverityLevel } from "./detection-status-badge"
-import { DetectionLifecycleControls } from "./detection-lifecycle-controls"
+import {
+  DetectionLifecycleControls,
+  type LifecycleStatusErrorState,
+} from "./detection-lifecycle-controls"
 import { DetectionLifecycleHistory } from "./detection-lifecycle-history"
-import type { DetectionLifecycleHistoryEntry, DetectionResponse } from "@/types"
+import type {
+  DetectionLifecycleHistoryEntry,
+  DetectionResponse,
+  DetectionStatusUpdateRequest,
+} from "@/types"
 
 interface DetectionDetailPanelProps {
   detection: DetectionResponse | null
   isLoading: boolean
   error: string | null
   errorCorrelationId?: string | null
+  detailRefreshWarning?: string | null
+  detailRefreshWarningCorrelationId?: string | null
   history?: DetectionLifecycleHistoryEntry[]
   isHistoryLoading?: boolean
   historyError?: string | null
   historyErrorCorrelationId?: string | null
+  historyTotal?: number
+  historyLimit?: number
+  historyOffset?: number
+  historyHasMore?: boolean
   onBack: () => void
   onRetry?: () => void
   onRetryHistory?: () => void
+  onHistoryPageChange?: (nextOffset: number) => void
   onStatusUpdated?: (updatedDetection: DetectionResponse) => Promise<void> | void
+  onSubmitStatusUpdate?: (
+    detectionId: string,
+    payload: DetectionStatusUpdateRequest
+  ) => Promise<DetectionResponse>
+  isUpdatingLifecycle?: boolean
+  lifecycleError?: LifecycleStatusErrorState | null
+  lifecycleSuccessMessage?: string | null
+  onClearLifecycleFeedback?: (detectionId: string) => void
+  onRefreshLifecycle?: () => void
 }
 
 function DetailRow({
@@ -68,14 +91,27 @@ export function DetectionDetailPanel({
   isLoading,
   error,
   errorCorrelationId = null,
+  detailRefreshWarning = null,
+  detailRefreshWarningCorrelationId = null,
   history = [],
   isHistoryLoading = false,
   historyError = null,
   historyErrorCorrelationId = null,
+  historyTotal,
+  historyLimit,
+  historyOffset,
+  historyHasMore,
   onBack,
   onRetry,
   onRetryHistory,
+  onHistoryPageChange,
   onStatusUpdated,
+  onSubmitStatusUpdate,
+  isUpdatingLifecycle = false,
+  lifecycleError = null,
+  lifecycleSuccessMessage = null,
+  onClearLifecycleFeedback,
+  onRefreshLifecycle,
 }: DetectionDetailPanelProps) {
   const severityLevel = mapDetectionSeverityLevel(detection?.severity)
 
@@ -115,11 +151,11 @@ export function DetectionDetailPanel({
       </CardHeader>
 
       <CardContent className="space-y-6 pt-6">
-        {isLoading && (
+        {isLoading && !detection && (
           <LoadingState text="Loading detection detail record..." className="h-[260px]" />
         )}
 
-        {!isLoading && error && (
+        {!isLoading && error && !detection && (
           <ErrorState
             title="Unable to Load Detection Detail"
             description={error}
@@ -139,8 +175,40 @@ export function DetectionDetailPanel({
           />
         )}
 
-        {!isLoading && !error && detection && (
+        {detection && (
           <div className="space-y-6">
+            {detailRefreshWarning && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p className="font-medium">Unable to refresh full detection detail</p>
+                    <p>{detailRefreshWarning}</p>
+                    {detailRefreshWarningCorrelationId && (
+                      <p className="font-mono break-all">
+                        Request ID: {detailRefreshWarningCorrelationId}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {onRetry && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isLoading}
+                    onClick={onRetry}
+                    aria-label="Retry detection detail refresh"
+                  >
+                    Retry Refresh
+                  </Button>
+                )}
+              </div>
+            )}
+
             {/* Core Identity, Timestamps & Asset Context */}
             <section
               aria-label="Detection summary metadata"
@@ -198,7 +266,13 @@ export function DetectionDetailPanel({
               key={detection.detection_id}
               detection={detection}
               onStatusUpdated={onStatusUpdated}
-              onRefreshRequested={onRetry}
+              onSubmitUpdate={onSubmitStatusUpdate}
+              isUpdating={isUpdatingLifecycle}
+              externalError={lifecycleError}
+              externalSuccessMessage={lifecycleSuccessMessage}
+              onClearExternalFeedback={onClearLifecycleFeedback}
+              onRefreshRequested={onRefreshLifecycle ?? onRetry}
+              isRefreshingDetail={isLoading}
             />
 
             {/* Lifecycle Transition History */}
@@ -208,6 +282,11 @@ export function DetectionDetailPanel({
               error={historyError}
               errorCorrelationId={historyErrorCorrelationId}
               onRetry={onRetryHistory}
+              totalCount={historyTotal}
+              limit={historyLimit}
+              offset={historyOffset}
+              hasMore={historyHasMore}
+              onPageChange={onHistoryPageChange}
             />
 
             {/* Matched Condition Summary */}

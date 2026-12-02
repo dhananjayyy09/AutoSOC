@@ -14,6 +14,7 @@ import type {
   DetectionEvaluationResponse,
   DetectionEvidenceRef,
   DetectionLifecycleHistoryEntry,
+  DetectionLifecycleHistoryQueryParams,
   DetectionLifecycleHistoryResponse,
   DetectionLifecycleStatus,
   DetectionListResponse,
@@ -23,6 +24,7 @@ import type {
   DetectionRuleListResponse,
   DetectionRuleSummary,
   DetectionStatusUpdateRequest,
+  DetectionStatusUpdateResponse,
   EventEnrichmentContext,
   EventEnrichmentContextSections,
   EventEnrichmentProvenance,
@@ -530,6 +532,7 @@ export const MAX_RULE_ID_LENGTH = 64;
 export const DEFAULT_DETECTIONS_EVALUATE_LIMIT = 500;
 export const MAX_DETECTIONS_EVALUATE_LIMIT = 2000;
 export const MAX_DETECTION_STATUS_REASON_LENGTH = 500;
+export const DEFAULT_LIFECYCLE_HISTORY_LIMIT = DEFAULT_RECENT_EVENTS_LIMIT;
 export const MAX_HOST_LENGTH = 255;
 export const MAX_DOMAIN_LENGTH = 253;
 export const MAX_IP_LENGTH = 45;
@@ -1903,7 +1906,7 @@ export const fetchDetectionById = async (detectionId: string): Promise<Detection
     { cache: "no-store" }
   );
   const mapped = normalizeDetectionRecord(res);
-  if (!mapped) {
+  if (!mapped || mapped.detection_id.toLowerCase() !== trimmedId.toLowerCase()) {
     throw new Error("Malformed response from detection detail endpoint");
   }
   return mapped;
@@ -2027,19 +2030,78 @@ function normalizeDetectionLifecycleHistoryEntry(
 }
 
 /**
+ * Deduplicates lifecycle history entries while preserving relative order.
+ * Entries with a backend `history_id` deduplicate by ID; entries lacking one
+ * deduplicate by their full transition signature so distinct repeated transitions
+ * with separate IDs are never collapsed.
+ */
+export function deduplicateLifecycleHistoryEntries(
+  entries: ReadonlyArray<DetectionLifecycleHistoryEntry>
+): DetectionLifecycleHistoryEntry[] {
+  const seenIds = new Set<string>();
+  const seenCompositeKeys = new Set<string>();
+  const deduped: DetectionLifecycleHistoryEntry[] = [];
+
+  for (const entry of entries) {
+    const historyId =
+      typeof entry.history_id === "string" && entry.history_id.trim()
+        ? entry.history_id.trim()
+        : null;
+    if (historyId) {
+      if (seenIds.has(historyId)) continue;
+      seenIds.add(historyId);
+    } else {
+      const compositeKey = `${entry.detection_id}|${entry.previous_status}|${entry.new_status}|${entry.changed_at ?? ""}|${entry.actor ?? ""}|${entry.reason ?? ""}`;
+      if (seenCompositeKeys.has(compositeKey)) continue;
+      seenCompositeKeys.add(compositeKey);
+    }
+    deduped.push(entry);
+  }
+
+  return deduped;
+}
+
+/**
+ * Builds an optional validated query string for
+ * GET /api/v1/detections/{detection_id}/history.
+ */
+export function buildDetectionLifecycleHistoryQueryString(
+  params?: DetectionLifecycleHistoryQueryParams
+): string {
+  if (!params) return "";
+  const searchParams = new URLSearchParams();
+
+  if (params.sort_order === "asc" || params.sort_order === "desc") {
+    searchParams.set("sort_order", params.sort_order);
+  }
+  if (typeof params.limit === "number" && Number.isFinite(params.limit)) {
+    searchParams.set("limit", String(sanitizeQueryLimit(params.limit)));
+  }
+  if (typeof params.offset === "number" && Number.isFinite(params.offset)) {
+    searchParams.set("offset", String(sanitizeQueryOffset(params.offset)));
+  }
+
+  return searchParams.toString();
+}
+
+/**
  * Fetches chronological lifecycle transition history for a persisted detection from
  * GET /api/v1/detections/{detection_id}/history.
  */
 export const fetchDetectionLifecycleHistory = async (
-  detectionId: string
+  detectionId: string,
+  params?: DetectionLifecycleHistoryQueryParams
 ): Promise<DetectionLifecycleHistoryResponse> => {
   const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
   if (!trimmedId) {
     throw new Error("Detection ID is required");
   }
 
+  const queryString = buildDetectionLifecycleHistoryQueryString(params);
+  const endpointSuffix = queryString ? `?${queryString}` : "";
+
   const res = await ApiClient.get<Record<string, unknown>>(
-    `${DETECTIONS_ENDPOINT}/${encodeURIComponent(trimmedId)}${DETECTION_HISTORY_ENDPOINT_SUFFIX}`,
+    `${DETECTIONS_ENDPOINT}/${encodeURIComponent(trimmedId)}${DETECTION_HISTORY_ENDPOINT_SUFFIX}${endpointSuffix}`,
     { cache: "no-store" }
   );
 
@@ -2047,16 +2109,28 @@ export const fetchDetectionLifecycleHistory = async (
     throw new Error("Malformed response from detection lifecycle history endpoint");
   }
 
+  if (
+    typeof res.detection_id === "string" &&
+    res.detection_id.trim() &&
+    res.detection_id.trim().toLowerCase() !== trimmedId.toLowerCase()
+  ) {
+    throw new Error("Malformed response from detection lifecycle history endpoint");
+  }
+
   const normalized = res.items
     .map((item) => normalizeDetectionLifecycleHistoryEntry(item, trimmedId))
     .filter((entry): entry is DetectionLifecycleHistoryEntry => entry !== null);
 
-  if (res.items.length > 0 && normalized.length === 0) {
+  if (
+    normalized.length !== res.items.length ||
+    normalized.some((entry) => entry.detection_id.toLowerCase() !== trimmedId.toLowerCase())
+  ) {
     throw new Error("Malformed response from detection lifecycle history endpoint");
   }
 
-  // Sort chronologically (oldest -> newest) when changed_at timestamps are valid,
-  // preserving original relative order when changed_at is absent or equal.
+  // Sort deterministically according to requested order (default chronological asc)
+  // while preserving server relative order when timestamps are missing or equal.
+  const sortOrder = params?.sort_order === "desc" ? "desc" : "asc";
   const sortedItems = normalized
     .map((entry, idx) => {
       const parsedMs = entry.changed_at ? Date.parse(entry.changed_at) : Number.NaN;
@@ -2068,18 +2142,23 @@ export const fetchDetectionLifecycleHistory = async (
     })
     .sort((a, b) => {
       if (a.parsedMs !== null && b.parsedMs !== null && a.parsedMs !== b.parsedMs) {
-        return a.parsedMs - b.parsedMs;
+        return sortOrder === "desc" ? b.parsedMs - a.parsedMs : a.parsedMs - b.parsedMs;
       }
       return a.idx - b.idx;
     })
     .map((wrapped) => wrapped.entry);
 
-  const count = sanitizeNonNegativeNumber(res.count) ?? sortedItems.length;
+  const uniqueItems = deduplicateLifecycleHistoryEntries(sortedItems);
+
+  const count = sanitizeNonNegativeNumber(res.count) ?? uniqueItems.length;
   const total = sanitizeNonNegativeNumber(res.total) ?? count;
-  const offset = sanitizeNonNegativeNumber(res.offset) ?? 0;
-  const limit = sanitizeNonNegativeNumber(res.limit);
+  const offset =
+    sanitizeNonNegativeNumber(res.offset) ?? sanitizeQueryOffset(params?.offset);
+  const limit =
+    sanitizeNonNegativeNumber(res.limit) ??
+    (typeof params?.limit === "number" ? sanitizeQueryLimit(params.limit) : null);
   const hasMore =
-    typeof res.has_more === "boolean" ? res.has_more : offset + sortedItems.length < total;
+    typeof res.has_more === "boolean" ? res.has_more : offset + uniqueItems.length < total;
 
   return {
     detection_id:
@@ -2090,8 +2169,8 @@ export const fetchDetectionLifecycleHistory = async (
       typeof res.current_status === "string" && res.current_status.trim()
         ? res.current_status.trim().toLowerCase()
         : undefined,
-    items: sortedItems,
-    count,
+    items: uniqueItems,
+    count: uniqueItems.length === sortedItems.length ? count : uniqueItems.length,
     total,
     ...(limit !== null ? { limit } : {}),
     offset,
@@ -2101,14 +2180,13 @@ export const fetchDetectionLifecycleHistory = async (
 
 /**
  * Persists a detection lifecycle transition via
- * PATCH /api/v1/detections/{detection_id}/status.
- * Validates the backend DetectionStatusUpdateResponse envelope and unwraps
- * the nested `detection` object without fabricating or coercing state.
+ * PATCH /api/v1/detections/{detection_id}/status and returns the validated
+ * `DetectionStatusUpdateResponse` envelope without fabricating or coercing state.
  */
-export const updateDetectionStatus = async (
+export const updateDetectionStatusEnvelope = async (
   detectionId: string,
   payload: DetectionStatusUpdateRequest
-): Promise<DetectionResponse> => {
+): Promise<DetectionStatusUpdateResponse> => {
   const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
   if (!trimmedId) {
     throw new Error("Detection ID is required");
@@ -2122,20 +2200,30 @@ export const updateDetectionStatus = async (
   const body: DetectionStatusUpdateRequest = {
     status: rawStatus as DetectionLifecycleStatus,
   };
+  if (
+    payload?.expected_previous_status !== undefined &&
+    payload?.expected_previous_status !== null
+  ) {
+    const rawExpected =
+      typeof payload.expected_previous_status === "string"
+        ? payload.expected_previous_status
+        : "";
+    if (!VALID_LIFECYCLE_STATUSES.has(rawExpected as DetectionLifecycleStatus)) {
+      throw new Error("Invalid expected_previous_status requested");
+    }
+    body.expected_previous_status = rawExpected as DetectionLifecycleStatus;
+  }
   if (typeof payload.reason === "string") {
     if (LIFECYCLE_REASON_CONTROL_CHAR_RE.test(payload.reason)) {
       throw new Error("Reason must not contain control characters");
     }
+    if (payload.reason.length > MAX_DETECTION_STATUS_REASON_LENGTH) {
+      throw new Error(
+        `Reason must not exceed ${MAX_DETECTION_STATUS_REASON_LENGTH} characters`
+      );
+    }
     const trimmedReason = payload.reason.trim();
     if (trimmedReason) {
-      if (
-        payload.reason.length > MAX_DETECTION_STATUS_REASON_LENGTH ||
-        trimmedReason.length > MAX_DETECTION_STATUS_REASON_LENGTH
-      ) {
-        throw new Error(
-          `Reason must not exceed ${MAX_DETECTION_STATUS_REASON_LENGTH} characters`
-        );
-      }
       body.reason = trimmedReason;
     }
   }
@@ -2150,12 +2238,12 @@ export const updateDetectionStatus = async (
   }
 
   const previousStatus =
-    typeof res.previous_status === "string" ? res.previous_status.trim() : "";
+    typeof res.previous_status === "string" ? res.previous_status.trim().toLowerCase() : "";
   const currentStatus =
-    typeof res.current_status === "string" ? res.current_status.trim() : "";
+    typeof res.current_status === "string" ? res.current_status.trim().toLowerCase() : "";
   if (
-    !previousStatus ||
-    !currentStatus ||
+    !VALID_LIFECYCLE_STATUSES.has(previousStatus as DetectionLifecycleStatus) ||
+    !VALID_LIFECYCLE_STATUSES.has(currentStatus as DetectionLifecycleStatus) ||
     typeof res.transitioned !== "boolean" ||
     typeof res.idempotent !== "boolean"
   ) {
@@ -2163,8 +2251,54 @@ export const updateDetectionStatus = async (
   }
 
   const mapped = normalizeDetectionRecord(res.detection);
-  if (!mapped) {
+  if (
+    !mapped ||
+    mapped.detection_id.toLowerCase() !== trimmedId.toLowerCase() ||
+    mapped.status !== currentStatus
+  ) {
     throw new Error("Malformed response from detection lifecycle update endpoint");
   }
-  return mapped;
+
+  let normalizedHistoryEntry: DetectionLifecycleHistoryEntry | null = null;
+  if (res.history_entry !== undefined && res.history_entry !== null) {
+    normalizedHistoryEntry = normalizeDetectionLifecycleHistoryEntry(
+      res.history_entry,
+      mapped.detection_id
+    );
+    if (
+      !normalizedHistoryEntry ||
+      normalizedHistoryEntry.detection_id.toLowerCase() !== mapped.detection_id.toLowerCase() ||
+      !VALID_LIFECYCLE_STATUSES.has(
+        normalizedHistoryEntry.previous_status as DetectionLifecycleStatus
+      ) ||
+      !VALID_LIFECYCLE_STATUSES.has(
+        normalizedHistoryEntry.new_status as DetectionLifecycleStatus
+      ) ||
+      normalizedHistoryEntry.previous_status !== previousStatus ||
+      normalizedHistoryEntry.new_status !== currentStatus
+    ) {
+      throw new Error("Malformed response from detection lifecycle update endpoint");
+    }
+  }
+
+  return {
+    detection: mapped,
+    previous_status: previousStatus,
+    current_status: currentStatus,
+    transitioned: res.transitioned,
+    idempotent: res.idempotent,
+    history_entry: normalizedHistoryEntry,
+  };
+};
+
+/**
+ * Convenience helper returning the unwrapped server-confirmed `DetectionResponse`
+ * from PATCH /api/v1/detections/{detection_id}/status.
+ */
+export const updateDetectionStatus = async (
+  detectionId: string,
+  payload: DetectionStatusUpdateRequest
+): Promise<DetectionResponse> => {
+  const envelope = await updateDetectionStatusEnvelope(detectionId, payload);
+  return envelope.detection;
 };

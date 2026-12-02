@@ -86,6 +86,25 @@ async def _init_db_schema() -> None:
                     "END IF; END $$;"
                 )
             )
+            sync_conn.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_dlh_detection_prev_status') THEN "
+                    "ALTER TABLE detection_lifecycle_history ADD CONSTRAINT uq_dlh_detection_prev_status "
+                    "UNIQUE (detection_id, previous_status); "
+                    "END IF; END $$;"
+                )
+            )
+            sync_conn.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_dlh_valid_transition') THEN "
+                    "ALTER TABLE detection_lifecycle_history ADD CONSTRAINT ck_dlh_valid_transition "
+                    "CHECK ((previous_status = 'open' AND new_status IN ('acknowledged', 'closed', 'false_positive')) "
+                    "OR (previous_status = 'acknowledged' AND new_status IN ('closed', 'false_positive'))); "
+                    "END IF; END $$;"
+                )
+            )
         for table in Base.metadata.tables.values():
             for idx in table.indexes:
                 idx.create(sync_conn, checkfirst=True)

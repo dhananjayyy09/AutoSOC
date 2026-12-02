@@ -151,6 +151,12 @@ async def invalid_detection_transition_handler(request: Request, exc: Exception)
     """Return a consistent 409 Conflict for disallowed detection lifecycle transitions."""
     current_status = sanitize_log_text(getattr(exc, "current_status", ""), max_length=32)
     target_status = sanitize_log_text(getattr(exc, "target_status", ""), max_length=32)
+    custom_message = sanitize_log_text(getattr(exc, "message", "") or "", max_length=256)
+    message = (
+        custom_message
+        if custom_message
+        else f"Invalid lifecycle transition from '{current_status}' to '{target_status}'"
+    )
     logger.warning(
         "Invalid detection transition conflict on %s %s (%s -> %s) [category=%s]",
         request.method,
@@ -161,11 +167,7 @@ async def invalid_detection_transition_handler(request: Request, exc: Exception)
     )
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
-        content={
-            "message": (
-                f"Invalid lifecycle transition from '{current_status}' to '{target_status}'"
-            )
-        },
+        content={"message": message},
         headers=_correlation_headers(request),
     )
 

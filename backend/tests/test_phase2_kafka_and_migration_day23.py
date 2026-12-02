@@ -215,6 +215,7 @@ def test_migration_sql_matches_orm_without_destructive_ddl():
         "004_create_event_enrichments.sql",
         "005_create_detections.sql",
         "006_add_detection_lifecycle.sql",
+        "007_harden_detection_lifecycle_constraints.sql",
     ]
     for sql_file in sql_files:
         text = sql_file.read_text(encoding="utf-8")

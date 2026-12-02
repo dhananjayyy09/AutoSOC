@@ -123,6 +123,11 @@ class DetectionLifecycleHistoryRecord(Base):
 
     __table_args__ = (
         UniqueConstraint("history_id", name="uq_detection_lifecycle_history_id"),
+        UniqueConstraint(
+            "detection_id",
+            "previous_status",
+            name="uq_dlh_detection_prev_status",
+        ),
         CheckConstraint(
             "previous_status IN ('open', 'acknowledged', 'closed', 'false_positive')",
             name="ck_dlh_prev_status_valid",
@@ -132,5 +137,10 @@ class DetectionLifecycleHistoryRecord(Base):
             name="ck_dlh_new_status_valid",
         ),
         CheckConstraint("previous_status <> new_status", name="ck_dlh_status_changed"),
+        CheckConstraint(
+            "(previous_status = 'open' AND new_status IN ('acknowledged', 'closed', 'false_positive')) "
+            "OR (previous_status = 'acknowledged' AND new_status IN ('closed', 'false_positive'))",
+            name="ck_dlh_valid_transition",
+        ),
         Index("idx_dlh_detection_changed_id", "detection_id", "changed_at", "id"),
     )

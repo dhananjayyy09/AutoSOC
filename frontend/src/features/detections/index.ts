@@ -1,7 +1,16 @@
 export { DetectionDashboard } from "./detection-dashboard";
-export { DetectionList, type DetectionListSnapshot } from "./detection-list";
+export {
+  DetectionList,
+  DEFAULT_DETECTION_LIST_FILTERS,
+  type DetectionListSnapshot,
+  type DetectionListFilterState,
+} from "./detection-list";
 export { DetectionDetailPanel } from "./detection-detail-panel";
-export { DetectionLifecycleControls } from "./detection-lifecycle-controls";
+export {
+  DetectionLifecycleControls,
+  classifyLifecycleSubmitError,
+  type LifecycleStatusErrorState,
+} from "./detection-lifecycle-controls";
 export { DetectionLifecycleHistory } from "./detection-lifecycle-history";
 export { DetectionRulesPanel } from "./detection-rules-panel";
 export { DetectionEvaluateControl } from "./detection-evaluate-control";
@@ -19,16 +28,20 @@ export {
   DETECTION_EVALUATE_ENDPOINT,
   DETECTION_STATUS_ENDPOINT_SUFFIX,
   DETECTION_HISTORY_ENDPOINT_SUFFIX,
+  DEFAULT_LIFECYCLE_HISTORY_LIMIT,
   MAX_RULE_ID_LENGTH,
   DEFAULT_DETECTIONS_EVALUATE_LIMIT,
   MAX_DETECTIONS_EVALUATE_LIMIT,
   MAX_DETECTION_STATUS_REASON_LENGTH,
   buildDetectionsQueryString,
+  buildDetectionLifecycleHistoryQueryString,
+  deduplicateLifecycleHistoryEntries,
   fetchDetectionRules,
   queryDetections,
   fetchDetectionById,
   fetchDetectionLifecycleHistory,
   updateDetectionStatus,
+  updateDetectionStatusEnvelope,
   evaluateDetections,
 } from "@/lib/api";
 

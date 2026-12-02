@@ -399,25 +399,39 @@ class DetectionStatusUpdateRequest(BaseModel):
     """
     Validated payload for `PATCH /api/v1/detections/{detection_id}/status`.
     Forbids extra fields and rejects non-canonical status aliases or coercion.
+    Supports optional optimistic concurrency via `expected_previous_status`.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     status: DetectionStatusEnum
     reason: Optional[str] = Field(default=None, max_length=MAX_LIFECYCLE_REASON_LENGTH)
+    expected_previous_status: Optional[DetectionStatusEnum] = None
 
     @model_validator(mode="before")
     @classmethod
     def _reject_coercion(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
+        canonical_values = {s.value for s in DetectionStatusEnum}
         raw_status = data.get("status")
-        if isinstance(raw_status, str) and raw_status not in {
-            s.value for s in DetectionStatusEnum
-        }:
+        if isinstance(raw_status, str) and raw_status not in canonical_values:
             raise ValueError(
                 "status must be one of canonical lowercase values: open, acknowledged, closed, false_positive"
             )
+        if "expected_previous_status" in data:
+            raw_expected = data.get("expected_previous_status")
+            if raw_expected is not None and (
+                isinstance(raw_expected, bool)
+                or not isinstance(raw_expected, (str, DetectionStatusEnum))
+                or (
+                    isinstance(raw_expected, str)
+                    and raw_expected not in canonical_values
+                )
+            ):
+                raise ValueError(
+                    "expected_previous_status must be one of canonical lowercase values: open, acknowledged, closed, false_positive"
+                )
         raw_reason = data.get("reason")
         if isinstance(raw_reason, str) and len(raw_reason) > MAX_LIFECYCLE_REASON_LENGTH:
             raise ValueError(
