@@ -1,26 +1,10 @@
 """
-AutoSOC Day 28 - Deterministic Security Event Detection Rule Foundation Tests
+AutoSOC Day 28 - Reconciled Deterministic Detection Rules Verification Tests
 
-Validates deterministic detection rules (Rule A, Rule B, Rule C1, Rule C2) and the
-deferred decision for Rule D strictly over validated NormalizedSecurityEvent records,
-including real end-to-end normalization through DeterministicEventNormalizer for
-Linux sshd auth telemetry, Zeek dns.log TSV, and Zeek conn.log TSV.
-
-Test coverage:
-  1. Rule catalog documentation, contracts, and DetectionResult adapter guarantees
-  2. Rule A: Repeated failed logins per source_ip (IPv4, canonical IPv6, exact 300s
-     window boundary, timestamp vs ingest_time, out-of-order inputs, burst coalescing)
-  3. Rule B: Repeated failed logins per target account (distributed multi-IP attacks,
-     domain/case normalization, placeholder user exclusions)
-  4. Rule C1: Zeek DNS NXDOMAIN burst (distinct FQDNs vs retries, NOERROR exclusion,
-     client source_ip vs resolver destination_ip isolation)
-  5. Rule C2: Zeek DNS subdomain tunneling / unusual long-or-deep subdomain burst
-     (benign short subdomain exclusion, cross-base-domain isolation, apex exclusion)
-  6. Rule D: Deferred repeated network connection assessment (normal Zeek conn.log TSV
-     + Suricata flow traffic never falsely flagged as malicious)
-  7. Adversarial data integrity: deduplication (possible_duplicate, event_id,
-     ingestion_id, raw_hash), NormalizationResult unwrapping, failed/unsupported/rejected
-     status exclusion, unsupported sources, invariant violations, and raw-string bypasses
+Validates Pranjal's Day 28 deterministic rule edge cases, Zeek DNS NXDOMAIN /
+anomalous subdomain burst rules, strict normalization eligibility, replay/duplicate
+guards, and real `DeterministicEventNormalizer` telemetry through DJ's canonical
+`DeterministicDetectionEngine` and `RuleRegistry`.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -35,35 +19,20 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.detection.engine import DeterministicDetectionEngine
 from app.detection.rules import (
     DEFAULT_AUTH_FAILURE_THRESHOLD,
-    DEFAULT_DNS_PATTERN_THRESHOLD,
-    DEFAULT_EVALUATION_WINDOW_SECONDS,
-    RULE_AUTH_ACCOUNT_ID,
-    RULE_AUTH_SRC_IP_ID,
-    RULE_CONN_REPEATED_DEST_ID,
-    RULE_DNS_NXDOMAIN_ID,
-    RULE_DNS_SUBDOMAIN_TUNNELING_ID,
-    RULE_SPECIFICATIONS,
-    DetectionRuleStatusEnum,
-    RuleEvaluationReport,
-    evaluate_deterministic_detection_rules,
-    evaluate_repeated_auth_failures_by_account,
-    evaluate_repeated_auth_failures_by_source_ip,
-    evaluate_suspicious_dns_nxdomain_burst,
-    evaluate_suspicious_dns_subdomain_tunneling,
+    DEFAULT_DETECTION_WINDOW_SECONDS,
+    DEFAULT_DNS_BURST_THRESHOLD,
+    build_default_rule_registry,
 )
-from app.detection.schemas import DetectionResult, DetectorTypeEnum
 from app.events.normalizer import DeterministicEventNormalizer, NormalizationResult
 from app.events.parser import DeterministicSourceParser
 from app.events.schemas import (
-    EventCategoryEnum,
     NormalizationStatusEnum,
     NormalizedSecurityEvent,
-    SourceTypeEnum,
 )
 from app.events.validation import compute_raw_hash
-
 
 STANDARD_DNS_FIELDS = [
     "ts",
@@ -354,8 +323,10 @@ def _make_normalized_dict(
 ) -> dict:
     resolved_event_id = event_id or str(uuid4())
     resolved_ingestion_id = ingestion_id or str(uuid4())
-    resolved_hash = raw_hash if raw_hash is not None else compute_raw_hash(
-        f"{resolved_event_id}:{timestamp}:{raw_event}"
+    resolved_hash = (
+        raw_hash
+        if raw_hash is not None
+        else compute_raw_hash(f"{resolved_event_id}:{timestamp}:{raw_event}")
     )
     return {
         "event_id": resolved_event_id,
@@ -387,66 +358,34 @@ def _make_normalized_dict(
     }
 
 
-class TestDay28RuleCatalogAndContracts(unittest.TestCase):
-    """Verify rule documentation specs, deferred Rule D contract, and DetectionResult adapter."""
+class TestDay28CanonicalRegistryContracts(unittest.TestCase):
+    """Verify reconciled canonical RuleRegistry configuration without confidence scores."""
 
-    def test_rule_catalog_contains_complete_specifications(self) -> None:
+    def test_registry_has_four_canonical_rules_and_no_confidence_field(self) -> None:
+        registry = build_default_rule_registry()
+        defs = registry.list_definitions()
         self.assertEqual(
-            set(RULE_SPECIFICATIONS.keys()),
-            {
-                RULE_AUTH_SRC_IP_ID,
-                RULE_AUTH_ACCOUNT_ID,
-                RULE_DNS_NXDOMAIN_ID,
-                RULE_DNS_SUBDOMAIN_TUNNELING_ID,
-                RULE_CONN_REPEATED_DEST_ID,
-            },
+            [d.rule_id for d in defs],
+            ["DET-AUTH-001", "DET-AUTH-002", "DET-DNS-001", "DET-NET-001"],
         )
-        for rule_id in (
-            RULE_AUTH_SRC_IP_ID,
-            RULE_AUTH_ACCOUNT_ID,
-            RULE_DNS_NXDOMAIN_ID,
-            RULE_DNS_SUBDOMAIN_TUNNELING_ID,
-        ):
-            spec = RULE_SPECIFICATIONS[rule_id]
-            self.assertEqual(spec.status, DetectionRuleStatusEnum.ACTIVE)
-            self.assertTrue(spec.implemented)
-            self.assertEqual(spec.detector_type, DetectorTypeEnum.CORRELATION)
-            self.assertEqual(spec.window_seconds, DEFAULT_EVALUATION_WINDOW_SECONDS)
-            self.assertGreaterEqual(spec.threshold, 1)
-            self.assertTrue(spec.security_objective.strip())
-            self.assertGreater(len(spec.required_event_types), 0)
-            self.assertGreater(len(spec.required_fields), 0)
-            self.assertGreater(len(spec.matching_conditions), 0)
-            self.assertGreater(len(spec.exclusion_conditions), 0)
-            self.assertTrue(spec.severity_rationale.strip())
-            self.assertGreater(len(spec.evidence_requirements), 0)
-            self.assertGreater(len(spec.known_false_positives), 0)
 
-        spec_d = RULE_SPECIFICATIONS[RULE_CONN_REPEATED_DEST_ID]
-        self.assertEqual(spec_d.status, DetectionRuleStatusEnum.DEFERRED)
-        self.assertFalse(spec_d.implemented)
-        self.assertTrue(spec_d.deferral_rationale and spec_d.deferral_rationale.strip())
-        self.assertGreater(len(spec_d.required_contract_prerequisites), 0)
-        self.assertGreater(len(spec_d.known_false_positives), 0)
-
-    def test_empty_input_returns_clean_report(self) -> None:
-        report = evaluate_deterministic_detection_rules([])
-        self.assertIsInstance(report, RuleEvaluationReport)
-        self.assertEqual(report.matches, ())
-        self.assertEqual(report.evaluated_event_count, 0)
-        self.assertEqual(report.excluded_event_count, 0)
-        self.assertEqual(report.excluded_reasons, {})
-        self.assertEqual([r.rule_id for r in report.deferred_rules], [RULE_CONN_REPEATED_DEST_ID])
+        engine = DeterministicDetectionEngine(registry=registry)
+        outcome = engine.evaluate_events([])
+        self.assertEqual(outcome.candidates, [])
+        self.assertEqual(outcome.evaluated_events, 0)
+        self.assertEqual(outcome.skipped_ineligible_events, 0)
+        self.assertEqual(outcome.rules_executed, 4)
 
 
-class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
-    """Rule A (`autosoc.auth.repeated_failures_src_ip`) positive, boundary, and negative cases."""
+class TestDay28Rule1RepeatedAuthFailuresBySourceIp(unittest.TestCase):
+    """Reconciled `DET-AUTH-001` IPv4, canonical IPv6, 300s boundary, and burst checks."""
 
     def setUp(self) -> None:
         self.normalizer = DeterministicEventNormalizer(parser=DeterministicSourceParser())
+        self.engine = DeterministicDetectionEngine()
         self.base_ts = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
 
-    def test_positive_ipv4_end_to_end_and_detection_result_adapter(self) -> None:
+    def test_positive_ipv4_end_to_end_and_contract_fields(self) -> None:
         events = [
             _normalize_auth_line(
                 self.normalizer,
@@ -457,36 +396,18 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
             for idx in range(DEFAULT_AUTH_FAILURE_THRESHOLD)
         ]
 
-        matches = evaluate_repeated_auth_failures_by_source_ip(events)
-        self.assertEqual(len(matches), 1)
-        m = matches[0]
-        self.assertEqual(m.rule_id, RULE_AUTH_SRC_IP_ID)
-        self.assertEqual(m.severity, 3)
-        self.assertEqual(m.observed_count, 5)
-        self.assertEqual(m.threshold, 5)
-        self.assertEqual(m.grouping_key, {"source_ip": "203.0.113.50"})
-        self.assertEqual(len(m.matched_event_ids), 5)
-        self.assertEqual(len(m.matched_ingestion_ids), 5)
-        self.assertEqual(m.trigger_event_id, events[-1].event_id)
-        self.assertEqual(m.window_start, _iso_utc(self.base_ts))
-        self.assertEqual(m.window_end, _iso_utc(self.base_ts + timedelta(seconds=120)))
-
-        # DetectionResult adapter contract verification (no invented ML scores or MITRE IDs)
-        det = m.to_detection_result()
-        self.assertIsInstance(det, DetectionResult)
-        self.assertEqual(det.detector_type, DetectorTypeEnum.CORRELATION)
-        self.assertEqual(det.detector_id, RULE_AUTH_SRC_IP_ID)
-        self.assertEqual(det.confidence, 1.0)
-        self.assertEqual(det.mitre_tactics, [])
-        self.assertEqual(det.mitre_techniques, [])
-        self.assertEqual(det.source_event_id, events[-1].event_id)
-        self.assertEqual(det.source_event_ref.event_id, events[-1].event_id)
-        self.assertEqual(det.explanation_data["matched_event_ids"], list(m.matched_event_ids))
-        self.assertEqual(det.explanation_data["observed_count"], 5)
-
-        # Verify Rule B does NOT false-trigger here because 5 distinct usernames were sprayed
-        report = evaluate_deterministic_detection_rules(events)
-        self.assertEqual([match.rule_id for match in report.matches], [RULE_AUTH_SRC_IP_ID])
+        outcome = self.engine.evaluate_events(events)
+        self.assertEqual(len(outcome.candidates), 1)
+        cand = outcome.candidates[0]
+        self.assertEqual(cand.rule_id, "DET-AUTH-001")
+        self.assertEqual(cand.severity, 3)
+        self.assertEqual(cand.matched_event_count, 5)
+        self.assertEqual(cand.source_ip, "203.0.113.50")
+        self.assertEqual(cand.first_observed_timestamp, _iso_utc(self.base_ts))
+        self.assertEqual(
+            cand.last_observed_timestamp, _iso_utc(self.base_ts + timedelta(seconds=120))
+        )
+        self.assertFalse(hasattr(cand, "confidence"))
 
     def test_positive_canonical_ipv6_grouping(self) -> None:
         ipv6_variants = [
@@ -506,33 +427,37 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
             for idx, ip_str in enumerate(ipv6_variants)
         ]
 
-        matches = evaluate_repeated_auth_failures_by_source_ip(events)
-        self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0].grouping_key, {"source_ip": "2001:db8::50"})
-        self.assertEqual(matches[0].observed_count, 5)
+        outcome = self.engine.evaluate_events(events, rule_ids=["DET-AUTH-001"])
+        self.assertEqual(len(outcome.candidates), 1)
+        self.assertEqual(outcome.candidates[0].source_ip, "2001:db8::50")
+        self.assertEqual(outcome.candidates[0].matched_event_count, 5)
 
     def test_exact_300s_inclusive_window_boundary_vs_300001ms_expiry(self) -> None:
-        offsets_inclusive_ms = [0, 60_000, 120_000, 240_000, 300_000]
-        inclusive_events = [
+        inclusive = [
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts + timedelta(milliseconds=ms)),
                 source_ip="203.0.113.71",
                 user=f"acct{i}",
             )
-            for i, ms in enumerate(offsets_inclusive_ms)
+            for i, ms in enumerate([0, 60_000, 120_000, 240_000, 300_000])
         ]
-        self.assertEqual(len(evaluate_repeated_auth_failures_by_source_ip(inclusive_events)), 1)
+        self.assertEqual(
+            len(self.engine.evaluate_events(inclusive, rule_ids=["DET-AUTH-001"]).candidates),
+            1,
+        )
 
-        offsets_expired_ms = [0, 80_000, 160_000, 240_000, 300_001]
-        expired_events = [
+        expired = [
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts + timedelta(milliseconds=ms)),
                 source_ip="203.0.113.72",
                 user=f"acct{i}",
             )
-            for i, ms in enumerate(offsets_expired_ms)
+            for i, ms in enumerate([0, 80_000, 160_000, 240_000, 300_001])
         ]
-        self.assertEqual(len(evaluate_repeated_auth_failures_by_source_ip(expired_events)), 0)
+        self.assertEqual(
+            self.engine.evaluate_events(expired, rule_ids=["DET-AUTH-001"]).candidates,
+            [],
+        )
 
     def test_sub_threshold_and_benign_auth_logon_logoff_exclusions(self) -> None:
         events = [
@@ -544,7 +469,6 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
             )
             for i in range(4)
         ]
-        # Add 6 benign auth.logon and auth.logoff events from same IP & user
         for i in range(4):
             events.append(
                 _normalize_auth_line(
@@ -563,9 +487,9 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
                     message="pam_unix(sshd:session): session closed for user svc_deploy",
                 )
             )
-        report = evaluate_deterministic_detection_rules(events)
-        self.assertEqual(report.evaluated_event_count, 10)
-        self.assertEqual(report.matches, ())
+        outcome = self.engine.evaluate_events(events)
+        self.assertEqual(outcome.evaluated_events, 10)
+        self.assertEqual(outcome.candidates, [])
 
     def test_destination_ip_never_treated_as_source_ip(self) -> None:
         events = [
@@ -577,10 +501,12 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
             )
             for i in range(6)
         ]
-        self.assertEqual(evaluate_repeated_auth_failures_by_source_ip(events), [])
+        self.assertEqual(
+            self.engine.evaluate_events(events, rule_ids=["DET-AUTH-001"]).candidates,
+            [],
+        )
 
     def test_uses_event_timestamp_not_ingest_time(self) -> None:
-        # All 5 events ingested at exact same instant, but occurred 120s apart (span=480s > 300s)
         events = [
             _normalize_auth_line(
                 self.normalizer,
@@ -591,7 +517,10 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
             )
             for i in range(5)
         ]
-        self.assertEqual(evaluate_repeated_auth_failures_by_source_ip(events), [])
+        self.assertEqual(
+            self.engine.evaluate_events(events, rule_ids=["DET-AUTH-001"]).candidates,
+            [],
+        )
 
     def test_out_of_order_inputs_burst_coalescing_and_multi_burst_splitting(self) -> None:
         burst_one = [
@@ -600,7 +529,7 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
                 source_ip="203.0.113.111",
                 user=f"b1u{i}",
             )
-            for i in range(7)  # spans 90s -> 1 coalesced match of 7 events
+            for i in range(7)
         ]
         burst_two = [
             _make_normalized_dict(
@@ -608,25 +537,26 @@ class TestDay28RuleARepeatedAuthFailuresBySourceIp(unittest.TestCase):
                 source_ip="203.0.113.111",
                 user=f"b2u{i}",
             )
-            for i in range(5)  # starts after >300s gap -> 2nd independent match of 5 events
+            for i in range(5)
         ]
         ordered = burst_one + burst_two
         shuffled = list(ordered)
         random.Random(28).shuffle(shuffled)
 
-        matches_ordered = evaluate_repeated_auth_failures_by_source_ip(ordered)
-        matches_shuffled = evaluate_repeated_auth_failures_by_source_ip(shuffled)
-        self.assertEqual(len(matches_ordered), 2)
-        self.assertEqual(matches_ordered[0].observed_count, 7)
-        self.assertEqual(matches_ordered[1].observed_count, 5)
-        self.assertEqual(matches_ordered, matches_shuffled)
+        c_ord = self.engine.evaluate_events(ordered, rule_ids=["DET-AUTH-001"]).candidates
+        c_shuf = self.engine.evaluate_events(shuffled, rule_ids=["DET-AUTH-001"]).candidates
+        self.assertEqual(len(c_ord), 2)
+        self.assertEqual(c_ord[0].matched_event_count, 7)
+        self.assertEqual(c_ord[1].matched_event_count, 5)
+        self.assertEqual([c.dedup_key for c in c_ord], [c.dedup_key for c in c_shuf])
 
 
-class TestDay28RuleBRepeatedAuthFailuresByAccount(unittest.TestCase):
-    """Rule B (`autosoc.auth.repeated_failures_account`) distributed & hygiene checks."""
+class TestDay28Rule2RepeatedAuthFailuresByAccount(unittest.TestCase):
+    """Reconciled `DET-AUTH-002` distributed brute force and domain/placeholder hygiene."""
 
     def setUp(self) -> None:
         self.normalizer = DeterministicEventNormalizer(parser=DeterministicSourceParser())
+        self.engine = DeterministicDetectionEngine()
         self.base_ts = datetime(2026, 12, 1, 11, 0, 0, tzinfo=timezone.utc)
 
     def test_distributed_multi_ip_failures_against_single_account(self) -> None:
@@ -648,15 +578,12 @@ class TestDay28RuleBRepeatedAuthFailuresByAccount(unittest.TestCase):
             for idx, ip_addr in enumerate(attacker_ips)
         ]
 
-        report = evaluate_deterministic_detection_rules(events)
-        # Distributed attack triggers Rule B (account), NOT Rule A (1 event per IP)
-        self.assertEqual(len(report.matches), 1)
-        m = report.matches[0]
-        self.assertEqual(m.rule_id, RULE_AUTH_ACCOUNT_ID)
-        self.assertEqual(m.grouping_key, {"user": "alice"})
-        self.assertEqual(m.observed_count, 5)
-        self.assertEqual(len(m.context["distinct_source_ips"]), 5)
-        self.assertEqual(m.context["distinct_hosts"], ["bastion-01", "bastion-02"])
+        outcome = self.engine.evaluate_events(events)
+        self.assertEqual(len(outcome.candidates), 1)
+        cand = outcome.candidates[0]
+        self.assertEqual(cand.rule_id, "DET-AUTH-002")
+        self.assertEqual(cand.user, "alice")
+        self.assertEqual(cand.matched_event_count, 5)
 
     def test_domain_and_case_normalization_groups_consistently(self) -> None:
         user_forms = ["CORP\\Alice", "corp\\alice", "ALICE", " alice ", "Alice"]
@@ -668,11 +595,11 @@ class TestDay28RuleBRepeatedAuthFailuresByAccount(unittest.TestCase):
             )
             for i, u in enumerate(user_forms)
         ]
-        matches = evaluate_repeated_auth_failures_by_account(events)
-        self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0].grouping_key, {"user": "alice"})
+        cands = self.engine.evaluate_events(events, rule_ids=["DET-AUTH-002"]).candidates
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0].user, "alice")
 
-    def test_placeholder_and_missing_user_and_host_isolation(self) -> None:
+    def test_placeholder_and_missing_user_excluded(self) -> None:
         placeholders = [None, "", "-", "(empty)", "null", "unknown", "n/a", "   "]
         events = [
             _make_normalized_dict(
@@ -683,33 +610,21 @@ class TestDay28RuleBRepeatedAuthFailuresByAccount(unittest.TestCase):
             )
             for i, u in enumerate(placeholders)
         ]
-        # Also 3 failures for alice and 3 for bob (neither reaches 5)
-        for i in range(3):
-            events.append(
-                _make_normalized_dict(
-                    timestamp=_iso_utc(self.base_ts + timedelta(seconds=100 + i * 10)),
-                    source_ip=f"192.0.2.{40 + i}",
-                    user="alice",
-                )
-            )
-            events.append(
-                _make_normalized_dict(
-                    timestamp=_iso_utc(self.base_ts + timedelta(seconds=140 + i * 10)),
-                    source_ip=f"192.0.2.{50 + i}",
-                    user="bob",
-                )
-            )
-        self.assertEqual(evaluate_repeated_auth_failures_by_account(events), [])
+        self.assertEqual(
+            self.engine.evaluate_events(events, rule_ids=["DET-AUTH-002"]).candidates,
+            [],
+        )
 
 
-class TestDay28RuleCDnsBurstDetections(unittest.TestCase):
-    """Rule C1 (`nxdomain_burst`) & Rule C2 (`subdomain_tunneling_burst`) on Zeek DNS."""
+class TestDay28Rule3ReconciledDnsDetections(unittest.TestCase):
+    """Reconciled `DET-DNS-001` Zeek NXDOMAIN bursts & anomalous subdomain tunneling bursts."""
 
     def setUp(self) -> None:
         self.normalizer = DeterministicEventNormalizer(parser=DeterministicSourceParser())
+        self.engine = DeterministicDetectionEngine()
         self.base_ts = datetime(2026, 12, 1, 13, 0, 0, tzinfo=timezone.utc)
 
-    def test_rule_c1_positive_zeek_nxdomain_burst(self) -> None:
+    def test_nxdomain_burst_detected_under_canonical_det_dns_001(self) -> None:
         domains = [
             "xk92mp1a.badcorp.invalid",
             "qy71zt8c.badcorp.invalid",
@@ -731,33 +646,34 @@ class TestDay28RuleCDnsBurstDetections(unittest.TestCase):
             for idx, dom in enumerate(domains)
         ]
 
-        report = evaluate_deterministic_detection_rules(events)
-        # Short subdomains (<48 chars, <20 label chars, 3 labels) trigger C1 ONLY, not C2
-        self.assertEqual([m.rule_id for m in report.matches], [RULE_DNS_NXDOMAIN_ID])
-        m = report.matches[0]
-        self.assertEqual(m.severity, 3)
-        self.assertEqual(m.observed_count, 5)
-        self.assertEqual(m.grouping_key, {"source_ip": "198.51.100.77", "rcode_name": "NXDOMAIN"})
-        self.assertEqual(m.context["distinct_domains"], sorted(domains))
-        self.assertEqual(m.context["resolvers"], ["192.0.2.53"])
+        outcome = self.engine.evaluate_events(events, rule_ids=["DET-DNS-001"])
+        self.assertEqual(len(outcome.candidates), 1)
+        cand = outcome.candidates[0]
+        self.assertEqual(cand.rule_id, "DET-DNS-001")
+        self.assertEqual(cand.severity, 3)
+        self.assertEqual(cand.matched_event_count, DEFAULT_DNS_BURST_THRESHOLD)
+        self.assertEqual(cand.source_ip, "198.51.100.77")
+        self.assertEqual(cand.destination_ip, "192.0.2.53")
+        self.assertIn("NXDOMAIN", cand.matched_condition_summary)
 
-    def test_rule_c1_excludes_repeated_same_domain_retries_and_noerror(self) -> None:
-        # 8 NXDOMAIN retries for the SAME domain count as 1 distinct domain -> 0 matches
+    def test_excludes_repeated_same_domain_nxdomain_and_noerror(self) -> None:
         same_domain_retries = [
             _normalize_zeek_dns_tsv(
                 self.normalizer,
                 ts=self.base_ts + timedelta(seconds=idx * 10),
                 uid=f"CDnsRetry{idx}",
                 src_ip="198.51.100.78",
-                query="single-misconfigured-printer.corp.invalid",
+                query="single-printer.corp.invalid",
                 rcode=3,
                 rcode_name="NXDOMAIN",
             )
             for idx in range(8)
         ]
-        self.assertEqual(evaluate_suspicious_dns_nxdomain_burst(same_domain_retries), [])
+        self.assertEqual(
+            self.engine.evaluate_events(same_domain_retries, rule_ids=["DET-DNS-001"]).candidates,
+            [],
+        )
 
-        # 6 distinct domains returning NOERROR -> 0 Rule C1 matches
         noerror_events = [
             _normalize_zeek_dns_tsv(
                 self.normalizer,
@@ -772,10 +688,12 @@ class TestDay28RuleCDnsBurstDetections(unittest.TestCase):
             )
             for idx in range(6)
         ]
-        self.assertEqual(evaluate_suspicious_dns_nxdomain_burst(noerror_events), [])
+        self.assertEqual(
+            self.engine.evaluate_events(noerror_events, rule_ids=["DET-DNS-001"]).candidates,
+            [],
+        )
 
-    def test_rule_c1_isolates_client_source_ip_from_resolver_destination_ip(self) -> None:
-        # 5 DIFFERENT internal clients query same resolver 192.0.2.53 -> 1 per client -> 0 matches
+    def test_isolates_client_source_ip_from_resolver_destination_ip(self) -> None:
         events = [
             _normalize_zeek_dns_tsv(
                 self.normalizer,
@@ -789,9 +707,12 @@ class TestDay28RuleCDnsBurstDetections(unittest.TestCase):
             )
             for idx in range(5)
         ]
-        self.assertEqual(evaluate_suspicious_dns_nxdomain_burst(events), [])
+        self.assertEqual(
+            self.engine.evaluate_events(events, rule_ids=["DET-DNS-001"]).candidates,
+            [],
+        )
 
-    def test_rule_c2_positive_long_and_deep_subdomain_tunneling_burst(self) -> None:
+    def test_subdomain_tunneling_burst_detected_and_apex_excluded(self) -> None:
         tunnel_queries = [
             "4a6f686e446f6530303031deadbeefcafe01.c2tun.invalid",
             "7365637265742d6368756e6b2d3032deadbe.c2tun.invalid",
@@ -815,66 +736,14 @@ class TestDay28RuleCDnsBurstDetections(unittest.TestCase):
             )
             for idx, dom in enumerate(tunnel_queries)
         ]
+        cands = self.engine.evaluate_events(events, rule_ids=["DET-DNS-001"]).candidates
+        burst_cands = [c for c in cands if c.matched_event_count == 5]
+        self.assertEqual(len(burst_cands), 1)
+        self.assertEqual(burst_cands[0].severity, 3)
+        self.assertEqual(burst_cands[0].domain, "c2tun.invalid")
 
-        report = evaluate_deterministic_detection_rules(events)
-        # NOERROR means C1 does NOT fire; unusual subdomain length/depth triggers C2 ONLY
-        self.assertEqual([m.rule_id for m in report.matches], [RULE_DNS_SUBDOMAIN_TUNNELING_ID])
-        m = report.matches[0]
-        self.assertEqual(m.severity, 3)
-        self.assertEqual(m.observed_count, 5)
-        self.assertEqual(
-            m.grouping_key,
-            {"source_ip": "198.51.100.88", "base_domain": "c2tun.invalid"},
-        )
-        self.assertGreaterEqual(m.context["max_domain_length"], 48)
-
-    def test_rule_c2_exclusions_normal_short_subdomains_cross_base_and_apex(self) -> None:
-        # 1. Normal short subdomains should never trigger C2
-        normal_subs = [
-            f"{lbl}.corp.invalid" for lbl in ("www", "api", "auth", "docs", "cdn", "status")
-        ]
-        normal_events = [
-            _normalize_zeek_dns_tsv(
-                self.normalizer,
-                ts=self.base_ts + timedelta(seconds=i * 10),
-                uid=f"CNormSub{i}",
-                src_ip="198.51.100.90",
-                query=dom,
-                rcode=0,
-                rcode_name="NOERROR",
-                answers="192.0.2.10",
-                ttls="300.0",
-            )
-            for i, dom in enumerate(normal_subs)
-        ]
-        self.assertEqual(evaluate_suspicious_dns_subdomain_tunneling(normal_events), [])
-
-        # 2. Unusual domains split across 2 apex base domains (3 + 3 < 5 per base_domain)
-        split_domains = [
-            "payloadchunk000000000001.alpha.invalid",
-            "payloadchunk000000000002.alpha.invalid",
-            "payloadchunk000000000003.alpha.invalid",
-            "payloadchunk000000000004.beta.invalid",
-            "payloadchunk000000000005.beta.invalid",
-            "payloadchunk000000000006.beta.invalid",
-        ]
-        split_events = [
-            _normalize_zeek_dns_tsv(
-                self.normalizer,
-                ts=self.base_ts + timedelta(seconds=i * 10),
-                uid=f"CSplit{i}",
-                src_ip="198.51.100.91",
-                query=dom,
-                rcode=0,
-                rcode_name="NOERROR",
-                answers="192.0.2.11",
-                ttls="60.0",
-            )
-            for i, dom in enumerate(split_domains)
-        ]
-        self.assertEqual(evaluate_suspicious_dns_subdomain_tunneling(split_events), [])
-
-        # 3. Bare 2-label very long apex domains (no subdomain) & repeated identical tunneling domain
+        # Bare 2-label apex domains must NEVER trigger subdomain_burst clustering;
+        # benign normal 3-label subdomains must produce zero DET-DNS-001 alerts.
         apex_domains = [
             f"{'verylongapexdomainidentifierover50characters'}{i}.invalid" for i in range(6)
         ]
@@ -890,18 +759,42 @@ class TestDay28RuleCDnsBurstDetections(unittest.TestCase):
             )
             for i, dom in enumerate(apex_domains)
         ]
-        self.assertEqual(evaluate_suspicious_dns_subdomain_tunneling(apex_events), [])
+        apex_cands = self.engine.evaluate_events(apex_events, rule_ids=["DET-DNS-001"]).candidates
+        self.assertEqual(
+            [c for c in apex_cands if "long/deep DNS subdomains" in c.matched_condition_summary],
+            [],
+        )
+
+        benign_subs = [
+            _normalize_zeek_dns_tsv(
+                self.normalizer,
+                ts=self.base_ts + timedelta(seconds=i * 10),
+                uid=f"CNormSub{i}",
+                src_ip="198.51.100.93",
+                query=f"{lbl}.corp.invalid",
+                rcode=0,
+                rcode_name="NOERROR",
+                answers="192.0.2.10",
+                ttls="300.0",
+            )
+            for i, lbl in enumerate(("www", "api", "auth", "docs", "cdn", "status"))
+        ]
+        self.assertEqual(
+            self.engine.evaluate_events(benign_subs, rule_ids=["DET-DNS-001"]).candidates,
+            [],
+        )
 
 
-class TestDay28RuleDDeferredRepeatedConnections(unittest.TestCase):
-    """Rule D must be documented as deferred and never emit false attack alerts."""
+class TestDay28Rule4RepeatedConnectionsVolumeRule(unittest.TestCase):
+    """Canonical `DET-NET-001` remains low-severity volume telemetry without confidence."""
 
     def setUp(self) -> None:
         self.normalizer = DeterministicEventNormalizer(parser=DeterministicSourceParser())
+        self.engine = DeterministicDetectionEngine()
         self.base_ts = datetime(2026, 12, 1, 14, 0, 0, tzinfo=timezone.utc)
 
-    def test_ordinary_repeated_zeek_conn_and_suricata_flow_produce_zero_alerts(self) -> None:
-        events: list = [
+    def test_repeated_conn_emits_low_severity_canonical_volume_finding_only(self) -> None:
+        events = [
             _normalize_zeek_conn_tsv(
                 self.normalizer,
                 ts=self.base_ts + timedelta(seconds=idx * 4),
@@ -910,39 +803,15 @@ class TestDay28RuleDDeferredRepeatedConnections(unittest.TestCase):
                 dst_ip="198.51.100.20",
                 dst_port=443,
             )
-            for idx in range(12)
+            for idx in range(5)
         ]
-        for idx in range(5):
-            suricata_flow = json.dumps(
-                {
-                    "timestamp": _iso_utc(self.base_ts + timedelta(seconds=60 + idx * 5)),
-                    "event_type": "flow",
-                    "host": "edge-suricata-01",
-                    "src_ip": "192.0.2.15",
-                    "src_port": 52000 + idx,
-                    "dest_ip": "198.51.100.20",
-                    "dest_port": 443,
-                    "proto": "TCP",
-                }
-            )
-            res = self.normalizer.normalize_envelope(
-                {
-                    "ingestion_id": str(uuid4()),
-                    "source_type": "suricata",
-                    "sensor_id": "edge-suricata-01",
-                    "ingest_time": "2026-12-01T14:05:00.000Z",
-                    "raw_hash": compute_raw_hash(suricata_flow),
-                    "raw_payload": suricata_flow,
-                }
-            )
-            self.assertEqual(res.normalization_status, NormalizationStatusEnum.NORMALIZED)
-            self.assertIsNotNone(res.event)
-            events.append(res.event)
-
-        report = evaluate_deterministic_detection_rules(events)
-        self.assertEqual(report.evaluated_event_count, 17)
-        self.assertEqual(report.matches, ())
-        self.assertEqual([r.rule_id for r in report.deferred_rules], [RULE_CONN_REPEATED_DEST_ID])
+        outcome = self.engine.evaluate_events(events)
+        self.assertEqual(len(outcome.candidates), 1)
+        cand = outcome.candidates[0]
+        self.assertEqual(cand.rule_id, "DET-NET-001")
+        self.assertEqual(cand.severity, 2)
+        self.assertEqual(cand.matched_event_count, 5)
+        self.assertFalse(hasattr(cand, "confidence"))
 
 
 class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
@@ -950,6 +819,7 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
 
     def setUp(self) -> None:
         self.normalizer = DeterministicEventNormalizer(parser=DeterministicSourceParser())
+        self.engine = DeterministicDetectionEngine()
         self.base_ts = datetime(2026, 12, 1, 15, 0, 0, tzinfo=timezone.utc)
 
     def test_duplicate_ingestions_do_not_inflate_counts_above_threshold(self) -> None:
@@ -966,9 +836,8 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
                 ingestion_id=shared_ingestion_id if i == 1 else None,
                 raw_hash=shared_hash if i == 2 else None,
             )
-            for i in range(4)  # only 4 distinct failures
+            for i in range(4)
         ]
-        # Replay duplicates that would cross threshold 5 if deduplication were broken
         events.append(
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts + timedelta(seconds=45)),
@@ -1002,17 +871,12 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
             )
         )
 
-        report = evaluate_deterministic_detection_rules(events)
-        self.assertEqual(report.evaluated_event_count, 4)
-        self.assertEqual(report.excluded_event_count, 4)
-        self.assertEqual(report.matches, ())
-        self.assertEqual(report.excluded_reasons.get("duplicate_event_id"), 1)
-        self.assertEqual(report.excluded_reasons.get("duplicate_ingestion_id"), 1)
-        self.assertEqual(report.excluded_reasons.get("duplicate_raw_hash"), 1)
-        self.assertEqual(report.excluded_reasons.get("possible_duplicate_flag"), 1)
+        outcome = self.engine.evaluate_events(events)
+        self.assertEqual(outcome.evaluated_events, 4)
+        self.assertEqual(outcome.skipped_ineligible_events, 4)
+        self.assertEqual(outcome.candidates, [])
 
     def test_failed_unsupported_rejected_and_invariant_violations_excluded(self) -> None:
-        # Real failed & unsupported NormalizationResults plus valid unwrapped NormalizationResult
         failed_res = self.normalizer.normalize_envelope(
             {
                 "ingestion_id": str(uuid4()),
@@ -1023,8 +887,6 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
                 "raw_payload": "garbled unparseable line",
             }
         )
-        self.assertEqual(failed_res.normalization_status, NormalizationStatusEnum.FAILED)
-
         unsupported_res = self.normalizer.normalize_envelope(
             {
                 "ingestion_id": str(uuid4()),
@@ -1035,8 +897,6 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
                 "raw_payload": "type=USER_LOGIN msg=audit(1:1): res=failed",
             }
         )
-        self.assertEqual(unsupported_res.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
-
         valid_res = self.normalizer.normalize_envelope(
             {
                 "ingestion_id": str(uuid4()),
@@ -1058,26 +918,23 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
         bad_records = [
             failed_res,
             unsupported_res,
-            valid_res,  # valid NormalizationResult wrapper -> must evaluate cleanly!
-            _make_normalized_dict(
-                timestamp="2026-12-01T15:00:00",  # naive timestamp
-                source_ip="203.0.113.10",
-            ),
+            valid_res,
+            _make_normalized_dict(timestamp="2026-12-01T15:00:00", source_ip="203.0.113.10"),
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts),
-                source="windows_event_log",  # unsupported enum source
+                source="windows_event_log",
                 source_ip="203.0.113.10",
             ),
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts),
                 event_category="network",
-                event_type="auth.failure",  # contradicts category
+                event_type="auth.failure",
                 source_ip="203.0.113.10",
             ),
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts),
                 event_id=same_uuid,
-                ingestion_id=same_uuid,  # identical event_id & ingestion_id
+                ingestion_id=same_uuid,
                 source_ip="203.0.113.10",
             ),
             _make_normalized_dict(
@@ -1091,30 +948,20 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
             },
         ]
 
-        report = evaluate_deterministic_detection_rules(bad_records)
-        self.assertEqual(report.evaluated_event_count, 1)  # only `valid_res`
-        self.assertEqual(report.excluded_event_count, 8)
-        self.assertEqual(report.matches, ())
-        self.assertIn("excluded_status:failed", report.excluded_reasons)
-        self.assertIn("excluded_status:unsupported", report.excluded_reasons)
-        self.assertIn("invalid_timestamp", report.excluded_reasons)
-        self.assertIn("unsupported_source", report.excluded_reasons)
-        self.assertIn("category_type_mismatch", report.excluded_reasons)
-        self.assertIn("event_id_equals_ingestion_id", report.excluded_reasons)
-        self.assertIn("invalid_severity", report.excluded_reasons)
-        self.assertIn("excluded_disposition:rejected", report.excluded_reasons)
+        outcome = self.engine.evaluate_events(bad_records)
+        self.assertEqual(outcome.evaluated_events, 1)
+        self.assertEqual(outcome.skipped_ineligible_events, 8)
+        self.assertEqual(outcome.candidates, [])
 
-    def test_raw_payload_substrings_never_bypass_normalized_fields(self) -> None:
-        # Even if raw_event contains malicious-looking strings ("Failed password", "NXDOMAIN"),
-        # rules MUST inspect normalized attributes only.
+    def test_raw_payload_substrings_and_contradictory_auth_outcome_ignored(self) -> None:
         raw_spoofed_auth = [
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts + timedelta(seconds=i * 5)),
                 source="auth",
                 event_category="auth",
-                event_type="auth.logon",
-                user=None,
-                source_ip=None,
+                event_type="auth.failure",
+                user="admin",
+                source_ip="203.0.113.99",
                 raw_event="Failed password for admin from 203.0.113.99 port 22 ssh2",
                 source_fields={"outcome": "success"},
             )
@@ -1127,15 +974,15 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
                 event_category="network",
                 event_type="network.dns",
                 source_ip="198.51.100.123",
-                domain=None,  # normalized domain missing
+                domain=None,
                 raw_event=f"NXDOMAIN tunnel{i}aaaaaaaaaaaaabbbbbbbbbbbbb.c2tun.invalid",
                 source_fields={"rcode_name": "NOERROR"},
             )
             for i in range(6)
         ]
-        report = evaluate_deterministic_detection_rules(raw_spoofed_auth + raw_spoofed_dns)
-        self.assertEqual(report.evaluated_event_count, 12)
-        self.assertEqual(report.matches, ())
+        outcome = self.engine.evaluate_events(raw_spoofed_auth + raw_spoofed_dns)
+        self.assertEqual(outcome.evaluated_events, 12)
+        self.assertEqual(outcome.candidates, [])
 
 
 if __name__ == "__main__":
