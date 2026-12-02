@@ -2,12 +2,38 @@ import * as React from "react"
 import { CheckCircle2, Eye, HelpCircle, ShieldAlert, Slash } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import type { DetectionStatus, SeverityLevel } from "@/types"
+import type { DetectionLifecycleStatus, DetectionStatus, SeverityLevel } from "@/types"
 
 interface DetectionStatusPresentation {
   label: string
   className: string
   Icon: React.ComponentType<{ className?: string }>
+}
+
+export const DAY29_LIFECYCLE_STATUSES: ReadonlyArray<DetectionLifecycleStatus> = [
+  "open",
+  "acknowledged",
+  "closed",
+  "false_positive",
+]
+
+export const ALLOWED_DETECTION_TRANSITIONS: Record<
+  DetectionLifecycleStatus,
+  ReadonlyArray<DetectionLifecycleStatus>
+> = {
+  open: ["acknowledged", "closed", "false_positive"],
+  acknowledged: ["closed", "false_positive"],
+  closed: [],
+  false_positive: [],
+}
+
+export function getAllowedDetectionTransitions(
+  currentStatus: DetectionStatus | string | null | undefined
+): ReadonlyArray<DetectionLifecycleStatus> {
+  const normalized = typeof currentStatus === "string" ? currentStatus.trim().toLowerCase() : ""
+  if (normalized === "open") return ALLOWED_DETECTION_TRANSITIONS.open
+  if (normalized === "acknowledged") return ALLOWED_DETECTION_TRANSITIONS.acknowledged
+  return []
 }
 
 export function getDetectionStatusPresentation(

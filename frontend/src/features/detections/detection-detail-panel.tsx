@@ -11,15 +11,23 @@ import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
 import { DetectionStatusBadge, mapDetectionSeverityLevel } from "./detection-status-badge"
-import type { DetectionResponse } from "@/types"
+import { DetectionLifecycleControls } from "./detection-lifecycle-controls"
+import { DetectionLifecycleHistory } from "./detection-lifecycle-history"
+import type { DetectionLifecycleHistoryEntry, DetectionResponse } from "@/types"
 
 interface DetectionDetailPanelProps {
   detection: DetectionResponse | null
   isLoading: boolean
   error: string | null
   errorCorrelationId?: string | null
+  history?: DetectionLifecycleHistoryEntry[]
+  isHistoryLoading?: boolean
+  historyError?: string | null
+  historyErrorCorrelationId?: string | null
   onBack: () => void
   onRetry?: () => void
+  onRetryHistory?: () => void
+  onStatusUpdated?: (updatedDetection: DetectionResponse) => Promise<void> | void
 }
 
 function DetailRow({
@@ -60,8 +68,14 @@ export function DetectionDetailPanel({
   isLoading,
   error,
   errorCorrelationId = null,
+  history = [],
+  isHistoryLoading = false,
+  historyError = null,
+  historyErrorCorrelationId = null,
   onBack,
   onRetry,
+  onRetryHistory,
+  onStatusUpdated,
 }: DetectionDetailPanelProps) {
   const severityLevel = mapDetectionSeverityLevel(detection?.severity)
 
@@ -167,10 +181,34 @@ export function DetectionDetailPanel({
                 />
                 <DetailRow label="User" value={detection.user} mono />
                 <DetailRow label="Domain" value={detection.domain} mono />
+                <DetailRow
+                  label="Last Status Update"
+                  value={detection.status_updated_at}
+                  mono
+                />
+                <DetailRow label="Status Updated By" value={detection.status_updated_by} mono />
+                <DetailRow label="Status Reason" value={detection.status_reason} />
                 <DetailRow label="Created At" value={detection.created_at} mono />
                 <DetailRow label="Updated At" value={detection.updated_at} mono />
               </dl>
             </section>
+
+            {/* Lifecycle Triage Controls */}
+            <DetectionLifecycleControls
+              key={detection.detection_id}
+              detection={detection}
+              onStatusUpdated={onStatusUpdated}
+              onRefreshRequested={onRetry}
+            />
+
+            {/* Lifecycle Transition History */}
+            <DetectionLifecycleHistory
+              history={history}
+              isLoading={isHistoryLoading}
+              error={historyError}
+              errorCorrelationId={historyErrorCorrelationId}
+              onRetry={onRetryHistory}
+            />
 
             {/* Matched Condition Summary */}
             <section
