@@ -7,6 +7,7 @@ import {
   Shield, 
   LayoutDashboard, 
   FileInput,
+  Radar,
   Bell, 
   ShieldAlert, 
   Search, 
@@ -22,6 +23,7 @@ import { cn } from "@/lib/utils"
 const navigation = [
   { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { name: "Event Ingestion", href: "/events", icon: FileInput },
+  { name: "Detections", href: "/detections", icon: Radar },
   { name: "Alerts", href: "/alerts", icon: Bell },
   { name: "Incidents", href: "/incidents", icon: ShieldAlert },
   { name: "Investigations", href: "/investigations", icon: Search },
