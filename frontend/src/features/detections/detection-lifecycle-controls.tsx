@@ -18,15 +18,10 @@ import type {
   BackendValidationErrorItem,
   DetectionLifecycleStatus,
   DetectionResponse,
+  DetectionStatusUpdateRequest,
 } from "@/types"
 
-interface DetectionLifecycleControlsProps {
-  detection: DetectionResponse
-  onStatusUpdated?: (updatedDetection: DetectionResponse) => Promise<void> | void
-  onRefreshRequested?: () => void
-}
-
-interface StatusUpdateErrorState {
+export interface LifecycleStatusErrorState {
   title: string
   message: string
   correlationId?: string
@@ -34,14 +29,133 @@ interface StatusUpdateErrorState {
   isConflictOrMissing?: boolean
 }
 
+interface DetectionLifecycleControlsProps {
+  detection: DetectionResponse
+  onStatusUpdated?: (updatedDetection: DetectionResponse) => Promise<void> | void
+  onSubmitUpdate?: (
+    detectionId: string,
+    payload: DetectionStatusUpdateRequest
+  ) => Promise<DetectionResponse>
+  isUpdating?: boolean
+  externalError?: LifecycleStatusErrorState | null
+  externalSuccessMessage?: string | null
+  onClearExternalFeedback?: (detectionId: string) => void
+  onRefreshRequested?: () => void
+  isRefreshingDetail?: boolean
+}
+
+interface ScopedTargetStatus {
+  value: DetectionLifecycleStatus | ""
+  forStatus: string
+}
+
+interface ScopedValidationError {
+  message: string
+  forStatus: string
+}
+
+interface ScopedSubmitError {
+  error: LifecycleStatusErrorState
+  forStatus: string
+}
+
+interface ScopedSuccessFeedback {
+  message: string
+  fromStatus: string
+  toStatus: string
+}
+
 const UNSAFE_CONTROL_CHAR_REGEX =
   /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/
+
+function parseTimestampMs(raw?: string | null): number | null {
+  if (!raw || typeof raw !== "string" || !raw.trim()) return null
+  const ms = Date.parse(raw)
+  return Number.isNaN(ms) ? null : ms
+}
+
+/**
+ * Classifies lifecycle update errors into safe, analyst-facing diagnostic messages
+ * without exposing raw stack traces, tracebacks, or database internals.
+ */
+export function classifyLifecycleSubmitError(err: unknown): LifecycleStatusErrorState {
+  if (err instanceof ApiError) {
+    if (err.status === 409) {
+      return {
+        title: "Status Update Conflict",
+        message:
+          "A conflicting or duplicate status update was rejected by the backend (HTTP 409). Refresh to inspect the latest persisted status.",
+        correlationId: err.correlationId,
+        fieldErrors: err.validationErrors.length > 0 ? err.validationErrors : undefined,
+        isConflictOrMissing: true,
+      }
+    }
+    if (err.status === 404) {
+      return {
+        title: "Detection Not Found",
+        message:
+          "The detection could not be found in backend storage (HTTP 404). It may no longer exist.",
+        correlationId: err.correlationId,
+        isConflictOrMissing: true,
+      }
+    }
+    if (err.status === 400 || err.status === 422) {
+      return {
+        title: "Status Validation Failed",
+        message: err.userMessage,
+        correlationId: err.correlationId,
+        fieldErrors: err.validationErrors.length > 0 ? err.validationErrors : undefined,
+      }
+    }
+    if (err.status === 401 || err.status === 403) {
+      return {
+        title: "Authorization Required",
+        message: err.userMessage,
+        correlationId: err.correlationId,
+      }
+    }
+    if (err.status === 503) {
+      return {
+        title: "Service Unavailable",
+        message: err.userMessage,
+        correlationId: err.correlationId,
+      }
+    }
+    if (err.status >= 500) {
+      return {
+        title: "Server Error",
+        message: "The server encountered an unexpected error. Please try again later.",
+        correlationId: err.correlationId,
+      }
+    }
+    return {
+      title: `Update Failed (HTTP ${err.status})`,
+      message: err.userMessage,
+      correlationId: err.correlationId,
+      fieldErrors: err.validationErrors.length > 0 ? err.validationErrors : undefined,
+    }
+  }
+
+  const classified = classifyApiFailure(err, "Unable to update detection lifecycle status.")
+  return {
+    title: classified.label,
+    message: classified.userMessage,
+    correlationId: classified.correlationId,
+  }
+}
 
 export function DetectionLifecycleControls({
   detection,
   onStatusUpdated,
+  onSubmitUpdate,
+  isUpdating: externalUpdating = false,
+  externalError = null,
+  externalSuccessMessage = null,
+  onClearExternalFeedback,
   onRefreshRequested,
+  isRefreshingDetail = false,
 }: DetectionLifecycleControlsProps) {
+  const detectionId = detection.detection_id
   const normalizedCurrentStatus =
     typeof detection.status === "string" ? detection.status.trim().toLowerCase() : ""
   const allowedTargets = React.useMemo(
@@ -50,20 +164,37 @@ export function DetectionLifecycleControls({
   )
   const currentPresentation = getDetectionStatusPresentation(normalizedCurrentStatus)
 
-  const [targetStatus, setTargetStatus] = React.useState<DetectionLifecycleStatus | "">("")
-  const [reasonInput, setReasonInput] = React.useState("")
-  const [validationError, setValidationError] = React.useState<string | null>(null)
-  const [isUpdating, setIsUpdating] = React.useState(false)
-  const [submitError, setSubmitError] = React.useState<StatusUpdateErrorState | null>(null)
-  const [successMessage, setSuccessMessage] = React.useState<string | null>(null)
+  const [targetStatusById, setTargetStatusById] = React.useState<
+    Record<string, ScopedTargetStatus>
+  >({})
+  const [reasonInputById, setReasonInputById] = React.useState<Record<string, string>>({})
+  const [validationErrorById, setValidationErrorById] = React.useState<
+    Record<string, ScopedValidationError>
+  >({})
+  const [submitErrorById, setSubmitErrorById] = React.useState<
+    Record<string, ScopedSubmitError>
+  >({})
+  const [successFeedbackById, setSuccessFeedbackById] = React.useState<
+    Record<string, ScopedSuccessFeedback>
+  >({})
+  const [localUpdatingById, setLocalUpdatingById] = React.useState<Record<string, boolean>>({})
 
-  const isSubmittingRef = React.useRef(false)
+  const inFlightTokenByIdRef = React.useRef<Map<string, number>>(new Map())
+  const latestRequestSeqByIdRef = React.useRef<Map<string, number>>(new Map())
+  const latestKnownUpdatedAtByIdRef = React.useRef<Map<string, number>>(new Map())
   const isMountedRef = React.useRef(true)
-  const activeDetectionIdRef = React.useRef(detection.detection_id)
+  const activeDetectionIdRef = React.useRef(detectionId)
 
   React.useEffect(() => {
-    activeDetectionIdRef.current = detection.detection_id
-  }, [detection.detection_id])
+    activeDetectionIdRef.current = detectionId
+    const propMs = parseTimestampMs(detection.updated_at)
+    if (propMs !== null) {
+      const prevMs = latestKnownUpdatedAtByIdRef.current.get(detectionId)
+      if (prevMs === undefined || propMs > prevMs) {
+        latestKnownUpdatedAtByIdRef.current.set(detectionId, propMs)
+      }
+    }
+  }, [detectionId, detection.updated_at])
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -72,7 +203,61 @@ export function DetectionLifecycleControls({
     }
   }, [])
 
-  const trimmedReasonLength = reasonInput.trim().length
+  const targetEntry = targetStatusById[detectionId]
+  const targetStatus: DetectionLifecycleStatus | "" =
+    targetEntry &&
+    targetEntry.forStatus === normalizedCurrentStatus &&
+    targetEntry.value !== "" &&
+    allowedTargets.includes(targetEntry.value)
+      ? targetEntry.value
+      : ""
+
+  const reasonInput = reasonInputById[detectionId] ?? ""
+  const reasonLength = reasonInput.length
+
+  const validationEntry = validationErrorById[detectionId]
+  const validationError =
+    validationEntry && validationEntry.forStatus === normalizedCurrentStatus
+      ? validationEntry.message
+      : null
+
+  const submitEntry = submitErrorById[detectionId]
+  const localSubmitError =
+    submitEntry && submitEntry.forStatus === normalizedCurrentStatus ? submitEntry.error : null
+  const submitError = externalError ?? localSubmitError
+
+  const successEntry = successFeedbackById[detectionId]
+  const localSuccessMessage =
+    successEntry &&
+    (successEntry.fromStatus === normalizedCurrentStatus ||
+      successEntry.toStatus === normalizedCurrentStatus)
+      ? successEntry.message
+      : null
+  const successMessage = externalSuccessMessage ?? localSuccessMessage
+
+  const isUpdating = Boolean(externalUpdating || localUpdatingById[detectionId])
+
+  const clearFeedbackForDetection = (id: string) => {
+    onClearExternalFeedback?.(id)
+    setValidationErrorById((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    setSubmitErrorById((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    setSuccessFeedbackById((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }
 
   const validateSubmission = ():
     | { ok: true; status: DetectionLifecycleStatus; reason?: string }
@@ -83,19 +268,19 @@ export function DetectionLifecycleControls({
         error: "Select a valid target lifecycle status before submitting.",
       }
     }
-    const trimmedReason = reasonInput.trim()
-    if (trimmedReason.length > MAX_DETECTION_STATUS_REASON_LENGTH) {
+    if (reasonInput.length > MAX_DETECTION_STATUS_REASON_LENGTH) {
       return {
         ok: false,
-        error: `Reason must not exceed ${MAX_DETECTION_STATUS_REASON_LENGTH} characters (currently ${trimmedReason.length}).`,
+        error: `Reason must not exceed ${MAX_DETECTION_STATUS_REASON_LENGTH} characters (currently ${reasonInput.length}).`,
       }
     }
-    if (trimmedReason && UNSAFE_CONTROL_CHAR_REGEX.test(trimmedReason)) {
+    if (reasonInput && UNSAFE_CONTROL_CHAR_REGEX.test(reasonInput)) {
       return {
         ok: false,
         error: "Reason must not contain control characters.",
       }
     }
+    const trimmedReason = reasonInput.trim()
     return {
       ok: true,
       status: targetStatus,
@@ -105,98 +290,118 @@ export function DetectionLifecycleControls({
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (isUpdating || isSubmittingRef.current) return
 
-    setValidationError(null)
-    setSubmitError(null)
-    setSuccessMessage(null)
+    const requestDetectionId = detectionId
+    const requestFromStatus = normalizedCurrentStatus
 
-    const validation = validateSubmission()
-    if (!validation.ok) {
-      setValidationError(validation.error)
+    if (
+      externalUpdating ||
+      localUpdatingById[requestDetectionId] ||
+      inFlightTokenByIdRef.current.has(requestDetectionId)
+    ) {
       return
     }
 
-    const requestDetectionId = detection.detection_id
-    isSubmittingRef.current = true
-    setIsUpdating(true)
+    clearFeedbackForDetection(requestDetectionId)
+
+    const validation = validateSubmission()
+    if (!validation.ok) {
+      setValidationErrorById((prev) => ({
+        ...prev,
+        [requestDetectionId]: { message: validation.error, forStatus: requestFromStatus },
+      }))
+      return
+    }
+
+    const nextSeq = (latestRequestSeqByIdRef.current.get(requestDetectionId) ?? 0) + 1
+    latestRequestSeqByIdRef.current.set(requestDetectionId, nextSeq)
+    inFlightTokenByIdRef.current.set(requestDetectionId, nextSeq)
+
+    setLocalUpdatingById((prev) => ({ ...prev, [requestDetectionId]: true }))
 
     try {
-      const updated = await updateDetectionStatus(requestDetectionId, {
+      const payload: DetectionStatusUpdateRequest = {
         status: validation.status,
         reason: validation.reason,
-      })
+      }
+      const updated = onSubmitUpdate
+        ? await onSubmitUpdate(requestDetectionId, payload)
+        : await updateDetectionStatus(requestDetectionId, payload)
 
-      if (!isMountedRef.current || activeDetectionIdRef.current !== requestDetectionId) {
+      if (latestRequestSeqByIdRef.current.get(requestDetectionId) !== nextSeq) {
         return
       }
+      if (updated.detection_id !== requestDetectionId) {
+        throw new Error("Mismatched detection record received from status update.")
+      }
 
-      if (onStatusUpdated) {
+      const incomingMs = parseTimestampMs(updated.updated_at)
+      const knownMs = latestKnownUpdatedAtByIdRef.current.get(requestDetectionId)
+      if (incomingMs !== null && knownMs !== undefined && incomingMs < knownMs) {
+        // Reject stale older response that arrived after a newer server state.
+        return
+      }
+      if (incomingMs !== null) {
+        latestKnownUpdatedAtByIdRef.current.set(requestDetectionId, incomingMs)
+      }
+
+      if (onStatusUpdated && isMountedRef.current && activeDetectionIdRef.current === requestDetectionId) {
         await onStatusUpdated(updated)
       }
 
-      if (!isMountedRef.current || activeDetectionIdRef.current !== requestDetectionId) {
+      if (!isMountedRef.current || latestRequestSeqByIdRef.current.get(requestDetectionId) !== nextSeq) {
         return
       }
 
-      const nextPresentation = getDetectionStatusPresentation(updated.status)
-      setTargetStatus("")
-      setReasonInput("")
-      setSuccessMessage(`Lifecycle status updated to ${nextPresentation.label}.`)
+      const nextStatus =
+        typeof updated.status === "string" ? updated.status.trim().toLowerCase() : validation.status
+      const nextPresentation = getDetectionStatusPresentation(nextStatus)
+
+      setTargetStatusById((prev) => {
+        if (!(requestDetectionId in prev)) return prev
+        const next = { ...prev }
+        delete next[requestDetectionId]
+        return next
+      })
+      setReasonInputById((prev) => {
+        if (!(requestDetectionId in prev)) return prev
+        const next = { ...prev }
+        delete next[requestDetectionId]
+        return next
+      })
+      setSuccessFeedbackById((prev) => ({
+        ...prev,
+        [requestDetectionId]: {
+          message: `Lifecycle status updated to ${nextPresentation.label}.`,
+          fromStatus: requestFromStatus,
+          toStatus: nextStatus,
+        },
+      }))
     } catch (err) {
-      if (!isMountedRef.current || activeDetectionIdRef.current !== requestDetectionId) {
+      if (
+        !isMountedRef.current ||
+        latestRequestSeqByIdRef.current.get(requestDetectionId) !== nextSeq
+      ) {
         return
       }
-      if (err instanceof ApiError) {
-        if (err.status === 409) {
-          setSubmitError({
-            title: "Status Update Conflict",
-            message:
-              "A conflicting or duplicate status update was rejected by the backend (HTTP 409). Refresh to inspect the latest persisted status.",
-            correlationId: err.correlationId,
-            fieldErrors: err.validationErrors.length > 0 ? err.validationErrors : undefined,
-            isConflictOrMissing: true,
-          })
-        } else if (err.status === 404) {
-          setSubmitError({
-            title: "Detection Not Found",
-            message:
-              "The detection could not be found in backend storage (HTTP 404). It may no longer exist.",
-            correlationId: err.correlationId,
-            isConflictOrMissing: true,
-          })
-        } else {
-          setSubmitError({
-            title:
-              err.status === 400 || err.status === 422
-                ? "Status Validation Failed"
-                : err.status === 401 || err.status === 403
-                  ? "Authorization Required"
-                  : err.status === 503
-                    ? "Service Unavailable"
-                    : err.status >= 500
-                      ? "Server Error"
-                      : `Update Failed (HTTP ${err.status})`,
-            message: err.userMessage,
-            correlationId: err.correlationId,
-            fieldErrors: err.validationErrors.length > 0 ? err.validationErrors : undefined,
-          })
-        }
-      } else {
-        const classified = classifyApiFailure(
-          err,
-          "Unable to update detection lifecycle status."
-        )
-        setSubmitError({
-          title: classified.label,
-          message: classified.userMessage,
-          correlationId: classified.correlationId,
-        })
-      }
+      setSubmitErrorById((prev) => ({
+        ...prev,
+        [requestDetectionId]: {
+          error: classifyLifecycleSubmitError(err),
+          forStatus: requestFromStatus,
+        },
+      }))
     } finally {
-      isSubmittingRef.current = false
+      if (inFlightTokenByIdRef.current.get(requestDetectionId) === nextSeq) {
+        inFlightTokenByIdRef.current.delete(requestDetectionId)
+      }
       if (isMountedRef.current) {
-        setIsUpdating(false)
+        setLocalUpdatingById((prev) => {
+          if (!(requestDetectionId in prev)) return prev
+          const next = { ...prev }
+          delete next[requestDetectionId]
+          return next
+        })
       }
     }
   }
@@ -260,10 +465,12 @@ export function DetectionLifecycleControls({
                   aria-label="Target lifecycle status"
                   value={targetStatus}
                   onChange={(e) => {
-                    setTargetStatus(e.target.value as DetectionLifecycleStatus | "")
-                    setValidationError(null)
-                    setSubmitError(null)
-                    setSuccessMessage(null)
+                    const nextTarget = e.target.value as DetectionLifecycleStatus | ""
+                    setTargetStatusById((prev) => ({
+                      ...prev,
+                      [detectionId]: { value: nextTarget, forStatus: normalizedCurrentStatus },
+                    }))
+                    clearFeedbackForDetection(detectionId)
                   }}
                   className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
                 >
@@ -310,12 +517,12 @@ export function DetectionLifecycleControls({
                 </label>
                 <span
                   className={`font-mono text-[11px] ${
-                    trimmedReasonLength > MAX_DETECTION_STATUS_REASON_LENGTH
-                      ? "text-destructive font-semibold"
+                    reasonLength > MAX_DETECTION_STATUS_REASON_LENGTH
+                      ? "font-semibold text-destructive"
                       : "text-muted-foreground"
                   }`}
                 >
-                  {trimmedReasonLength}/{MAX_DETECTION_STATUS_REASON_LENGTH}
+                  {reasonLength}/{MAX_DETECTION_STATUS_REASON_LENGTH}
                 </span>
               </div>
               <textarea
@@ -324,9 +531,9 @@ export function DetectionLifecycleControls({
                 rows={2}
                 value={reasonInput}
                 onChange={(e) => {
-                  setReasonInput(e.target.value)
-                  setValidationError(null)
-                  setSubmitError(null)
+                  const val = e.target.value
+                  setReasonInputById((prev) => ({ ...prev, [detectionId]: val }))
+                  clearFeedbackForDetection(detectionId)
                 }}
                 placeholder="Optional triage rationale or analyst note (max 500 characters)"
                 className="w-full rounded-md border border-input bg-background px-2.5 py-2 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
@@ -368,11 +575,15 @@ export function DetectionLifecycleControls({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={isRefreshingDetail}
                 onClick={onRefreshRequested}
                 aria-label="Refresh detection detail"
                 className="shrink-0 border-destructive/30 text-destructive hover:bg-destructive/10"
               >
-                <RefreshCw className="mr-1 h-3 w-3" aria-hidden="true" />
+                <RefreshCw
+                  className={`mr-1 h-3 w-3 ${isRefreshingDetail ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
                 Refresh
               </Button>
             )}

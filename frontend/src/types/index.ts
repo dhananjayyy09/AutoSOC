@@ -856,6 +856,13 @@ export interface DetectionLifecycleHistoryResponse {
   has_more?: boolean;
 }
 
+/** Validated query parameters accepted by GET /api/v1/detections/{detection_id}/history. */
+export interface DetectionLifecycleHistoryQueryParams {
+  sort_order?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
+}
+
 /** Request payload accepted by PATCH /api/v1/detections/{detection_id}/status. */
 export interface DetectionStatusUpdateRequest {
   status: DetectionLifecycleStatus;

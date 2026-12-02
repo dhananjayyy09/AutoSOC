@@ -5,22 +5,38 @@ import { Info, ShieldAlert } from "lucide-react"
 import { PageContainer } from "@/components/layout/page-container"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { SeverityBadge } from "@/components/ui/severity-badge"
-import { DetectionList, type DetectionListSnapshot } from "./detection-list"
+import {
+  DEFAULT_DETECTION_LIST_FILTERS,
+  DetectionList,
+  type DetectionListFilterState,
+  type DetectionListSnapshot,
+} from "./detection-list"
 import { DetectionDetailPanel } from "./detection-detail-panel"
 import { DetectionRulesPanel } from "./detection-rules-panel"
 import { DetectionEvaluateControl } from "./detection-evaluate-control"
-import { mapDetectionSeverityLevel } from "./detection-status-badge"
+import {
+  classifyLifecycleSubmitError,
+  type LifecycleStatusErrorState,
+} from "./detection-lifecycle-controls"
+import {
+  getDetectionStatusPresentation,
+  mapDetectionSeverityLevel,
+} from "./detection-status-badge"
 import {
   ApiError,
+  DEFAULT_LIFECYCLE_HISTORY_LIMIT,
+  deduplicateLifecycleHistoryEntries,
   fetchDetectionById,
   fetchDetectionLifecycleHistory,
   fetchDetectionRules,
+  updateDetectionStatus,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
   DetectionLifecycleHistoryEntry,
   DetectionResponse,
   DetectionRuleSummary,
+  DetectionStatusUpdateRequest,
 } from "@/types"
 
 const INITIAL_LIST_SNAPSHOT: DetectionListSnapshot = {
@@ -30,8 +46,42 @@ const INITIAL_LIST_SNAPSHOT: DetectionListSnapshot = {
   error: null,
 }
 
+interface HistoryPaginationState {
+  limit: number
+  offset: number
+  total: number
+  hasMore: boolean
+}
+
+const INITIAL_HISTORY_PAGINATION: HistoryPaginationState = {
+  limit: DEFAULT_LIFECYCLE_HISTORY_LIMIT,
+  offset: 0,
+  total: 0,
+  hasMore: false,
+}
+
+interface ScopedLifecycleErrorEntry {
+  error: LifecycleStatusErrorState
+  forStatus: string
+}
+
+interface ScopedLifecycleSuccessEntry {
+  message: string
+  fromStatus: string
+  toStatus: string
+}
+
+function parseTimestampMs(raw?: string | null): number | null {
+  if (!raw || typeof raw !== "string" || !raw.trim()) return null
+  const ms = Date.parse(raw)
+  return Number.isNaN(ms) ? null : ms
+}
+
 export function DetectionDashboard() {
   const [listSnapshot, setListSnapshot] = React.useState<DetectionListSnapshot>(INITIAL_LIST_SNAPSHOT)
+  const [listFilters, setListFilters] = React.useState<DetectionListFilterState>(
+    DEFAULT_DETECTION_LIST_FILTERS
+  )
   const [listRefreshTrigger, setListRefreshTrigger] = React.useState(0)
 
   const [rules, setRules] = React.useState<DetectionRuleSummary[]>([])
@@ -46,6 +96,10 @@ export function DetectionDashboard() {
   const [isDetailLoading, setIsDetailLoading] = React.useState(false)
   const [detailError, setDetailError] = React.useState<string | null>(null)
   const [detailErrorCorrelationId, setDetailErrorCorrelationId] = React.useState<string | null>(null)
+  const [detailRefreshWarning, setDetailRefreshWarning] = React.useState<string | null>(null)
+  const [detailRefreshWarningCorrelationId, setDetailRefreshWarningCorrelationId] = React.useState<
+    string | null
+  >(null)
 
   const [selectedHistory, setSelectedHistory] = React.useState<DetectionLifecycleHistoryEntry[]>([])
   const [isHistoryLoading, setIsHistoryLoading] = React.useState(false)
@@ -53,11 +107,40 @@ export function DetectionDashboard() {
   const [historyErrorCorrelationId, setHistoryErrorCorrelationId] = React.useState<string | null>(
     null
   )
+  const [historyPagination, setHistoryPagination] = React.useState<HistoryPaginationState>(
+    INITIAL_HISTORY_PAGINATION
+  )
+
+  const [updatingIds, setUpdatingIds] = React.useState<Record<string, boolean>>({})
+  const [lifecycleErrorById, setLifecycleErrorById] = React.useState<
+    Record<string, ScopedLifecycleErrorEntry>
+  >({})
+  const [lifecycleSuccessById, setLifecycleSuccessById] = React.useState<
+    Record<string, ScopedLifecycleSuccessEntry>
+  >({})
 
   const isMountedRef = React.useRef(true)
   const rulesRequestCounterRef = React.useRef(0)
   const detailRequestCounterRef = React.useRef(0)
   const historyRequestCounterRef = React.useRef(0)
+  const activeDetectionIdRef = React.useRef<string | null>(null)
+  const selectedDetectionRef = React.useRef<DetectionResponse | null>(null)
+  const historyPaginationRef = React.useRef<HistoryPaginationState>(INITIAL_HISTORY_PAGINATION)
+  const inFlightUpdateTokensRef = React.useRef<Map<string, number>>(new Map())
+  const latestUpdateSeqByIdRef = React.useRef<Map<string, number>>(new Map())
+  const confirmedDetectionByIdRef = React.useRef<Map<string, DetectionResponse>>(new Map())
+
+  React.useEffect(() => {
+    activeDetectionIdRef.current = selectedDetectionId
+  }, [selectedDetectionId])
+
+  React.useEffect(() => {
+    selectedDetectionRef.current = selectedDetection
+  }, [selectedDetection])
+
+  React.useEffect(() => {
+    historyPaginationRef.current = historyPagination
+  }, [historyPagination])
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -105,84 +188,198 @@ export function DetectionDashboard() {
     }
   }, [enabledOnlyRules, rulesRefreshTick])
 
-  const loadDetectionHistory = React.useCallback(async (detectionId: string, clearFirst = true) => {
-    const requestId = ++historyRequestCounterRef.current
-    if (clearFirst) {
-      setSelectedHistory([])
-    }
-    setIsHistoryLoading(true)
-    setHistoryError(null)
-    setHistoryErrorCorrelationId(null)
+  const reconcileAuthoritativeDetection = React.useCallback(
+    (incoming: DetectionResponse, preferIncomingOnEqualTimestamp = true): DetectionResponse => {
+      const prev = confirmedDetectionByIdRef.current.get(incoming.detection_id)
+      if (prev) {
+        const prevMs = parseTimestampMs(prev.updated_at)
+        const nextMs = parseTimestampMs(incoming.updated_at)
+        if (prevMs !== null && nextMs !== null) {
+          if (nextMs < prevMs) {
+            return prev
+          }
+          if (nextMs === prevMs && !preferIncomingOnEqualTimestamp) {
+            return prev
+          }
+        }
+      }
+      confirmedDetectionByIdRef.current.set(incoming.detection_id, incoming)
+      return incoming
+    },
+    []
+  )
 
-    try {
-      const historyRes = await fetchDetectionLifecycleHistory(detectionId)
-      if (!isMountedRef.current || historyRequestCounterRef.current !== requestId) return
-      setSelectedHistory(historyRes.items)
-    } catch (err) {
-      if (!isMountedRef.current || historyRequestCounterRef.current !== requestId) return
-      const classified = classifyApiFailure(err, "Unable to load lifecycle history.")
-      if (err instanceof ApiError && err.status === 404) {
-        setHistoryError("Lifecycle history not found for this detection (HTTP 404).")
-      } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        setHistoryError("Authorization required to view detection lifecycle history.")
-      } else if (classified.category === "network") {
-        setHistoryError("Unable to reach the backend detection history endpoint.")
-      } else {
-        setHistoryError(classified.userMessage)
+  const loadDetectionHistory = React.useCallback(
+    async (
+      detectionId: string,
+      clearFirst = true,
+      targetOffset = 0,
+      targetLimit = DEFAULT_LIFECYCLE_HISTORY_LIMIT
+    ) => {
+      const requestId = ++historyRequestCounterRef.current
+      if (clearFirst) {
+        setSelectedHistory([])
       }
-      setHistoryErrorCorrelationId(classified.correlationId ?? null)
-    } finally {
-      if (isMountedRef.current && historyRequestCounterRef.current === requestId) {
-        setIsHistoryLoading(false)
-      }
-    }
-  }, [])
-
-  const loadDetectionDetailOnly = React.useCallback(
-    async (detectionId: string, preserveCurrent = false) => {
-      const requestId = ++detailRequestCounterRef.current
-      setSelectedDetectionId(detectionId)
-      if (!preserveCurrent) {
-        setSelectedDetection(null)
-        setIsDetailLoading(true)
-      }
-      setDetailError(null)
-      setDetailErrorCorrelationId(null)
+      setIsHistoryLoading(true)
+      setHistoryError(null)
+      setHistoryErrorCorrelationId(null)
 
       try {
-        const detail = await fetchDetectionById(detectionId)
-        if (!isMountedRef.current || detailRequestCounterRef.current !== requestId) return
-        setSelectedDetection(detail)
-      } catch (err) {
-        if (!isMountedRef.current || detailRequestCounterRef.current !== requestId) return
-        const classified = classifyApiFailure(err, "Unable to load detection finding detail.")
-        if (err instanceof ApiError && err.status === 404) {
-          setSelectedDetection(null)
-          setDetailError(
-            "Detection finding not found (HTTP 404). The requested detection ID does not exist in persisted records."
-          )
-        } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          setDetailError("Authorization required to view this detection finding.")
-        } else if (classified.category === "network") {
-          setDetailError("Unable to reach the backend detection detail endpoint.")
-        } else {
-          setDetailError(classified.userMessage)
+        const useDefaultQuery =
+          targetOffset === 0 && targetLimit === DEFAULT_LIFECYCLE_HISTORY_LIMIT
+        const historyRes = useDefaultQuery
+          ? await fetchDetectionLifecycleHistory(detectionId)
+          : await fetchDetectionLifecycleHistory(detectionId, {
+              limit: targetLimit,
+              offset: targetOffset,
+            })
+
+        if (
+          !isMountedRef.current ||
+          historyRequestCounterRef.current !== requestId ||
+          activeDetectionIdRef.current !== detectionId
+        ) {
+          return
         }
-        setDetailErrorCorrelationId(classified.correlationId ?? null)
+
+        const dedupedItems = deduplicateLifecycleHistoryEntries(historyRes.items)
+        const resolvedLimit = historyRes.limit ?? targetLimit
+        const resolvedOffset = historyRes.offset ?? targetOffset
+        const resolvedTotal = Math.max(historyRes.total ?? historyRes.count, dedupedItems.length)
+        const resolvedHasMore =
+          typeof historyRes.has_more === "boolean"
+            ? historyRes.has_more
+            : resolvedOffset + dedupedItems.length < resolvedTotal
+
+        setSelectedHistory(dedupedItems)
+        setHistoryPagination({
+          limit: resolvedLimit,
+          offset: resolvedOffset,
+          total: resolvedTotal,
+          hasMore: resolvedHasMore,
+        })
+      } catch (err) {
+        if (
+          !isMountedRef.current ||
+          historyRequestCounterRef.current !== requestId ||
+          activeDetectionIdRef.current !== detectionId
+        ) {
+          return
+        }
+        const classified = classifyApiFailure(err, "Unable to load lifecycle history.")
+        if (err instanceof ApiError && err.status === 404) {
+          setHistoryError("Lifecycle history not found for this detection (HTTP 404).")
+        } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setHistoryError("Authorization required to view detection lifecycle history.")
+        } else if (classified.category === "network") {
+          setHistoryError("Unable to reach the backend detection history endpoint.")
+        } else {
+          setHistoryError(classified.userMessage)
+        }
+        setHistoryErrorCorrelationId(classified.correlationId ?? null)
       } finally {
-        if (isMountedRef.current && detailRequestCounterRef.current === requestId) {
-          setIsDetailLoading(false)
+        if (
+          isMountedRef.current &&
+          historyRequestCounterRef.current === requestId &&
+          activeDetectionIdRef.current === detectionId
+        ) {
+          setIsHistoryLoading(false)
         }
       }
     },
     []
   )
 
+  const loadDetectionDetailOnly = React.useCallback(
+    async (detectionId: string, preserveCurrent = false) => {
+      const requestId = ++detailRequestCounterRef.current
+      activeDetectionIdRef.current = detectionId
+      setSelectedDetectionId(detectionId)
+      if (!preserveCurrent) {
+        setSelectedDetection(null)
+        setIsDetailLoading(true)
+        setDetailError(null)
+        setDetailErrorCorrelationId(null)
+      }
+      setDetailRefreshWarning(null)
+      setDetailRefreshWarningCorrelationId(null)
+
+      try {
+        const detail = await fetchDetectionById(detectionId)
+        if (
+          !isMountedRef.current ||
+          detailRequestCounterRef.current !== requestId ||
+          activeDetectionIdRef.current !== detectionId
+        ) {
+          return
+        }
+        const reconciled = reconcileAuthoritativeDetection(detail, !preserveCurrent)
+        setSelectedDetection(reconciled)
+        setDetailError(null)
+        setDetailErrorCorrelationId(null)
+      } catch (err) {
+        if (
+          !isMountedRef.current ||
+          detailRequestCounterRef.current !== requestId ||
+          activeDetectionIdRef.current !== detectionId
+        ) {
+          return
+        }
+        const classified = classifyApiFailure(err, "Unable to load detection finding detail.")
+        const errMessage =
+          err instanceof ApiError && err.status === 404
+            ? "Detection finding not found (HTTP 404). The requested detection ID does not exist in persisted records."
+            : err instanceof ApiError && (err.status === 401 || err.status === 403)
+              ? "Authorization required to view this detection finding."
+              : classified.category === "network"
+                ? "Unable to reach the backend detection detail endpoint."
+                : classified.userMessage
+
+        const hasVisibleCurrent =
+          preserveCurrent && selectedDetectionRef.current?.detection_id === detectionId
+        if (hasVisibleCurrent && !(err instanceof ApiError && err.status === 404)) {
+          // Keep the last server-confirmed detection rendered on transient refresh failure.
+          setDetailRefreshWarning(errMessage)
+          setDetailRefreshWarningCorrelationId(classified.correlationId ?? null)
+        } else {
+          if (err instanceof ApiError && err.status === 404) {
+            setSelectedDetection(null)
+          }
+          setDetailError(errMessage)
+          setDetailErrorCorrelationId(classified.correlationId ?? null)
+        }
+      } finally {
+        if (
+          isMountedRef.current &&
+          detailRequestCounterRef.current === requestId &&
+          activeDetectionIdRef.current === detectionId
+        ) {
+          setIsDetailLoading(false)
+        }
+      }
+    },
+    [reconcileAuthoritativeDetection]
+  )
+
   const loadDetectionDetail = React.useCallback(
     async (detectionId: string) => {
+      detailRequestCounterRef.current += 1
+      historyRequestCounterRef.current += 1
+      activeDetectionIdRef.current = detectionId
+      setSelectedDetectionId(detectionId)
+      setSelectedDetection(null)
+      setSelectedHistory([])
+      setDetailError(null)
+      setDetailErrorCorrelationId(null)
+      setDetailRefreshWarning(null)
+      setDetailRefreshWarningCorrelationId(null)
+      setHistoryError(null)
+      setHistoryErrorCorrelationId(null)
+      setHistoryPagination(INITIAL_HISTORY_PAGINATION)
+
       await Promise.all([
         loadDetectionDetailOnly(detectionId, false),
-        loadDetectionHistory(detectionId, true),
+        loadDetectionHistory(detectionId, true, 0, DEFAULT_LIFECYCLE_HISTORY_LIMIT),
       ])
     },
     [loadDetectionDetailOnly, loadDetectionHistory]
@@ -195,30 +392,152 @@ export function DetectionDashboard() {
     [loadDetectionDetail]
   )
 
-  const handleStatusUpdated = React.useCallback(
-    async (updatedDetection: DetectionResponse) => {
-      setListRefreshTrigger((prev) => prev + 1)
-      await Promise.all([
-        loadDetectionDetailOnly(updatedDetection.detection_id, true),
-        loadDetectionHistory(updatedDetection.detection_id, false),
-      ])
+  const handleClearLifecycleFeedback = React.useCallback((detectionId: string) => {
+    setLifecycleErrorById((prev) => {
+      if (!(detectionId in prev)) return prev
+      const next = { ...prev }
+      delete next[detectionId]
+      return next
+    })
+    setLifecycleSuccessById((prev) => {
+      if (!(detectionId in prev)) return prev
+      const next = { ...prev }
+      delete next[detectionId]
+      return next
+    })
+  }, [])
+
+  const handleSubmitStatusUpdate = React.useCallback(
+    async (
+      detectionId: string,
+      payload: DetectionStatusUpdateRequest
+    ): Promise<DetectionResponse> => {
+      if (inFlightUpdateTokensRef.current.has(detectionId)) {
+        throw new Error("A lifecycle status update is already in progress for this detection.")
+      }
+
+      const previousDetection =
+        selectedDetectionRef.current?.detection_id === detectionId
+          ? selectedDetectionRef.current
+          : confirmedDetectionByIdRef.current.get(detectionId)
+      const requestFromStatus =
+        typeof previousDetection?.status === "string"
+          ? previousDetection.status.trim().toLowerCase()
+          : ""
+
+      const nextSeq = (latestUpdateSeqByIdRef.current.get(detectionId) ?? 0) + 1
+      latestUpdateSeqByIdRef.current.set(detectionId, nextSeq)
+      inFlightUpdateTokensRef.current.set(detectionId, nextSeq)
+
+      setUpdatingIds((prev) => ({ ...prev, [detectionId]: true }))
+      handleClearLifecycleFeedback(detectionId)
+
+      try {
+        const updatedRaw = await updateDetectionStatus(detectionId, payload)
+
+        if (latestUpdateSeqByIdRef.current.get(detectionId) !== nextSeq) {
+          return updatedRaw
+        }
+
+        const updated = reconcileAuthoritativeDetection(updatedRaw, true)
+        const nextStatus =
+          typeof updated.status === "string"
+            ? updated.status.trim().toLowerCase()
+            : payload.status
+        const nextPresentation = getDetectionStatusPresentation(nextStatus)
+
+        if (isMountedRef.current) {
+          setListRefreshTrigger((prev) => prev + 1)
+
+          if (activeDetectionIdRef.current === detectionId) {
+            // Invalidate older GET detail/history requests before applying confirmed PATCH state.
+            detailRequestCounterRef.current += 1
+            historyRequestCounterRef.current += 1
+            setSelectedDetection(updated)
+            setDetailError(null)
+            setDetailErrorCorrelationId(null)
+            setDetailRefreshWarning(null)
+            setDetailRefreshWarningCorrelationId(null)
+
+            const currentPag = historyPaginationRef.current
+            await Promise.all([
+              loadDetectionDetailOnly(detectionId, true),
+              loadDetectionHistory(detectionId, false, currentPag.offset, currentPag.limit),
+            ])
+          }
+
+          if (
+            isMountedRef.current &&
+            latestUpdateSeqByIdRef.current.get(detectionId) === nextSeq
+          ) {
+            setLifecycleSuccessById((prev) => ({
+              ...prev,
+              [detectionId]: {
+                message: `Lifecycle status updated to ${nextPresentation.label}.`,
+                fromStatus: requestFromStatus,
+                toStatus: nextStatus,
+              },
+            }))
+          }
+        }
+
+        return updated
+      } catch (err) {
+        if (isMountedRef.current && latestUpdateSeqByIdRef.current.get(detectionId) === nextSeq) {
+          setLifecycleErrorById((prev) => ({
+            ...prev,
+            [detectionId]: {
+              error: classifyLifecycleSubmitError(err),
+              forStatus: requestFromStatus,
+            },
+          }))
+        }
+        throw err
+      } finally {
+        if (inFlightUpdateTokensRef.current.get(detectionId) === nextSeq) {
+          inFlightUpdateTokensRef.current.delete(detectionId)
+        }
+        if (isMountedRef.current) {
+          setUpdatingIds((prev) => {
+            if (!(detectionId in prev)) return prev
+            const next = { ...prev }
+            delete next[detectionId]
+            return next
+          })
+        }
+      }
     },
-    [loadDetectionDetailOnly, loadDetectionHistory]
+    [
+      handleClearLifecycleFeedback,
+      loadDetectionDetailOnly,
+      loadDetectionHistory,
+      reconcileAuthoritativeDetection,
+    ]
   )
 
   const handleBackToDetections = React.useCallback(() => {
     detailRequestCounterRef.current += 1
     historyRequestCounterRef.current += 1
+    activeDetectionIdRef.current = null
     setSelectedDetectionId(null)
     setSelectedDetection(null)
     setIsDetailLoading(false)
     setDetailError(null)
     setDetailErrorCorrelationId(null)
+    setDetailRefreshWarning(null)
+    setDetailRefreshWarningCorrelationId(null)
     setSelectedHistory([])
     setIsHistoryLoading(false)
     setHistoryError(null)
     setHistoryErrorCorrelationId(null)
+    setHistoryPagination(INITIAL_HISTORY_PAGINATION)
   }, [])
+
+  const handleRefreshSelectedDetailAndHistory = React.useCallback(() => {
+    if (!selectedDetectionId) return
+    setListRefreshTrigger((prev) => prev + 1)
+    void loadDetectionDetail(selectedDetectionId)
+  }, [selectedDetectionId, loadDetectionDetail])
 
   const handleEvaluationComplete = React.useCallback(() => {
     setListRefreshTrigger((prev) => prev + 1)
@@ -299,6 +618,27 @@ export function DetectionDashboard() {
     : listSnapshot.error
       ? "Unavailable due to query error"
       : "Awaiting backend query"
+
+  const activeNormalizedStatus =
+    typeof selectedDetection?.status === "string"
+      ? selectedDetection.status.trim().toLowerCase()
+      : ""
+  const activeScopedError = selectedDetectionId ? lifecycleErrorById[selectedDetectionId] : undefined
+  const activeLifecycleError =
+    activeScopedError &&
+    (!activeNormalizedStatus || activeScopedError.forStatus === activeNormalizedStatus)
+      ? activeScopedError.error
+      : null
+  const activeScopedSuccess = selectedDetectionId
+    ? lifecycleSuccessById[selectedDetectionId]
+    : undefined
+  const activeLifecycleSuccess =
+    activeScopedSuccess &&
+    (!activeNormalizedStatus ||
+      activeScopedSuccess.fromStatus === activeNormalizedStatus ||
+      activeScopedSuccess.toStatus === activeNormalizedStatus)
+      ? activeScopedSuccess.message
+      : null
 
   return (
     <PageContainer
@@ -445,22 +785,43 @@ export function DetectionDashboard() {
           isLoading={isDetailLoading}
           error={detailError}
           errorCorrelationId={detailErrorCorrelationId}
+          detailRefreshWarning={detailRefreshWarning}
+          detailRefreshWarningCorrelationId={detailRefreshWarningCorrelationId}
           history={selectedHistory}
           isHistoryLoading={isHistoryLoading}
           historyError={historyError}
           historyErrorCorrelationId={historyErrorCorrelationId}
+          historyTotal={historyPagination.total}
+          historyLimit={historyPagination.limit}
+          historyOffset={historyPagination.offset}
+          historyHasMore={historyPagination.hasMore}
           onBack={handleBackToDetections}
           onRetry={() => {
             if (selectedDetectionId) {
-              void loadDetectionDetailOnly(selectedDetectionId, false)
+              void loadDetectionDetailOnly(
+                selectedDetectionId,
+                selectedDetection?.detection_id === selectedDetectionId
+              )
             }
           }}
           onRetryHistory={() => {
             if (selectedDetectionId) {
-              void loadDetectionHistory(selectedDetectionId, false)
+              const cur = historyPaginationRef.current
+              void loadDetectionHistory(selectedDetectionId, false, cur.offset, cur.limit)
             }
           }}
-          onStatusUpdated={handleStatusUpdated}
+          onHistoryPageChange={(nextOffset) => {
+            if (selectedDetectionId) {
+              const cur = historyPaginationRef.current
+              void loadDetectionHistory(selectedDetectionId, false, nextOffset, cur.limit)
+            }
+          }}
+          onSubmitStatusUpdate={handleSubmitStatusUpdate}
+          isUpdatingLifecycle={Boolean(updatingIds[selectedDetectionId])}
+          lifecycleError={activeLifecycleError}
+          lifecycleSuccessMessage={activeLifecycleSuccess}
+          onClearLifecycleFeedback={handleClearLifecycleFeedback}
+          onRefreshLifecycle={handleRefreshSelectedDetailAndHistory}
         />
       ) : (
         <div className="space-y-6">
@@ -473,6 +834,8 @@ export function DetectionDashboard() {
             refreshTrigger={listRefreshTrigger}
             selectedDetectionId={selectedDetectionId}
             rules={rules}
+            initialFilters={listFilters}
+            onFiltersChange={setListFilters}
             onSelectDetection={handleSelectDetection}
             onListStateChange={handleListStateChange}
           />

@@ -36,15 +36,7 @@ export interface DetectionListSnapshot {
   error: string | null
 }
 
-interface DetectionListProps {
-  refreshTrigger?: number
-  selectedDetectionId?: string | null
-  rules?: DetectionRuleSummary[]
-  onSelectDetection?: (detection: DetectionResponse) => void
-  onListStateChange?: (snapshot: DetectionListSnapshot) => void
-}
-
-interface FilterState {
+export interface DetectionListFilterState {
   appliedRuleId: string
   severity: string
   status: string
@@ -56,11 +48,21 @@ interface FilterState {
   offset: number
 }
 
+interface DetectionListProps {
+  refreshTrigger?: number
+  selectedDetectionId?: string | null
+  rules?: DetectionRuleSummary[]
+  initialFilters?: DetectionListFilterState
+  onFiltersChange?: (filters: DetectionListFilterState) => void
+  onSelectDetection?: (detection: DetectionResponse) => void
+  onListStateChange?: (snapshot: DetectionListSnapshot) => void
+}
+
 const RULE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 const UNSAFE_CONTROL_CHAR_REGEX =
   /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/
 
-const DEFAULT_FILTERS: FilterState = {
+export const DEFAULT_DETECTION_LIST_FILTERS: DetectionListFilterState = {
   appliedRuleId: "",
   severity: "",
   status: "",
@@ -70,6 +72,14 @@ const DEFAULT_FILTERS: FilterState = {
   sort_order: "desc",
   limit: DEFAULT_RECENT_EVENTS_LIMIT,
   offset: 0,
+}
+
+function isoToDatetimeLocalValue(iso?: string): string {
+  if (!iso || typeof iso !== "string" || !iso.trim()) return ""
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return ""
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
 }
 
 const SEVERITY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
@@ -120,14 +130,24 @@ export function DetectionList({
   refreshTrigger = 0,
   selectedDetectionId = null,
   rules = [],
+  initialFilters,
+  onFiltersChange,
   onSelectDetection,
   onListStateChange,
 }: DetectionListProps) {
-  const [ruleIdInput, setRuleIdInput] = React.useState("")
-  const [startLocalInput, setStartLocalInput] = React.useState("")
-  const [endLocalInput, setEndLocalInput] = React.useState("")
+  const [ruleIdInput, setRuleIdInput] = React.useState(
+    () => initialFilters?.appliedRuleId ?? ""
+  )
+  const [startLocalInput, setStartLocalInput] = React.useState(
+    () => isoToDatetimeLocalValue(initialFilters?.start_time)
+  )
+  const [endLocalInput, setEndLocalInput] = React.useState(
+    () => isoToDatetimeLocalValue(initialFilters?.end_time)
+  )
   const [filterValidationError, setFilterValidationError] = React.useState<string | null>(null)
-  const [filters, setFilters] = React.useState<FilterState>(DEFAULT_FILTERS)
+  const [filters, setFilters] = React.useState<DetectionListFilterState>(
+    () => initialFilters ?? DEFAULT_DETECTION_LIST_FILTERS
+  )
   const [result, setResult] = React.useState<DetectionListResponse | null>(null)
   const [isFetching, setIsFetching] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -146,6 +166,10 @@ export function DetectionList({
   }, [])
 
   React.useEffect(() => {
+    onFiltersChange?.(filters)
+  }, [filters, onFiltersChange])
+
+  React.useEffect(() => {
     onListStateChange?.({
       result,
       isLoading: isFetching && result === null,
@@ -160,13 +184,14 @@ export function DetectionList({
       filters.status ||
       filters.start_time ||
       filters.end_time ||
-      filters.sort_by !== DEFAULT_FILTERS.sort_by ||
-      filters.sort_order !== DEFAULT_FILTERS.sort_order ||
-      filters.limit !== DEFAULT_FILTERS.limit ||
+      filters.sort_by !== DEFAULT_DETECTION_LIST_FILTERS.sort_by ||
+      filters.sort_order !== DEFAULT_DETECTION_LIST_FILTERS.sort_order ||
+      filters.limit !== DEFAULT_DETECTION_LIST_FILTERS.limit ||
       filters.offset > 0
   )
 
-  const buildApiParams = React.useCallback((state: FilterState): DetectionQueryParams => {
+  const buildApiParams = React.useCallback(
+    (state: DetectionListFilterState): DetectionQueryParams => {
     const parsedSeverity = state.severity ? Number(state.severity) : undefined
     return {
       limit: state.limit,
@@ -320,7 +345,10 @@ export function DetectionList({
     }))
   }
 
-  const handleFilterFieldChange = <K extends keyof FilterState>(field: K, value: FilterState[K]) => {
+  const handleFilterFieldChange = <K extends keyof DetectionListFilterState>(
+    field: K,
+    value: DetectionListFilterState[K]
+  ) => {
     setFilterValidationError(null)
     const validated = validatePendingInputs()
     beginQueryStateReset()
@@ -344,7 +372,7 @@ export function DetectionList({
     setEndLocalInput("")
     setFilterValidationError(null)
     beginQueryStateReset()
-    setFilters(DEFAULT_FILTERS)
+    setFilters(DEFAULT_DETECTION_LIST_FILTERS)
   }
 
   const handleRefresh = () => {
