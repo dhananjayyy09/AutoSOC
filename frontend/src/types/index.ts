@@ -753,3 +753,126 @@ export interface HuntingCampaign {
   findingsCount: number;
   createdAt: string;
 }
+
+// ---------------------------------------------------------------------------
+// Deterministic Detection Foundation Contracts (Day 28)
+// Aligned with backend/app/detection/contracts.py & endpoints/detections.py
+// ---------------------------------------------------------------------------
+
+/** Lifecycle status of deterministic detection findings (DetectionStatusEnum). */
+export type DetectionStatus = "open" | "acknowledged" | "closed" | "false_positive";
+
+/** Supported deterministic evaluation modes (DetectionRuleTypeEnum). */
+export type DetectionRuleType = "single_event" | "time_window";
+
+/** Allowlisted sortable detection columns (DetectionSortField). */
+export type DetectionSortField =
+  | "created_at"
+  | "detection_timestamp"
+  | "severity"
+  | "matched_event_count"
+  | "rule_id"
+  | "status";
+
+/** Lightweight normalized-event provenance reference attached to a detection. */
+export interface DetectionEvidenceRef {
+  event_id: string;
+  timestamp: string;
+  host: string;
+  event_type: string;
+}
+
+/** Safe API representation of a registered deterministic detection rule. */
+export interface DetectionRuleSummary {
+  rule_id: string;
+  rule_name: string;
+  description: string;
+  severity: number;
+  enabled: boolean;
+  rule_type: DetectionRuleType | (string & {});
+  target_event_types: string[];
+  required_fields: string[];
+  matching_conditions: string;
+  window_seconds?: number | null;
+  threshold: number;
+}
+
+/** Envelope returned by GET /api/v1/detections/rules. */
+export interface DetectionRuleListResponse {
+  items: DetectionRuleSummary[];
+  count: number;
+}
+
+/** Safe API representation of a persisted detection finding (DetectionResponse). */
+export interface DetectionResponse {
+  detection_id: string;
+  rule_id: string;
+  rule_name: string;
+  severity: number;
+  detection_timestamp: string;
+  first_observed_timestamp: string;
+  last_observed_timestamp: string;
+  matched_event_count: number;
+  source_ip?: string | null;
+  destination_ip?: string | null;
+  destination_port?: number | null;
+  host?: string | null;
+  user?: string | null;
+  domain?: string | null;
+  matched_condition_summary: string;
+  evidence_event_ids: string[];
+  evidence_refs: DetectionEvidenceRef[];
+  status: DetectionStatus | (string & {});
+  created_at: string;
+  updated_at: string;
+}
+
+/** Bounded, paginated list returned by GET /api/v1/detections. */
+export interface DetectionListResponse {
+  items: DetectionResponse[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+/** Validated query parameters accepted by GET /api/v1/detections. */
+export interface DetectionQueryParams {
+  limit?: number;
+  offset?: number;
+  rule_id?: string;
+  severity?: number;
+  status?: DetectionStatus | string;
+  start_time?: string;
+  end_time?: string;
+  sort_by?: DetectionSortField;
+  sort_order?: "asc" | "desc";
+}
+
+/** Request payload accepted by POST /api/v1/detections/evaluate. */
+export interface DetectionEvaluationRequest {
+  start_time?: string | null;
+  end_time?: string | null;
+  rule_ids?: string[] | null;
+  limit?: number;
+}
+
+/** Sanitized summary when an isolated rule fails during evaluation. */
+export interface DetectionRuleErrorSummary {
+  rule_id: string;
+  error: string;
+}
+
+/** Summary returned by POST /api/v1/detections/evaluate. */
+export interface DetectionEvaluationResponse {
+  evaluated_events: number;
+  skipped_ineligible_events: number;
+  rules_executed: number;
+  matches_found: number;
+  created_count: number;
+  updated_count: number;
+  deduplicated_count: number;
+  rule_errors: DetectionRuleErrorSummary[];
+  detections: DetectionResponse[];
+}

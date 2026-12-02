@@ -10,6 +10,15 @@ import type {
   AiProviderStatusResult,
   ApiFailureCategory,
   BackendValidationErrorItem,
+  DetectionEvaluationRequest,
+  DetectionEvaluationResponse,
+  DetectionEvidenceRef,
+  DetectionListResponse,
+  DetectionQueryParams,
+  DetectionResponse,
+  DetectionRuleErrorSummary,
+  DetectionRuleListResponse,
+  DetectionRuleSummary,
   EventEnrichmentContext,
   EventEnrichmentContextSections,
   EventEnrichmentProvenance,
@@ -483,6 +492,9 @@ export const checkSystemInfo = async (): Promise<{
 export const EVENT_INGEST_ENDPOINT = "/api/v1/events/ingest";
 export const EVENTS_LIST_ENDPOINT = "/api/v1/events/ingested";
 export const EVENTS_NORMALIZED_ENDPOINT = "/api/v1/events/normalized";
+export const DETECTIONS_ENDPOINT = "/api/v1/detections";
+export const DETECTION_RULES_ENDPOINT = "/api/v1/detections/rules";
+export const DETECTION_EVALUATE_ENDPOINT = "/api/v1/detections/evaluate";
 export const TI_PROVIDERS_STATUS_ENDPOINT = "/api/v1/events/threat-intelligence/providers";
 /** Day 12+ backend LLM provider operational status endpoint (mounted at /api/v1/llm/status). */
 export const AI_PROVIDER_STATUS_ENDPOINT = "/api/v1/llm/status";
@@ -491,6 +503,9 @@ export const MAX_QUERY_LIMIT = 100;
 export const MAX_QUERY_OFFSET = 10_000;
 export const MAX_SEARCH_LENGTH = 128;
 export const MAX_EVENT_TYPE_LENGTH = 64;
+export const MAX_RULE_ID_LENGTH = 64;
+export const DEFAULT_DETECTIONS_EVALUATE_LIMIT = 500;
+export const MAX_DETECTIONS_EVALUATE_LIMIT = 2000;
 export const MAX_HOST_LENGTH = 255;
 export const MAX_DOMAIN_LENGTH = 253;
 export const MAX_IP_LENGTH = 45;
@@ -1599,4 +1614,331 @@ export const fetchAiProviderStatus = async (
     }
     throw error;
   }
+};
+
+// ---------------------------------------------------------------------------
+// Deterministic Detection Foundation Endpoints (Day 28)
+// Aligned strictly with backend/app/detection/contracts.py & detections.py
+// ---------------------------------------------------------------------------
+
+function normalizeDetectionEvidenceRef(raw: unknown): DetectionEvidenceRef | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const eventId = typeof obj.event_id === "string" ? obj.event_id.trim() : "";
+  if (!eventId) return null;
+  return {
+    event_id: eventId,
+    timestamp: typeof obj.timestamp === "string" ? obj.timestamp : "",
+    host: typeof obj.host === "string" ? obj.host : "",
+    event_type: typeof obj.event_type === "string" ? obj.event_type : "",
+  };
+}
+
+function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const detectionId = typeof obj.detection_id === "string" ? obj.detection_id.trim() : "";
+  const ruleId = typeof obj.rule_id === "string" ? obj.rule_id.trim() : "";
+  const ruleName = typeof obj.rule_name === "string" ? obj.rule_name.trim() : "";
+  if (!detectionId || !ruleId || !ruleName) return null;
+
+  const rawSeverity = sanitizeNonNegativeNumber(obj.severity);
+  const severity =
+    rawSeverity !== null && Number.isInteger(rawSeverity) && rawSeverity >= 1 && rawSeverity <= 5
+      ? rawSeverity
+      : 1;
+
+  const rawEvidenceIds = Array.isArray(obj.evidence_event_ids)
+    ? obj.evidence_event_ids.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0
+      )
+    : [];
+  const rawEvidenceRefs = Array.isArray(obj.evidence_refs)
+    ? obj.evidence_refs
+        .map(normalizeDetectionEvidenceRef)
+        .filter((ref): ref is DetectionEvidenceRef => ref !== null)
+    : [];
+
+  return {
+    detection_id: detectionId,
+    rule_id: ruleId,
+    rule_name: ruleName,
+    severity,
+    detection_timestamp:
+      typeof obj.detection_timestamp === "string" ? obj.detection_timestamp : "",
+    first_observed_timestamp:
+      typeof obj.first_observed_timestamp === "string" ? obj.first_observed_timestamp : "",
+    last_observed_timestamp:
+      typeof obj.last_observed_timestamp === "string" ? obj.last_observed_timestamp : "",
+    matched_event_count: sanitizeNonNegativeNumber(obj.matched_event_count) ?? 0,
+    source_ip: typeof obj.source_ip === "string" ? obj.source_ip : null,
+    destination_ip: typeof obj.destination_ip === "string" ? obj.destination_ip : null,
+    destination_port: sanitizeNonNegativeNumber(obj.destination_port),
+    host: typeof obj.host === "string" ? obj.host : null,
+    user: typeof obj.user === "string" ? obj.user : null,
+    domain: typeof obj.domain === "string" ? obj.domain : null,
+    matched_condition_summary:
+      typeof obj.matched_condition_summary === "string" ? obj.matched_condition_summary : "",
+    evidence_event_ids: rawEvidenceIds,
+    evidence_refs: rawEvidenceRefs,
+    status:
+      typeof obj.status === "string" && obj.status.trim()
+        ? obj.status.trim().toLowerCase()
+        : "open",
+    created_at: typeof obj.created_at === "string" ? obj.created_at : "",
+    updated_at: typeof obj.updated_at === "string" ? obj.updated_at : "",
+  };
+}
+
+function normalizeDetectionRuleSummary(raw: unknown): DetectionRuleSummary | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const ruleId = typeof obj.rule_id === "string" ? obj.rule_id.trim() : "";
+  const ruleName = typeof obj.rule_name === "string" ? obj.rule_name.trim() : "";
+  if (!ruleId || !ruleName) return null;
+
+  const rawSeverity = sanitizeNonNegativeNumber(obj.severity);
+  const severity =
+    rawSeverity !== null && Number.isInteger(rawSeverity) && rawSeverity >= 1 && rawSeverity <= 5
+      ? rawSeverity
+      : 1;
+
+  return {
+    rule_id: ruleId,
+    rule_name: ruleName,
+    description: typeof obj.description === "string" ? obj.description : "",
+    severity,
+    enabled: typeof obj.enabled === "boolean" ? obj.enabled : true,
+    rule_type:
+      typeof obj.rule_type === "string" && obj.rule_type.trim()
+        ? obj.rule_type.trim().toLowerCase()
+        : "single_event",
+    target_event_types: asStringArray(obj.target_event_types) ?? [],
+    required_fields: asStringArray(obj.required_fields) ?? [],
+    matching_conditions:
+      typeof obj.matching_conditions === "string" ? obj.matching_conditions : "",
+    window_seconds: sanitizeNonNegativeNumber(obj.window_seconds),
+    threshold: sanitizeNonNegativeNumber(obj.threshold) ?? 1,
+  };
+}
+
+/**
+ * Builds a validated query string for GET /api/v1/detections using only
+ * parameters accepted by backend DetectionQueryParams.
+ */
+export function buildDetectionsQueryString(params: DetectionQueryParams = {}): string {
+  const searchParams = new URLSearchParams();
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  searchParams.set("limit", String(safeLimit));
+
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  if (safeOffset > 0) {
+    searchParams.set("offset", String(safeOffset));
+  }
+
+  const trimmedRuleId = params.rule_id?.trim();
+  if (trimmedRuleId) {
+    searchParams.set("rule_id", trimmedRuleId.slice(0, MAX_RULE_ID_LENGTH));
+  }
+
+  if (
+    typeof params.severity === "number" &&
+    Number.isInteger(params.severity) &&
+    params.severity >= 1 &&
+    params.severity <= 5
+  ) {
+    searchParams.set("severity", String(params.severity));
+  }
+
+  const trimmedStatus = params.status?.trim().toLowerCase();
+  if (trimmedStatus) {
+    searchParams.set("status", trimmedStatus);
+  }
+
+  const trimmedStart = params.start_time?.trim();
+  if (trimmedStart) {
+    searchParams.set("start_time", trimmedStart);
+  }
+
+  const trimmedEnd = params.end_time?.trim();
+  if (trimmedEnd) {
+    searchParams.set("end_time", trimmedEnd);
+  }
+
+  if (params.sort_by) {
+    searchParams.set("sort_by", params.sort_by);
+  }
+
+  if (params.sort_order) {
+    searchParams.set("sort_order", params.sort_order);
+  }
+
+  return searchParams.toString();
+}
+
+/**
+ * Retrieves registered deterministic detection rules from
+ * GET /api/v1/detections/rules.
+ */
+export const fetchDetectionRules = async (
+  enabledOnly = false
+): Promise<DetectionRuleListResponse> => {
+  const suffix = enabledOnly ? "?enabled_only=true" : "";
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${DETECTION_RULES_ENDPOINT}${suffix}`,
+    { cache: "no-store" }
+  );
+
+  if (!res || typeof res !== "object" || Array.isArray(res) || !Array.isArray(res.items)) {
+    throw new Error("Malformed response from detection rules endpoint");
+  }
+
+  const items = res.items
+    .map(normalizeDetectionRuleSummary)
+    .filter((item): item is DetectionRuleSummary => item !== null);
+
+  if (res.items.length > 0 && items.length === 0) {
+    throw new Error("Malformed response from detection rules endpoint");
+  }
+
+  return {
+    items,
+    count: sanitizeNonNegativeNumber(res.count) ?? items.length,
+  };
+};
+
+/**
+ * Queries persisted deterministic detection findings from GET /api/v1/detections.
+ */
+export const queryDetections = async (
+  params: DetectionQueryParams = {}
+): Promise<DetectionListResponse> => {
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  const queryString = buildDetectionsQueryString({
+    ...params,
+    limit: safeLimit,
+    offset: safeOffset,
+  });
+
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${DETECTIONS_ENDPOINT}?${queryString}`,
+    { cache: "no-store" }
+  );
+
+  if (!res || typeof res !== "object" || Array.isArray(res) || !Array.isArray(res.items)) {
+    throw new Error("Malformed response from detections endpoint");
+  }
+
+  const items = res.items
+    .map(normalizeDetectionRecord)
+    .filter((item): item is DetectionResponse => item !== null);
+
+  if (res.items.length > 0 && items.length === 0) {
+    throw new Error("Malformed response from detections endpoint");
+  }
+
+  const resolvedOffset = sanitizeNonNegativeNumber(res.offset) ?? safeOffset;
+  const resolvedLimit = sanitizeNonNegativeNumber(res.limit) ?? safeLimit;
+  const resolvedTotal = sanitizeNonNegativeNumber(res.total) ?? items.length;
+  const resolvedHasMore =
+    typeof res.has_more === "boolean"
+      ? res.has_more
+      : resolvedOffset + items.length < resolvedTotal;
+
+  return {
+    items,
+    count: sanitizeNonNegativeNumber(res.count) ?? items.length,
+    total: resolvedTotal,
+    limit: resolvedLimit,
+    offset: resolvedOffset,
+    has_more: resolvedHasMore,
+  };
+};
+
+/**
+ * Retrieves a single persisted detection finding by detection_id from
+ * GET /api/v1/detections/{detection_id}.
+ */
+export const fetchDetectionById = async (detectionId: string): Promise<DetectionResponse> => {
+  const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
+  if (!trimmedId) {
+    throw new Error("Detection ID is required");
+  }
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${DETECTIONS_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
+    { cache: "no-store" }
+  );
+  const mapped = normalizeDetectionRecord(res);
+  if (!mapped) {
+    throw new Error("Malformed response from detection detail endpoint");
+  }
+  return mapped;
+};
+
+/**
+ * Triggers controlled deterministic rule evaluation over stored normalized events via
+ * POST /api/v1/detections/evaluate.
+ */
+export const evaluateDetections = async (
+  request: DetectionEvaluationRequest = {}
+): Promise<DetectionEvaluationResponse> => {
+  const body: DetectionEvaluationRequest = {};
+  if (typeof request.start_time === "string" && request.start_time.trim()) {
+    body.start_time = request.start_time.trim();
+  }
+  if (typeof request.end_time === "string" && request.end_time.trim()) {
+    body.end_time = request.end_time.trim();
+  }
+  if (Array.isArray(request.rule_ids) && request.rule_ids.length > 0) {
+    body.rule_ids = request.rule_ids
+      .map((id) => (typeof id === "string" ? id.trim() : ""))
+      .filter((id) => id.length > 0);
+  }
+  if (typeof request.limit === "number" && Number.isFinite(request.limit)) {
+    body.limit = Math.max(
+      1,
+      Math.min(Math.floor(request.limit), MAX_DETECTIONS_EVALUATE_LIMIT)
+    );
+  } else {
+    body.limit = DEFAULT_DETECTIONS_EVALUATE_LIMIT;
+  }
+
+  const res = await ApiClient.post<Record<string, unknown>>(DETECTION_EVALUATE_ENDPOINT, body);
+  if (!res || typeof res !== "object" || Array.isArray(res)) {
+    throw new Error("Malformed response from detection evaluation endpoint");
+  }
+
+  const evaluatedEvents = sanitizeNonNegativeNumber(res.evaluated_events);
+  const rulesExecuted = sanitizeNonNegativeNumber(res.rules_executed);
+  if (evaluatedEvents === null || rulesExecuted === null) {
+    throw new Error("Malformed response from detection evaluation endpoint");
+  }
+
+  const ruleErrors: DetectionRuleErrorSummary[] = Array.isArray(res.rule_errors)
+    ? res.rule_errors
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          rule_id: sanitizeOperationalText(item.rule_id, 64) ?? "unknown_rule",
+          error: sanitizeOperationalText(item.error, 180) ?? "Rule evaluation error",
+        }))
+    : [];
+
+  const detections = Array.isArray(res.detections)
+    ? res.detections
+        .map(normalizeDetectionRecord)
+        .filter((item): item is DetectionResponse => item !== null)
+    : [];
+
+  return {
+    evaluated_events: evaluatedEvents,
+    skipped_ineligible_events: sanitizeNonNegativeNumber(res.skipped_ineligible_events) ?? 0,
+    rules_executed: rulesExecuted,
+    matches_found: sanitizeNonNegativeNumber(res.matches_found) ?? detections.length,
+    created_count: sanitizeNonNegativeNumber(res.created_count) ?? 0,
+    updated_count: sanitizeNonNegativeNumber(res.updated_count) ?? 0,
+    deduplicated_count: sanitizeNonNegativeNumber(res.deduplicated_count) ?? 0,
+    rule_errors: ruleErrors,
+    detections,
+  };
 };
