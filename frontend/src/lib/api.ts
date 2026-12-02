@@ -1977,8 +1977,8 @@ export const evaluateDetections = async (
 };
 
 // ---------------------------------------------------------------------------
-// Detection Lifecycle Management Endpoints (Day 29 — Isolated Typed Contract)
-// Assumed contract until DJ publishes Day 29 backend endpoints:
+// Detection Lifecycle Management Endpoints (Day 29)
+// Reconciled canonical backend contract (`backend/app/api/v1/endpoints/detections.py`):
 //   - GET   /api/v1/detections/{detection_id}/history
 //   - PATCH /api/v1/detections/{detection_id}/status
 // ---------------------------------------------------------------------------
@@ -2074,16 +2074,36 @@ export const fetchDetectionLifecycleHistory = async (
     })
     .map((wrapped) => wrapped.entry);
 
+  const count = sanitizeNonNegativeNumber(res.count) ?? sortedItems.length;
+  const total = sanitizeNonNegativeNumber(res.total) ?? count;
+  const offset = sanitizeNonNegativeNumber(res.offset) ?? 0;
+  const limit = sanitizeNonNegativeNumber(res.limit);
+  const hasMore =
+    typeof res.has_more === "boolean" ? res.has_more : offset + sortedItems.length < total;
+
   return {
+    detection_id:
+      typeof res.detection_id === "string" && res.detection_id.trim()
+        ? res.detection_id.trim()
+        : trimmedId,
+    current_status:
+      typeof res.current_status === "string" && res.current_status.trim()
+        ? res.current_status.trim().toLowerCase()
+        : undefined,
     items: sortedItems,
-    count: sanitizeNonNegativeNumber(res.count) ?? sortedItems.length,
+    count,
+    total,
+    ...(limit !== null ? { limit } : {}),
+    offset,
+    has_more: hasMore,
   };
 };
 
 /**
  * Persists a detection lifecycle transition via
  * PATCH /api/v1/detections/{detection_id}/status.
- * Never fabricates persisted state; validates the backend DetectionResponse DTO.
+ * Validates the backend DetectionStatusUpdateResponse envelope and unwraps
+ * the nested `detection` object without fabricating or coercing state.
  */
 export const updateDetectionStatus = async (
   detectionId: string,
@@ -2094,25 +2114,27 @@ export const updateDetectionStatus = async (
     throw new Error("Detection ID is required");
   }
 
-  const targetStatus =
-    typeof payload?.status === "string"
-      ? (payload.status.trim().toLowerCase() as DetectionLifecycleStatus)
-      : ("" as DetectionLifecycleStatus);
-  if (!VALID_LIFECYCLE_STATUSES.has(targetStatus)) {
+  const rawStatus = typeof payload?.status === "string" ? payload.status : "";
+  if (!VALID_LIFECYCLE_STATUSES.has(rawStatus as DetectionLifecycleStatus)) {
     throw new Error("Invalid detection lifecycle status requested");
   }
 
-  const body: DetectionStatusUpdateRequest = { status: targetStatus };
+  const body: DetectionStatusUpdateRequest = {
+    status: rawStatus as DetectionLifecycleStatus,
+  };
   if (typeof payload.reason === "string") {
+    if (LIFECYCLE_REASON_CONTROL_CHAR_RE.test(payload.reason)) {
+      throw new Error("Reason must not contain control characters");
+    }
     const trimmedReason = payload.reason.trim();
     if (trimmedReason) {
-      if (trimmedReason.length > MAX_DETECTION_STATUS_REASON_LENGTH) {
+      if (
+        payload.reason.length > MAX_DETECTION_STATUS_REASON_LENGTH ||
+        trimmedReason.length > MAX_DETECTION_STATUS_REASON_LENGTH
+      ) {
         throw new Error(
           `Reason must not exceed ${MAX_DETECTION_STATUS_REASON_LENGTH} characters`
         );
-      }
-      if (LIFECYCLE_REASON_CONTROL_CHAR_RE.test(trimmedReason)) {
-        throw new Error("Reason must not contain control characters");
       }
       body.reason = trimmedReason;
     }
@@ -2123,7 +2145,24 @@ export const updateDetectionStatus = async (
     body
   );
 
-  const mapped = normalizeDetectionRecord(res);
+  if (!res || typeof res !== "object" || Array.isArray(res) || !("detection" in res)) {
+    throw new Error("Malformed response from detection lifecycle update endpoint");
+  }
+
+  const previousStatus =
+    typeof res.previous_status === "string" ? res.previous_status.trim() : "";
+  const currentStatus =
+    typeof res.current_status === "string" ? res.current_status.trim() : "";
+  if (
+    !previousStatus ||
+    !currentStatus ||
+    typeof res.transitioned !== "boolean" ||
+    typeof res.idempotent !== "boolean"
+  ) {
+    throw new Error("Malformed response from detection lifecycle update endpoint");
+  }
+
+  const mapped = normalizeDetectionRecord(res.detection);
   if (!mapped) {
     throw new Error("Malformed response from detection lifecycle update endpoint");
   }

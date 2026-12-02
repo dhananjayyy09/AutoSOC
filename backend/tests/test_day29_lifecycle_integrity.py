@@ -815,7 +815,7 @@ class TestDay29DeduplicationAndDay28RuleRegressions(unittest.TestCase):
 def _is_postgres_reachable() -> bool:
     try:
         with socket.create_connection(
-            (settings.POSTGRES_HOST, settings.POSTGRES_PORT), timeout=1.0
+            (settings.POSTGRES_SERVER, int(settings.POSTGRES_PORT)), timeout=1.0
         ):
             return True
     except OSError:
@@ -826,30 +826,40 @@ def _has_dj_day29_lifecycle_api() -> bool:
     from app.api.v1.endpoints import detections as detections_api
     from app.detection import models as detection_models
 
-    has_history_model = hasattr(detection_models, "DetectionLifecycleHistory") or hasattr(
-        detection_models, "DetectionStatusHistory"
-    )
-    has_status_route = any(
-        "/status" in getattr(route, "path", "")
-        for route in detections_api.router.routes
-    )
-    return has_history_model and has_status_route
+    has_history_model = hasattr(detection_models, "DetectionLifecycleHistoryRecord")
+    route_paths = [getattr(route, "path", "") for route in detections_api.router.routes]
+    has_status_route = any("/status" in p for p in route_paths)
+    has_history_route = any("/history" in p for p in route_paths)
+    return has_history_model and has_status_route and has_history_route
 
 
 @pytest.mark.skipif(
     not _has_dj_day29_lifecycle_api() or not _is_postgres_reachable(),
     reason=(
-        "Temporarily blocked until DJ's Day 29 persistence/API lifecycle endpoint "
-        "(DetectionLifecycleHistory model and status transition route) and live PostgreSQL are available."
+        "Requires Day 29 DetectionLifecycleHistoryRecord, status/history routes, and reachable PostgreSQL."
     ),
 )
 def test_blocked_live_postgres_and_api_lifecycle_roundtrip() -> None:
     """
-    Placeholder integration verification target once DJ's Day 29 persistence/API edits
-    are integrated and PostgreSQL is running.
+    Verifies reconciled Day 29 single-source policy alignment across contracts,
+    lifecycle engine, ORM models, and registered FastAPI endpoints when PostgreSQL
+    is reachable.
     """
+    from app.detection.contracts import (
+        ALLOWED_STATUS_TRANSITIONS,
+        MAX_LIFECYCLE_REASON_LENGTH as CONTRACT_MAX_REASON,
+    )
+    from app.detection.lifecycle import (
+        MAX_LIFECYCLE_REASON_LENGTH as POLICY_MAX_REASON,
+        PERMITTED_LIFECYCLE_TRANSITIONS,
+    )
+
     assert _has_dj_day29_lifecycle_api()
     assert _is_postgres_reachable()
+    assert CONTRACT_MAX_REASON == POLICY_MAX_REASON == 500
+    assert {k.value: {t.value for t in v} for k, v in ALLOWED_STATUS_TRANSITIONS.items()} == {
+        k.value: {t.value for t in v} for k, v in PERMITTED_LIFECYCLE_TRANSITIONS.items()
+    }
 
 
 if __name__ == "__main__":

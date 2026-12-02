@@ -126,8 +126,10 @@ describe("Day 29 — Lifecycle API Client Contract & Sorting (Mocked HTTP)", () 
     jest.restoreAllMocks()
   })
 
-  it("fetchDetectionLifecycleHistory sorts entries chronologically and handles missing optional fields", async () => {
+  it("fetchDetectionLifecycleHistory sorts entries chronologically, preserves pagination envelope, and handles missing optional fields", async () => {
     const getSpy = jest.spyOn(actualApi.ApiClient, "get").mockResolvedValueOnce({
+      detection_id: "det/id 1",
+      current_status: "closed",
       items: [
         {
           history_id: "h-2",
@@ -149,6 +151,10 @@ describe("Day 29 — Lifecycle API Client Contract & Sorting (Mocked HTTP)", () 
         },
       ],
       count: 2,
+      total: 2,
+      limit: 20,
+      offset: 0,
+      has_more: false,
     })
 
     const res = await actualApi.fetchDetectionLifecycleHistory("det/id 1")
@@ -156,6 +162,12 @@ describe("Day 29 — Lifecycle API Client Contract & Sorting (Mocked HTTP)", () 
       "/api/v1/detections/det%2Fid%201/history",
       { cache: "no-store" }
     )
+    expect(res.detection_id).toBe("det/id 1")
+    expect(res.current_status).toBe("closed")
+    expect(res.total).toBe(2)
+    expect(res.limit).toBe(20)
+    expect(res.offset).toBe(0)
+    expect(res.has_more).toBe(false)
     expect(res.items.map((i) => i.history_id)).toEqual(["h-1", "h-2"])
     expect(res.items[0].actor).toBeNull()
     expect(res.items[0].reason).toBeNull()
@@ -176,29 +188,107 @@ describe("Day 29 — Lifecycle API Client Contract & Sorting (Mocked HTTP)", () 
     )
   })
 
-  it("updateDetectionStatus sends PATCH request with validated status and trimmed optional reason", async () => {
-    const patchSpy = jest.spyOn(actualApi.ApiClient, "patch").mockResolvedValueOnce(
-      makeDetection({
-        status: "acknowledged",
-        status_updated_at: "2026-12-02T11:05:00Z",
-        status_updated_by: "tier1_analyst",
-        status_reason: "Investigating brute-force origin",
-      })
-    )
-
-    const updated = await actualApi.updateDetectionStatus("det-day29-001", {
+  it("updateDetectionStatus sends PATCH request, unwraps nested backend DetectionStatusUpdateResponse, and enforces strict 500-char reason & status rules", async () => {
+    const exact500 = "R".repeat(500)
+    const nestedAck = makeDetection({
       status: "acknowledged",
+      status_updated_at: "2026-12-02T11:05:00Z",
+      status_updated_by: null,
+      status_reason: exact500,
+    })
+    const nestedClosed = makeDetection({
+      status: "closed",
+      status_updated_at: "2026-12-02T11:10:00Z",
+      status_updated_by: null,
+      status_reason: "Investigating brute-force origin",
+    })
+    const patchSpy = jest
+      .spyOn(actualApi.ApiClient, "patch")
+      .mockResolvedValueOnce({
+        detection: nestedAck,
+        previous_status: "open",
+        current_status: "acknowledged",
+        transitioned: true,
+        idempotent: false,
+        history_entry: {
+          history_id: "hist-1",
+          detection_id: "det-day29-001",
+          previous_status: "open",
+          new_status: "acknowledged",
+          changed_at: "2026-12-02T11:05:00Z",
+          actor: null,
+          reason: exact500,
+        },
+      })
+      .mockResolvedValueOnce({
+        detection: nestedAck,
+        previous_status: "acknowledged",
+        current_status: "acknowledged",
+        transitioned: false,
+        idempotent: true,
+        history_entry: null,
+      })
+      .mockResolvedValueOnce({
+        detection: nestedClosed,
+        previous_status: "acknowledged",
+        current_status: "closed",
+        transitioned: true,
+        idempotent: false,
+        history_entry: {
+          history_id: "hist-2",
+          detection_id: "det-day29-001",
+          previous_status: "acknowledged",
+          new_status: "closed",
+          changed_at: "2026-12-02T11:10:00Z",
+          actor: null,
+          reason: "Investigating brute-force origin",
+        },
+      })
+      .mockResolvedValueOnce(makeDetection({ status: "closed" }))
+
+    const updatedExact500 = await actualApi.updateDetectionStatus("det-day29-001", {
+      status: "acknowledged",
+      reason: exact500,
+    })
+    expect(patchSpy).toHaveBeenNthCalledWith(1, "/api/v1/detections/det-day29-001/status", {
+      status: "acknowledged",
+      reason: exact500,
+    })
+    expect(updatedExact500.status).toBe("acknowledged")
+    expect(updatedExact500.status_updated_at).toBe("2026-12-02T11:05:00Z")
+    expect(updatedExact500.status_reason).toBe(exact500)
+
+    const idempotentRepeat = await actualApi.updateDetectionStatus("det-day29-001", {
+      status: "acknowledged",
+    })
+    expect(idempotentRepeat.status).toBe("acknowledged")
+
+    const trimmedClosed = await actualApi.updateDetectionStatus("det-day29-001", {
+      status: "closed",
       reason: "  Investigating brute-force origin  ",
     })
-
-    expect(patchSpy).toHaveBeenCalledWith("/api/v1/detections/det-day29-001/status", {
-      status: "acknowledged",
+    expect(patchSpy).toHaveBeenNthCalledWith(3, "/api/v1/detections/det-day29-001/status", {
+      status: "closed",
       reason: "Investigating brute-force origin",
     })
-    expect(updated.status).toBe("acknowledged")
-    expect(updated.status_updated_at).toBe("2026-12-02T11:05:00Z")
-    expect(updated.status_updated_by).toBe("tier1_analyst")
+    expect(trimmedClosed.status).toBe("closed")
 
+    // Flat un-wrapped response lacking `detection` envelope must fail explicitly
+    await expect(
+      actualApi.updateDetectionStatus("det-day29-001", { status: "closed" })
+    ).rejects.toThrow("Malformed response from detection lifecycle update endpoint")
+
+    // Reject disallowed aliases/casing and > 500 char reason without coercion or truncation
+    await expect(
+      actualApi.updateDetectionStatus("det-day29-001", {
+        status: "new" as unknown as "open",
+      })
+    ).rejects.toThrow("Invalid detection lifecycle status requested")
+    await expect(
+      actualApi.updateDetectionStatus("det-day29-001", {
+        status: "OPEN" as unknown as "open",
+      })
+    ).rejects.toThrow("Invalid detection lifecycle status requested")
     await expect(
       actualApi.updateDetectionStatus("det-day29-001", {
         status: "false_positive",

@@ -25,7 +25,13 @@ from app.detection.contracts import (
     DetectionQueryParams,
     DetectionSortField,
     DetectionStatusEnum,
-    is_valid_status_transition,
+)
+from app.detection.lifecycle import (
+    LifecyclePolicyError,
+    UnsupportedLifecycleTransitionError,
+    capture_detection_snapshot,
+    validate_lifecycle_transition,
+    verify_detection_immutability,
 )
 from app.detection.models import DetectionLifecycleHistoryRecord, DetectionRecord
 from app.events.models import NormalizedEvent
@@ -336,37 +342,45 @@ async def update_detection_status(
             return None
 
         try:
-            current_status = DetectionStatusEnum(record.status)
-        except ValueError as exc:
+            decision = validate_lifecycle_transition(
+                record.status,
+                target_status,
+                reason=reason,
+                actor=actor,
+                auth_verified=False,
+                allow_idempotent_noop=True,
+            )
+        except UnsupportedLifecycleTransitionError as exc:
+            raise InvalidDetectionTransitionError(record.status, target_status.value) from exc
+        except LifecyclePolicyError as exc:
             await _safe_rollback(session)
             _log_db_error(
-                "update_detection_status_invalid_stored_status",
+                "update_detection_status_policy_failure",
                 exc,
                 detection_id=detection_id,
             )
-            raise DetectionPersistenceError("Stored detection has invalid status") from exc
+            raise DetectionPersistenceError("Detection lifecycle policy invariant failure") from exc
 
-        if current_status == target_status:
+        if not decision.changed:
             return record, None, True
 
-        if not is_valid_status_transition(current_status, target_status):
-            raise InvalidDetectionTransitionError(current_status.value, target_status.value)
-
+        before_snapshot = capture_detection_snapshot(record)
         now_utc = datetime.now(timezone.utc)
-        record.status = target_status.value
+        record.status = decision.to_status.value
         record.status_updated_at = now_utc
-        record.status_updated_by = actor
+        record.status_updated_by = decision.actor_id
         record.updated_at = now_utc
 
         history_entry = DetectionLifecycleHistoryRecord(
             history_id=str(uuid4()),
             detection_id=record.detection_id,
-            previous_status=current_status.value,
-            new_status=target_status.value,
+            previous_status=decision.from_status.value,
+            new_status=decision.to_status.value,
             changed_at=now_utc,
-            actor=actor,
-            reason=reason,
+            actor=decision.actor_id,
+            reason=decision.reason,
         )
+        verify_detection_immutability(before_snapshot, record)
         session.add(history_entry)
         await session.commit()
         await session.refresh(record)
@@ -374,12 +388,16 @@ async def update_detection_status(
         logger.info(
             "Updated detection lifecycle detection_id=%s %s -> %s",
             record.detection_id,
-            current_status.value,
-            target_status.value,
+            decision.from_status.value,
+            decision.to_status.value,
         )
         return record, history_entry, False
     except InvalidDetectionTransitionError:
         raise
+    except LifecyclePolicyError as exc:
+        await _safe_rollback(session)
+        _log_db_error("update_detection_status_immutability", exc, detection_id=detection_id)
+        raise DetectionPersistenceError("Detection lifecycle immutability verification failure") from exc
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("update_detection_status", exc, detection_id=detection_id)

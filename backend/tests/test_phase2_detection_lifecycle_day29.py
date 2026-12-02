@@ -512,20 +512,32 @@ def test_lifecycle_validation_422_and_missing_detection_404():
                     client.get(f"/api/v1/detections/{bad_id}/history").status_code == 422
                 )
 
-            # Invalid payloads / statuses / extra spoofed actor -> 422
+            # Invalid payloads / statuses / aliases / extra spoofed actor -> 422
             for bad_payload in (
                 {},
                 {"status": "new"},
+                {"status": "OPEN"},
+                {"status": " acknowledged "},
                 {"status": "bogus"},
                 {"status": 123},
                 {"status": "acknowledged", "actor": "spoofed_admin"},
                 {"status": "acknowledged", "reason": "bad\x00ctrl"},
-                {"status": "acknowledged", "reason": "a" * 513},
+                {"status": "acknowledged", "reason": "a" * 501},
+                {"status": "acknowledged", "reason": "  " + ("a" * 500)},
             ):
                 r_bad = client.patch(
                     f"/api/v1/detections/{valid_id}/status", json=bad_payload
                 )
                 assert r_bad.status_code == 422
+
+            # Exact 500-character reason boundary accepted and preserved without truncation
+            exact_500 = "R" * 500
+            r_exact_500 = client.patch(
+                f"/api/v1/detections/{valid_id}/status",
+                json={"status": "acknowledged", "reason": exact_500},
+            )
+            assert r_exact_500.status_code == 200
+            assert r_exact_500.json()["history_entry"]["reason"] == exact_500
 
             # Invalid history query params -> 422
             for bad_q in (
@@ -801,16 +813,45 @@ def test_live_postgres_day29_detection_lifecycle_e2e(live_postgres_day29):
     assert r_hist0.status_code == 200
     assert r_hist0.json()["total"] == 0
 
+    # Missing & malformed ID checks against live HTTP/PostgreSQL
+    assert (
+        client.patch(
+            f"/api/v1/detections/{uuid4()}/status",
+            json={"status": "acknowledged"},
+        ).status_code
+        == 404
+    )
+    assert client.get(f"/api/v1/detections/{uuid4()}/history").status_code == 404
+    assert (
+        client.patch(
+            "/api/v1/detections/not-a-uuid/status",
+            json={"status": "acknowledged"},
+        ).status_code
+        == 422
+    )
+    assert client.get("/api/v1/detections/not-a-uuid/history").status_code == 422
+
+    # Reason 500-character boundary on live PostgreSQL (501 rejected -> 422, 500 preserved verbatim)
+    assert (
+        client.patch(
+            f"/api/v1/detections/{det_id}/status",
+            json={"status": "acknowledged", "reason": "z" * 501},
+        ).status_code
+        == 422
+    )
+    reason_500 = "Live PG " + ("Q" * 492)
+    assert len(reason_500) == 500
+
     # Transition 1: open -> acknowledged
     r_ack = client.patch(
         f"/api/v1/detections/{det_id}/status",
-        json={"status": "acknowledged", "reason": "Live PG triage start"},
+        json={"status": "acknowledged", "reason": reason_500},
     )
     assert r_ack.status_code == 200
     assert r_ack.json()["transitioned"] is True
     assert r_ack.json()["current_status"] == "acknowledged"
     assert r_ack.json()["history_entry"]["actor"] is None
-    assert r_ack.json()["history_entry"]["reason"] == "Live PG triage start"
+    assert r_ack.json()["history_entry"]["reason"] == reason_500
     ack_ts = r_ack.json()["detection"]["status_updated_at"]
     assert ack_ts is not None
 
@@ -845,18 +886,20 @@ def test_live_postgres_day29_detection_lifecycle_e2e(live_postgres_day29):
     assert r_close.status_code == 200
     assert r_close.json()["current_status"] == "closed"
 
-    # Reopen rejected (409)
+    # Reopen rejected (409) without modifying detection status or history count
     assert (
         client.patch(
             f"/api/v1/detections/{det_id}/status", json={"status": "open"}
         ).status_code
         == 409
     )
+    assert client.get(f"/api/v1/detections/{det_id}").json()["status"] == "closed"
 
-    # History contains exact 2 ordered transitions
+    # History contains exact 2 ordered transitions and preserves 500-char reason & evidence
     r_hist = client.get(f"/api/v1/detections/{det_id}/history")
     assert r_hist.status_code == 200
     assert r_hist.json()["total"] == 2
+    assert r_hist.json()["items"][0]["reason"] == reason_500
     assert [
         (it["previous_status"], it["new_status"], it["actor"])
         for it in r_hist.json()["items"]
@@ -864,3 +907,6 @@ def test_live_postgres_day29_detection_lifecycle_e2e(live_postgres_day29):
         ("open", "acknowledged", None),
         ("acknowledged", "closed", None),
     ]
+    assert set(client.get(f"/api/v1/detections/{det_id}").json()["evidence_event_ids"]) == set(
+        seeded_event_ids
+    )

@@ -33,13 +33,16 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from app.core.logging import sanitize_log_text
-from app.detection.contracts import DetectionStatusEnum
+from app.detection.contracts import (
+    ALLOWED_STATUS_TRANSITIONS,
+    MAX_LIFECYCLE_REASON_LENGTH,
+    DetectionStatusEnum,
+)
 from app.events.validation import has_unsafe_control_chars
 
 LIFECYCLE_POLICY_VERSION = "0.1.0-day29"
 
 MAX_DETECTION_ID_LENGTH = 64
-MAX_LIFECYCLE_REASON_LENGTH = 500
 MAX_LIFECYCLE_ACTOR_LENGTH = 128
 
 _DETECTION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$")
@@ -88,25 +91,15 @@ TERMINAL_LIFECYCLE_STATUSES: FrozenSet[DetectionLifecycleStatusEnum] = frozenset
     }
 )
 
-# Day 29 initial forward-only triage contract (reopening is unsupported).
+# Day 29 initial forward-only triage contract derived directly from canonical
+# `contracts.ALLOWED_STATUS_TRANSITIONS` (single source of truth; reopening unsupported).
 PERMITTED_LIFECYCLE_TRANSITIONS: Mapping[
     DetectionLifecycleStatusEnum, FrozenSet[DetectionLifecycleStatusEnum]
 ] = {
-    DetectionLifecycleStatusEnum.OPEN: frozenset(
-        {
-            DetectionLifecycleStatusEnum.ACKNOWLEDGED,
-            DetectionLifecycleStatusEnum.CLOSED,
-            DetectionLifecycleStatusEnum.FALSE_POSITIVE,
-        }
-    ),
-    DetectionLifecycleStatusEnum.ACKNOWLEDGED: frozenset(
-        {
-            DetectionLifecycleStatusEnum.CLOSED,
-            DetectionLifecycleStatusEnum.FALSE_POSITIVE,
-        }
-    ),
-    DetectionLifecycleStatusEnum.CLOSED: frozenset(),
-    DetectionLifecycleStatusEnum.FALSE_POSITIVE: frozenset(),
+    DetectionLifecycleStatusEnum(src.value): frozenset(
+        DetectionLifecycleStatusEnum(dst.value) for dst in targets
+    )
+    for src, targets in ALLOWED_STATUS_TRANSITIONS.items()
 }
 
 

@@ -846,14 +846,30 @@ export interface DetectionLifecycleHistoryEntry {
 
 /** Response envelope from GET /api/v1/detections/{detection_id}/history. */
 export interface DetectionLifecycleHistoryResponse {
+  detection_id?: string;
+  current_status?: DetectionStatus | (string & {});
   items: DetectionLifecycleHistoryEntry[];
   count: number;
+  total?: number;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
 }
 
 /** Request payload accepted by PATCH /api/v1/detections/{detection_id}/status. */
 export interface DetectionStatusUpdateRequest {
   status: DetectionLifecycleStatus;
   reason?: string | null;
+}
+
+/** Response envelope returned by PATCH /api/v1/detections/{detection_id}/status. */
+export interface DetectionStatusUpdateResponse {
+  detection: DetectionResponse;
+  previous_status: DetectionStatus | (string & {});
+  current_status: DetectionStatus | (string & {});
+  transitioned: boolean;
+  idempotent: boolean;
+  history_entry: DetectionLifecycleHistoryEntry | null;
 }
 
 /** Bounded, paginated list returned by GET /api/v1/detections. */

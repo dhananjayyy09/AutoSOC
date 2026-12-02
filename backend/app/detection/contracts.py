@@ -28,7 +28,7 @@ from app.events.validation import has_unsafe_control_chars
 
 MAX_RULE_ID_LENGTH = 64
 MAX_SUMMARY_LENGTH = 512
-MAX_LIFECYCLE_REASON_LENGTH = 512
+MAX_LIFECYCLE_REASON_LENGTH = 500
 DEFAULT_EVALUATION_EVENT_LIMIT = 500
 MAX_EVALUATION_EVENT_LIMIT = 2000
 
@@ -398,7 +398,7 @@ class DetectionLifecycleHistoryEntry(BaseModel):
 class DetectionStatusUpdateRequest(BaseModel):
     """
     Validated payload for `PATCH /api/v1/detections/{detection_id}/status`.
-    Forbids extra fields so clients cannot inject unverified actor identities.
+    Forbids extra fields and rejects non-canonical status aliases or coercion.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -408,14 +408,22 @@ class DetectionStatusUpdateRequest(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _pre_clean_fields(cls, data: Any) -> Any:
+    def _reject_coercion(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        cleaned = dict(data)
-        raw_status = cleaned.get("status")
-        if isinstance(raw_status, str):
-            cleaned["status"] = raw_status.strip().lower()
-        return cleaned
+        raw_status = data.get("status")
+        if isinstance(raw_status, str) and raw_status not in {
+            s.value for s in DetectionStatusEnum
+        }:
+            raise ValueError(
+                "status must be one of canonical lowercase values: open, acknowledged, closed, false_positive"
+            )
+        raw_reason = data.get("reason")
+        if isinstance(raw_reason, str) and len(raw_reason) > MAX_LIFECYCLE_REASON_LENGTH:
+            raise ValueError(
+                f"reason must be at most {MAX_LIFECYCLE_REASON_LENGTH} characters"
+            )
+        return data
 
     @model_validator(mode="after")
     def _validate_reason(self) -> "DetectionStatusUpdateRequest":
