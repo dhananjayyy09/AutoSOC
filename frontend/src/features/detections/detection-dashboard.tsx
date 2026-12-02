@@ -10,9 +10,15 @@ import { DetectionDetailPanel } from "./detection-detail-panel"
 import { DetectionRulesPanel } from "./detection-rules-panel"
 import { DetectionEvaluateControl } from "./detection-evaluate-control"
 import { mapDetectionSeverityLevel } from "./detection-status-badge"
-import { ApiError, fetchDetectionById, fetchDetectionRules } from "@/lib/api"
+import {
+  ApiError,
+  fetchDetectionById,
+  fetchDetectionLifecycleHistory,
+  fetchDetectionRules,
+} from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
+  DetectionLifecycleHistoryEntry,
   DetectionResponse,
   DetectionRuleSummary,
 } from "@/types"
@@ -41,9 +47,17 @@ export function DetectionDashboard() {
   const [detailError, setDetailError] = React.useState<string | null>(null)
   const [detailErrorCorrelationId, setDetailErrorCorrelationId] = React.useState<string | null>(null)
 
+  const [selectedHistory, setSelectedHistory] = React.useState<DetectionLifecycleHistoryEntry[]>([])
+  const [isHistoryLoading, setIsHistoryLoading] = React.useState(false)
+  const [historyError, setHistoryError] = React.useState<string | null>(null)
+  const [historyErrorCorrelationId, setHistoryErrorCorrelationId] = React.useState<string | null>(
+    null
+  )
+
   const isMountedRef = React.useRef(true)
   const rulesRequestCounterRef = React.useRef(0)
   const detailRequestCounterRef = React.useRef(0)
+  const historyRequestCounterRef = React.useRef(0)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -91,39 +105,88 @@ export function DetectionDashboard() {
     }
   }, [enabledOnlyRules, rulesRefreshTick])
 
-  const loadDetectionDetail = React.useCallback(async (detectionId: string) => {
-    const requestId = ++detailRequestCounterRef.current
-    setSelectedDetectionId(detectionId)
-    setSelectedDetection(null)
-    setIsDetailLoading(true)
-    setDetailError(null)
-    setDetailErrorCorrelationId(null)
+  const loadDetectionHistory = React.useCallback(async (detectionId: string, clearFirst = true) => {
+    const requestId = ++historyRequestCounterRef.current
+    if (clearFirst) {
+      setSelectedHistory([])
+    }
+    setIsHistoryLoading(true)
+    setHistoryError(null)
+    setHistoryErrorCorrelationId(null)
 
     try {
-      const detail = await fetchDetectionById(detectionId)
-      if (!isMountedRef.current || detailRequestCounterRef.current !== requestId) return
-      setSelectedDetection(detail)
+      const historyRes = await fetchDetectionLifecycleHistory(detectionId)
+      if (!isMountedRef.current || historyRequestCounterRef.current !== requestId) return
+      setSelectedHistory(historyRes.items)
     } catch (err) {
-      if (!isMountedRef.current || detailRequestCounterRef.current !== requestId) return
-      const classified = classifyApiFailure(err, "Unable to load detection finding detail.")
+      if (!isMountedRef.current || historyRequestCounterRef.current !== requestId) return
+      const classified = classifyApiFailure(err, "Unable to load lifecycle history.")
       if (err instanceof ApiError && err.status === 404) {
-        setDetailError(
-          "Detection finding not found (HTTP 404). The requested detection ID does not exist in persisted records."
-        )
+        setHistoryError("Lifecycle history not found for this detection (HTTP 404).")
       } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-        setDetailError("Authorization required to view this detection finding.")
+        setHistoryError("Authorization required to view detection lifecycle history.")
       } else if (classified.category === "network") {
-        setDetailError("Unable to reach the backend detection detail endpoint.")
+        setHistoryError("Unable to reach the backend detection history endpoint.")
       } else {
-        setDetailError(classified.userMessage)
+        setHistoryError(classified.userMessage)
       }
-      setDetailErrorCorrelationId(classified.correlationId ?? null)
+      setHistoryErrorCorrelationId(classified.correlationId ?? null)
     } finally {
-      if (isMountedRef.current && detailRequestCounterRef.current === requestId) {
-        setIsDetailLoading(false)
+      if (isMountedRef.current && historyRequestCounterRef.current === requestId) {
+        setIsHistoryLoading(false)
       }
     }
   }, [])
+
+  const loadDetectionDetailOnly = React.useCallback(
+    async (detectionId: string, preserveCurrent = false) => {
+      const requestId = ++detailRequestCounterRef.current
+      setSelectedDetectionId(detectionId)
+      if (!preserveCurrent) {
+        setSelectedDetection(null)
+        setIsDetailLoading(true)
+      }
+      setDetailError(null)
+      setDetailErrorCorrelationId(null)
+
+      try {
+        const detail = await fetchDetectionById(detectionId)
+        if (!isMountedRef.current || detailRequestCounterRef.current !== requestId) return
+        setSelectedDetection(detail)
+      } catch (err) {
+        if (!isMountedRef.current || detailRequestCounterRef.current !== requestId) return
+        const classified = classifyApiFailure(err, "Unable to load detection finding detail.")
+        if (err instanceof ApiError && err.status === 404) {
+          setSelectedDetection(null)
+          setDetailError(
+            "Detection finding not found (HTTP 404). The requested detection ID does not exist in persisted records."
+          )
+        } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setDetailError("Authorization required to view this detection finding.")
+        } else if (classified.category === "network") {
+          setDetailError("Unable to reach the backend detection detail endpoint.")
+        } else {
+          setDetailError(classified.userMessage)
+        }
+        setDetailErrorCorrelationId(classified.correlationId ?? null)
+      } finally {
+        if (isMountedRef.current && detailRequestCounterRef.current === requestId) {
+          setIsDetailLoading(false)
+        }
+      }
+    },
+    []
+  )
+
+  const loadDetectionDetail = React.useCallback(
+    async (detectionId: string) => {
+      await Promise.all([
+        loadDetectionDetailOnly(detectionId, false),
+        loadDetectionHistory(detectionId, true),
+      ])
+    },
+    [loadDetectionDetailOnly, loadDetectionHistory]
+  )
 
   const handleSelectDetection = React.useCallback(
     (detection: DetectionResponse) => {
@@ -132,13 +195,29 @@ export function DetectionDashboard() {
     [loadDetectionDetail]
   )
 
+  const handleStatusUpdated = React.useCallback(
+    async (updatedDetection: DetectionResponse) => {
+      setListRefreshTrigger((prev) => prev + 1)
+      await Promise.all([
+        loadDetectionDetailOnly(updatedDetection.detection_id, true),
+        loadDetectionHistory(updatedDetection.detection_id, false),
+      ])
+    },
+    [loadDetectionDetailOnly, loadDetectionHistory]
+  )
+
   const handleBackToDetections = React.useCallback(() => {
     detailRequestCounterRef.current += 1
+    historyRequestCounterRef.current += 1
     setSelectedDetectionId(null)
     setSelectedDetection(null)
     setIsDetailLoading(false)
     setDetailError(null)
     setDetailErrorCorrelationId(null)
+    setSelectedHistory([])
+    setIsHistoryLoading(false)
+    setHistoryError(null)
+    setHistoryErrorCorrelationId(null)
   }, [])
 
   const handleEvaluationComplete = React.useCallback(() => {
@@ -169,9 +248,10 @@ export function DetectionDashboard() {
       return {
         available: false,
         total: null as number | null,
-        open: null as number | null,
+        openCount: null as number | null,
         acknowledged: null as number | null,
         closed: null as number | null,
+        falsePositive: null as number | null,
         isPartialPage: false,
         loadedCount: 0,
         severityCounts: { 5: null, 4: null, 3: null, 2: null, 1: null } as Record<
@@ -181,16 +261,18 @@ export function DetectionDashboard() {
       }
     }
 
-    let open = 0
+    let openCount = 0
     let acknowledged = 0
     let closed = 0
+    let falsePositive = 0
     const severityCounts: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 }
 
     for (const item of res.items) {
       const normalizedStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : ""
-      if (normalizedStatus === "open") open += 1
+      if (normalizedStatus === "open") openCount += 1
       else if (normalizedStatus === "acknowledged") acknowledged += 1
       else if (normalizedStatus === "closed") closed += 1
+      else if (normalizedStatus === "false_positive") falsePositive += 1
 
       if (item.severity >= 1 && item.severity <= 5) {
         severityCounts[item.severity] = (severityCounts[item.severity] ?? 0) + 1
@@ -200,9 +282,10 @@ export function DetectionDashboard() {
     return {
       available: true,
       total: res.total,
-      open,
+      openCount,
       acknowledged,
       closed,
+      falsePositive,
       isPartialPage: res.total > res.items.length,
       loadedCount: res.items.length,
       severityCounts,
@@ -220,7 +303,7 @@ export function DetectionDashboard() {
   return (
     <PageContainer
       title="Deterministic Detections"
-      description="Inspect persisted deterministic detection findings, review registered rules, and run controlled evaluation over stored normalized events."
+      description="Inspect persisted deterministic detection findings, manage analyst triage lifecycle states, review registered rules, and run controlled evaluation."
     >
       <div
         role="note"
@@ -237,7 +320,10 @@ export function DetectionDashboard() {
       </div>
 
       {/* Summary KPI Cards */}
-      <section aria-label="Detection summary metrics" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <section
+        aria-label="Detection summary metrics"
+        className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5"
+      >
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Detections</CardTitle>
@@ -261,7 +347,7 @@ export function DetectionDashboard() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold text-amber-400" data-testid="kpi-open-detections">
-              {kpiMetrics.available && kpiMetrics.open !== null ? kpiMetrics.open : "—"}
+              {kpiMetrics.available && kpiMetrics.openCount !== null ? kpiMetrics.openCount : "—"}
             </div>
             <p className="text-xs text-muted-foreground">{pageMetricCaption}</p>
           </CardContent>
@@ -294,6 +380,23 @@ export function DetectionDashboard() {
               data-testid="kpi-closed-detections"
             >
               {kpiMetrics.available && kpiMetrics.closed !== null ? kpiMetrics.closed : "—"}
+            </div>
+            <p className="text-xs text-muted-foreground">{pageMetricCaption}</p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="text-sm font-medium">False Positive</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div
+              className="text-2xl font-bold text-slate-300"
+              data-testid="kpi-false-positive-detections"
+            >
+              {kpiMetrics.available && kpiMetrics.falsePositive !== null
+                ? kpiMetrics.falsePositive
+                : "—"}
             </div>
             <p className="text-xs text-muted-foreground">{pageMetricCaption}</p>
           </CardContent>
@@ -342,12 +445,22 @@ export function DetectionDashboard() {
           isLoading={isDetailLoading}
           error={detailError}
           errorCorrelationId={detailErrorCorrelationId}
+          history={selectedHistory}
+          isHistoryLoading={isHistoryLoading}
+          historyError={historyError}
+          historyErrorCorrelationId={historyErrorCorrelationId}
           onBack={handleBackToDetections}
           onRetry={() => {
             if (selectedDetectionId) {
-              void loadDetectionDetail(selectedDetectionId)
+              void loadDetectionDetailOnly(selectedDetectionId, false)
             }
           }}
+          onRetryHistory={() => {
+            if (selectedDetectionId) {
+              void loadDetectionHistory(selectedDetectionId, false)
+            }
+          }}
+          onStatusUpdated={handleStatusUpdated}
         />
       ) : (
         <div className="space-y-6">
