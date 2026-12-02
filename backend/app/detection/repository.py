@@ -29,6 +29,7 @@ from app.detection.contracts import (
 )
 from app.detection.lifecycle import (
     LifecyclePolicyError,
+    StaleLifecycleStateError,
     UnsupportedLifecycleTransitionError,
     capture_detection_snapshot,
     validate_lifecycle_transition,
@@ -50,12 +51,20 @@ class DetectionPersistenceError(Exception):
 class InvalidDetectionTransitionError(Exception):
     """Raised when a requested detection status transition violates lifecycle policy."""
 
-    def __init__(self, current_status: str, target_status: str) -> None:
+    def __init__(
+        self,
+        current_status: str,
+        target_status: str,
+        *,
+        message: Optional[str] = None,
+    ) -> None:
         self.current_status = current_status
         self.target_status = target_status
-        super().__init__(
-            f"Invalid lifecycle transition from '{current_status}' to '{target_status}'"
+        self.message = (
+            message
+            or f"Invalid lifecycle transition from '{current_status}' to '{target_status}'"
         )
+        super().__init__(self.message)
 
 
 async def _safe_rollback(session: AsyncSession) -> None:
@@ -345,6 +354,21 @@ async def get_detection_by_id(
         raise DetectionPersistenceError("Detection retrieval failure") from exc
 
 
+def _build_stale_transition_error(
+    current_status: str,
+    target_status: str,
+    expected_previous_status: DetectionStatusEnum,
+) -> InvalidDetectionTransitionError:
+    return InvalidDetectionTransitionError(
+        current_status,
+        target_status,
+        message=(
+            f"Invalid lifecycle transition: stale expected_previous_status "
+            f"'{expected_previous_status.value}', persisted status is '{current_status}'"
+        ),
+    )
+
+
 async def update_detection_status(
     session: AsyncSession,
     detection_id: str,
@@ -352,6 +376,7 @@ async def update_detection_status(
     *,
     reason: Optional[str] = None,
     actor: Optional[str] = None,
+    expected_previous_status: Optional[DetectionStatusEnum] = None,
 ) -> Optional[Tuple[DetectionRecord, Optional[DetectionLifecycleHistoryRecord], bool]]:
     """
     Atomically transition a persisted detection's status and append a lifecycle
@@ -383,7 +408,14 @@ async def update_detection_status(
                 actor=actor,
                 auth_verified=False,
                 allow_idempotent_noop=True,
+                expected_previous_status=expected_previous_status,
             )
+        except StaleLifecycleStateError as exc:
+            await _safe_rollback(session)
+            assert expected_previous_status is not None
+            raise _build_stale_transition_error(
+                current_status_str, target_status.value, expected_previous_status
+            ) from exc
         except UnsupportedLifecycleTransitionError as exc:
             await _safe_rollback(session)
             raise InvalidDetectionTransitionError(current_status_str, target_status.value) from exc
@@ -447,6 +479,13 @@ async def update_detection_status(
             if fresh is not None:
                 fresh_status_val = fresh.status
                 await _release_read_transaction(session)
+                if (
+                    expected_previous_status is not None
+                    and fresh_status_val != expected_previous_status.value
+                ):
+                    raise _build_stale_transition_error(
+                        fresh_status_val, target_status.value, expected_previous_status
+                    ) from exc
                 if fresh_status_val == target_status.value:
                     return fresh, None, True
                 try:

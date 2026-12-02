@@ -1906,7 +1906,7 @@ export const fetchDetectionById = async (detectionId: string): Promise<Detection
     { cache: "no-store" }
   );
   const mapped = normalizeDetectionRecord(res);
-  if (!mapped) {
+  if (!mapped || mapped.detection_id.toLowerCase() !== trimmedId.toLowerCase()) {
     throw new Error("Malformed response from detection detail endpoint");
   }
   return mapped;
@@ -2121,7 +2121,10 @@ export const fetchDetectionLifecycleHistory = async (
     .map((item) => normalizeDetectionLifecycleHistoryEntry(item, trimmedId))
     .filter((entry): entry is DetectionLifecycleHistoryEntry => entry !== null);
 
-  if (res.items.length > 0 && normalized.length === 0) {
+  if (
+    normalized.length !== res.items.length ||
+    normalized.some((entry) => entry.detection_id.toLowerCase() !== trimmedId.toLowerCase())
+  ) {
     throw new Error("Malformed response from detection lifecycle history endpoint");
   }
 
@@ -2197,6 +2200,19 @@ export const updateDetectionStatusEnvelope = async (
   const body: DetectionStatusUpdateRequest = {
     status: rawStatus as DetectionLifecycleStatus,
   };
+  if (
+    payload?.expected_previous_status !== undefined &&
+    payload?.expected_previous_status !== null
+  ) {
+    const rawExpected =
+      typeof payload.expected_previous_status === "string"
+        ? payload.expected_previous_status
+        : "";
+    if (!VALID_LIFECYCLE_STATUSES.has(rawExpected as DetectionLifecycleStatus)) {
+      throw new Error("Invalid expected_previous_status requested");
+    }
+    body.expected_previous_status = rawExpected as DetectionLifecycleStatus;
+  }
   if (typeof payload.reason === "string") {
     if (LIFECYCLE_REASON_CONTROL_CHAR_RE.test(payload.reason)) {
       throw new Error("Reason must not contain control characters");
@@ -2251,7 +2267,15 @@ export const updateDetectionStatusEnvelope = async (
     );
     if (
       !normalizedHistoryEntry ||
-      normalizedHistoryEntry.detection_id.toLowerCase() !== mapped.detection_id.toLowerCase()
+      normalizedHistoryEntry.detection_id.toLowerCase() !== mapped.detection_id.toLowerCase() ||
+      !VALID_LIFECYCLE_STATUSES.has(
+        normalizedHistoryEntry.previous_status as DetectionLifecycleStatus
+      ) ||
+      !VALID_LIFECYCLE_STATUSES.has(
+        normalizedHistoryEntry.new_status as DetectionLifecycleStatus
+      ) ||
+      normalizedHistoryEntry.previous_status !== previousStatus ||
+      normalizedHistoryEntry.new_status !== currentStatus
     ) {
       throw new Error("Malformed response from detection lifecycle update endpoint");
     }

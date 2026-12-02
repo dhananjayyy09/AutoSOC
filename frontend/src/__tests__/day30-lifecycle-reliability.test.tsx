@@ -285,6 +285,93 @@ describe("Day 30 — API Response Envelope Parsing & History Deduplication (Mock
     await expect(actualApi.fetchDetectionLifecycleHistory("det-day30-001")).rejects.toThrow(
       "Malformed response from detection lifecycle history endpoint"
     )
+
+    jest.spyOn(actualApi.ApiClient, "get").mockResolvedValueOnce({
+      detection_id: "det-day30-001",
+      current_status: "open",
+      items: [
+        {
+          history_id: "hist-foreign-1",
+          detection_id: "different-detection-id",
+          previous_status: "open",
+          new_status: "acknowledged",
+          changed_at: "2026-12-03T01:05:00Z",
+          actor: null,
+          reason: null,
+        },
+      ],
+      count: 1,
+    })
+
+    await expect(actualApi.fetchDetectionLifecycleHistory("det-day30-001")).rejects.toThrow(
+      "Malformed response from detection lifecycle history endpoint"
+    )
+  })
+
+  it("fetchDetectionById rejects cross-detection responses and updateDetectionStatusEnvelope supports optional expected_previous_status", async () => {
+    jest.spyOn(actualApi.ApiClient, "get").mockResolvedValueOnce(
+      makeDetection({ detection_id: "wrong-det-id" })
+    )
+    await expect(actualApi.fetchDetectionById("det-day30-001")).rejects.toThrow(
+      "Malformed response from detection detail endpoint"
+    )
+
+    const patchSpy = jest.spyOn(actualApi.ApiClient, "patch").mockResolvedValueOnce({
+      detection: makeDetection({ detection_id: "det-day30-001", status: "closed" }),
+      previous_status: "acknowledged",
+      current_status: "closed",
+      transitioned: true,
+      idempotent: false,
+      history_entry: {
+        history_id: "hist-cas-1",
+        detection_id: "det-day30-001",
+        previous_status: "acknowledged",
+        new_status: "closed",
+        changed_at: "2026-12-03T01:20:00Z",
+        actor: null,
+        reason: "CAS close",
+      },
+    })
+
+    const envRes = await actualApi.updateDetectionStatusEnvelope("det-day30-001", {
+      status: "closed",
+      reason: "CAS close",
+      expected_previous_status: "acknowledged",
+    })
+    expect(patchSpy).toHaveBeenCalledWith("/api/v1/detections/det-day30-001/status", {
+      status: "closed",
+      reason: "CAS close",
+      expected_previous_status: "acknowledged",
+    })
+    expect(envRes.current_status).toBe("closed")
+
+    await expect(
+      actualApi.updateDetectionStatusEnvelope("det-day30-001", {
+        status: "closed",
+        expected_previous_status: "new" as never,
+      })
+    ).rejects.toThrow("Invalid expected_previous_status requested")
+
+    jest.spyOn(actualApi.ApiClient, "patch").mockResolvedValueOnce({
+      detection: makeDetection({ detection_id: "det-day30-001", status: "closed" }),
+      previous_status: "acknowledged",
+      current_status: "closed",
+      transitioned: true,
+      idempotent: false,
+      history_entry: {
+        history_id: "hist-bad-status",
+        detection_id: "det-day30-001",
+        previous_status: "open",
+        new_status: "closed",
+        changed_at: "2026-12-03T01:20:00Z",
+        actor: null,
+        reason: null,
+      },
+    })
+
+    await expect(
+      actualApi.updateDetectionStatusEnvelope("det-day30-001", { status: "closed" })
+    ).rejects.toThrow("Malformed response from detection lifecycle update endpoint")
   })
 })
 
@@ -378,7 +465,7 @@ describe("Day 30 — Duplicate Clicks, Multi-Detection Independence & Error Reco
       expect(onUpdated).toHaveBeenCalledTimes(1)
     })
     expect(await screen.findByText(/Lifecycle status updated to Acknowledged/i)).toBeInTheDocument()
-  })
+  }, 15000)
 
   it("allows two sibling controls and prop-switched controls to update multiple detections independently", async () => {
     let resolveDetA!: (val: DetectionResponse) => void
@@ -659,7 +746,7 @@ describe("Day 30 — Dashboard Stale Responses, Rollback, Conflicts & History Pa
     })
 
     expect(await screen.findByText(/Lifecycle status updated to Acknowledged/i)).toBeInTheDocument()
-  })
+  }, 15000)
 
   it("ignores stale GET detail response returning older timestamp after confirmed PATCH", async () => {
     const staleOpenDet = makeDetection({

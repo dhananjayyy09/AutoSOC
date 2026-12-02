@@ -741,3 +741,276 @@ def test_live_postgres_concurrent_status_and_evidence_upsert_plus_rollback_and_c
             await eng.dispose()
 
     asyncio.run(_run())
+
+
+def test_mocked_integrity_conflict_respects_stale_expected_previous_status():
+    """
+    When `expected_previous_status` is supplied and an IntegrityError race occurs,
+    fallback re-read must raise InvalidDetectionTransitionError (HTTP 409) instead
+    of treating the fresher target status as idempotent HTTP 200.
+    """
+    det_id = str(uuid4())
+    stale_rec = _sample_det_record(detection_id=det_id, status="open")
+    winner_rec = _sample_det_record(detection_id=det_id, status="acknowledged")
+    winner_rec.status_updated_at = datetime.now(timezone.utc)
+
+    session = MagicMock()
+    session.in_transaction.return_value = True
+    session.scalar = AsyncMock(side_effect=[stale_rec, winner_rec])
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+    session.commit = AsyncMock(
+        side_effect=[
+            IntegrityError(
+                "INSERT INTO detection_lifecycle_history",
+                {},
+                Exception("duplicate key value violates unique constraint uq_dlh_detection_prev_status"),
+            ),
+            None,
+        ]
+    )
+    session.rollback = AsyncMock()
+
+    with pytest.raises(InvalidDetectionTransitionError) as exc_info:
+        asyncio.run(
+            update_detection_status(
+                session,
+                det_id,
+                DetectionStatusEnum.ACKNOWLEDGED,
+                expected_previous_status=DetectionStatusEnum.OPEN,
+                reason="Stale CAS race against same target",
+            )
+        )
+    assert "stale" in exc_info.value.message.lower()
+
+
+def test_live_postgres_expected_previous_status_cas_and_race(live_postgres_day30):
+    """
+    Central integration live-PG test for Section 5 & Scenario 4:
+      - Malformed/coerced `expected_previous_status` -> 422 without modifying DB.
+      - Concurrent identical-target PATCH requests both passing `expected_previous_status='open'`
+        yield strictly one 200 (winner) and one 409 (stale loser, never idempotent 200).
+      - Sequential stale CAS (`open -> closed` expecting `open` when row is `acknowledged`) -> 409.
+      - Valid sequential CAS (`acknowledged -> closed` expecting `acknowledged`) -> 200.
+    """
+
+    async def _run():
+        det_race_id = await _create_live_pg_detection(
+            source_ip="198.51.100.215", host_suffix="cas-race-01"
+        )
+        det_seq_id = await _create_live_pg_detection(
+            source_ip="198.51.100.216", host_suffix="cas-seq-01"
+        )
+
+        isolated_app = create_app()
+        pg_eng, pg_factory = _make_nullpool_factory()
+
+        async def _override_pg():
+            async with pg_factory() as s:
+                yield s
+
+        isolated_app.dependency_overrides[get_db] = _override_pg
+        try:
+            transport = httpx.ASGITransport(app=isolated_app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                for bad_expected in ("new", "OPEN", " open ", True, 123):
+                    r_bad = await client.patch(
+                        f"/api/v1/detections/{det_seq_id}/status",
+                        json={
+                            "status": "acknowledged",
+                            "expected_previous_status": bad_expected,
+                        },
+                    )
+                    assert r_bad.status_code == 422
+
+                r_a, r_b = await asyncio.gather(
+                    client.patch(
+                        f"/api/v1/detections/{det_race_id}/status",
+                        json={
+                            "status": "acknowledged",
+                            "expected_previous_status": "open",
+                            "reason": "CAS race #1",
+                        },
+                    ),
+                    client.patch(
+                        f"/api/v1/detections/{det_race_id}/status",
+                        json={
+                            "status": "acknowledged",
+                            "expected_previous_status": "open",
+                            "reason": "CAS race #2",
+                        },
+                    ),
+                )
+                assert sorted([r_a.status_code, r_b.status_code]) == [200, 409]
+                race_hist = (
+                    await client.get(f"/api/v1/detections/{det_race_id}/history")
+                ).json()
+                assert race_hist["total"] == 1
+                assert race_hist["items"][0]["previous_status"] == "open"
+                assert race_hist["items"][0]["new_status"] == "acknowledged"
+
+                # Sequential stale CAS check (`open -> acknowledged`, then client still expects `open`)
+                r_seq_ack = await client.patch(
+                    f"/api/v1/detections/{det_seq_id}/status",
+                    json={
+                        "status": "acknowledged",
+                        "expected_previous_status": "open",
+                        "reason": "CAS step 1",
+                    },
+                )
+                assert r_seq_ack.status_code == 200
+
+                r_stale = await client.patch(
+                    f"/api/v1/detections/{det_seq_id}/status",
+                    json={
+                        "status": "closed",
+                        "expected_previous_status": "open",
+                        "reason": "Stale snapshot",
+                    },
+                )
+                assert r_stale.status_code == 409
+                assert "Invalid lifecycle transition" in r_stale.json()["message"]
+
+                r_seq_close = await client.patch(
+                    f"/api/v1/detections/{det_seq_id}/status",
+                    json={
+                        "status": "closed",
+                        "expected_previous_status": "acknowledged",
+                        "reason": "CAS step 2",
+                    },
+                )
+                assert r_seq_close.status_code == 200
+                assert r_seq_close.json()["current_status"] == "closed"
+
+                seq_hist = (
+                    await client.get(f"/api/v1/detections/{det_seq_id}/history")
+                ).json()
+                assert seq_hist["total"] == 2
+                assert [item["new_status"] for item in seq_hist["items"]] == [
+                    "acknowledged",
+                    "closed",
+                ]
+        finally:
+            isolated_app.dependency_overrides.pop(get_db, None)
+            await pg_eng.dispose()
+
+    asyncio.run(_run())
+
+
+def test_live_postgres_migration_007_idempotency_and_dirty_row_safety(
+    live_postgres_day30,
+):
+    """
+    Verifies Migration 007 DDL against live PostgreSQL:
+      1. Idempotent re-execution with valid existing history rows succeeds.
+      2. When isolated scratch table contains duplicate (detection_id, previous_status)
+         or invalid transition edge rows, applying Migration 007 constraints fails loudly
+         without silently deleting or rewriting existing rows.
+    """
+    mig_path = (
+        Path(__file__).resolve().parents[1]
+        / "app"
+        / "db"
+        / "migrations"
+        / "007_harden_detection_lifecycle_constraints.sql"
+    )
+    mig_sql = mig_path.read_text(encoding="utf-8")
+    do_blocks = [
+        chunk.strip() + " END $$;"
+        for chunk in mig_sql.split("END $$;")
+        if "DO $$" in chunk
+    ]
+    assert len(do_blocks) == 2
+
+    async def _run():
+        det_valid_id = await _create_live_pg_detection(
+            source_ip="198.51.100.217", host_suffix="mig007-01"
+        )
+        eng, factory = _make_nullpool_factory()
+        scratch_table = f"tmp_dlh_mig007_{uuid4().hex[:8]}"
+        try:
+            async with factory() as sess:
+                await update_detection_status(
+                    sess,
+                    det_valid_id,
+                    DetectionStatusEnum.ACKNOWLEDGED,
+                    reason="Valid prior transition before Migration 007 re-run",
+                )
+
+            # Re-run exact Migration 007 DO blocks against DB with valid history rows -> idempotent
+            async with eng.begin() as conn:
+                for block in do_blocks:
+                    await conn.execute(text(block))
+            await _init_db_schema()
+
+            # Verify dirty rows fail explicitly without silent deletion/rewrite on isolated table
+            async with eng.begin() as conn:
+                await conn.execute(
+                    text(
+                        f"""
+                        CREATE TABLE {scratch_table} (
+                            id BIGSERIAL PRIMARY KEY,
+                            history_id VARCHAR(64) NOT NULL,
+                            detection_id VARCHAR(64) NOT NULL,
+                            previous_status VARCHAR(32) NOT NULL,
+                            new_status VARCHAR(32) NOT NULL
+                        )
+                        """
+                    )
+                )
+                await conn.execute(
+                    text(
+                        f"""
+                        INSERT INTO {scratch_table} (history_id, detection_id, previous_status, new_status)
+                        VALUES
+                          ('h1', 'det-dup', 'open', 'acknowledged'),
+                          ('h2', 'det-dup', 'open', 'closed')
+                        """
+                    )
+                )
+
+            with pytest.raises(IntegrityError):
+                async with eng.begin() as conn:
+                    await conn.execute(
+                        text(
+                            f"ALTER TABLE {scratch_table} ADD CONSTRAINT uq_{scratch_table}_prev "
+                            "UNIQUE (detection_id, previous_status)"
+                        )
+                    )
+
+            async with eng.begin() as conn:
+                dup_count = await conn.scalar(text(f"SELECT COUNT(*) FROM {scratch_table}"))
+                assert dup_count == 2  # Existing duplicate rows were NOT silently deleted
+                await conn.execute(text(f"DELETE FROM {scratch_table}"))
+                await conn.execute(
+                    text(
+                        f"""
+                        INSERT INTO {scratch_table} (history_id, detection_id, previous_status, new_status)
+                        VALUES ('h3', 'det-bad-edge', 'closed', 'open')
+                        """
+                    )
+                )
+
+            with pytest.raises(IntegrityError):
+                async with eng.begin() as conn:
+                    await conn.execute(
+                        text(
+                            f"ALTER TABLE {scratch_table} ADD CONSTRAINT ck_{scratch_table}_edge "
+                            "CHECK ((previous_status = 'open' AND new_status IN ('acknowledged', 'closed', 'false_positive')) "
+                            "OR (previous_status = 'acknowledged' AND new_status IN ('closed', 'false_positive')))"
+                        )
+                    )
+
+            async with eng.begin() as conn:
+                bad_edge_count = await conn.scalar(
+                    text(f"SELECT COUNT(*) FROM {scratch_table}")
+                )
+                assert bad_edge_count == 1  # Existing invalid row was NOT silently rewritten
+        finally:
+            async with eng.begin() as conn:
+                await conn.execute(text(f"DROP TABLE IF EXISTS {scratch_table}"))
+            await eng.dispose()
+
+    asyncio.run(_run())

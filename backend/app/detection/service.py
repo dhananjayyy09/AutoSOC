@@ -249,6 +249,7 @@ class DetectionService:
             request.status,
             reason=request.reason,
             actor=None,
+            expected_previous_status=request.expected_previous_status,
         )
         if result is None:
             return None

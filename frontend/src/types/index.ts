@@ -867,6 +867,7 @@ export interface DetectionLifecycleHistoryQueryParams {
 export interface DetectionStatusUpdateRequest {
   status: DetectionLifecycleStatus;
   reason?: string | null;
+  expected_previous_status?: DetectionLifecycleStatus | null;
 }
 
 /** Response envelope returned by PATCH /api/v1/detections/{detection_id}/status. */
