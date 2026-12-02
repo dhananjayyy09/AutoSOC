@@ -65,6 +65,7 @@ async def check_health(timeout_seconds: Optional[float] = None) -> bool:
 async def _init_db_schema() -> None:
     # Ensure ORM models are imported and registered before metadata sync
     import app.events.models  # noqa: F401
+    import app.detection.models  # noqa: F401
 
     def _sync_schema_and_indexes(sync_conn: Any) -> None:
         Base.metadata.create_all(sync_conn)
