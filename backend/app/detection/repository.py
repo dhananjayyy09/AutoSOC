@@ -25,6 +25,7 @@ from app.detection.contracts import (
     DetectionQueryParams,
     DetectionSortField,
     DetectionStatusEnum,
+    is_valid_status_transition,
 )
 from app.detection.lifecycle import (
     LifecyclePolicyError,
@@ -63,6 +64,33 @@ async def _safe_rollback(session: AsyncSession) -> None:
         res = rollback_fn()
         if inspect.isawaitable(res):
             await res
+
+
+async def _safe_flush(session: AsyncSession) -> None:
+    flush_fn = getattr(session, "flush", None)
+    if callable(flush_fn):
+        res = flush_fn()
+        if inspect.isawaitable(res):
+            await res
+
+
+async def _release_read_transaction(session: AsyncSession) -> None:
+    """Release an active read-only/locked DB transaction cleanly without expiring ORM state."""
+    in_tx_fn = getattr(session, "in_transaction", None)
+    if callable(in_tx_fn) and in_tx_fn() is True:
+        commit_fn = getattr(session, "commit", None)
+        if callable(commit_fn):
+            res = commit_fn()
+            if inspect.isawaitable(res):
+                await res
+
+
+def _is_history_transition_conflict_error(exc: IntegrityError) -> bool:
+    detail = str(getattr(exc, "orig", None) or exc or "").lower()
+    return any(
+        marker in detail
+        for marker in ("uq_dlh_detection_prev_status", "previous_status", "unique", "duplicate")
+    )
 
 
 def _log_db_error(operation: str, exc: Exception, **context: Any) -> None:
@@ -161,11 +189,14 @@ async def upsert_detection(
         existing = await session.scalar(
             select(DetectionRecord)
             .where(DetectionRecord.dedup_key == candidate.dedup_key)
+            .execution_options(populate_existing=True)
+            .with_for_update()
             .limit(1)
         )
         if existing is not None:
             changed, merged_ids, merged_refs = _merge_evidence(existing, candidate)
             if not changed:
+                await _release_read_transaction(session)
                 return existing, "deduplicated"
             existing.evidence_event_ids = merged_ids
             existing.evidence_refs = merged_refs
@@ -335,15 +366,18 @@ async def update_detection_status(
         record = await session.scalar(
             select(DetectionRecord)
             .where(DetectionRecord.detection_id == detection_id)
+            .execution_options(populate_existing=True)
             .with_for_update()
             .limit(1)
         )
         if record is None:
+            await _safe_rollback(session)
             return None
 
+        current_status_str = record.status
         try:
             decision = validate_lifecycle_transition(
-                record.status,
+                current_status_str,
                 target_status,
                 reason=reason,
                 actor=actor,
@@ -351,7 +385,8 @@ async def update_detection_status(
                 allow_idempotent_noop=True,
             )
         except UnsupportedLifecycleTransitionError as exc:
-            raise InvalidDetectionTransitionError(record.status, target_status.value) from exc
+            await _safe_rollback(session)
+            raise InvalidDetectionTransitionError(current_status_str, target_status.value) from exc
         except LifecyclePolicyError as exc:
             await _safe_rollback(session)
             _log_db_error(
@@ -362,6 +397,7 @@ async def update_detection_status(
             raise DetectionPersistenceError("Detection lifecycle policy invariant failure") from exc
 
         if not decision.changed:
+            await _release_read_transaction(session)
             return record, None, True
 
         before_snapshot = capture_detection_snapshot(record)
@@ -382,6 +418,7 @@ async def update_detection_status(
         )
         verify_detection_immutability(before_snapshot, record)
         session.add(history_entry)
+        await _safe_flush(session)
         await session.commit()
         await session.refresh(record)
         await session.refresh(history_entry)
@@ -398,6 +435,28 @@ async def update_detection_status(
         await _safe_rollback(session)
         _log_db_error("update_detection_status_immutability", exc, detection_id=detection_id)
         raise DetectionPersistenceError("Detection lifecycle immutability verification failure") from exc
+    except IntegrityError as exc:
+        await _safe_rollback(session)
+        if _is_history_transition_conflict_error(exc):
+            fresh = await session.scalar(
+                select(DetectionRecord)
+                .where(DetectionRecord.detection_id == detection_id)
+                .execution_options(populate_existing=True)
+                .limit(1)
+            )
+            if fresh is not None:
+                fresh_status_val = fresh.status
+                await _release_read_transaction(session)
+                if fresh_status_val == target_status.value:
+                    return fresh, None, True
+                try:
+                    fresh_enum = DetectionStatusEnum(fresh_status_val)
+                except ValueError as conv_exc:
+                    raise DetectionPersistenceError("Stored detection has invalid status") from conv_exc
+                if not is_valid_status_transition(fresh_enum, target_status):
+                    raise InvalidDetectionTransitionError(fresh_status_val, target_status.value) from exc
+        _log_db_error("update_detection_status_integrity", exc, detection_id=detection_id)
+        raise DetectionPersistenceError("Detection lifecycle integrity conflict") from exc
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("update_detection_status", exc, detection_id=detection_id)
