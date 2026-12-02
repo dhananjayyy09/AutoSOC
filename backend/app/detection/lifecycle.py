@@ -40,7 +40,7 @@ from app.detection.contracts import (
 )
 from app.events.validation import has_unsafe_control_chars
 
-LIFECYCLE_POLICY_VERSION = "0.1.0-day29"
+LIFECYCLE_POLICY_VERSION = "0.2.0-day30"
 
 MAX_DETECTION_ID_LENGTH = 64
 MAX_LIFECYCLE_ACTOR_LENGTH = 128
@@ -157,6 +157,13 @@ class RedundantLifecycleTransitionError(UnsupportedLifecycleTransitionError):
     """Raised when attempting a no-op update to the detection's current status."""
 
     error_code = "redundant_status_transition"
+    http_status_hint = 409
+
+
+class StaleLifecycleStateError(UnsupportedLifecycleTransitionError):
+    """Raised when a lifecycle update targets a detection whose state changed concurrently."""
+
+    error_code = "stale_lifecycle_state"
     http_status_hint = 409
 
 
@@ -402,18 +409,21 @@ class LifecycleTransitionDecision:
     should_record_history: bool
     reason: Optional[str] = None
     actor_id: Optional[str] = None
+    expected_previous_status: Optional[DetectionLifecycleStatusEnum] = None
 
 
 class LifecycleUpdateRequest(BaseModel):
     """
     Validated external request contract for detection lifecycle updates.
     Rejects extra/unexpected fields, unsafe status coercion, and unsafe reasons.
+    Supports optional optimistic concurrency via ``expected_previous_status``.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     status: DetectionLifecycleStatusEnum
     reason: Optional[str] = None
+    expected_previous_status: Optional[DetectionLifecycleStatusEnum] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -428,7 +438,40 @@ class LifecycleUpdateRequest(BaseModel):
             cleaned["reason"] = validate_lifecycle_reason(
                 cleaned.get("reason"), field_name="reason"
             )
+        if cleaned.get("expected_previous_status") is not None:
+            cleaned["expected_previous_status"] = parse_lifecycle_status(
+                cleaned.get("expected_previous_status"),
+                field_name="expected_previous_status",
+            )
         return cleaned
+
+
+def verify_lifecycle_policy_integrity() -> None:
+    """
+    Verify internal invariants of the canonical Day 29/30 detection lifecycle policy
+    and its parity with ``app.detection.contracts.ALLOWED_STATUS_TRANSITIONS``.
+    """
+    if INITIAL_LIFECYCLE_STATUS != DetectionLifecycleStatusEnum.OPEN:
+        raise LifecyclePolicyError("Initial lifecycle status must be canonical 'open'")
+    if ALLOWED_LIFECYCLE_STATUS_VALUES != {s.value for s in DetectionStatusEnum}:
+        raise LifecyclePolicyError(
+            "DetectionLifecycleStatusEnum diverges from contracts.DetectionStatusEnum"
+        )
+    if len(ALLOWED_STATUS_TRANSITIONS) != len(ALLOWED_LIFECYCLE_STATUSES):
+        raise LifecyclePolicyError("Transition table does not cover all lifecycle statuses")
+    for src, targets in PERMITTED_LIFECYCLE_TRANSITIONS.items():
+        if src in targets:
+            raise LifecyclePolicyError(f"Self-transition forbidden in transition graph for '{src.value}'")
+        if src in TERMINAL_LIFECYCLE_STATUSES and targets:
+            raise LifecyclePolicyError(f"Terminal status '{src.value}' must have zero outgoing transitions")
+        contract_targets = {
+            t.value for t in ALLOWED_STATUS_TRANSITIONS.get(DetectionStatusEnum(src.value), frozenset())
+        }
+        if {t.value for t in targets} != contract_targets:
+            raise LifecyclePolicyError(f"Policy graph diverges from contracts for '{src.value}'")
+        for dst in targets:
+            if src not in TERMINAL_LIFECYCLE_STATUSES and dst == DetectionLifecycleStatusEnum.OPEN:
+                raise LifecyclePolicyError("Reopening transitions back to 'open' are forbidden")
 
 
 def is_transition_permitted(
@@ -436,7 +479,7 @@ def is_transition_permitted(
 ) -> bool:
     """
     Return True strictly when `(current_status, target_status)` is one of the
-    permitted non-identity Day 29 lifecycle transitions. Returns False cleanly on
+    permitted non-identity lifecycle transitions. Returns False cleanly on
     unknown statuses or self-transitions without raising.
     """
     try:
@@ -453,25 +496,46 @@ def validate_lifecycle_transition(
     *,
     reason: Any = None,
     actor: Any = None,
-    auth_verified: Optional[bool] = None,
+    auth_verified: Optional[bool] = False,
     allow_idempotent_noop: bool = False,
+    expected_previous_status: Optional[Any] = None,
 ) -> LifecycleTransitionDecision:
     """
-    Validate a proposed status transition, reason, and actor against the Day 29 policy.
+    Validate a proposed status transition, optimistic previous-status expectation,
+    reason, and actor against the canonical Day 29/30 policy.
 
-    - Unknown current/target statuses raise ``UnknownLifecycleStatusError``.
+    - Fail-closed actor verification: ``auth_verified`` defaults to ``False`` so
+      unauthenticated callers cannot supply or impersonate an actor identity.
+    - When ``expected_previous_status`` is supplied and differs from ``current_status``,
+      raises ``StaleLifecycleStateError`` (HTTP 409) before evaluating idempotency or
+      forward transitions.
     - Same-status updates raise ``RedundantLifecycleTransitionError`` unless
       ``allow_idempotent_noop=True``, in which case ``changed=False`` and
       ``should_record_history=False`` (never produces duplicate history).
-    - Disallowed transitions (e.g. reopening from ``closed``/``false_positive`` or
-      reverting ``acknowledged -> open``) raise ``UnsupportedLifecycleTransitionError``.
     """
     cur = parse_lifecycle_status(current_status, field_name="current_status")
     tgt = parse_lifecycle_status(target_status, field_name="target_status")
     clean_reason = validate_lifecycle_reason(reason, field_name="reason")
+    effective_auth_verified = True if auth_verified is True else False
     clean_actor = validate_lifecycle_actor(
-        actor, auth_verified=auth_verified, field_name="actor"
+        actor, auth_verified=effective_auth_verified, field_name="actor"
     )
+
+    parsed_expected: Optional[DetectionLifecycleStatusEnum] = None
+    if expected_previous_status is not None:
+        parsed_expected = parse_lifecycle_status(
+            expected_previous_status, field_name="expected_previous_status"
+        )
+        if cur != parsed_expected:
+            raise StaleLifecycleStateError(
+                f"Stale lifecycle state: expected previous status '{parsed_expected.value}', "
+                f"but persisted status is '{cur.value}'",
+                details={
+                    "expected_previous_status": parsed_expected.value,
+                    "actual_current_status": cur.value,
+                    "target_status": tgt.value,
+                },
+            )
 
     if cur == tgt:
         if not allow_idempotent_noop:
@@ -492,6 +556,7 @@ def validate_lifecycle_transition(
             should_record_history=False,
             reason=clean_reason,
             actor_id=clean_actor,
+            expected_previous_status=parsed_expected,
         )
 
     allowed_targets = PERMITTED_LIFECYCLE_TRANSITIONS[cur]
@@ -512,6 +577,7 @@ def validate_lifecycle_transition(
         should_record_history=True,
         reason=clean_reason,
         actor_id=clean_actor,
+        expected_previous_status=parsed_expected,
     )
 
 
@@ -676,6 +742,22 @@ def verify_detection_immutability(
             )
             if omits_dedup_key:
                 continue
+        if attr == "created_at" and before_val != after_val:
+            try:
+                if (
+                    before_val is not None
+                    and after_val is not None
+                    and abs(
+                        (
+                            _normalize_utc_datetime(before_val, field_name="created_at")
+                            - _normalize_utc_datetime(after_val, field_name="created_at")
+                        ).total_seconds()
+                    )
+                    <= 1e-6
+                ):
+                    continue
+            except InvalidLifecycleHistoryError:
+                pass
         if before_val != after_val:
             mutated.append(attr)
 
@@ -748,6 +830,16 @@ def _coerce_history_entry(
     actor_id = validate_lifecycle_actor(
         actor_raw, auth_verified=auth_verified, field_name="actor_id"
     )
+    clean_history_id: Optional[str] = None
+    if history_id is not None:
+        if isinstance(history_id, bool):
+            raise InvalidLifecycleHistoryError(
+                "history_id must not be a boolean",
+                details={"field": "history_id"},
+            )
+        raw_hid = str(history_id) if isinstance(history_id, int) else history_id
+        clean_history_id = validate_detection_id(raw_hid, field_name="history_id")
+
     return LifecycleHistoryEntrySpec(
         detection_id=detection_id,
         from_status=from_status,
@@ -755,7 +847,7 @@ def _coerce_history_entry(
         changed_at=changed_at,
         reason=reason,
         actor_id=actor_id,
-        history_id=str(history_id) if history_id is not None else None,
+        history_id=clean_history_id,
     )
 
 
@@ -831,6 +923,7 @@ def validate_lifecycle_history_chain(
     )
 
     validated: List[LifecycleHistoryEntrySpec] = []
+    seen_history_ids: set[str] = set()
     expected_from = initial_status
     prev_ts: Optional[datetime] = None
 
@@ -842,6 +935,13 @@ def validate_lifecycle_history_chain(
         )
         if spec.detection_id is not None and expected_det_id is None:
             expected_det_id = spec.detection_id
+        if spec.history_id is not None:
+            if spec.history_id in seen_history_ids:
+                raise InvalidLifecycleHistoryError(
+                    f"Duplicate history_id '{spec.history_id}' in lifecycle history chain",
+                    details={"index": idx, "history_id": spec.history_id},
+                )
+            seen_history_ids.add(spec.history_id)
 
         if spec.from_status != expected_from:
             raise InvalidLifecycleHistoryError(
@@ -875,15 +975,99 @@ def validate_lifecycle_history_chain(
     return validated
 
 
+def verify_detection_and_history_consistency(
+    detection: Any,
+    history_entries: Sequence[Any],
+    *,
+    auth_verified: Optional[bool] = False,
+    initial_status: DetectionLifecycleStatusEnum = INITIAL_LIFECYCLE_STATUS,
+) -> List[LifecycleHistoryEntrySpec]:
+    """
+    Validate cross-entity consistency between a persisted/returned detection and
+    its chronological lifecycle history records (status, timestamps, actor, and evidence integrity).
+    """
+    if detection is None:
+        raise DetectionNotFoundError("Target detection does not exist")
+
+    snapshot = capture_detection_snapshot(detection)
+    det_id = validate_detection_id(snapshot.detection_id)
+    det_status = parse_lifecycle_status(
+        _read_attr_or_key(detection, "status"), field_name="status"
+    )
+    validated_chain = validate_lifecycle_history_chain(
+        history_entries,
+        detection_id=det_id,
+        initial_status=initial_status,
+        current_status=det_status,
+        auth_verified=auth_verified,
+    )
+
+    status_updated_at = _read_attr_or_key(detection, "status_updated_at")
+    status_updated_by = _read_attr_or_key(detection, "status_updated_by", "actor")
+
+    if not validated_chain:
+        if status_updated_at is not None:
+            raise InvalidLifecycleHistoryError(
+                "Detection has status_updated_at set without lifecycle history",
+                details={"detection_id": det_id},
+            )
+        if status_updated_by is not None:
+            raise InvalidLifecycleHistoryError(
+                "Detection has status_updated_by set without lifecycle history",
+                details={"detection_id": det_id},
+            )
+        return validated_chain
+
+    last_entry = validated_chain[-1]
+    if auth_verified is False and status_updated_by is not None:
+        raise InvalidLifecycleHistoryError(
+            "Detection status_updated_by must remain None when authentication is unavailable",
+            details={"detection_id": det_id},
+        )
+    has_status_updated_by_field = (
+        ("status_updated_by" in detection or "actor" in detection)
+        if isinstance(detection, Mapping)
+        else (hasattr(detection, "status_updated_by") or hasattr(detection, "actor"))
+    )
+    if has_status_updated_by_field and status_updated_by != last_entry.actor_id:
+        raise InvalidLifecycleHistoryError(
+            "Detection status_updated_by disagrees with latest lifecycle history actor",
+            details={"detection_id": det_id},
+        )
+
+    has_status_updated_at_field = (
+        "status_updated_at" in detection
+        if isinstance(detection, Mapping)
+        else hasattr(detection, "status_updated_at")
+    )
+    if has_status_updated_at_field:
+        if status_updated_at is None:
+            raise InvalidLifecycleHistoryError(
+                "Detection with lifecycle history is missing status_updated_at",
+                details={"detection_id": det_id},
+            )
+        updated_at_dt = _normalize_utc_datetime(
+            status_updated_at, field_name="status_updated_at"
+        )
+        if abs((updated_at_dt - last_entry.changed_at).total_seconds()) > 1e-3:
+            raise InvalidLifecycleHistoryError(
+                "Detection status_updated_at contradicts latest lifecycle history timestamp",
+                details={"detection_id": det_id},
+            )
+
+    return validated_chain
+
+
 def prepare_lifecycle_update(
     detection: Any,
     *,
     target_status: Any,
     reason: Any = None,
     actor: Any = None,
-    auth_verified: Optional[bool] = None,
+    auth_verified: Optional[bool] = False,
     allow_idempotent_noop: bool = False,
     changed_at: Optional[datetime] = None,
+    expected_previous_status: Optional[Any] = None,
 ) -> LifecycleUpdatePlan:
     """
     Validate all pre-conditions against an existing detection and build an atomic
@@ -903,6 +1087,7 @@ def prepare_lifecycle_update(
         actor=actor,
         auth_verified=auth_verified,
         allow_idempotent_noop=allow_idempotent_noop,
+        expected_previous_status=expected_previous_status,
     )
 
     history_entry: Optional[LifecycleHistoryEntrySpec] = None
@@ -963,16 +1148,18 @@ async def apply_lifecycle_update(
     target_status: Any,
     reason: Any = None,
     actor: Any = None,
-    auth_verified: Optional[bool] = None,
+    auth_verified: Optional[bool] = False,
     allow_idempotent_noop: bool = False,
     changed_at: Optional[datetime] = None,
     existing_history: Optional[Sequence[Any]] = None,
+    expected_previous_status: Optional[Any] = None,
 ) -> Tuple[Any, LifecycleTransitionDecision]:
     """
     Execute an atomic detection lifecycle update using an explicit repository store.
 
     Guarantees:
       - Missing or malformed ``detection_id`` fails before any write.
+      - Stale ``expected_previous_status`` fails deterministically (409) before writes.
       - Redundant same-status updates (when ``allow_idempotent_noop=True``) return
         immediately without modifying state or writing history.
       - Evidence/rule/severity immutability is verified before committing; any failure
@@ -996,6 +1183,7 @@ async def apply_lifecycle_update(
             auth_verified=auth_verified,
             allow_idempotent_noop=allow_idempotent_noop,
             changed_at=changed_at,
+            expected_previous_status=expected_previous_status,
         )
 
         if not plan.decision.changed:
@@ -1006,7 +1194,6 @@ async def apply_lifecycle_update(
                 [*existing_history, plan.history_entry],
                 detection_id=clean_id,
                 current_status=plan.decision.to_status,
-                auth_verified=auth_verified,
             )
 
         updated = await store.persist_lifecycle_update(session, detection, plan)
