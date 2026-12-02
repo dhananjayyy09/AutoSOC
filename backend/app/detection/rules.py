@@ -1,14 +1,20 @@
 """
-AutoSOC - Deterministic Detection Rule Definitions & Registry (Day 28)
+AutoSOC - Canonical Deterministic Detection Rule Definitions & Registry (Day 28)
 
-Separates rule declarations, rule registration/discovery, and condition evaluators
-using only validated NormalizedEvent / NormalizedSecurityEvent fields. Zero LLMs,
-ML models, or external threat intelligence.
+Unifies declarative rule registration/discovery (`RuleRegistry`) with reconciled
+deterministic rule evaluators covering:
+  - DET-AUTH-001: Repeated authentication failures per source IP (300s / >= 5)
+  - DET-AUTH-002: Repeated authentication failures per normalized account (300s / >= 5)
+  - DET-DNS-001:  Suspicious DNS query structure (single event) + Zeek DNS NXDOMAIN
+                  and anomalous subdomain bursts (>= 5 distinct FQDNs within 300s)
+  - DET-NET-001:  Repeated network connections per destination IP (300s / >= 5)
+
+Zero LLMs, ML models, Kafka workers, confidence scoring, or external threat intelligence.
 """
 
 from datetime import datetime, timedelta, timezone
 import hashlib
-from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from app.core.logging import sanitize_log_text
 from app.detection.contracts import (
@@ -18,8 +24,19 @@ from app.detection.contracts import (
     DetectionRuleTypeEnum,
 )
 
-# Normalized record adapter: works identically over NormalizedEvent ORM objects and dicts
+# Normalized record adapter: works identically over NormalizedEvent ORM objects,
+# Pydantic NormalizedSecurityEvent instances, and validated dicts.
 EventRecordView = Dict[str, Any]
+
+DEFAULT_DETECTION_WINDOW_SECONDS = 300
+DEFAULT_AUTH_FAILURE_THRESHOLD = 5
+DEFAULT_DNS_BURST_THRESHOLD = 5
+DEFAULT_NET_BURST_THRESHOLD = 5
+
+_LONG_DNS_SUBDOMAIN_BURST_DOMAIN_THRESHOLD = 48
+_LONG_DNS_SUBDOMAIN_BURST_LABEL_THRESHOLD = 20
+_DEEP_DNS_MIN_LABELS = 4
+_DEEP_DNS_SUBDOMAIN_PREFIX_THRESHOLD = 24
 
 
 def parse_utc_timestamp_strict(value: Any) -> Optional[datetime]:
@@ -46,7 +63,7 @@ def format_utc_timestamp(dt: datetime) -> str:
 
 
 def build_dedup_key(*parts: str) -> str:
-    """Construct a deterministic SHA-256 deduplication key <= 72 chars."""
+    """Construct a deterministic SHA-256 deduplication key <= 68 chars."""
     raw = "|".join(parts).encode("utf-8")
     return "det:" + hashlib.sha256(raw).hexdigest()[:64]
 
@@ -75,12 +92,12 @@ def _find_window_bursts(
     *,
     window_seconds: int,
     threshold: int,
+    distinct_field: Optional[str] = None,
 ) -> List[List[EventRecordView]]:
     """
     Partition chronologically sorted events for one grouping entity into distinct
-    non-overlapping bursts of >= `threshold` events spanning <= `window_seconds`.
-    A sliding pointer ensures deterministic earliest-anchor burst grouping so
-    adding one more event inside the active window keeps the same burst anchor.
+    non-overlapping bursts spanning <= `window_seconds` whose event count (or
+    distinct values of `distinct_field` when specified) is >= `threshold`.
     """
     if len(events) < threshold:
         return []
@@ -100,7 +117,18 @@ def _find_window_bursts(
         while end_idx < n and (sorted_events[end_idx]["_parsed_ts"] - anchor_ts) <= window:
             end_idx += 1
         cluster = sorted_events[idx:end_idx]
-        if len(cluster) >= threshold:
+        if distinct_field is not None:
+            metric = len(
+                {
+                    str(item[distinct_field])
+                    for item in cluster
+                    if item.get(distinct_field) is not None
+                }
+            )
+        else:
+            metric = len(cluster)
+
+        if metric >= threshold:
             bursts.append(cluster)
             idx = end_idx
         else:
@@ -116,12 +144,16 @@ def _evaluate_grouped_window_rule(
     event_type: str,
     group_key_fn: Callable[[EventRecordView], Optional[str]],
     candidate_builder: Callable[[str, List[EventRecordView]], DetectionCandidate],
+    event_predicate: Optional[Callable[[EventRecordView], bool]] = None,
+    distinct_field: Optional[str] = None,
 ) -> List[DetectionCandidate]:
     """Shared deterministic evaluator for grouped sliding-window rules."""
     assert definition.window_seconds is not None
     grouped: Dict[str, List[EventRecordView]] = {}
     for ev in events:
         if ev.get("event_type") != event_type:
+            continue
+        if event_predicate is not None and not event_predicate(ev):
             continue
         if not _has_required_fields(ev, definition.required_fields):
             continue
@@ -136,6 +168,7 @@ def _evaluate_grouped_window_rule(
             grouped[key],
             window_seconds=definition.window_seconds,
             threshold=definition.threshold,
+            distinct_field=distinct_field,
         )
         for burst in bursts:
             matches.append(candidate_builder(key, burst))
@@ -163,6 +196,16 @@ def _safe_unique_non_empty(burst: Sequence[EventRecordView], field_name: str) ->
     return vals
 
 
+def _is_auth_failure_outcome(ev: EventRecordView) -> bool:
+    """Confirm auth.failure did not carry a contradictory non-failure outcome."""
+    src_fields = ev.get("source_fields")
+    if isinstance(src_fields, dict):
+        outcome = src_fields.get("outcome")
+        if isinstance(outcome, str) and outcome.strip():
+            return outcome.strip().lower() == "failure"
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Rule 1: DET-AUTH-001 — Repeated authentication failures from same source IP
 # ---------------------------------------------------------------------------
@@ -180,8 +223,8 @@ AUTH_BRUTE_SOURCE_IP_RULE_DEF = DetectionRuleDefinition(
     target_event_types=("auth.failure",),
     required_fields=("event_id", "timestamp", "event_type", "source_ip"),
     matching_conditions="event_type == 'auth.failure' AND count >= 5 per source_ip within 300s",
-    window_seconds=300,
-    threshold=5,
+    window_seconds=DEFAULT_DETECTION_WINDOW_SECONDS,
+    threshold=DEFAULT_AUTH_FAILURE_THRESHOLD,
 )
 
 
@@ -219,6 +262,7 @@ def _eval_auth_failures_by_source_ip(
         definition,
         events,
         event_type="auth.failure",
+        event_predicate=_is_auth_failure_outcome,
         group_key_fn=lambda e: str(e["source_ip"]).strip() if e.get("source_ip") else None,
         candidate_builder=_build,
     )
@@ -241,8 +285,8 @@ AUTH_TARGETED_USER_RULE_DEF = DetectionRuleDefinition(
     target_event_types=("auth.failure",),
     required_fields=("event_id", "timestamp", "event_type", "user"),
     matching_conditions="event_type == 'auth.failure' AND count >= 5 per user within 300s",
-    window_seconds=300,
-    threshold=5,
+    window_seconds=DEFAULT_DETECTION_WINDOW_SECONDS,
+    threshold=DEFAULT_AUTH_FAILURE_THRESHOLD,
 )
 
 
@@ -280,22 +324,23 @@ def _eval_auth_failures_by_user(
         definition,
         events,
         event_type="auth.failure",
+        event_predicate=_is_auth_failure_outcome,
         group_key_fn=lambda e: str(e["user"]).strip().lower() if e.get("user") else None,
         candidate_builder=_build,
     )
 
 
 # ---------------------------------------------------------------------------
-# Rule 3: DET-DNS-001 — Suspicious DNS query patterns
+# Rule 3: DET-DNS-001 — Suspicious DNS queries, NXDOMAIN & subdomain bursts
 # ---------------------------------------------------------------------------
 
 DNS_SUSPICIOUS_QUERY_RULE_DEF = DetectionRuleDefinition(
     rule_id="DET-DNS-001",
-    rule_name="Suspicious DNS Query Structure",
+    rule_name="Suspicious DNS Query Structure & Burst Activity",
     description=(
-        "Detects normalized DNS query events exhibiting high subdomain depth "
-        "(>= 5 labels), oversized domain/label length indicative of DNS tunneling, "
-        "or punycode (xn--) labels."
+        "Detects normalized DNS queries with high subdomain depth (>= 5 labels), "
+        "oversized domains/labels, or punycode (xn--), plus Zeek DNS bursts of >= 5 "
+        "distinct NXDOMAIN or anomalous long/deep subdomains within 300s per client IP."
     ),
     severity=2,
     enabled=True,
@@ -303,8 +348,9 @@ DNS_SUSPICIOUS_QUERY_RULE_DEF = DetectionRuleDefinition(
     target_event_types=("network.dns",),
     required_fields=("event_id", "timestamp", "event_type", "domain"),
     matching_conditions=(
-        "event_type == 'network.dns' AND (domain length >= 65 OR max_label >= 40 "
-        "OR label_count >= 5 OR any label starts with 'xn--')"
+        "event_type == 'network.dns' AND ((domain len >= 65 OR max_label >= 40 OR "
+        "labels >= 5 OR 'xn--') OR >= 5 distinct NXDOMAIN queries/300s per source_ip "
+        "OR >= 5 distinct long/deep subdomains/300s under base_domain per source_ip)"
     ),
     window_seconds=None,
     threshold=1,
@@ -331,17 +377,75 @@ def _match_suspicious_dns_reasons(domain: str) -> List[str]:
     return reasons
 
 
+def _split_domain_two_label_base(
+    domain: str,
+) -> Optional[Tuple[str, Tuple[str, ...], Tuple[str, ...]]]:
+    """
+    Split an FQDN into `(base_domain, all_labels, subdomain_labels)`.
+    Returns None for 1-label hosts or 2-label apex domains so apex domains are
+    never misclassified as subdomains. Uses a deterministic 2-label heuristic
+    without external public-suffix databases.
+    """
+    labels = tuple(part for part in domain.split(".") if part)
+    if len(labels) < 3:
+        return None
+    return ".".join(labels[-2:]), labels, labels[:-2]
+
+
+def _is_zeek_nxdomain_event(ev: EventRecordView) -> bool:
+    src = ev.get("source_type")
+    if src is not None and str(src).strip().lower() != "zeek":
+        return False
+    src_fields = ev.get("source_fields")
+    if not isinstance(src_fields, dict):
+        return False
+    rcode = src_fields.get("rcode_name")
+    return isinstance(rcode, str) and rcode.strip().upper() == "NXDOMAIN"
+
+
+def _sub_tunneling_group_key(ev: EventRecordView) -> Optional[str]:
+    src = ev.get("source_type")
+    if src is not None and str(src).strip().lower() != "zeek":
+        return None
+    src_ip = ev.get("source_ip")
+    domain = ev.get("domain")
+    if not isinstance(src_ip, str) or not src_ip.strip() or not isinstance(domain, str):
+        return None
+    split = _split_domain_two_label_base(domain.strip().rstrip(".").lower())
+    if split is None:
+        return None
+    base_domain, labels, sub_labels = split
+    max_sub_label = max((len(lbl) for lbl in sub_labels), default=0)
+    sub_prefix_len = len(".".join(sub_labels))
+    is_unusual = (
+        len(domain) >= _LONG_DNS_SUBDOMAIN_BURST_DOMAIN_THRESHOLD
+        or max_sub_label >= _LONG_DNS_SUBDOMAIN_BURST_LABEL_THRESHOLD
+        or (
+            len(labels) >= _DEEP_DNS_MIN_LABELS
+            and sub_prefix_len >= _DEEP_DNS_SUBDOMAIN_PREFIX_THRESHOLD
+        )
+    )
+    if not is_unusual:
+        return None
+    return f"{src_ip.strip()}|{base_domain}"
+
+
 def _eval_suspicious_dns_queries(
     definition: DetectionRuleDefinition, events: Sequence[EventRecordView]
 ) -> List[DetectionCandidate]:
     matches: List[DetectionCandidate] = []
-    sorted_events = sorted(
-        (e for e in events if e.get("event_type") == "network.dns"),
+    sorted_dns = sorted(
+        (
+            e
+            for e in events
+            if e.get("event_type") == "network.dns"
+            and _has_required_fields(e, definition.required_fields)
+        ),
         key=lambda e: (e["_parsed_ts"], str(e["event_id"])),
     )
-    for ev in sorted_events:
-        if not _has_required_fields(ev, definition.required_fields):
-            continue
+
+    # 1. Single-event structural DNS anomalies (DJ Day 28 canonical predicate)
+    for ev in sorted_dns:
         raw_domain = ev.get("domain")
         if not isinstance(raw_domain, str):
             continue
@@ -376,6 +480,105 @@ def _eval_suspicious_dns_queries(
                 evidence_refs=[_make_evidence_ref(ev)],
             )
         )
+
+    # 2. Reconciled Pranjal DNS C1: Zeek NXDOMAIN burst (>= 5 distinct FQDNs / 300s / source_ip)
+    nxdomain_by_src: Dict[str, List[EventRecordView]] = {}
+    for ev in sorted_dns:
+        if _is_zeek_nxdomain_event(ev) and ev.get("source_ip"):
+            nxdomain_by_src.setdefault(str(ev["source_ip"]).strip(), []).append(ev)
+
+    for src_ip in sorted(nxdomain_by_src.keys()):
+        bursts = _find_window_bursts(
+            nxdomain_by_src[src_ip],
+            window_seconds=DEFAULT_DETECTION_WINDOW_SECONDS,
+            threshold=DEFAULT_DNS_BURST_THRESHOLD,
+            distinct_field="domain",
+        )
+        for burst in bursts:
+            first_ts, last_ts, ev_ids, refs = _build_window_timestamps_and_refs(burst)
+            distinct_domains = sorted(
+                {str(item["domain"]) for item in burst if item.get("domain")}
+            )
+            hosts = _safe_unique_non_empty(burst, "host")
+            resolvers = _safe_unique_non_empty(burst, "destination_ip")
+            summary = sanitize_log_text(
+                f"{len(distinct_domains)} distinct NXDOMAIN DNS queries "
+                f"({len(burst)} events) from source_ip={src_ip} within "
+                f"{DEFAULT_DETECTION_WINDOW_SECONDS}s: {', '.join(distinct_domains[:3])}",
+                max_length=500,
+            )
+            matches.append(
+                DetectionCandidate(
+                    dedup_key=build_dedup_key(
+                        definition.rule_id, "nxdomain_burst", src_ip, first_ts
+                    ),
+                    rule_id=definition.rule_id,
+                    rule_name=definition.rule_name,
+                    severity=3,
+                    detection_timestamp=last_ts,
+                    first_observed_timestamp=first_ts,
+                    last_observed_timestamp=last_ts,
+                    matched_event_count=len(burst),
+                    source_ip=src_ip,
+                    destination_ip=resolvers[0] if len(resolvers) == 1 else None,
+                    host=hosts[0] if len(hosts) == 1 else None,
+                    domain=distinct_domains[0] if distinct_domains else None,
+                    matched_condition_summary=summary,
+                    evidence_event_ids=ev_ids,
+                    evidence_refs=refs,
+                )
+            )
+
+    # 3. Reconciled Pranjal DNS C2: Anomalous subdomain burst (>= 5 distinct FQDNs / base_domain / 300s)
+    tunnel_groups: Dict[str, List[EventRecordView]] = {}
+    for ev in sorted_dns:
+        gkey = _sub_tunneling_group_key(ev)
+        if gkey is not None:
+            tunnel_groups.setdefault(gkey, []).append(ev)
+
+    for gkey in sorted(tunnel_groups.keys()):
+        src_ip, base_domain = gkey.split("|", 1)
+        bursts = _find_window_bursts(
+            tunnel_groups[gkey],
+            window_seconds=DEFAULT_DETECTION_WINDOW_SECONDS,
+            threshold=DEFAULT_DNS_BURST_THRESHOLD,
+            distinct_field="domain",
+        )
+        for burst in bursts:
+            first_ts, last_ts, ev_ids, refs = _build_window_timestamps_and_refs(burst)
+            distinct_domains = sorted(
+                {str(item["domain"]) for item in burst if item.get("domain")}
+            )
+            hosts = _safe_unique_non_empty(burst, "host")
+            resolvers = _safe_unique_non_empty(burst, "destination_ip")
+            summary = sanitize_log_text(
+                f"{len(distinct_domains)} distinct long/deep DNS subdomains under "
+                f"base_domain={base_domain} from source_ip={src_ip} within "
+                f"{DEFAULT_DETECTION_WINDOW_SECONDS}s",
+                max_length=500,
+            )
+            matches.append(
+                DetectionCandidate(
+                    dedup_key=build_dedup_key(
+                        definition.rule_id, "subdomain_burst", src_ip, base_domain, first_ts
+                    ),
+                    rule_id=definition.rule_id,
+                    rule_name=definition.rule_name,
+                    severity=3,
+                    detection_timestamp=last_ts,
+                    first_observed_timestamp=first_ts,
+                    last_observed_timestamp=last_ts,
+                    matched_event_count=len(burst),
+                    source_ip=src_ip,
+                    destination_ip=resolvers[0] if len(resolvers) == 1 else None,
+                    host=hosts[0] if len(hosts) == 1 else None,
+                    domain=base_domain,
+                    matched_condition_summary=summary,
+                    evidence_event_ids=ev_ids,
+                    evidence_refs=refs,
+                )
+            )
+
     return matches
 
 
@@ -388,7 +591,8 @@ NETWORK_REPEATED_DEST_RULE_DEF = DetectionRuleDefinition(
     rule_name="Repeated Connection Attempts to Same Destination",
     description=(
         "Detects 5 or more normalized network connection events targeting the same "
-        "destination IP address within a 5-minute evaluation window."
+        "destination IP address within a 5-minute evaluation window (low-severity "
+        "volume telemetry prior to allowlist/zone context integration)."
     ),
     severity=2,
     enabled=True,
@@ -396,8 +600,8 @@ NETWORK_REPEATED_DEST_RULE_DEF = DetectionRuleDefinition(
     target_event_types=("network.connection",),
     required_fields=("event_id", "timestamp", "event_type", "destination_ip"),
     matching_conditions="event_type == 'network.connection' AND count >= 5 per destination_ip within 300s",
-    window_seconds=300,
-    threshold=5,
+    window_seconds=DEFAULT_DETECTION_WINDOW_SECONDS,
+    threshold=DEFAULT_NET_BURST_THRESHOLD,
 )
 
 
@@ -459,6 +663,7 @@ def _eval_repeated_destination_connections(
 # Rule registration and discovery
 # ---------------------------------------------------------------------------
 
+
 class RuleEvaluatorProtocol(Protocol):
     """Protocol implemented by deterministic detection rules."""
 
@@ -476,7 +681,9 @@ class DeterministicRule:
     def __init__(
         self,
         definition: DetectionRuleDefinition,
-        evaluator: Callable[[DetectionRuleDefinition, Sequence[EventRecordView]], List[DetectionCandidate]],
+        evaluator: Callable[
+            [DetectionRuleDefinition, Sequence[EventRecordView]], List[DetectionCandidate]
+        ],
     ) -> None:
         self._definition = definition
         self._evaluator = evaluator
@@ -510,7 +717,9 @@ class RuleRegistry:
             return [r for r in rules if r.definition.enabled]
         return rules
 
-    def list_definitions(self, *, enabled_only: bool = False) -> List[DetectionRuleDefinition]:
+    def list_definitions(
+        self, *, enabled_only: bool = False
+    ) -> List[DetectionRuleDefinition]:
         return [r.definition for r in self.list_rules(enabled_only=enabled_only)]
 
 
