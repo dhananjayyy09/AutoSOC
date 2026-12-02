@@ -69,6 +69,23 @@ async def _init_db_schema() -> None:
 
     def _sync_schema_and_indexes(sync_conn: Any) -> None:
         Base.metadata.create_all(sync_conn)
+        if sync_conn.dialect.name == "postgresql":
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE detections "
+                    "ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ, "
+                    "ADD COLUMN IF NOT EXISTS status_updated_by VARCHAR(255)"
+                )
+            )
+            sync_conn.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_detections_status_valid') THEN "
+                    "ALTER TABLE detections ADD CONSTRAINT ck_detections_status_valid "
+                    "CHECK (status IN ('open', 'acknowledged', 'closed', 'false_positive')); "
+                    "END IF; END $$;"
+                )
+            )
         for table in Base.metadata.tables.values():
             for idx in table.indexes:
                 idx.create(sync_conn, checkfirst=True)

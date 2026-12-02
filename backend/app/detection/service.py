@@ -14,19 +14,27 @@ from app.detection.contracts import (
     DetectionEvaluationRequest,
     DetectionEvaluationResponse,
     DetectionEvidenceRef,
+    DetectionLifecycleHistoryEntry,
+    DetectionLifecycleHistoryListResponse,
+    DetectionLifecycleHistoryQueryParams,
     DetectionListResponse,
     DetectionQueryParams,
     DetectionResponse,
     DetectionRuleListResponse,
     DetectionRuleSummary,
     DetectionStatusEnum,
+    DetectionStatusUpdateRequest,
+    DetectionStatusUpdateResponse,
+    parse_detection_uuid,
 )
 from app.detection.engine import DeterministicDetectionEngine
-from app.detection.models import DetectionRecord
+from app.detection.models import DetectionLifecycleHistoryRecord, DetectionRecord
 from app.detection.repository import (
     fetch_candidate_normalized_events,
     get_detection_by_id,
+    query_detection_lifecycle_history,
     query_detections,
+    update_detection_status,
     upsert_detection,
 )
 from app.detection.rules import RuleRegistry, build_default_rule_registry
@@ -65,8 +73,29 @@ def to_detection_response(rec: DetectionRecord) -> DetectionResponse:
         evidence_event_ids=list(rec.evidence_event_ids or []),
         evidence_refs=refs,
         status=DetectionStatusEnum(rec.status),
+        status_updated_at=(
+            _format_utc_iso(rec.status_updated_at)
+            if rec.status_updated_at is not None
+            else None
+        ),
+        status_updated_by=rec.status_updated_by,
         created_at=_format_utc_iso(rec.created_at),
         updated_at=_format_utc_iso(rec.updated_at),
+    )
+
+
+def to_lifecycle_history_entry(
+    entry: DetectionLifecycleHistoryRecord,
+) -> DetectionLifecycleHistoryEntry:
+    """Serialize a persisted DetectionLifecycleHistoryRecord into an API DTO."""
+    return DetectionLifecycleHistoryEntry(
+        history_id=entry.history_id,
+        detection_id=entry.detection_id,
+        previous_status=DetectionStatusEnum(entry.previous_status),
+        new_status=DetectionStatusEnum(entry.new_status),
+        changed_at=_format_utc_iso(entry.changed_at),
+        actor=entry.actor,
+        reason=entry.reason,
     )
 
 
@@ -199,3 +228,75 @@ class DetectionService:
         if record is None:
             return None
         return to_detection_response(record)
+
+    async def update_lifecycle_status(
+        self,
+        session: AsyncSession,
+        detection_id: str,
+        request: DetectionStatusUpdateRequest,
+    ) -> Optional[DetectionStatusUpdateResponse]:
+        """
+        Apply a validated lifecycle transition for `detection_id`.
+        Leaves `actor=None` because no authenticated server identity model exists yet.
+        """
+        canonical_id = parse_detection_uuid(detection_id)
+        if canonical_id is None:
+            return None
+
+        result = await update_detection_status(
+            session,
+            canonical_id,
+            request.status,
+            reason=request.reason,
+            actor=None,
+        )
+        if result is None:
+            return None
+
+        record, history_record, idempotent = result
+        previous_status = (
+            DetectionStatusEnum(history_record.previous_status)
+            if history_record is not None
+            else DetectionStatusEnum(record.status)
+        )
+        return DetectionStatusUpdateResponse(
+            detection=to_detection_response(record),
+            previous_status=previous_status,
+            current_status=DetectionStatusEnum(record.status),
+            transitioned=not idempotent,
+            idempotent=idempotent,
+            history_entry=(
+                to_lifecycle_history_entry(history_record)
+                if history_record is not None
+                else None
+            ),
+        )
+
+    async def list_lifecycle_history(
+        self,
+        session: AsyncSession,
+        detection_id: str,
+        params: DetectionLifecycleHistoryQueryParams,
+    ) -> Optional[DetectionLifecycleHistoryListResponse]:
+        """Return paginated lifecycle history for `detection_id` or None if absent."""
+        canonical_id = parse_detection_uuid(detection_id)
+        if canonical_id is None:
+            return None
+
+        detection, entries, total = await query_detection_lifecycle_history(
+            session, canonical_id, params
+        )
+        if detection is None:
+            return None
+
+        items = [to_lifecycle_history_entry(entry) for entry in entries]
+        return DetectionLifecycleHistoryListResponse(
+            detection_id=detection.detection_id,
+            current_status=DetectionStatusEnum(detection.status),
+            items=items,
+            count=len(items),
+            total=total,
+            limit=params.limit,
+            offset=params.offset,
+            has_more=(params.offset + len(items)) < total,
+        )
