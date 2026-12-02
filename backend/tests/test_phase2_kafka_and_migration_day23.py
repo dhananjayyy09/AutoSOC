@@ -213,6 +213,7 @@ def test_migration_sql_matches_orm_without_destructive_ddl():
         "002_create_normalized_events.sql",
         "003_add_normalized_events_query_indexes.sql",
         "004_create_event_enrichments.sql",
+        "005_create_detections.sql",
     ]
     for sql_file in sql_files:
         text = sql_file.read_text(encoding="utf-8")

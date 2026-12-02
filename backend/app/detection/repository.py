@@ -1,0 +1,295 @@
+"""
+AutoSOC - Asynchronous Detection Persistence Repository (Day 28)
+
+Handles PostgreSQL persistence, deterministic deduplication upsert, bounded
+candidate normalized-event retrieval, and paginated/filtered detection queries
+using parameterized SQLAlchemy queries with explicit rollback safety.
+"""
+
+from datetime import datetime, timezone
+import inspect
+import logging
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from uuid import uuid4
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.diagnostics import classify_exception
+from app.core.logging import sanitize_log_text
+from app.detection.contracts import (
+    DETECTION_SORT_TO_COLUMN_NAME,
+    DetectionCandidate,
+    DetectionQueryParams,
+    DetectionSortField,
+    DetectionStatusEnum,
+)
+from app.detection.models import DetectionRecord
+from app.events.models import NormalizedEvent
+from app.events.query_contract import SortOrderEnum
+
+logger = logging.getLogger("autosoc")
+
+_ELIGIBLE_STATUS_VALUES = ("normalized", "normalized_with_warnings")
+
+
+class DetectionPersistenceError(Exception):
+    """Raised when reading or writing detection findings in PostgreSQL fails."""
+
+
+async def _safe_rollback(session: AsyncSession) -> None:
+    rollback_fn = getattr(session, "rollback", None)
+    if callable(rollback_fn):
+        res = rollback_fn()
+        if inspect.isawaitable(res):
+            await res
+
+
+def _log_db_error(operation: str, exc: Exception, **context: Any) -> None:
+    category = classify_exception(exc)
+    detail = sanitize_log_text(type(exc).__name__, max_length=80)
+    ctx_parts = " ".join(
+        f"{k}={sanitize_log_text(v, max_length=64)}" for k, v in context.items() if v is not None
+    )
+    suffix = f" ({ctx_parts})" if ctx_parts else ""
+    logger.error(
+        "Detection DB failure during %s%s [category=%s type=%s]",
+        operation,
+        suffix,
+        category.value,
+        detail,
+    )
+
+
+def _is_dedup_integrity_error(exc: IntegrityError) -> bool:
+    detail = str(getattr(exc, "orig", None) or exc or "").lower()
+    return any(
+        marker in detail
+        for marker in ("dedup_key", "uq_detections_dedup_key", "unique", "duplicate")
+    )
+
+
+async def fetch_candidate_normalized_events(
+    session: AsyncSession,
+    *,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    event_types: Optional[Sequence[str]] = None,
+    limit: int = 500,
+) -> List[NormalizedEvent]:
+    """
+    Fetch eligible NormalizedEvent records using indexed status, timestamp, and
+    event_type predicates without touching raw_event_envelopes.
+    """
+    filters: List[Any] = [
+        NormalizedEvent.normalization_status.in_(_ELIGIBLE_STATUS_VALUES),
+        NormalizedEvent.event_id.is_not(None),
+        NormalizedEvent.event_timestamp.is_not(None),
+    ]
+    if event_types:
+        filters.append(NormalizedEvent.event_type.in_(list(event_types)))
+    if start_time is not None:
+        filters.append(NormalizedEvent.event_timestamp >= start_time)
+    if end_time is not None:
+        filters.append(NormalizedEvent.event_timestamp <= end_time)
+
+    stmt = (
+        select(NormalizedEvent)
+        .where(*filters)
+        .order_by(NormalizedEvent.event_timestamp.desc(), NormalizedEvent.id.desc())
+        .limit(limit)
+    )
+    try:
+        res = await session.scalars(stmt)
+        rows = list(res.all())
+        rows.reverse()
+        return rows
+    except SQLAlchemyError as exc:
+        await _safe_rollback(session)
+        _log_db_error("fetch_candidate_normalized_events", exc)
+        raise DetectionPersistenceError("Failed to load candidate normalized events") from exc
+
+
+def _merge_evidence(
+    existing: DetectionRecord, candidate: DetectionCandidate
+) -> Tuple[bool, List[str], List[Dict[str, Any]]]:
+    """Merge new evidence IDs and refs deterministically without duplicating IDs."""
+    merged_ids = list(existing.evidence_event_ids or [])
+    seen = set(merged_ids)
+    merged_refs = list(existing.evidence_refs or [])
+
+    changed = False
+    for ev_id, ref in zip(candidate.evidence_event_ids, candidate.evidence_refs):
+        if ev_id not in seen:
+            seen.add(ev_id)
+            merged_ids.append(ev_id)
+            merged_refs.append(ref.model_dump())
+            changed = True
+
+    return changed, merged_ids, merged_refs
+
+
+async def upsert_detection(
+    session: AsyncSession, candidate: DetectionCandidate
+) -> Tuple[DetectionRecord, str]:
+    """
+    Persist a DetectionCandidate or merge/deduplicate cleanly when an identical
+    `dedup_key` already exists. Returns `(record, disposition)` where disposition
+    is `'created'`, `'updated'`, or `'deduplicated'`.
+    """
+    try:
+        existing = await session.scalar(
+            select(DetectionRecord)
+            .where(DetectionRecord.dedup_key == candidate.dedup_key)
+            .limit(1)
+        )
+        if existing is not None:
+            changed, merged_ids, merged_refs = _merge_evidence(existing, candidate)
+            if not changed:
+                return existing, "deduplicated"
+            existing.evidence_event_ids = merged_ids
+            existing.evidence_refs = merged_refs
+            existing.matched_event_count = len(merged_ids)
+            if candidate.first_observed_timestamp < existing.first_observed_timestamp:
+                existing.first_observed_timestamp = candidate.first_observed_timestamp
+            if candidate.last_observed_timestamp > existing.last_observed_timestamp:
+                existing.last_observed_timestamp = candidate.last_observed_timestamp
+            if candidate.detection_timestamp > existing.detection_timestamp:
+                existing.detection_timestamp = candidate.detection_timestamp
+            existing.matched_condition_summary = candidate.matched_condition_summary
+            existing.updated_at = datetime.now(timezone.utc)
+            await session.commit()
+            await session.refresh(existing)
+            return existing, "updated"
+
+        now_utc = datetime.now(timezone.utc)
+        record = DetectionRecord(
+            detection_id=str(uuid4()),
+            dedup_key=candidate.dedup_key,
+            rule_id=candidate.rule_id,
+            rule_name=candidate.rule_name,
+            severity=candidate.severity,
+            status=DetectionStatusEnum.OPEN.value,
+            detection_timestamp=candidate.detection_timestamp,
+            first_observed_timestamp=candidate.first_observed_timestamp,
+            last_observed_timestamp=candidate.last_observed_timestamp,
+            matched_event_count=candidate.matched_event_count,
+            source_ip=candidate.source_ip,
+            destination_ip=candidate.destination_ip,
+            destination_port=candidate.destination_port,
+            host=candidate.host,
+            user_name=candidate.user,
+            domain=candidate.domain,
+            matched_condition_summary=candidate.matched_condition_summary,
+            evidence_event_ids=list(candidate.evidence_event_ids),
+            evidence_refs=[ref.model_dump() for ref in candidate.evidence_refs],
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        session.add(record)
+        await session.commit()
+        await session.refresh(record)
+        logger.info(
+            "Persisted detection detection_id=%s rule_id=%s severity=%d count=%d",
+            record.detection_id,
+            record.rule_id,
+            record.severity,
+            record.matched_event_count,
+        )
+        return record, "created"
+    except IntegrityError as exc:
+        await _safe_rollback(session)
+        if _is_dedup_integrity_error(exc):
+            existing = await session.scalar(
+                select(DetectionRecord)
+                .where(DetectionRecord.dedup_key == candidate.dedup_key)
+                .limit(1)
+            )
+            if existing is not None:
+                return existing, "deduplicated"
+        _log_db_error("upsert_detection", exc, rule_id=candidate.rule_id)
+        raise DetectionPersistenceError("Detection persistence conflict") from exc
+    except SQLAlchemyError as exc:
+        await _safe_rollback(session)
+        _log_db_error("upsert_detection", exc, rule_id=candidate.rule_id)
+        raise DetectionPersistenceError("Detection persistence failure") from exc
+
+
+_SORT_COLUMN_MAP = {
+    sort_field: getattr(DetectionRecord, col_name)
+    for sort_field, col_name in DETECTION_SORT_TO_COLUMN_NAME.items()
+}
+
+
+def _build_detection_filters(params: DetectionQueryParams) -> List[Any]:
+    filters: List[Any] = []
+    if params.rule_id is not None:
+        filters.append(DetectionRecord.rule_id == params.rule_id)
+    if params.severity is not None:
+        filters.append(DetectionRecord.severity == params.severity)
+    if params.status is not None:
+        filters.append(DetectionRecord.status == params.status.value)
+    if params.start_time is not None:
+        filters.append(DetectionRecord.detection_timestamp >= params.start_time)
+    if params.end_time is not None:
+        filters.append(DetectionRecord.detection_timestamp <= params.end_time)
+    return filters
+
+
+def _resolve_detection_sort(
+    sort_by: DetectionSortField, sort_order: SortOrderEnum
+) -> Tuple[Any, ...]:
+    primary_col = _SORT_COLUMN_MAP[sort_by]
+    if sort_order == SortOrderEnum.ASC:
+        return (primary_col.asc().nulls_last(), DetectionRecord.id.asc())
+    return (primary_col.desc().nulls_last(), DetectionRecord.id.desc())
+
+
+async def query_detections(
+    session: AsyncSession, params: DetectionQueryParams
+) -> Tuple[List[DetectionRecord], int]:
+    """Query persisted detections with parameterized filtering and offset pagination."""
+    filters = _build_detection_filters(params)
+    order_clauses = _resolve_detection_sort(params.sort_by, params.sort_order)
+
+    try:
+        count_stmt = select(func.count(DetectionRecord.id))
+        data_stmt = select(DetectionRecord)
+        if filters:
+            count_stmt = count_stmt.where(*filters)
+            data_stmt = data_stmt.where(*filters)
+
+        total_raw = await session.scalar(count_stmt)
+        if total_raw is not None:
+            total = int(total_raw)
+            if total == 0 or params.offset >= total:
+                return [], total
+
+        data_stmt = (
+            data_stmt.order_by(*order_clauses).limit(params.limit).offset(params.offset)
+        )
+        res = await session.scalars(data_stmt)
+        items = list(res.all())
+        total = int(total_raw) if total_raw is not None else len(items)
+        return items, total
+    except SQLAlchemyError as exc:
+        await _safe_rollback(session)
+        _log_db_error("query_detections", exc)
+        raise DetectionPersistenceError("Detection retrieval failure") from exc
+
+
+async def get_detection_by_id(
+    session: AsyncSession, detection_id: str
+) -> Optional[DetectionRecord]:
+    """Retrieve a single DetectionRecord by its UUID v4 detection_id."""
+    try:
+        return await session.scalar(
+            select(DetectionRecord)
+            .where(DetectionRecord.detection_id == detection_id)
+            .limit(1)
+        )
+    except SQLAlchemyError as exc:
+        await _safe_rollback(session)
+        _log_db_error("get_detection_by_id", exc, detection_id=detection_id)
+        raise DetectionPersistenceError("Detection retrieval failure") from exc
