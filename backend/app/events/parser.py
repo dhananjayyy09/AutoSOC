@@ -86,6 +86,7 @@ def _parse_suricata_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any
 
 _MAX_ZEEK_INT_DIGITS = 20
 _ZEEK_RESERVED_TSV_COLUMNS = frozenset({"log_type", "log_format", "_path"})
+_ZEEK_UNSET_PLACEHOLDERS = frozenset({"-", "(empty)"})
 
 
 def _parse_bounded_zeek_int(raw_token: str) -> Optional[int]:
@@ -97,6 +98,59 @@ def _parse_bounded_zeek_int(raw_token: str) -> Optional[int]:
         return int(raw_token)
     except ValueError:
         return None
+
+
+def resolve_zeek_log_type(
+    parsed: Dict[str, Any],
+) -> Tuple[bool, Optional[str], Optional[str]]:
+    """
+    Validate explicit Zeek log-type metadata (`_path`, `log_type`) against
+    spoofing or contradiction and resolve the canonical lowercase log_type.
+    Returns `(ok, resolved_log_type, error_message)`.
+    """
+    explicit_values: Dict[str, Optional[str]] = {}
+    for key in ("_path", "log_type"):
+        if key not in parsed or parsed[key] is None:
+            explicit_values[key] = None
+            continue
+        raw_val = parsed[key]
+        if not isinstance(raw_val, str):
+            return False, None, f"Zeek payload field '{key}' must be a string"
+        if _AUTH_CONTROL_CHAR_RE.search(raw_val):
+            return False, None, f"Zeek payload field '{key}' contains disallowed control characters"
+        cleaned = raw_val.strip().lower()
+        if not cleaned or cleaned in _ZEEK_UNSET_PLACEHOLDERS:
+            explicit_values[key] = None
+        else:
+            explicit_values[key] = cleaned
+
+    path_val = explicit_values["_path"]
+    type_val = explicit_values["log_type"]
+    if path_val is not None and type_val is not None and path_val != type_val:
+        return (
+            False,
+            None,
+            "Zeek payload contains conflicting '_path' and 'log_type' values",
+        )
+    explicit = path_val or type_val
+    if explicit is not None:
+        return True, explicit, None
+
+    if "query" in parsed:
+        return True, "dns", None
+    if "method" in parsed and "uri" in parsed:
+        return True, "http", None
+    if "server_name" in parsed or "cipher" in parsed:
+        return True, "ssl", None
+    if "fuid" in parsed or "mime_type" in parsed:
+        return True, "files", None
+    if "note" in parsed:
+        return True, "notice", None
+    if "name" in parsed and "notice" in parsed:
+        return True, "weird", None
+    if "conn_state" in parsed or "proto" in parsed:
+        return True, "conn", None
+    return True, None, None
 
 
 _ZEEK_ALLOWED_TYPES = frozenset(
@@ -260,7 +314,7 @@ def _coerce_zeek_collection_elements(
         for item in raw_items:
             num_val = _parse_bounded_zeek_int(item)
             if num_val is None:
-                return False, None, f"Invalid or oversized integer element in Zeek TSV field '{field_name}'"
+                return False, None, f"Invalid or oversized numeric integer element in Zeek TSV field '{field_name}'"
             if inner_type == "count" and num_val < 0:
                 return False, None, f"Negative count element not allowed in Zeek TSV field '{field_name}'"
             coerced_ints.append(num_val)
@@ -507,10 +561,7 @@ def _coerce_zeek_tsv_record(
     empty_field: str = header_data["empty_field"]
     unset_field: str = header_data["unset_field"]
 
-    parsed: Dict[str, Any] = {
-        "log_type": log_type,
-        "log_format": "zeek_tsv",
-    }
+    parsed: Dict[str, Any] = {}
     for idx, field_name in enumerate(fields):
         declared_type = types[idx] if types is not None else None
         ok, coerced, err_msg = _coerce_zeek_tsv_cell(
@@ -658,6 +709,26 @@ def _parse_zeek_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], 
         return False, None, "Zeek JSON payload exceeds maximum node count"
     if json_err == "nul_byte":
         return False, None, "Zeek JSON payload must not contain NUL bytes"
+
+    if parsed is None:
+        return False, None, "Malformed Zeek JSON payload"
+
+    raw_log_format = parsed.get("log_format")
+    if raw_log_format is not None:
+        if (
+            not isinstance(raw_log_format, str)
+            or _AUTH_CONTROL_CHAR_RE.search(raw_log_format)
+            or raw_log_format.strip().lower() != "zeek_json"
+        ):
+            return False, None, "Zeek JSON payload contains invalid 'log_format'"
+
+    ok_type, resolved_log_type, type_err = resolve_zeek_log_type(parsed)
+    if not ok_type:
+        return False, None, type_err
+
+    parsed["log_format"] = "zeek_json"
+    if resolved_log_type is not None:
+        parsed["log_type"] = resolved_log_type
 
     return True, parsed, None
 

@@ -15,7 +15,11 @@ import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 import uuid
 
-from app.events.parser import DeterministicSourceParser, SUPPORTED_PARSER_SOURCES
+from app.events.parser import (
+    DeterministicSourceParser,
+    SUPPORTED_PARSER_SOURCES,
+    resolve_zeek_log_type,
+)
 from app.events.schemas import (
     BaseModel,
     EventCategoryEnum,
@@ -603,8 +607,13 @@ def _map_sysmon(
             severity="error",
         )
 
+    event_data = parsed.get("EventData") if isinstance(parsed.get("EventData"), dict) else {}
     if event_id_str in _SYSMON_EVENT_ID_MAP:
         event_type = _SYSMON_EVENT_ID_MAP[event_id_str]
+        if event_id_str == "12":
+            sysmon_reg_action = str(event_data.get("EventType", "")).strip().lower()
+            if sysmon_reg_action in ("deletekey", "deletevalue"):
+                event_type = "registry.delete"
     else:
         event_type = "unknown"
         warnings.append(
@@ -616,7 +625,6 @@ def _map_sysmon(
             )
         )
 
-    event_data = parsed.get("EventData") if isinstance(parsed.get("EventData"), dict) else {}
     host = _sanitize_host(parsed.get("Computer"), envelope["sensor_id"], warnings)
 
     user, user_domain = _normalize_user(event_data.get("User"))
@@ -702,27 +710,8 @@ def _map_sysmon(
 
 
 def _infer_zeek_log_type(parsed: Dict[str, Any]) -> Optional[str]:
-    for key in ("_path", "log_type"):
-        explicit = parsed.get(key)
-        if isinstance(explicit, str):
-            cleaned_explicit = explicit.strip().lower()
-            if cleaned_explicit and cleaned_explicit not in _UNSET_PLACEHOLDERS:
-                return cleaned_explicit
-    if "query" in parsed:
-        return "dns"
-    if "method" in parsed and "uri" in parsed:
-        return "http"
-    if "server_name" in parsed or "cipher" in parsed:
-        return "ssl"
-    if "fuid" in parsed or "mime_type" in parsed:
-        return "files"
-    if "note" in parsed:
-        return "notice"
-    if "name" in parsed and "notice" in parsed:
-        return "weird"
-    if "conn_state" in parsed or "proto" in parsed:
-        return "conn"
-    return None
+    ok_type, resolved, _ = resolve_zeek_log_type(parsed)
+    return resolved if ok_type else None
 
 
 def _map_zeek(
@@ -739,7 +728,14 @@ def _map_zeek(
             severity="error",
         )
 
-    log_type = _infer_zeek_log_type(parsed)
+    ok_type, log_type, type_err = resolve_zeek_log_type(parsed)
+    if not ok_type:
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+            field="log_type",
+            message=type_err or "Zeek event contains invalid or conflicting log_type metadata",
+            severity="error",
+        )
     if log_type and log_type in _ZEEK_LOG_TYPE_MAP:
         event_type = _ZEEK_LOG_TYPE_MAP[log_type]
     else:
@@ -787,6 +783,8 @@ def _map_zeek(
         "md5",
     }
     source_fields = {k: v for k, v in parsed.items() if k not in mapped_keys}
+    if log_type is not None:
+        source_fields["log_type"] = log_type
     if parsed.get("log_format") == "zeek_tsv":
         if parsed.get("service"):
             source_fields["service"] = parsed["service"]
