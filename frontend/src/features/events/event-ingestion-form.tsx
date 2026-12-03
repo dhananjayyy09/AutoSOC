@@ -52,10 +52,11 @@ const SUPPORTED_INGESTION_SOURCES: readonly SourceOption[] = [
   },
   {
     value: "sysmon",
-    label: "Sysmon (XML / JSON)",
+    label: "Sysmon (XML only)",
     defaultSensorId: "sysmon-sensor-01",
-    hint: "Paste raw Sysmon XML or JSON event telemetry to wrap in an ingestion envelope.",
-    placeholder: "<Event><System><EventID>1</EventID></System></Event>",
+    hint: "Paste raw Sysmon XML event telemetry with System.EventID and System.TimeCreated SystemTime (Sysmon JSON is not accepted by the backend parser).",
+    placeholder:
+      '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><EventID>1</EventID><EventRecordID>1042</EventRecordID><TimeCreated SystemTime="2026-12-03T10:00:00Z"/><Computer>win-ws-01.corp.local</Computer></System><EventData><Data Name="User">CORP\\analyst</Data><Data Name="Image">C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe</Data><Data Name="CommandLine">powershell.exe -NoProfile -Command Get-Date</Data><Data Name="ProcessId">4120</Data><Data Name="ParentProcessId">2048</Data><Data Name="ParentImage">C:\\Windows\\explorer.exe</Data><Data Name="Hashes">SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</Data></EventData></Event>',
   },
   {
     value: "auth",
@@ -363,7 +364,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       const rawBytes = getUtf8ByteLength(rawJson)
       if (rawBytes > MAX_RAW_PAYLOAD_BYTES) {
         setValidationError(
-          `Raw payload is ${rawBytes.toLocaleString()} bytes, exceeding the ${MAX_RAW_PAYLOAD_BYTES.toLocaleString()}-byte (64 KiB) backend limit.`
+          `Raw payload is ${rawBytes.toLocaleString()} bytes, exceeding the ${MAX_RAW_PAYLOAD_BYTES.toLocaleString()}-byte (64 KiB) backend limit (POST /api/v1/events/ingest rejects oversized payloads with HTTP 422).`
         )
         return
       }
@@ -595,6 +596,15 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                 Expected directives: #separator \x09 · #path dns · #fields ts uid id.orig_h id.orig_p id.resp_h id.resp_p proto trans_id query qtype_name rcode_name answers TTLs
               </p>
             )}
+            {payloadByteCount > MAX_RAW_PAYLOAD_BYTES && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200"
+              >
+                Payload exceeds the 65,536-byte (64 KiB) raw_payload boundary. Current backend HTTP ingestion rejects oversized payloads with HTTP 422; any stored truncated records report metadata.raw_truncated.
+              </p>
+            )}
           </div>
 
           {validationError && (
@@ -671,6 +681,11 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                     {successResult.possible_duplicate && (
                       <Badge variant="outline" className="border-amber-500/40 text-amber-300">
                         duplicate raw_hash
+                      </Badge>
+                    )}
+                    {successResult.raw_truncated === true && (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-300">
+                        Raw Payload Truncated
                       </Badge>
                     )}
                     <Badge

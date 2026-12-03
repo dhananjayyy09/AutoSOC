@@ -36,6 +36,7 @@ import type {
   IngestedEventRecord,
   NetworkEnrichmentContext,
   NormalizedEventListResult,
+  NormalizedEventMetadata,
   NormalizedEventResponse,
   NormalizedEventsEnvelope,
   NormalizedEventsQueryParams,
@@ -627,11 +628,46 @@ function sanitizeMetadataValue(value: unknown, depth: number): unknown {
   return null;
 }
 
-function sanitizeEventMetadata(raw: unknown): Record<string, unknown> {
+export type NormalizedEventBooleanFlag =
+  | "raw_truncated"
+  | "possible_duplicate"
+  | "timestamp_future"
+  | "timestamp_stale";
+
+const BOOLEAN_METADATA_FLAG_KEYS: ReadonlyArray<NormalizedEventBooleanFlag> = [
+  "raw_truncated",
+  "possible_duplicate",
+  "timestamp_future",
+  "timestamp_stale",
+];
+
+function sanitizeEventMetadata(raw: unknown): NormalizedEventMetadata {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return {};
   }
-  return sanitizeMetadataValue(raw, 0) as Record<string, unknown>;
+  const sanitized = sanitizeMetadataValue(raw, 0) as NormalizedEventMetadata;
+  for (const key of BOOLEAN_METADATA_FLAG_KEYS) {
+    if (key in sanitized && sanitized[key] !== undefined && sanitized[key] !== null) {
+      if (typeof sanitized[key] !== "boolean") {
+        sanitized[key] = null;
+      }
+    }
+  }
+  return sanitized;
+}
+
+/**
+ * Returns true only when the given backend metadata flag is explicitly boolean `true`.
+ * Absent, null, false, or malformed non-boolean values always return false.
+ */
+export function hasActiveMetadataFlag(
+  metadata: NormalizedEventMetadata | Record<string, unknown> | null | undefined,
+  flag: NormalizedEventBooleanFlag
+): boolean {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return false;
+  }
+  return metadata[flag] === true;
 }
 
 function validateResourceIdentifier(
@@ -734,6 +770,9 @@ export const ingestSecurityEvent = async (
   if (typeof obj.source_type === "string") normalized.source_type = obj.source_type;
   if (typeof obj.possible_duplicate === "boolean") {
     normalized.possible_duplicate = obj.possible_duplicate;
+  }
+  if (typeof obj.raw_truncated === "boolean") {
+    normalized.raw_truncated = obj.raw_truncated;
   }
   if (typeof obj.received_at === "string") normalized.received_at = obj.received_at;
   if (typeof obj.event_type === "string") normalized.event_type = obj.event_type;

@@ -4,6 +4,7 @@ import * as React from "react"
 import { ChevronLeft, ChevronRight, Eye, FilterX, RefreshCw, Search } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
 import { SeverityBadge } from "@/components/ui/severity-badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { LoadingState } from "@/components/ui/loading-state"
@@ -22,6 +23,7 @@ import {
   MAX_QUERY_LIMIT,
   MAX_QUERY_OFFSET,
   MAX_SEARCH_LENGTH,
+  hasActiveMetadataFlag,
   queryNormalizedEvents,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
@@ -141,6 +143,9 @@ const SOURCE_OPTIONS: { value: SecurityEventSource; label: string }[] = [
   { value: "sysmon", label: "Sysmon" },
   { value: "suricata", label: "Suricata" },
   { value: "auth", label: "Auth" },
+  { value: "windows_event_log", label: "Windows Event Log (Filter Only)" },
+  { value: "auditd", label: "Auditd (Filter Only)" },
+  { value: "osquery", label: "osquery (Filter Only)" },
   { value: "custom", label: "Custom" },
 ]
 
@@ -908,7 +913,17 @@ export function NormalizedEventExplorer({
                       )}
                     </TableCell>
                     <TableCell>
-                      <NormalizationStatusBadge status={evt.normalization_status} />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <NormalizationStatusBadge status={evt.normalization_status} />
+                        {hasActiveMetadataFlag(evt.metadata, "possible_duplicate") && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 text-amber-300"
+                          >
+                            duplicate
+                          </Badge>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell>
                       {(evt.enrichment_status ?? evt.enrichment?.status) ? (
