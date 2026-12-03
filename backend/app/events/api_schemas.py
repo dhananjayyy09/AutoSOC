@@ -143,6 +143,10 @@ class EventIngestionResponse(BaseModel):
     possible_duplicate: bool = Field(
         description="True if an identical raw_hash was previously ingested"
     )
+    raw_truncated: bool = Field(
+        default=False,
+        description="True if normalized raw_event was truncated to 65,536 UTF-8 bytes",
+    )
     received_at: str = Field(description="ISO 8601 UTC timestamp of persistence")
     warnings: List[str] = Field(
         default_factory=list,

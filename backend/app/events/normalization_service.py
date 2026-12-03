@@ -9,18 +9,21 @@ persistence of the NormalizedEvent record without mutating or deleting the
 immutable raw source evidence.
 """
 
+from datetime import datetime
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import format_validation_error_messages
 
 from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
 from app.events.normalizer import (
     DeterministicEventNormalizer,
     NormalizationResult,
+    PIPELINE_VERSION,
     _normalize_timestamp,
 )
 from app.events.parser import DeterministicSourceParser
@@ -44,7 +47,12 @@ from app.events.schemas import (
     NormalizedSecurityEvent,
     SourceTypeEnum,
 )
-from app.events.validation import normalize_lookup_id
+from app.events.validation import (
+    MAX_RAW_PAYLOAD_BYTES,
+    SemanticEventValidator,
+    normalize_lookup_id,
+    truncate_utf8_bytes,
+)
 
 logger = logging.getLogger("autosoc")
 
@@ -61,7 +69,7 @@ def _sanitize_validation_errors(exc: ValidationError) -> List[str]:
 
 
 def _envelope_dict_from_raw(raw_envelope: RawEventEnvelope) -> Dict[str, Any]:
-    return {
+    envelope_dict: Dict[str, Any] = {
         "ingestion_id": raw_envelope.ingestion_id,
         "source_type": raw_envelope.source_type,
         "sensor_id": raw_envelope.sensor_id,
@@ -69,6 +77,15 @@ def _envelope_dict_from_raw(raw_envelope: RawEventEnvelope) -> Dict[str, Any]:
         "raw_hash": raw_envelope.raw_hash,
         "raw_payload": raw_envelope.raw_payload,
     }
+    raw_dup = getattr(raw_envelope, "possible_duplicate", None)
+    if isinstance(raw_dup, bool) and raw_dup is True:
+        envelope_dict["metadata"] = {
+            "ingest_time": raw_envelope.ingest_time,
+            "pipeline_version": PIPELINE_VERSION,
+            "raw_hash": raw_envelope.raw_hash,
+            "possible_duplicate": True,
+        }
+    return envelope_dict
 
 
 def _build_outcome_record(
@@ -91,6 +108,15 @@ def _build_outcome_record(
         merged_metadata.setdefault("raw_hash", raw_envelope.raw_hash)
     else:
         merged_metadata = base_metadata
+
+    raw_dup = getattr(raw_envelope, "possible_duplicate", None)
+    if isinstance(raw_dup, bool) and raw_dup is True:
+        merged_metadata["possible_duplicate"] = True
+    if (
+        isinstance(raw_envelope.raw_payload, str)
+        and len(raw_envelope.raw_payload.encode("utf-8")) > MAX_RAW_PAYLOAD_BYTES
+    ):
+        merged_metadata["raw_truncated"] = True
 
     # Failed/unsupported records must never expose unvalidated or contradictory
     # normalized classification fields (event_timestamp, event_category, event_type, host).
@@ -127,6 +153,11 @@ class NormalizationService:
         parser: Optional[SourceParserProtocol] = None,
         normalizer: Optional[EventNormalizerProtocol] = None,
         validator: Optional[EventValidatorProtocol] = None,
+        *,
+        check_staleness: Optional[bool] = None,
+        max_stale_days: Optional[int] = None,
+        max_skew_seconds: Optional[int] = None,
+        now_utc: Optional[datetime] = None,
     ) -> None:
         self._parser: SourceParserProtocol = parser or DeterministicSourceParser()
         self._normalizer: EventNormalizerProtocol = normalizer or DeterministicEventNormalizer(
@@ -134,7 +165,28 @@ class NormalizationService:
             if isinstance(self._parser, DeterministicSourceParser)
             else None
         )
-        self._validator: Optional[EventValidatorProtocol] = validator
+        effective_check_staleness = (
+            bool(settings.EVENT_CHECK_STALENESS)
+            if check_staleness is None
+            else bool(check_staleness)
+        )
+        effective_stale_days = (
+            settings.EVENT_STALE_DAYS if max_stale_days is None else max_stale_days
+        )
+        effective_skew_seconds = (
+            settings.EVENT_FUTURE_SKEW_SECONDS
+            if max_skew_seconds is None
+            else max_skew_seconds
+        )
+        if validator is not None:
+            self._validator: Optional[EventValidatorProtocol] = validator
+        else:
+            self._validator = SemanticEventValidator(
+                max_skew_seconds=effective_skew_seconds,
+                max_stale_days=effective_stale_days,
+                check_staleness=effective_check_staleness,
+                now_utc=now_utc,
+            )
 
     async def normalize_by_ingestion_id(
         self, session: AsyncSession, ingestion_id: str
@@ -270,15 +322,45 @@ class NormalizationService:
         *,
         warnings: List[str],
     ) -> NormalizedEvent:
+        combined_warnings = list(warnings)
+        candidate: Dict[str, Any] = dict(normalized_dict)
+        if isinstance(candidate.get("metadata"), dict):
+            candidate["metadata"] = dict(candidate["metadata"])
+
+        raw_dup = getattr(raw_envelope, "possible_duplicate", None)
+        if (
+            isinstance(raw_dup, bool)
+            and raw_dup is True
+            and isinstance(candidate.get("metadata"), dict)
+        ):
+            candidate["metadata"]["possible_duplicate"] = True
+
+        raw_event_val = candidate.get("raw_event")
+        if isinstance(raw_event_val, str):
+            truncated_raw, was_raw_truncated = truncate_utf8_bytes(
+                raw_event_val, MAX_RAW_PAYLOAD_BYTES
+            )
+            if was_raw_truncated:
+                candidate["raw_event"] = truncated_raw
+                if isinstance(candidate.get("metadata"), dict):
+                    candidate["metadata"]["raw_truncated"] = True
+                if not any(
+                    "raw_truncated" in w or "exceeds 65536 bytes" in w
+                    for w in combined_warnings
+                ):
+                    combined_warnings.append(
+                        f"raw_truncated: raw_event exceeded {MAX_RAW_PAYLOAD_BYTES} UTF-8 bytes and was truncated"
+                    )
+
         try:
-            validated_model = NormalizedSecurityEvent(**normalized_dict)
+            validated_model = NormalizedSecurityEvent(**candidate)
         except ValidationError as exc:
             failed_record = _build_outcome_record(
                 raw_envelope,
                 normalization_status=NormalizationStatusEnum.FAILED.value,
                 errors=_sanitize_validation_errors(exc),
-                warnings=warnings,
-                partial=normalized_dict,
+                warnings=combined_warnings,
+                partial=candidate,
             )
             return await persist_normalized_event(session, failed_record)
 
@@ -295,22 +377,26 @@ class NormalizationService:
                         else NormalizationStatusEnum.FAILED.value
                     ),
                     errors=list(val_messages),
-                    warnings=warnings,
+                    warnings=combined_warnings,
                     partial=dumped,
                 )
                 return await persist_normalized_event(session, failed_record)
             if disposition == "accepted_with_warnings":
-                warnings.extend(val_messages)
+                combined_warnings.extend(val_messages)
 
         norm_status = (
             NormalizationStatusEnum.NORMALIZED_WITH_WARNINGS.value
-            if warnings
+            if combined_warnings
             else NormalizationStatusEnum.NORMALIZED.value
         )
         canonical_timestamp = (
             _normalize_timestamp(dumped["timestamp"]) or dumped["timestamp"].strip()
         )
         canonical_event_type = dumped["event_type"].strip().lower()
+        persisted_metadata = dict(dumped["metadata"])
+        if isinstance(raw_dup, bool) and raw_dup is True:
+            persisted_metadata["possible_duplicate"] = True
+
         record = NormalizedEvent(
             event_id=dumped["event_id"],
             raw_envelope_id=raw_envelope.id,
@@ -332,10 +418,10 @@ class NormalizationService:
             domain=dumped.get("domain"),
             command_line=dumped.get("command_line"),
             severity=dumped["severity"],
-            event_metadata=dumped["metadata"],
+            event_metadata=persisted_metadata,
             normalization_status=norm_status,
             normalization_errors=[],
-            normalization_warnings=warnings,
+            normalization_warnings=combined_warnings,
         )
         return await persist_normalized_event(session, record)
 

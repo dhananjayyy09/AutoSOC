@@ -306,7 +306,7 @@ def test_zeek_dns_tsv_ingestion_api_raw_evidence_and_duplicate_handling():
             ingestion_id=str(uuid4()),
             source_type="zeek",
             sensor_id="zeek-dns-raw-01",
-            ingest_time="2026-11-30T17:00:00Z",
+            ingest_time="2026-11-30T18:00:05Z",
             raw_payload=_SAMPLE_ZEEK_DNS_TSV.replace("\n", "\r\n"),
         )
         resp = await ingestion_service.ingest_envelope(
@@ -335,14 +335,14 @@ def test_zeek_dns_tsv_ingestion_api_raw_evidence_and_duplicate_handling():
         ingestion_id="33333333-3333-4333-8333-333333333333",
         source_type="zeek",
         sensor_id="zeek-dns-api-01",
-        ingest_time="2026-11-30T17:01:00Z",
+        ingest_time="2026-11-30T18:01:00Z",
         raw_payload=_SAMPLE_ZEEK_DNS_TSV,
     )
     payload_dup_hash = _valid_envelope_payload(
         ingestion_id="44444444-4444-4444-8444-444444444444",
         source_type="zeek",
         sensor_id="zeek-dns-api-01",
-        ingest_time="2026-11-30T17:01:05Z",
+        ingest_time="2026-11-30T18:01:05Z",
         raw_payload=_SAMPLE_ZEEK_DNS_TSV,
     )
 

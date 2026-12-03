@@ -308,6 +308,23 @@ def compute_raw_hash(raw_payload: str) -> str:
     return f"sha256:{digest}"
 
 
+def truncate_utf8_bytes(
+    value: str, max_bytes: int = MAX_RAW_PAYLOAD_BYTES
+) -> Tuple[str, bool]:
+    """
+    Truncate `value` so its UTF-8 byte length is at most `max_bytes`,
+    never splitting a multi-byte character or producing invalid UTF-8.
+    Returns `(resulting_str, was_truncated)`.
+    """
+    if max_bytes <= 0:
+        return "", bool(value)
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value, False
+    truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    return truncated, True
+
+
 def _is_valid_uuid_v4(value: Any) -> bool:
     """Return True if value is a canonical 36-char hyphenated RFC 4122 UUID v4."""
     if not isinstance(value, str) or not _UUID_V4_CANONICAL_RE.fullmatch(value):
@@ -1361,6 +1378,27 @@ class SemanticEventValidator:
         self._max_stale_days = max_stale_days
         self._check_staleness = check_staleness
         self._now_utc = now_utc
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings_obj: Any = None,
+        *,
+        now_utc: Optional[datetime] = None,
+    ) -> "SemanticEventValidator":
+        """Build a configured validator using explicit Phase 2 settings defaults."""
+        if settings_obj is None:
+            from app.core.config import settings as default_settings
+
+            settings_obj = default_settings
+        return cls(
+            max_skew_seconds=getattr(
+                settings_obj, "EVENT_FUTURE_SKEW_SECONDS", DEFAULT_FUTURE_SKEW_SECONDS
+            ),
+            max_stale_days=getattr(settings_obj, "EVENT_STALE_DAYS", DEFAULT_STALE_DAYS),
+            check_staleness=bool(getattr(settings_obj, "EVENT_CHECK_STALENESS", False)),
+            now_utc=now_utc,
+        )
 
     async def validate(
         self, normalized_event: Dict[str, Any]
