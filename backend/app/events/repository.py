@@ -85,6 +85,67 @@ class EventPersistenceError(Exception):
     """Raised when persisting or reading security events from PostgreSQL fails."""
 
 
+class DuplicateNormalizedIngestionIdError(EventPersistenceError):
+    """Raised when normalized_events already contains an entry for ingestion_id."""
+
+    def __init__(self, ingestion_id: str) -> None:
+        self.ingestion_id = ingestion_id
+        super().__init__(f"Duplicate normalized ingestion_id: {ingestion_id}")
+
+
+def _is_normalized_ingestion_conflict_error(exc: IntegrityError) -> bool:
+    """
+    Return True ONLY when an IntegrityError indicates a unique constraint conflict
+    on `normalized_events.ingestion_id` (not FK, CHECK, NOT NULL, or `event_id`).
+    """
+    orig = getattr(exc, "orig", None)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate is not None and str(sqlstate) != "23505":
+        return False
+
+    diag = getattr(orig, "diag", None)
+    constraint_name = getattr(diag, "constraint_name", None) or getattr(
+        orig, "constraint_name", None
+    )
+    if constraint_name:
+        cname = str(constraint_name).lower()
+        if cname in (
+            "uq_normalized_events_ingestion_id",
+            "ix_normalized_events_ingestion_id",
+        ):
+            return True
+        return False
+
+    combined = " ".join(part for part in (str(orig or ""), str(exc or "")) if part).lower()
+    if any(
+        non_dup in combined
+        for non_dup in (
+            "foreign key",
+            "fk_",
+            "check constraint",
+            "ck_normalized_events",
+            "not null",
+            "not-null",
+            "uq_normalized_events_event_id",
+            "ix_normalized_events_event_id",
+            "normalized_events.event_id",
+            "key (event_id)",
+        )
+    ):
+        return False
+
+    return any(
+        marker in combined
+        for marker in (
+            "uq_normalized_events_ingestion_id",
+            "ix_normalized_events_ingestion_id",
+            "normalized_events.ingestion_id",
+            "key (ingestion_id)",
+            "unique ingestion_id",
+        )
+    )
+
+
 async def persist_raw_envelope(
     session: AsyncSession,
     envelope: IngestionEnvelope,
@@ -246,7 +307,9 @@ async def persist_normalized_event(
 ) -> NormalizedEvent:
     """
     Persist a NormalizedEvent (success or failure record) in PostgreSQL.
-    Rolls back and raises EventPersistenceError on database failure.
+    Handles concurrent unique `ingestion_id` conflicts idempotently by rolling back
+    the failed transaction and returning the already-committed row when present.
+    Rolls back and raises EventPersistenceError on all other database failures.
     """
     try:
         session.add(record)
@@ -259,6 +322,22 @@ async def persist_normalized_event(
             record.normalization_status,
         )
         return record
+    except IntegrityError as exc:
+        await _safe_rollback(session)
+        if _is_normalized_ingestion_conflict_error(exc):
+            existing = await get_normalized_event_by_ingestion_id(
+                session, record.ingestion_id
+            )
+            if existing is not None:
+                logger.info(
+                    "Resolved concurrent normalized insert idempotently ingestion_id=%s event_id=%s",
+                    existing.ingestion_id,
+                    existing.event_id,
+                )
+                return existing
+            raise DuplicateNormalizedIngestionIdError(record.ingestion_id) from exc
+        _log_db_error("persist_normalized_event", exc, ingestion_id=record.ingestion_id)
+        raise EventPersistenceError("Normalized event persistence failure") from exc
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("persist_normalized_event", exc, ingestion_id=record.ingestion_id)

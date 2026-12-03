@@ -169,6 +169,15 @@ class IngestionService:
                     type(exc).__name__,
                 )
 
+        is_raw_truncated = bool(
+            validation_result.raw_truncated
+            or (
+                norm_record is not None
+                and isinstance(norm_record.event_metadata, dict)
+                and norm_record.event_metadata.get("raw_truncated") is True
+            )
+        )
+
         return EventIngestionResponse(
             ingestion_id=record.ingestion_id,
             event_id=event_id,
@@ -177,6 +186,7 @@ class IngestionService:
             normalization_status=norm_status,
             enrichment_status=enrichment_status,
             possible_duplicate=record.possible_duplicate,
+            raw_truncated=is_raw_truncated,
             received_at=format_utc_iso(record.received_at),
             warnings=[w.message for w in validation_result.warnings],
         )

@@ -6,7 +6,7 @@ for backend and frontend consumption without altering raw payloads, inventing
 threat classifications, or performing detection/enrichment.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 import ipaddress
 import math
 import ntpath
@@ -14,6 +14,7 @@ import posixpath
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.events.parser import (
     DeterministicSourceParser,
@@ -31,9 +32,11 @@ from app.events.schemas import (
     SourceTypeEnum,
 )
 from app.events.validation import (
+    MAX_RAW_PAYLOAD_BYTES,
     ValidationErrorCategory,
     ValidationIssue,
     has_unsafe_control_chars,
+    truncate_utf8_bytes,
     validate_ingestion_envelope,
 )
 
@@ -111,6 +114,253 @@ _ZEEK_DOMAIN_KEY_BY_LOG_TYPE: Dict[str, str] = {
 _UNSET_PLACEHOLDERS = frozenset({"-", "(empty)"})
 _HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{8,128}$")
 
+# Pre-storage deterministic credential redaction patterns
+_CMD_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]{0,8192}?-----END [A-Z0-9 ]*PRIVATE KEY-----|[^\r\n]*)"
+)
+_CMD_URI_USERINFO_RE = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@\"'`]+)@"
+)
+_CMD_AUTH_BASIC_RE = re.compile(
+    r"(?i)\b((?:proxy-)?authorization\s*[:=]\s*basic\s+)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+)"
+)
+_CMD_BEARER_RE = re.compile(
+    r"(?i)\b(bearer\s+)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+)"
+)
+_CMD_AUTH_OTHER_RE = re.compile(
+    r"(?i)\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:bearer|basic)\b)"
+    r"(?:(?:token|apikey|api-key|aws4-hmac-sha256|digest|negotiate|ntlm)\s+"
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+)|"
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+))"
+)
+_CMD_KV_SECRET_RE = re.compile(
+    r"(?i)(?<![^\s\"'`;,&|(?])"
+    r"((?:--|[-/])?(?:password|passwd|pass|pwd|secret|secret[_-]?key|client[_-]?secret|"
+    r"api[_-]?key|apikey|x-api-key|x-apikey|x-auth-token|x-amz-security-token|"
+    r"token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|"
+    r"private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|"
+    r"aws[_-]?session[_-]?token|db[_-]?password|database[_-]?password|"
+    r"accountkey|sas[_-]?token|sharedaccesssignature|bearer))"
+    r"(\s*[:=]\s*)"
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';&|]+)"
+)
+_CMD_FLAG_SECRET_WITH_P_RE = re.compile(
+    r"(?i)(?<![^\s\"'`;,&|(])"
+    r"((?:--|[-/])(?:password|passwd|pass|pwd|secret|client[-_]?secret|token|"
+    r"access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|"
+    r"api[-_]?key|apikey|private[-_]?key|aws[-_]?secret[-_]?access[-_]?key|"
+    r"aws[-_]?access[-_]?key[-_]?id|aws[-_]?session[-_]?token|bearer)|-p)"
+    r"\s+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|(?!--?(?:\S))[^\s\"'&|;]+)"
+)
+_CMD_FLAG_SECRET_NO_P_RE = re.compile(
+    r"(?i)(?<![^\s\"'`;,&|(])"
+    r"((?:--|[-/])(?:password|passwd|pass|pwd|secret|client[-_]?secret|token|"
+    r"access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|"
+    r"api[-_]?key|apikey|private[-_]?key|aws[-_]?secret[-_]?access[-_]?key|"
+    r"aws[-_]?access[-_]?key[-_]?id|aws[-_]?session[-_]?token|bearer))"
+    r"\s+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|(?!--?(?:\S))[^\s\"'&|;]+)"
+)
+_CMD_TOKEN_PREFIX_RE = re.compile(
+    r"(?<![^\s\"'`;,&|(=:])(?:sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|"
+    r"A[KS]IA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+)
+_SENSITIVE_METADATA_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "secret_key",
+        "client_secret",
+        "api_key",
+        "apikey",
+        "x_api_key",
+        "x_apikey",
+        "x_auth_token",
+        "x_amz_security_token",
+        "authorization",
+        "proxy_authorization",
+        "token",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "session_token",
+        "private_key",
+        "aws_secret_access_key",
+        "aws_access_key_id",
+        "aws_session_token",
+        "db_password",
+        "database_password",
+        "shared_access_signature",
+        "sas_token",
+        "account_key",
+        "accountkey",
+    }
+)
+_PROTECTED_METADATA_KEYS = frozenset(
+    {
+        "ingest_time",
+        "pipeline_version",
+        "raw_hash",
+        "sensor_id",
+        "source_event_id",
+        "hashes",
+        "possible_duplicate",
+        "raw_truncated",
+        "timestamp_future",
+        "timestamp_stale",
+        "source_severity",
+        "is_internal_src",
+        "is_internal_dst",
+        "pid",
+        "parent_pid",
+        "tags",
+        "mitre_techniques",
+    }
+)
+_CMD_METADATA_KEYS = frozenset(
+    {
+        "command_line",
+        "commandline",
+        "parent_command_line",
+        "parentcommandline",
+        "cmd",
+        "cmdline",
+    }
+)
+
+
+def redact_sensitive_text(value: str, *, include_short_p_flag: bool = True) -> str:
+    """
+    Deterministically redact sensitive credentials, headers, URIs, cloud keys,
+    tokens, and private key blocks from text prior to persistence.
+    Note: covers explicit patterns only and does not claim complete secret detection.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    redacted = _CMD_PEM_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", value)
+    redacted = _CMD_URI_USERINFO_RE.sub(r"\1[REDACTED]@", redacted)
+    redacted = _CMD_AUTH_BASIC_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _CMD_BEARER_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _CMD_AUTH_OTHER_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _CMD_KV_SECRET_RE.sub(r"\1\2[REDACTED]", redacted)
+    flag_re = (
+        _CMD_FLAG_SECRET_WITH_P_RE
+        if include_short_p_flag
+        else _CMD_FLAG_SECRET_NO_P_RE
+    )
+    redacted = flag_re.sub(r"\1 [REDACTED]", redacted)
+    redacted = _CMD_TOKEN_PREFIX_RE.sub("[REDACTED]", redacted)
+    return redacted
+
+
+def redact_command_line(value: str) -> str:
+    """
+    Deterministically redact sensitive credential arguments, tokens, API keys,
+    and URI userinfo credentials from a command line prior to persistence.
+    Note: covers explicit patterns only and does not claim complete secret detection.
+    """
+    return redact_sensitive_text(value, include_short_p_flag=True)
+
+
+def _normalize_secret_key_name(key: str) -> str:
+    return re.sub(r"[-_\s]+", "_", key.strip().lower())
+
+
+def redact_sensitive_metadata(
+    metadata: Any, *, max_depth: int = 8, max_nodes: int = 512
+) -> Any:
+    """
+    Recursively scrub explicit secret keys, authorization headers, database URIs,
+    cloud credentials, and private-key material from normalized metadata before storage,
+    preserving provenance and contract fields intact.
+    """
+    if not isinstance(metadata, dict):
+        return metadata
+    nodes_remaining = [max_nodes]
+
+    def _scrub_scalar_for_sensitive_key(key_norm: str, raw_val: str) -> str:
+        stripped = raw_val.strip()
+        if not stripped:
+            return raw_val
+        if "[REDACTED" in stripped and len(stripped) <= 32:
+            return raw_val
+        if "PRIVATE KEY" in stripped and "-----BEGIN" in stripped:
+            return "[REDACTED PRIVATE KEY]"
+        if key_norm in ("authorization", "proxy_authorization"):
+            lower = stripped.lower()
+            if lower.startswith("bearer "):
+                return "Bearer [REDACTED]"
+            if lower.startswith("basic "):
+                return "Basic [REDACTED]"
+        return "[REDACTED]"
+
+    def _walk(node: Any, depth: int, *, cmd_context: bool = False) -> Any:
+        if nodes_remaining[0] <= 0 or depth > max_depth:
+            return node
+        nodes_remaining[0] -= 1
+
+        if isinstance(node, dict):
+            out: Dict[str, Any] = {}
+            for k, v in node.items():
+                if not isinstance(k, str):
+                    out[k] = v
+                    continue
+                if depth == 0 and k in _PROTECTED_METADATA_KEYS:
+                    out[k] = v
+                    continue
+                key_norm = _normalize_secret_key_name(k)
+                is_cmd_key = key_norm in _CMD_METADATA_KEYS
+                if key_norm in _SENSITIVE_METADATA_KEYS and isinstance(v, str):
+                    out[k] = _scrub_scalar_for_sensitive_key(key_norm, v)
+                else:
+                    out[k] = _walk(v, depth + 1, cmd_context=cmd_context or is_cmd_key)
+            return out
+
+        if isinstance(node, list):
+            return [_walk(item, depth + 1, cmd_context=cmd_context) for item in node]
+
+        if isinstance(node, str):
+            return redact_sensitive_text(node, include_short_p_flag=cmd_context)
+
+        return node
+
+    return _walk(metadata, 0, cmd_context=False)
+
+
+def _resolve_fallback_timezone(
+    tz_spec: Optional[Union[str, tzinfo]]
+) -> Optional[tzinfo]:
+    """Resolve an explicit configured naive-timestamp fallback timezone, or None."""
+    if tz_spec is None:
+        return None
+    if isinstance(tz_spec, tzinfo):
+        return tz_spec
+    if not isinstance(tz_spec, str):
+        raise ValueError("naive_timestamp_timezone must be a timezone string, tzinfo, or None")
+    if has_unsafe_control_chars(tz_spec):
+        raise ValueError("naive_timestamp_timezone must not contain control characters")
+    cleaned = tz_spec.strip()
+    if not cleaned:
+        return None
+    if cleaned.upper() in ("UTC", "Z"):
+        return timezone.utc
+    offset_match = re.fullmatch(r"([+-])(\d{2}):(\d{2})", cleaned)
+    if offset_match:
+        sign = 1 if offset_match.group(1) == "+" else -1
+        hours = int(offset_match.group(2))
+        minutes = int(offset_match.group(3))
+        if hours > 23 or minutes > 59:
+            raise ValueError(f"Invalid UTC offset timezone: {cleaned!r}")
+        return timezone(sign * timedelta(hours=hours, minutes=minutes))
+    try:
+        return ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+        raise ValueError(f"Unknown naive_timestamp_timezone: {cleaned!r}") from exc
+
 
 class NormalizationResult(BaseModel):
     """Structured normalization outcome shared by backend and frontend."""
@@ -147,8 +397,17 @@ def _format_utc_ms(dt: datetime) -> str:
     return utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
 
 
-def _normalize_timestamp(value: Any) -> Optional[str]:
-    """Convert ISO 8601 (with timezone) or Unix epoch float/int into ISO 8601 UTC."""
+def _normalize_timestamp(
+    value: Any,
+    *,
+    naive_fallback_tz: Optional[tzinfo] = None,
+    warnings: Optional[List[ValidationIssue]] = None,
+    field_name: str = "timestamp",
+) -> Optional[str]:
+    """
+    Convert ISO 8601 (with timezone) or Unix epoch float/int into ISO 8601 UTC.
+    Naive timestamps are rejected unless an explicit `naive_fallback_tz` is configured.
+    """
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         epoch = float(value)
         if not math.isfinite(epoch) or epoch < 0.0:
@@ -171,7 +430,18 @@ def _normalize_timestamp(value: Any) -> Optional[str]:
         return None
 
     if dt.tzinfo is None:
-        return None
+        if naive_fallback_tz is None:
+            return None
+        dt = dt.replace(tzinfo=naive_fallback_tz)
+        if warnings is not None:
+            warnings.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.INVALID_TIMESTAMP,
+                    field=field_name,
+                    message="Naive event timestamp normalized using configured fallback timezone",
+                    severity="warning",
+                )
+            )
     return _format_utc_ms(dt)
 
 
@@ -336,20 +606,90 @@ def _derive_event_category(event_type: str) -> EventCategoryEnum:
         return EventCategoryEnum.UNKNOWN
 
 
-def _parse_sysmon_hashes(hashes_str: Any) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
-    if not isinstance(hashes_str, str) or not hashes_str.strip():
+def _sanitize_hash_digest(
+    algo: str,
+    raw_val: Any,
+    warnings: List[ValidationIssue],
+    *,
+    field_name: str = "file_hash",
+) -> Optional[str]:
+    """Validate a hash digest string, emitting a warning and returning None when malformed."""
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, str):
+        cleaned = raw_val.strip().lower()
+        if not cleaned or cleaned in _UNSET_PLACEHOLDERS:
+            return None
+        if not has_unsafe_control_chars(cleaned) and _HEX_DIGEST_RE.fullmatch(cleaned):
+            return cleaned
+    warnings.append(
+        ValidationIssue(
+            category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+            field=field_name,
+            message=f"Invalid or malformed {algo} file hash sanitized to null",
+            severity="warning",
+        )
+    )
+    return None
+
+
+def _parse_sysmon_hashes(
+    hashes_str: Any,
+    warnings: Optional[List[ValidationIssue]] = None,
+) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
+    if hashes_str is None:
         return None, None
-    if hashes_str.strip().lower() in _UNSET_PLACEHOLDERS:
+    if not isinstance(hashes_str, str):
+        if warnings is not None:
+            warnings.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                    field="file_hash",
+                    message="Invalid Sysmon Hashes type sanitized to null",
+                    severity="warning",
+                )
+            )
         return None, None
+    stripped = hashes_str.strip()
+    if not stripped or stripped.lower() in _UNSET_PLACEHOLDERS:
+        return None, None
+
     hashes_map: Dict[str, str] = {}
-    for part in hashes_str.split(","):
+    had_invalid = False
+    for part in stripped.split(","):
+        if not part.strip():
+            continue
         if "=" not in part:
+            had_invalid = True
             continue
         algo, digest = part.split("=", 1)
         algo_clean = algo.strip().lower()
         digest_clean = digest.strip().lower()
-        if algo_clean and _HEX_DIGEST_RE.fullmatch(digest_clean):
+        if (
+            algo_clean
+            and not has_unsafe_control_chars(algo_clean)
+            and (not digest_clean or digest_clean in _UNSET_PLACEHOLDERS)
+        ):
+            continue
+        if (
+            algo_clean
+            and not has_unsafe_control_chars(algo_clean)
+            and not has_unsafe_control_chars(digest_clean)
+            and _HEX_DIGEST_RE.fullmatch(digest_clean)
+        ):
             hashes_map[algo_clean] = digest_clean
+        else:
+            had_invalid = True
+
+    if had_invalid and warnings is not None:
+        warnings.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                field="file_hash",
+                message="Invalid or malformed Sysmon Hashes entry sanitized to null",
+                severity="warning",
+            )
+        )
 
     if not hashes_map:
         return None, None
@@ -452,8 +792,14 @@ def _map_suricata(
     parsed: Dict[str, Any],
     envelope: Dict[str, Any],
     warnings: List[ValidationIssue],
+    *,
+    naive_fallback_tz: Optional[tzinfo] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
-    timestamp = _normalize_timestamp(parsed.get("timestamp"))
+    timestamp = _normalize_timestamp(
+        parsed.get("timestamp"),
+        naive_fallback_tz=naive_fallback_tz,
+        warnings=warnings,
+    )
     if timestamp is None:
         return None, ValidationIssue(
             category=ValidationErrorCategory.INVALID_TIMESTAMP,
@@ -510,14 +856,17 @@ def _map_suricata(
 
     file_hash: Optional[str] = None
     hashes_map: Optional[Dict[str, str]] = None
-    if isinstance(fileinfo_obj.get("sha256"), str) and _HEX_DIGEST_RE.fullmatch(fileinfo_obj["sha256"].strip().lower()):
-        sha = fileinfo_obj["sha256"].strip().lower()
-        file_hash = f"sha256:{sha}"
-        hashes_map = {"sha256": sha}
-    elif isinstance(fileinfo_obj.get("md5"), str) and _HEX_DIGEST_RE.fullmatch(fileinfo_obj["md5"].strip().lower()):
-        md5 = fileinfo_obj["md5"].strip().lower()
-        file_hash = f"md5:{md5}"
-        hashes_map = {"md5": md5}
+    sha = _sanitize_hash_digest("sha256", fileinfo_obj.get("sha256"), warnings)
+    md5 = _sanitize_hash_digest("md5", fileinfo_obj.get("md5"), warnings)
+    if sha or md5:
+        hashes_map = {}
+        if sha:
+            hashes_map["sha256"] = sha
+            file_hash = f"sha256:{sha}"
+        if md5:
+            hashes_map["md5"] = md5
+            if file_hash is None:
+                file_hash = f"md5:{md5}"
 
     raw_source_severity = alert_obj.get("severity")
     source_severity = _sanitize_source_severity(raw_source_severity, warnings)
@@ -577,6 +926,8 @@ def _map_sysmon(
     parsed: Dict[str, Any],
     envelope: Dict[str, Any],
     warnings: List[ValidationIssue],
+    *,
+    naive_fallback_tz: Optional[tzinfo] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
     event_id_str = str(parsed.get("EventID", "")).strip()
     if (
@@ -598,7 +949,11 @@ def _map_sysmon(
             severity="error",
         )
 
-    timestamp = _normalize_timestamp(parsed.get("TimeCreated"))
+    timestamp = _normalize_timestamp(
+        parsed.get("TimeCreated"),
+        naive_fallback_tz=naive_fallback_tz,
+        warnings=warnings,
+    )
     if timestamp is None:
         return None, ValidationIssue(
             category=ValidationErrorCategory.INVALID_TIMESTAMP,
@@ -630,7 +985,7 @@ def _map_sysmon(
     user, user_domain = _normalize_user(event_data.get("User"))
     process, process_path = _extract_basename(event_data.get("Image"))
     parent_process, _ = _extract_basename(event_data.get("ParentImage"))
-    file_hash, hashes_map = _parse_sysmon_hashes(event_data.get("Hashes"))
+    file_hash, hashes_map = _parse_sysmon_hashes(event_data.get("Hashes"), warnings=warnings)
 
     cmd_raw = event_data.get("CommandLine")
     command_line: Optional[str] = None
@@ -646,7 +1001,7 @@ def _map_sysmon(
                 )
             )
         else:
-            command_line = cmd_stripped
+            command_line = redact_command_line(cmd_stripped)
 
     mapped_event_data_keys = {
         "User",
@@ -664,6 +1019,27 @@ def _map_sysmon(
         "ParentImage",
     }
     source_fields = {k: v for k, v in event_data.items() if k not in mapped_event_data_keys}
+    for sf_key, sf_val in list(source_fields.items()):
+        if isinstance(sf_key, str) and sf_key.strip().lower() in (
+            "parentcommandline",
+            "parent_command_line",
+            "commandline",
+            "command_line",
+        ):
+            if isinstance(sf_val, str) and sf_val.strip():
+                sf_stripped = sf_val.strip()
+                if has_unsafe_control_chars(sf_stripped):
+                    warnings.append(
+                        ValidationIssue(
+                            category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                            field=f"metadata.source_fields.{sf_key}",
+                            message=f"Sysmon {sf_key} contains unsafe control characters; cleared",
+                            severity="warning",
+                        )
+                    )
+                    source_fields[sf_key] = None
+                else:
+                    source_fields[sf_key] = redact_command_line(sf_stripped)
     source_fields["EventID"] = event_id_str
     if event_type == "unknown":
         source_fields["original_event_type"] = f"sysmon_event_id_{event_id_str}"
@@ -718,8 +1094,14 @@ def _map_zeek(
     parsed: Dict[str, Any],
     envelope: Dict[str, Any],
     warnings: List[ValidationIssue],
+    *,
+    naive_fallback_tz: Optional[tzinfo] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
-    timestamp = _normalize_timestamp(parsed.get("ts"))
+    timestamp = _normalize_timestamp(
+        parsed.get("ts"),
+        naive_fallback_tz=naive_fallback_tz,
+        warnings=warnings,
+    )
     if timestamp is None:
         return None, ValidationIssue(
             category=ValidationErrorCategory.INVALID_TIMESTAMP,
@@ -752,9 +1134,10 @@ def _map_zeek(
     file_hash: Optional[str] = None
     hashes_map: Dict[str, str] = {}
     for algo in ("sha256", "sha1", "md5"):
-        val = parsed.get(algo)
-        if isinstance(val, str) and _HEX_DIGEST_RE.fullmatch(val.strip().lower()):
-            hashes_map[algo] = val.strip().lower()
+        if algo in parsed:
+            clean_digest = _sanitize_hash_digest(algo, parsed.get(algo), warnings)
+            if clean_digest is not None:
+                hashes_map[algo] = clean_digest
     for preferred in ("sha256", "sha1", "md5"):
         if preferred in hashes_map:
             file_hash = f"{preferred}:{hashes_map[preferred]}"
@@ -839,8 +1222,14 @@ def _map_auth(
     parsed: Dict[str, Any],
     envelope: Dict[str, Any],
     warnings: List[ValidationIssue],
+    *,
+    naive_fallback_tz: Optional[tzinfo] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
-    timestamp = _normalize_timestamp(parsed.get("timestamp"))
+    timestamp = _normalize_timestamp(
+        parsed.get("timestamp"),
+        naive_fallback_tz=naive_fallback_tz,
+        warnings=warnings,
+    )
     if timestamp is None:
         return None, ValidationIssue(
             category=ValidationErrorCategory.INVALID_TIMESTAMP,
@@ -921,8 +1310,14 @@ class DeterministicEventNormalizer:
     structured NormalizationResult responses for backend and frontend use.
     """
 
-    def __init__(self, parser: Optional[DeterministicSourceParser] = None) -> None:
+    def __init__(
+        self,
+        parser: Optional[DeterministicSourceParser] = None,
+        *,
+        naive_timestamp_timezone: Optional[Union[str, tzinfo]] = None,
+    ) -> None:
         self._parser = parser or DeterministicSourceParser()
+        self._naive_fallback_tz = _resolve_fallback_timezone(naive_timestamp_timezone)
 
     def normalize(
         self, parsed_event: Dict[str, Any], ingestion_envelope: Dict[str, Any]
@@ -935,14 +1330,34 @@ class DeterministicEventNormalizer:
         source_fields = parsed_event.get("source_fields", parsed_event)
         warnings: List[ValidationIssue] = []
 
-        mapped, err = self._map_by_source(source_type, source_fields, ingestion_envelope, warnings)
+        mapped, err = self._map_by_source(
+            source_type,
+            source_fields,
+            ingestion_envelope,
+            warnings,
+            naive_fallback_tz=self._naive_fallback_tz,
+        )
         if err is not None or mapped is None:
             raise ValueError(err.message if err else "Normalization failed")
+
+        raw_event_text, raw_truncated = truncate_utf8_bytes(
+            ingestion_envelope["raw_payload"], MAX_RAW_PAYLOAD_BYTES
+        )
+        mapped["metadata"]["raw_truncated"] = bool(raw_truncated)
+        raw_env_meta = (
+            ingestion_envelope.get("metadata")
+            if isinstance(ingestion_envelope, dict)
+            else None
+        )
+        if isinstance(raw_env_meta, dict) and isinstance(
+            raw_env_meta.get("possible_duplicate"), bool
+        ):
+            mapped["metadata"]["possible_duplicate"] = raw_env_meta["possible_duplicate"]
 
         event = NormalizedSecurityEvent(
             event_id=str(uuid.uuid4()),
             ingestion_id=ingestion_envelope["ingestion_id"],
-            raw_event=ingestion_envelope["raw_payload"],
+            raw_event=raw_event_text,
             **mapped,
         )
         return event.model_dump()
@@ -1037,7 +1452,13 @@ class DeterministicEventNormalizer:
             )
 
         warnings: List[ValidationIssue] = list(validation.warnings)
-        mapped, map_err = self._map_by_source(source_type, parsed, env_data, warnings)
+        mapped, map_err = self._map_by_source(
+            source_type,
+            parsed,
+            env_data,
+            warnings,
+            naive_fallback_tz=self._naive_fallback_tz,
+        )
         if map_err is not None or mapped is None:
             status = (
                 NormalizationStatusEnum.UNSUPPORTED
@@ -1054,10 +1475,20 @@ class DeterministicEventNormalizer:
                 warnings=warnings,
             )
 
+        raw_event_text, truncated_now = truncate_utf8_bytes(
+            env.raw_payload, MAX_RAW_PAYLOAD_BYTES
+        )
+        mapped["metadata"]["raw_truncated"] = bool(truncated_now or validation.raw_truncated)
+        raw_env_meta = envelope_dict.get("metadata") if isinstance(envelope_dict, dict) else None
+        if isinstance(raw_env_meta, dict) and isinstance(
+            raw_env_meta.get("possible_duplicate"), bool
+        ):
+            mapped["metadata"]["possible_duplicate"] = raw_env_meta["possible_duplicate"]
+
         event = NormalizedSecurityEvent(
             event_id=event_id or str(uuid.uuid4()),
             ingestion_id=env.ingestion_id,
-            raw_event=env.raw_payload,
+            raw_event=raw_event_text,
             **mapped,
         )
 
@@ -1083,18 +1514,35 @@ class DeterministicEventNormalizer:
         parsed: Dict[str, Any],
         envelope: Dict[str, Any],
         warnings: List[ValidationIssue],
+        *,
+        naive_fallback_tz: Optional[tzinfo] = None,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
         if source_type == "suricata":
-            return _map_suricata(parsed, envelope, warnings)
-        if source_type == "sysmon":
-            return _map_sysmon(parsed, envelope, warnings)
-        if source_type == "zeek":
-            return _map_zeek(parsed, envelope, warnings)
-        if source_type == "auth":
-            return _map_auth(parsed, envelope, warnings)
-        return None, ValidationIssue(
-            category=ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE,
-            field="source_type",
-            message=f"Unsupported source_type '{source_type}'",
-            severity="error",
-        )
+            mapped, issue = _map_suricata(
+                parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
+            )
+        elif source_type == "sysmon":
+            mapped, issue = _map_sysmon(
+                parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
+            )
+        elif source_type == "zeek":
+            mapped, issue = _map_zeek(
+                parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
+            )
+        elif source_type == "auth":
+            mapped, issue = _map_auth(
+                parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
+            )
+        else:
+            return None, ValidationIssue(
+                category=ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE,
+                field="source_type",
+                message=f"Unsupported source_type '{source_type}'",
+                severity="error",
+            )
+        if mapped is not None:
+            if isinstance(mapped.get("command_line"), str):
+                mapped["command_line"] = redact_command_line(mapped["command_line"])
+            if isinstance(mapped.get("metadata"), dict):
+                mapped["metadata"] = redact_sensitive_metadata(mapped["metadata"])
+        return mapped, issue

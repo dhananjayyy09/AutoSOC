@@ -8,7 +8,7 @@ and raw_hash indexing per docs/security/security-data-contract.md §2.4 & §7.
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -106,7 +106,7 @@ class NormalizedEvent(Base):
     )
 
     normalization_status: Mapped[str] = mapped_column(
-        String(32), nullable=False, index=True
+        String(32), nullable=False
     )
     normalization_errors: Mapped[List[str]] = mapped_column(
         _JSONB_VARIANT, nullable=False, default=list
@@ -122,6 +122,20 @@ class NormalizedEvent(Base):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "severity IS NULL OR (severity >= 1 AND severity <= 5)",
+            name="ck_normalized_events_severity_range",
+        ),
+        CheckConstraint(
+            "source_port IS NULL OR (source_port >= 0 AND source_port <= 65535)",
+            name="ck_normalized_events_source_port_range",
+        ),
+        CheckConstraint(
+            "destination_port IS NULL OR (destination_port >= 0 AND destination_port <= 65535)",
+            name="ck_normalized_events_destination_port_range",
+        ),
+        # Canonical status index matching Migration 002/008 (avoids duplicate index=True name)
+        Index("ix_normalized_events_status", "normalization_status"),
         # Supports deterministic descending retrieval of recent normalized events
         Index("idx_normalized_events_created_at_id", "created_at", "id"),
         # Day 8 query & explorer indexes
@@ -134,6 +148,13 @@ class NormalizedEvent(Base):
         Index("idx_normalized_events_domain", "domain"),
         Index("idx_normalized_events_source_ip", "source_ip"),
         Index("idx_normalized_events_destination_ip", "destination_ip"),
+        # Day 33 case-insensitive host functional index and JSONB metadata GIN index
+        Index("idx_normalized_events_host_lower", func.lower(host)),
+        Index(
+            "idx_normalized_events_metadata_gin",
+            event_metadata,
+            postgresql_using="gin",
+        ),
     )
 
 

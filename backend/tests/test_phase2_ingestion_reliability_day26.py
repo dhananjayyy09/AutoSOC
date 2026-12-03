@@ -409,11 +409,17 @@ def test_regression_all_supported_sources_ingest_and_normalize_end_to_end():
 
     with _isolated_client(session) as client:
         for src_type, raw, expected_event_type in samples:
+            ingest_ts = (
+                "2026-11-30T18:00:05Z"
+                if src_type == "zeek"
+                else "2026-11-30T17:00:05Z"
+            )
             r = client.post(
                 "/api/v1/events/ingest",
                 json=_valid_envelope_payload(
                     ingestion_id=str(uuid4()),
                     source_type=src_type,
+                    ingest_time=ingest_ts,
                     raw_payload=raw,
                 ),
             )

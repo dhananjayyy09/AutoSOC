@@ -62,6 +62,61 @@ async def check_health(timeout_seconds: Optional[float] = None) -> bool:
             )
         return False
 
+def _apply_normalized_events_migration_008(sync_conn: Any) -> None:
+    """
+    Idempotently apply Day 33 Migration 008 DDL to PostgreSQL `normalized_events`
+    without re-executing historical migrations 001-007.
+    """
+    if sync_conn.dialect.name != "postgresql":
+        return
+
+    # Preserve canonical status index from Migration 002 before dropping redundant ORM index
+    sync_conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_normalized_events_status "
+            "ON normalized_events (normalization_status)"
+        )
+    )
+    sync_conn.execute(text("DROP INDEX IF EXISTS ix_normalized_events_normalization_status"))
+    sync_conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS idx_normalized_events_host_lower "
+            "ON normalized_events (LOWER(host))"
+        )
+    )
+    sync_conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS idx_normalized_events_metadata_gin "
+            "ON normalized_events USING GIN (metadata)"
+        )
+    )
+    for conname, check_expr in (
+        (
+            "ck_normalized_events_severity_range",
+            "severity IS NULL OR (severity >= 1 AND severity <= 5)",
+        ),
+        (
+            "ck_normalized_events_source_port_range",
+            "source_port IS NULL OR (source_port >= 0 AND source_port <= 65535)",
+        ),
+        (
+            "ck_normalized_events_destination_port_range",
+            "destination_port IS NULL OR (destination_port >= 0 AND destination_port <= 65535)",
+        ),
+    ):
+        sync_conn.execute(
+            text(
+                f"DO $$ BEGIN "
+                f"IF NOT EXISTS ("
+                f"SELECT 1 FROM pg_constraint "
+                f"WHERE conname = '{conname}' AND conrelid = 'normalized_events'::regclass"
+                f") THEN "
+                f"ALTER TABLE normalized_events ADD CONSTRAINT {conname} CHECK ({check_expr}); "
+                f"END IF; END $$;"
+            )
+        )
+
+
 async def _init_db_schema() -> None:
     # Ensure ORM models are imported and registered before metadata sync
     import app.events.models  # noqa: F401
@@ -70,6 +125,7 @@ async def _init_db_schema() -> None:
     def _sync_schema_and_indexes(sync_conn: Any) -> None:
         Base.metadata.create_all(sync_conn)
         if sync_conn.dialect.name == "postgresql":
+            _apply_normalized_events_migration_008(sync_conn)
             sync_conn.execute(
                 text(
                     "ALTER TABLE detections "

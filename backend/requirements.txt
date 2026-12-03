@@ -9,3 +9,4 @@ asyncpg==0.28.0
 redis==5.0.1
 qdrant-client==1.6.2
 confluent-kafka==2.3.0
+tzdata==2026.5

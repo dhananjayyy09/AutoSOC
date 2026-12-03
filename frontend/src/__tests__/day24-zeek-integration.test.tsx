@@ -369,8 +369,9 @@ describe("Day 24 — Zeek conn.log Frontend Integration", () => {
     const filterValues = Array.from(filterSelect.options).map((o) => o.value)
     expect(filterValues).toContain("zeek")
     expect(filterValues).toContain("auth")
-    expect(filterValues).not.toContain("windows_event_log")
-    expect(filterValues).not.toContain("auditd")
+    expect(filterValues).toContain("windows_event_log")
+    expect(filterValues).toContain("auditd")
+    expect(filterValues).toContain("osquery")
 
     // Filter by zeek
     fireEvent.change(filterSelect, { target: { value: "zeek" } })

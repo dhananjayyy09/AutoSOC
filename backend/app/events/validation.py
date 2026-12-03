@@ -308,6 +308,29 @@ def compute_raw_hash(raw_payload: str) -> str:
     return f"sha256:{digest}"
 
 
+def truncate_utf8_bytes(
+    value: str, max_bytes: int = MAX_RAW_PAYLOAD_BYTES
+) -> Tuple[str, bool]:
+    """
+    Truncate `value` so its UTF-8 byte length is at most `max_bytes`,
+    never splitting a multi-byte character or producing invalid UTF-8 / surrogates.
+    Returns `(resulting_str, was_truncated)`.
+    """
+    if max_bytes <= 0:
+        return "", bool(value)
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = value.encode("utf-8", errors="ignore")
+        if len(encoded) <= max_bytes:
+            return encoded.decode("utf-8"), False
+        return encoded[:max_bytes].decode("utf-8", errors="ignore"), True
+    if len(encoded) <= max_bytes:
+        return value, False
+    truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    return truncated, True
+
+
 def _is_valid_uuid_v4(value: Any) -> bool:
     """Return True if value is a canonical 36-char hyphenated RFC 4122 UUID v4."""
     if not isinstance(value, str) or not _UUID_V4_CANONICAL_RE.fullmatch(value):
@@ -1040,8 +1063,19 @@ def validate_ingestion_envelope(
             )
         )
     else:
-        payload_bytes = len(raw_payload.encode("utf-8"))
-        if payload_bytes > MAX_RAW_PAYLOAD_BYTES:
+        payload_bytes: Optional[int] = None
+        try:
+            payload_bytes = len(raw_payload.encode("utf-8"))
+        except UnicodeEncodeError:
+            errors.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                    field="raw_payload",
+                    message="raw_payload contains invalid UTF-8 or unpaired surrogate code points",
+                    severity="error",
+                )
+            )
+        if payload_bytes is not None and payload_bytes > MAX_RAW_PAYLOAD_BYTES:
             raw_truncated = True
             warnings.append(
                 ValidationIssue(
@@ -1052,7 +1086,7 @@ def validate_ingestion_envelope(
                 )
             )
 
-        if verify_raw_hash and valid_raw_hash is not None:
+        if verify_raw_hash and valid_raw_hash is not None and payload_bytes is not None:
             expected_hash = compute_raw_hash(raw_payload)
             if valid_raw_hash != expected_hash:
                 errors.append(
@@ -1268,8 +1302,15 @@ def validate_normalized_event_semantics(
         )
 
     severity = normalized_event.get("severity")
-    if isinstance(severity, bool) or not isinstance(severity, int) or not (1 <= severity <= 5):
+    severity_clamped_msg: Optional[str] = None
+    if isinstance(severity, bool) or not isinstance(severity, int):
         errors.append("severity must be an integer within [1, 5]")
+    elif severity < 1 or severity > 5:
+        clamped = 1 if severity < 1 else 5
+        normalized_event["severity"] = clamped
+        severity_clamped_msg = (
+            f"severity_clamped: out-of-range severity {severity} clamped to {clamped}"
+        )
 
     for ip_field in ("source_ip", "destination_ip"):
         ip_val = normalized_event.get(ip_field)
@@ -1295,14 +1336,23 @@ def validate_normalized_event_semantics(
             errors.append("protocol must be a recognized ProtocolEnum member")
 
     file_hash_val = normalized_event.get("file_hash")
+    file_hash_warning_msg: Optional[str] = None
     if file_hash_val is not None:
-        if not isinstance(file_hash_val, str) or has_unsafe_control_chars(file_hash_val) or not _FILE_HASH_PREFIX_RE.match(file_hash_val.strip()):
-            errors.append("file_hash must match '<algorithm>:<hex>' when present")
+        if (
+            not isinstance(file_hash_val, str)
+            or has_unsafe_control_chars(file_hash_val)
+            or not _FILE_HASH_PREFIX_RE.match(file_hash_val.strip())
+        ):
+            normalized_event["file_hash"] = None
+            file_hash_warning_msg = "file_hash_sanitized: invalid file_hash cleared to null"
 
     metadata = normalized_event.get("metadata")
     if not isinstance(metadata, dict):
         errors.append("metadata must be a JSON object")
     else:
+        if severity_clamped_msg is not None and metadata.get("source_severity") is None:
+            if isinstance(severity, int) and -1_000_000 <= severity <= 1_000_000:
+                metadata["source_severity"] = severity
         has_provenance = any(
             k in metadata for k in ("ingest_time", "pipeline_version", "raw_hash")
         )
@@ -1313,6 +1363,26 @@ def validate_normalized_event_semantics(
 
     if errors:
         return IngestionDisposition.REJECTED.value, errors
+
+    if severity_clamped_msg is not None:
+        warnings.append(severity_clamped_msg)
+    if file_hash_warning_msg is not None:
+        warnings.append(file_hash_warning_msg)
+
+    raw_event_val = normalized_event.get("raw_event")
+    if isinstance(raw_event_val, str):
+        truncated_raw, was_raw_truncated = truncate_utf8_bytes(
+            raw_event_val, MAX_RAW_PAYLOAD_BYTES
+        )
+        if was_raw_truncated:
+            normalized_event["raw_event"] = truncated_raw
+            if isinstance(metadata, dict):
+                metadata["raw_truncated"] = True
+            warnings.append(
+                f"raw_truncated: raw_event exceeded {MAX_RAW_PAYLOAD_BYTES} UTF-8 bytes and was truncated"
+            )
+        elif isinstance(metadata, dict) and (has_provenance or "raw_truncated" in metadata):
+            metadata["raw_truncated"] = bool(metadata.get("raw_truncated") is True)
 
     # Stage 4B non-blocking semantic completeness & clock checks
     src_ip = normalized_event.get("source_ip")
@@ -1333,10 +1403,17 @@ def validate_normalized_event_semantics(
             _parse_iso8601_utc(metadata.get("ingest_time")) if isinstance(metadata, dict) else None
         )
         if ref_dt is not None:
-            if ev_dt > ref_dt + timedelta(seconds=max_skew_seconds):
+            is_future = ev_dt > ref_dt + timedelta(seconds=max_skew_seconds)
+            if isinstance(metadata, dict):
+                metadata["timestamp_future"] = is_future
+            if is_future:
                 warnings.append("timestamp_future: event timestamp exceeds future skew tolerance")
-            if check_staleness and ev_dt < ref_dt - timedelta(days=max_stale_days):
-                warnings.append("timestamp_stale: event timestamp exceeds retention window")
+            if check_staleness:
+                is_stale = ev_dt < ref_dt - timedelta(days=max_stale_days)
+                if isinstance(metadata, dict):
+                    metadata["timestamp_stale"] = is_stale
+                if is_stale:
+                    warnings.append("timestamp_stale: event timestamp exceeds retention window")
 
     if warnings:
         return IngestionDisposition.ACCEPTED_WITH_WARNINGS.value, warnings
@@ -1361,6 +1438,27 @@ class SemanticEventValidator:
         self._max_stale_days = max_stale_days
         self._check_staleness = check_staleness
         self._now_utc = now_utc
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings_obj: Any = None,
+        *,
+        now_utc: Optional[datetime] = None,
+    ) -> "SemanticEventValidator":
+        """Build a configured validator using explicit Phase 2 settings defaults."""
+        if settings_obj is None:
+            from app.core.config import settings as default_settings
+
+            settings_obj = default_settings
+        return cls(
+            max_skew_seconds=getattr(
+                settings_obj, "EVENT_FUTURE_SKEW_SECONDS", DEFAULT_FUTURE_SKEW_SECONDS
+            ),
+            max_stale_days=getattr(settings_obj, "EVENT_STALE_DAYS", DEFAULT_STALE_DAYS),
+            check_staleness=bool(getattr(settings_obj, "EVENT_CHECK_STALENESS", False)),
+            now_utc=now_utc,
+        )
 
     async def validate(
         self, normalized_event: Dict[str, Any]
