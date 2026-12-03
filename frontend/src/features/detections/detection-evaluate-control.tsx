@@ -153,11 +153,13 @@ export function DetectionEvaluateControl({
               ? "Evaluation Validation Error"
               : err.status === 401 || err.status === 403
                 ? "Authorization Required"
-                : err.status === 503
-                  ? "Service Unavailable"
-                  : err.status >= 500
-                    ? "Server Error"
-                    : `Evaluation Failed (HTTP ${err.status})`,
+                : err.status === 429
+                  ? "Rate Limit Exceeded"
+                  : err.status === 503
+                    ? "Service Unavailable"
+                    : err.status >= 500
+                      ? "Server Error"
+                      : `Evaluation Failed (HTTP ${err.status})`,
           message: err.userMessage,
           correlationId: err.correlationId,
           fieldErrors: err.validationErrors.length > 0 ? err.validationErrors : undefined,
