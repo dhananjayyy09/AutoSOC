@@ -208,8 +208,8 @@ class TestDay20NormalizerOffsetsAndParity(unittest.TestCase):
 
         self.assertEqual(normalized_timestamps, ["2026-11-29T13:00:00.456Z"] * 3)
 
-        # All planned Phase 2+ sources remain cleanly UNSUPPORTED
-        for unsup_src in ("custom", "windows_event_log", "auditd", "osquery"):
+        # All planned Phase 2+ unsupported sources remain cleanly UNSUPPORTED
+        for unsup_src in ("custom", "auditd", "osquery"):
             u_res = normalizer.normalize_envelope(
                 {
                     "ingestion_id": str(uuid4()),

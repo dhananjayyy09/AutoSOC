@@ -1,11 +1,12 @@
 """
-AutoSOC - Deterministic Security Event Source Parser (Day 7 + Day 23 Auth + Day 24 conn.log + Day 25 dns.log)
+AutoSOC - Deterministic Security Event Source Parser
 
 Implements SourceParserProtocol for explicitly supported telemetry formats:
 - suricata (EVE JSON)
 - sysmon (Windows Event XML)
-- zeek (Zeek JSON objects and bounded Zeek conn.log / dns.log TSV)
-- auth (Strict ISO-8601/timezone-offset Linux sshd/PAM syslog)
+- zeek (Zeek JSON objects and bounded Zeek TSV: conn, dns, http, ssl, files, weird, notice)
+- auth (Strict ISO-8601/timezone-offset Linux sshd/sudo/su/PAM syslog)
+- windows_event_log (Windows EventLog XML authentication events)
 
 Stateless, deterministic, no LLM usage, no network/DB calls, and sanitized errors.
 """
@@ -17,7 +18,12 @@ import xml.etree.ElementTree as ET
 
 from app.events.validation import parse_bounded_json_dict
 
-SUPPORTED_PARSER_SOURCES = frozenset({"suricata", "sysmon", "zeek", "auth"})
+SUPPORTED_PARSER_SOURCES = frozenset(
+    {"suricata", "sysmon", "zeek", "auth", "windows_event_log"}
+)
+SUPPORTED_WINDOWS_AUTH_EVENT_IDS = frozenset(
+    {"4624", "4625", "4634", "4648", "4768", "4769", "4776"}
+)
 
 _XML_UNSAFE_PATTERN = re.compile(r"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
 _AUTH_CONTROL_CHAR_RE = re.compile(
@@ -48,18 +54,41 @@ _SSHD_DISCONNECTED_USER_RE = re.compile(
     r"(?P<source_ip>\S+)(?:\s+port\s+(?P<source_port>-?\d+))?(?:\s+\[preauth\])?$"
 )
 _PAM_SESSION_OPENED_RE = re.compile(
-    r"^pam_unix\(sshd:session\):\s+session\s+opened\s+for\s+user\s+"
-    r"(?P<user>[^\s(]+)(?:\(uid=\d+\))?(?:\s+by\s+\S+)?$"
+    r"^pam_unix\((?P<service>sshd|sudo|su|su-l):session\):\s+session\s+opened\s+for\s+user\s+"
+    r"(?P<user>[^\s(]+)(?:\(uid=\d+\))?(?:\s+by\s+(?P<by_user>[^\s(]+)?(?:\(uid=\d+\))?)?$"
 )
 _PAM_SESSION_CLOSED_RE = re.compile(
-    r"^pam_unix\(sshd:session\):\s+session\s+closed\s+for\s+user\s+"
+    r"^pam_unix\((?P<service>sshd|sudo|su|su-l):session\):\s+session\s+closed\s+for\s+user\s+"
     r"(?P<user>[^\s(]+)$"
 )
 _PAM_AUTH_FAILURE_RE = re.compile(
-    r"^pam_unix\(sshd:auth\):\s+authentication\s+failure;.*$"
+    r"^pam_unix\((?P<service>sshd|sudo|su|su-l):auth\):\s+authentication\s+failure;.*$"
 )
-_PAM_RHOST_RE = re.compile(r"(?:^|\s)rhost=(?P<source_ip>\S+)")
-_PAM_USER_RE = re.compile(r"(?:^|\s)user=(?P<user>\S+)")
+_PAM_RHOST_RE = re.compile(r"(?:^|\s)rhost=(?P<source_ip>[^\s]+)")
+_PAM_USER_RE = re.compile(r"(?:^|\s)user=(?P<user>[^\s]+)")
+_PAM_RUSER_RE = re.compile(r"(?:^|\s)ruser=(?P<ruser>[^\s]+)")
+_PAM_LOGNAME_RE = re.compile(r"(?:^|\s)logname=(?P<logname>[^\s]+)")
+_PAM_TTY_RE = re.compile(r"(?:^|\s)tty=(?P<tty>[^\s]+)")
+_SUDO_BASE_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.\\@-]+)\s+:\s+(?P<body>.+)$")
+_SUDO_COMMAND_SPLIT_RE = re.compile(r"(?:^|;\s*)COMMAND=(?P<command>.+)$")
+_SUDO_KV_RE = re.compile(r"^(?P<key>[A-Za-z0-9_]+)=(?P<val>.*)$")
+_SUDO_KNOWN_KEYS = frozenset({"TTY", "PWD", "USER", "GROUP", "TSID", "ENV", "CWD"})
+_SUDO_FAILURE_PHRASE_RE = re.compile(
+    r"^(?:(?:\d+\s+)?incorrect\s+password\s+attempts?|user\s+NOT\s+in\s+sudoers|"
+    r"user\s+NOT\s+allowed\s+on\s+host|a\s+password\s+is\s+required|"
+    r"authentication\s+failure|sorry,\s+user\s+\S+\s+is\s+not\s+allowed\s+to\s+execute.*|"
+    r"conversation\s+failed|command\s+not\s+allowed|no\s+tty\s+present.*)$",
+    re.IGNORECASE,
+)
+_SU_LEGACY_SUCCESS_RE = re.compile(
+    r"^Successful\s+su\s+for\s+(?P<target>\S+)\s+by\s+(?P<user>\S+)(?:\s+.*)?$"
+)
+_SU_LEGACY_FAILED_RE = re.compile(
+    r"^FAILED\s+su\s+for\s+(?P<target>\S+)\s+by\s+(?P<user>\S+)(?:\s+.*)?$"
+)
+_SU_SESSION_RE = re.compile(
+    r"^(?P<failed>FAILED\s+SU\s+)?\(to\s+(?P<target>[^)\s]+)\)\s+(?P<user>\S+)\s+on\s+(?P<tty>\S+)(?:\s+.*)?$"
+)
 
 
 def _strip_xml_ns(tag: str) -> str:
@@ -171,6 +200,10 @@ _ZEEK_ALLOWED_TYPES = frozenset(
 _ZEEK_CELL_CONTROL_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
+_ZEEK_ESCAPE_RUN_RE = re.compile(r"\\\\|(?:\x5cx[0-9a-fA-F]{2})+")
+SUPPORTED_ZEEK_TSV_PATHS = frozenset(
+    {"conn", "dns", "http", "ssl", "files", "weird", "notice"}
+)
 _ZEEK_NON_CONN_FIELDS = frozenset(
     {
         "query",
@@ -186,11 +219,22 @@ _ZEEK_NON_CONN_FIELDS = frozenset(
         "rejected",
         "method",
         "uri",
+        "status_code",
+        "user_agent",
+        "trans_depth",
         "server_name",
         "cipher",
+        "ssl_history",
+        "cert_chain_fuids",
+        "validation_status",
         "fuid",
         "mime_type",
+        "tx_hosts",
+        "rx_hosts",
+        "conn_uids",
         "note",
+        "suppress_for",
+        "peer_descr",
     }
 )
 _ZEEK_CONN_CONTEXT_FIELDS = frozenset({"uid", "id.orig_h", "id.resp_h", "proto", "conn_state"})
@@ -220,15 +264,166 @@ _ZEEK_NON_DNS_FIELDS = frozenset(
         "status_code",
         "server_name",
         "cipher",
+        "ssl_history",
         "fuid",
         "mime_type",
+        "tx_hosts",
+        "rx_hosts",
+        "conn_uids",
         "note",
     }
 )
-_ZEEK_OTHER_UNSUPPORTED_FIELDS = frozenset(
-    {"method", "uri", "status_code", "server_name", "cipher", "fuid", "mime_type", "note"}
+_ZEEK_HTTP_DISTINGUISHING_FIELDS = frozenset(
+    {
+        "method",
+        "uri",
+        "status_code",
+        "user_agent",
+        "trans_depth",
+        "request_body_len",
+        "response_body_len",
+        "orig_mime_types",
+        "resp_mime_types",
+    }
 )
-_ZEEK_BOOL_FIELDS = frozenset({"local_orig", "local_resp", "AA", "TC", "RD", "RA", "rejected"})
+_ZEEK_SSL_DISTINGUISHING_FIELDS = frozenset(
+    {
+        "server_name",
+        "cipher",
+        "ssl_history",
+        "cert_chain_fuids",
+        "client_cert_chain_fuids",
+        "validation_status",
+        "next_protocol",
+        "resumed",
+        "established",
+    }
+)
+_ZEEK_FILES_DISTINGUISHING_FIELDS = frozenset(
+    {
+        "fuid",
+        "mime_type",
+        "tx_hosts",
+        "rx_hosts",
+        "conn_uids",
+        "seen_bytes",
+        "total_bytes",
+        "missing_bytes",
+        "overflow_bytes",
+        "analyzers",
+        "extracted",
+    }
+)
+_ZEEK_NOTICE_DISTINGUISHING_FIELDS = frozenset(
+    {
+        "note",
+        "suppress_for",
+        "peer_descr",
+        "actions",
+        "email_dest",
+    }
+)
+_ZEEK_INCOMPATIBLE_FIELDS_BY_LOG_TYPE: Dict[str, frozenset] = {
+    "http": frozenset(
+        {
+            "query",
+            "qtype",
+            "qtype_name",
+            "qclass",
+            "qclass_name",
+            "rcode",
+            "rcode_name",
+            "answers",
+            "TTLs",
+            "conn_state",
+            "cipher",
+            "server_name",
+            "ssl_history",
+            "fuid",
+            "mime_type",
+            "note",
+        }
+    ),
+    "ssl": frozenset(
+        {
+            "query",
+            "qtype_name",
+            "answers",
+            "TTLs",
+            "method",
+            "uri",
+            "status_code",
+            "user_agent",
+            "fuid",
+            "mime_type",
+            "note",
+        }
+    ),
+    "files": frozenset(
+        {
+            "query",
+            "qtype_name",
+            "answers",
+            "TTLs",
+            "method",
+            "uri",
+            "status_code",
+            "conn_state",
+            "cipher",
+            "server_name",
+            "note",
+        }
+    ),
+    "weird": frozenset(
+        {
+            "query",
+            "qtype_name",
+            "answers",
+            "TTLs",
+            "method",
+            "uri",
+            "status_code",
+            "cipher",
+            "server_name",
+            "fuid",
+            "note",
+        }
+    ),
+    "notice": frozenset(
+        {
+            "query",
+            "qtype_name",
+            "answers",
+            "TTLs",
+            "method",
+            "uri",
+            "status_code",
+            "cipher",
+            "server_name",
+            "fuid",
+            "conn_state",
+            "notice",
+        }
+    ),
+}
+_ZEEK_BOOL_FIELDS = frozenset(
+    {
+        "local_orig",
+        "local_resp",
+        "AA",
+        "TC",
+        "RD",
+        "RA",
+        "rejected",
+        "resumed",
+        "established",
+        "sni_matches_cert",
+        "is_orig",
+        "timedout",
+        "extracted_cutoff",
+        "notice",
+    }
+)
 _ZEEK_INT_COUNT_FIELDS = frozenset(
     {
         "orig_bytes",
@@ -243,14 +438,66 @@ _ZEEK_INT_COUNT_FIELDS = frozenset(
         "qtype",
         "rcode",
         "Z",
+        "trans_depth",
+        "request_body_len",
+        "response_body_len",
+        "status_code",
+        "info_code",
+        "depth",
+        "seen_bytes",
+        "total_bytes",
+        "missing_bytes",
+        "overflow_bytes",
+        "extracted_size",
+        "n",
     }
 )
-_ZEEK_FLOAT_NONNEG_FIELDS = frozenset({"duration", "rtt"})
+_ZEEK_FLOAT_NONNEG_FIELDS = frozenset({"duration", "rtt", "suppress_for"})
 _ZEEK_COLLECTION_DEFAULT_INNER_TYPES: Dict[str, str] = {
     "tunnel_parents": "string",
     "answers": "string",
     "TTLs": "interval",
+    "tags": "string",
+    "proxied": "string",
+    "orig_fuids": "string",
+    "orig_filenames": "string",
+    "orig_mime_types": "string",
+    "resp_fuids": "string",
+    "resp_filenames": "string",
+    "resp_mime_types": "string",
+    "cert_chain_fuids": "string",
+    "client_cert_chain_fuids": "string",
+    "tx_hosts": "string",
+    "rx_hosts": "string",
+    "conn_uids": "string",
+    "analyzers": "string",
+    "actions": "string",
 }
+
+
+def _unescape_zeek_tsv_string(value: str) -> str:
+    """
+    Decode Zeek ASCII TSV escape sequences (`\\\\` and `\\xHH`) while refusing to
+    introduce unsafe ASCII/C1 control or invalid UTF-8 bytes into parsed strings.
+    """
+    if "\\" not in value:
+        return value
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token == "\\\\":
+            return "\\"
+        hex_chunks = token.split("\\x")[1:]
+        raw_bytes = bytes(int(h, 16) for h in hex_chunks)
+        try:
+            decoded = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return token
+        if "\x00" in decoded or _ZEEK_CELL_CONTROL_RE.search(decoded):
+            return token
+        return decoded
+
+    return _ZEEK_ESCAPE_RUN_RE.sub(_replace, value)
 
 
 def _is_valid_zeek_type(type_token: str) -> bool:
@@ -343,7 +590,7 @@ def _coerce_zeek_collection_elements(
                 coerced_ports.append(item)
         return True, coerced_ports, None
 
-    return True, raw_items, None
+    return True, [_unescape_zeek_tsv_string(item) for item in raw_items], None
 
 
 def _coerce_zeek_tsv_cell(
@@ -390,7 +637,7 @@ def _coerce_zeek_tsv_cell(
             pass
         return True, raw_val, None
 
-    if field_name in ("id.orig_p", "id.resp_p") or declared_type == "port":
+    if field_name in ("id.orig_p", "id.resp_p", "p") or declared_type == "port":
         if re.fullmatch(r"-?\d+", raw_val):
             parsed_port = _parse_bounded_zeek_int(raw_val)
             if parsed_port is None:
@@ -432,7 +679,7 @@ def _coerce_zeek_tsv_cell(
             return False, None, f"Negative interval not allowed in Zeek TSV field '{field_name}'"
         return True, fval, None
 
-    return True, raw_val, None
+    return True, _unescape_zeek_tsv_string(raw_val), None
 
 
 def _parse_zeek_tsv_header_and_row(
@@ -606,7 +853,7 @@ def _parse_zeek_tsv_conn(
         return (
             False,
             None,
-            "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
+            "Unsupported Zeek TSV fields in conn.log adapter; non-conn columns rejected",
         )
 
     return _coerce_zeek_tsv_record("conn", header_data)
@@ -646,6 +893,34 @@ def _parse_zeek_tsv_dns(
     return _coerce_zeek_tsv_record("dns", header_data)
 
 
+def _parse_zeek_tsv_typed_log(
+    log_type: str,
+    header_data: Dict[str, Any],
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    declared_path: Optional[str] = header_data["declared_path"]
+    field_set = set(header_data["fields"])
+
+    if declared_path is not None and declared_path != log_type:
+        return (
+            False,
+            None,
+            f"Unsupported Zeek TSV log type; {log_type}.log adapter supports '#path {log_type}' only",
+        )
+
+    if "ts" not in field_set:
+        return False, None, f"Zeek {log_type}.log TSV payload missing required 'ts' field"
+
+    incompatible = _ZEEK_INCOMPATIBLE_FIELDS_BY_LOG_TYPE.get(log_type, frozenset())
+    if field_set & incompatible:
+        return (
+            False,
+            None,
+            f"Zeek {log_type}.log TSV payload contains fields incompatible with '#path {log_type}'",
+        )
+
+    return _coerce_zeek_tsv_record(log_type, header_data)
+
+
 def _parse_zeek_tsv(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
     ok, header_data, err = _parse_zeek_tsv_header_and_row(raw_payload)
     if not ok or header_data is None:
@@ -658,28 +933,46 @@ def _parse_zeek_tsv(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], O
         return _parse_zeek_tsv_conn(raw_payload, header_data=header_data)
     if declared_path == "dns":
         return _parse_zeek_tsv_dns(raw_payload, header_data=header_data)
+    if declared_path in ("http", "ssl", "files", "weird", "notice"):
+        return _parse_zeek_tsv_typed_log(declared_path, header_data)
     if declared_path is not None:
         return (
             False,
             None,
-            "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
+            "Unsupported Zeek TSV log type; supported logs: conn, dns, http, ssl, files, weird, notice",
         )
 
-    if field_set & _ZEEK_OTHER_UNSUPPORTED_FIELDS:
-        return (
-            False,
-            None,
-            "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
-        )
     if (field_set & _ZEEK_DNS_DISTINGUISHING_FIELDS) and not (field_set & _ZEEK_NON_DNS_FIELDS):
         return _parse_zeek_tsv_dns(raw_payload, header_data=header_data)
-    if field_set & _ZEEK_CONN_CONTEXT_FIELDS:
+    if (field_set & _ZEEK_HTTP_DISTINGUISHING_FIELDS) and not (
+        field_set & _ZEEK_INCOMPATIBLE_FIELDS_BY_LOG_TYPE["http"]
+    ):
+        return _parse_zeek_tsv_typed_log("http", header_data)
+    if (field_set & _ZEEK_SSL_DISTINGUISHING_FIELDS) and not (
+        field_set & _ZEEK_INCOMPATIBLE_FIELDS_BY_LOG_TYPE["ssl"]
+    ):
+        return _parse_zeek_tsv_typed_log("ssl", header_data)
+    if (field_set & _ZEEK_FILES_DISTINGUISHING_FIELDS) and not (
+        field_set & _ZEEK_INCOMPATIBLE_FIELDS_BY_LOG_TYPE["files"]
+    ):
+        return _parse_zeek_tsv_typed_log("files", header_data)
+    if (field_set & _ZEEK_NOTICE_DISTINGUISHING_FIELDS) and not (
+        field_set & _ZEEK_INCOMPATIBLE_FIELDS_BY_LOG_TYPE["notice"]
+    ):
+        return _parse_zeek_tsv_typed_log("notice", header_data)
+    if (
+        "name" in field_set
+        and ("notice" in field_set or "addl" in field_set)
+        and not (field_set & _ZEEK_INCOMPATIBLE_FIELDS_BY_LOG_TYPE["weird"])
+    ):
+        return _parse_zeek_tsv_typed_log("weird", header_data)
+    if (field_set & _ZEEK_CONN_CONTEXT_FIELDS) and not (field_set & _ZEEK_NON_CONN_FIELDS):
         return _parse_zeek_tsv_conn(raw_payload, header_data=header_data)
 
     return (
         False,
         None,
-        "Unsupported Zeek TSV log type; Day 25 TSV parser supports conn.log and dns.log only",
+        "Unsupported Zeek TSV log type; supported logs: conn, dns, http, ssl, files, weird, notice",
     )
 
 
@@ -733,18 +1026,23 @@ def _parse_zeek_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], 
     return True, parsed, None
 
 
-def _parse_sysmon_xml(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+def _parse_windows_event_xml_structure(
+    raw_payload: str,
+    *,
+    source_label: str,
+    include_provider: bool = False,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
     stripped = raw_payload.strip()
     if _XML_UNSAFE_PATTERN.search(stripped):
-        return False, None, "Sysmon XML contains disallowed DOCTYPE or ENTITY declaration"
+        return False, None, f"{source_label} XML contains disallowed DOCTYPE or ENTITY declaration"
 
     try:
         root = ET.fromstring(stripped)
     except ET.ParseError:
-        return False, None, "Malformed Sysmon XML payload"
+        return False, None, f"Malformed {source_label} XML payload"
 
     if _strip_xml_ns(root.tag) != "Event":
-        return False, None, "Sysmon XML root element must be 'Event'"
+        return False, None, f"{source_label} XML root element must be 'Event'"
 
     system_el = None
     event_data_el = None
@@ -756,18 +1054,20 @@ def _parse_sysmon_xml(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]],
             event_data_el = child
 
     if system_el is None:
-        return False, None, "Sysmon XML missing required 'System' element"
+        return False, None, f"{source_label} XML missing required 'System' element"
 
     parsed: Dict[str, Any] = {"EventData": {}}
     for child in system_el:
         name = _strip_xml_ns(child.tag)
         if name == "TimeCreated":
             parsed["TimeCreated"] = child.attrib.get("SystemTime") or (child.text or "").strip() or None
+        elif include_provider and name == "Provider":
+            parsed["Provider"] = child.attrib.get("Name") or (child.text or "").strip() or None
         elif name in ("EventID", "EventRecordID", "Computer", "Channel", "Level"):
             parsed[name] = (child.text or "").strip() or None
 
     if not parsed.get("EventID"):
-        return False, None, "Sysmon XML missing required 'System.EventID' element"
+        return False, None, f"{source_label} XML missing required 'System.EventID' element"
 
     if event_data_el is not None:
         for data_el in event_data_el:
@@ -777,6 +1077,278 @@ def _parse_sysmon_xml(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]],
                     parsed["EventData"][key] = data_el.text if data_el.text is not None else ""
 
     return True, parsed, None
+
+
+def _parse_sysmon_xml(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    return _parse_windows_event_xml_structure(raw_payload, source_label="Sysmon")
+
+
+def _parse_windows_event_log_xml(
+    raw_payload: str,
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    ok, parsed, err = _parse_windows_event_xml_structure(
+        raw_payload, source_label="Windows EventLog", include_provider=True
+    )
+    if not ok or parsed is None:
+        return False, None, err
+
+    event_id_raw = str(parsed.get("EventID") or "").strip()
+    if (
+        not re.fullmatch(r"\d+", event_id_raw)
+        or len(event_id_raw) > 10
+        or int(event_id_raw) <= 0
+    ):
+        return (
+            False,
+            None,
+            "Windows EventLog XML missing valid positive integer 'System.EventID'",
+        )
+
+    if event_id_raw not in SUPPORTED_WINDOWS_AUTH_EVENT_IDS:
+        return (
+            False,
+            None,
+            f"Unsupported Windows EventLog EventID '{event_id_raw}'; supported auth EventIDs: 4624, 4625, 4634, 4648, 4768, 4769, 4776",
+        )
+
+    if not parsed.get("TimeCreated"):
+        return (
+            False,
+            None,
+            "Windows EventLog XML missing required 'System.TimeCreated/@SystemTime' attribute",
+        )
+
+    if not parsed.get("Computer"):
+        return (
+            False,
+            None,
+            "Windows EventLog XML missing required 'System.Computer' element",
+        )
+
+    parsed["EventID"] = event_id_raw
+    parsed["auth_format"] = "windows_event_log_xml"
+    return True, parsed, None
+
+
+def _parse_pam_auth_message(
+    message: str,
+    parsed: Dict[str, Any],
+    *,
+    expected_service: Optional[str] = None,
+) -> Optional[Tuple[bool, Optional[Dict[str, Any]], Optional[str]]]:
+    """Parse common pam_unix(<service>:session|auth) messages across sshd, sudo, su."""
+    if (m := _PAM_SESSION_OPENED_RE.match(message)):
+        svc = m.group("service").lower()
+        if expected_service is not None and svc != expected_service:
+            return None
+        target_user = m.group("user")
+        by_user = m.group("by_user")
+        actor_user = by_user if by_user else target_user
+        parsed.update(
+            {
+                "action": "session_opened",
+                "outcome": "success",
+                "auth_method": "pam_session",
+                "user": actor_user,
+            }
+        )
+        if expected_service != "sshd" and target_user:
+            parsed["target_user"] = target_user
+        return True, parsed, None
+
+    if (m := _PAM_SESSION_CLOSED_RE.match(message)):
+        svc = m.group("service").lower()
+        if expected_service is not None and svc != expected_service:
+            return None
+        target_user = m.group("user")
+        parsed.update(
+            {
+                "action": "session_closed",
+                "outcome": "logoff",
+                "auth_method": "pam_session",
+                "user": target_user,
+            }
+        )
+        if expected_service != "sshd" and target_user:
+            parsed["target_user"] = target_user
+        return True, parsed, None
+
+    if (m := _PAM_AUTH_FAILURE_RE.match(message)):
+        svc = m.group("service").lower()
+        if expected_service is not None and svc != expected_service:
+            return None
+        rhost_m = _PAM_RHOST_RE.search(message)
+        user_m = _PAM_USER_RE.search(message)
+        ruser_m = _PAM_RUSER_RE.search(message)
+        logname_m = _PAM_LOGNAME_RE.search(message)
+        tty_m = _PAM_TTY_RE.search(message)
+        source_ip = rhost_m.group("source_ip") if rhost_m else None
+        target_user = user_m.group("user") if user_m else None
+        actor_user = (
+            (ruser_m.group("ruser") if ruser_m else None)
+            or (logname_m.group("logname") if logname_m else None)
+            or target_user
+        )
+        if not source_ip and not actor_user:
+            return (
+                False,
+                None,
+                "PAM auth failure record missing identifiable user or remote host",
+            )
+        parsed.update(
+            {
+                "action": "pam_auth_failure",
+                "outcome": "failure",
+                "auth_method": "pam_auth",
+                "user": actor_user,
+                "source_ip": source_ip,
+            }
+        )
+        if expected_service != "sshd":
+            if target_user:
+                parsed["target_user"] = target_user
+            if tty_m:
+                parsed["tty"] = tty_m.group("tty")
+        return True, parsed, None
+
+    return None
+
+
+def _parse_sudo_message(
+    message: str, parsed: Dict[str, Any]
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    if (pam_res := _parse_pam_auth_message(message, parsed, expected_service="sudo")) is not None:
+        return pam_res
+
+    base_m = _SUDO_BASE_RE.match(message)
+    if not base_m:
+        return False, None, "Unsupported or ambiguous sudo auth syslog message"
+
+    actor = base_m.group("user").strip()
+    body = base_m.group("body").strip()
+    if not actor or not body:
+        return False, None, "Unsupported or ambiguous sudo auth syslog message"
+
+    command: Optional[str] = None
+    cmd_m = _SUDO_COMMAND_SPLIT_RE.search(body)
+    if cmd_m:
+        command = cmd_m.group("command").strip() or None
+        head_part = body[: cmd_m.start()].strip()
+    else:
+        head_part = body
+
+    segments = [seg.strip() for seg in head_part.split(";") if seg.strip()]
+    if not segments and command is None:
+        return False, None, "Unsupported or ambiguous sudo auth syslog message"
+
+    attrs: Dict[str, str] = {}
+    failure_reason: Optional[str] = None
+    for seg in segments:
+        kv_m = _SUDO_KV_RE.match(seg)
+        if kv_m:
+            k_upper = kv_m.group("key").upper()
+            v_str = kv_m.group("val").strip()
+            if k_upper not in _SUDO_KNOWN_KEYS:
+                return False, None, "Unsupported or ambiguous sudo auth syslog message"
+            if v_str:
+                attrs[k_upper] = v_str
+        elif _SUDO_FAILURE_PHRASE_RE.match(seg):
+            failure_reason = seg
+        else:
+            return False, None, "Unsupported or ambiguous sudo auth syslog message"
+
+    target_user = attrs.get("USER")
+    tty_val = attrs.get("TTY")
+    working_dir = attrs.get("PWD") or attrs.get("CWD")
+
+    if failure_reason is not None:
+        parsed.update(
+            {
+                "action": "sudo_failure",
+                "outcome": "failure",
+                "auth_method": "sudo",
+                "user": actor,
+                "target_user": target_user,
+                "tty": tty_val,
+                "working_directory": working_dir,
+                "command": command,
+                "failure_reason": failure_reason,
+                "message": message,
+            }
+        )
+        return True, parsed, None
+
+    if not target_user or not command:
+        return (
+            False,
+            None,
+            "Incomplete sudo auth syslog record; expected USER and COMMAND attributes",
+        )
+
+    parsed.update(
+        {
+            "action": "sudo_command",
+            "outcome": "success",
+            "auth_method": "sudo",
+            "user": actor,
+            "target_user": target_user,
+            "tty": tty_val,
+            "working_directory": working_dir,
+            "command": command,
+            "message": message,
+        }
+    )
+    return True, parsed, None
+
+
+def _parse_su_message(
+    message: str, program_lower: str, parsed: Dict[str, Any]
+) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+    if (pam_res := _parse_pam_auth_message(message, parsed, expected_service=program_lower)) is not None:
+        return pam_res
+
+    if (m := _SU_LEGACY_SUCCESS_RE.match(message)):
+        parsed.update(
+            {
+                "action": "su_success",
+                "outcome": "success",
+                "auth_method": "su",
+                "user": m.group("user"),
+                "target_user": m.group("target"),
+                "message": message,
+            }
+        )
+        return True, parsed, None
+
+    if (m := _SU_LEGACY_FAILED_RE.match(message)):
+        parsed.update(
+            {
+                "action": "su_failure",
+                "outcome": "failure",
+                "auth_method": "su",
+                "user": m.group("user"),
+                "target_user": m.group("target"),
+                "message": message,
+            }
+        )
+        return True, parsed, None
+
+    if (m := _SU_SESSION_RE.match(message)):
+        is_failed = bool(m.group("failed"))
+        parsed.update(
+            {
+                "action": "su_failure" if is_failed else "su_success",
+                "outcome": "failure" if is_failed else "success",
+                "auth_method": "su",
+                "user": m.group("user"),
+                "target_user": m.group("target"),
+                "tty": m.group("tty"),
+                "message": message,
+            }
+        )
+        return True, parsed, None
+
+    return False, None, "Unsupported or ambiguous su auth syslog message"
 
 
 def _parse_auth_syslog(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
@@ -793,15 +1365,16 @@ def _parse_auth_syslog(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]]
         return (
             False,
             None,
-            "Malformed Linux sshd auth syslog header; expected '<ISO8601_TZ_TIMESTAMP> <host> sshd[pid]: <message>'",
+            "Malformed Linux auth syslog header; expected '<ISO8601_TZ_TIMESTAMP> <host> <program>[pid]: <message>'",
         )
 
     program = header_match.group("program")
-    if program.lower() != "sshd":
+    program_lower = program.lower()
+    if program_lower not in ("sshd", "sudo", "su", "su-l"):
         return (
             False,
             None,
-            "Unsupported auth syslog program; Day 23 auth parser supports 'sshd' syslog only",
+            "Unsupported auth syslog program; supported programs: sshd, sudo, su, su-l",
         )
 
     ts_raw = header_match.group("timestamp")
@@ -810,20 +1383,30 @@ def _parse_auth_syslog(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]]
     msgid_raw = header_match.group("msgid")
     message = header_match.group("message").strip()
 
+    auth_format = (
+        "linux_sshd_syslog"
+        if program_lower == "sshd"
+        else ("linux_sudo_syslog" if program_lower == "sudo" else "linux_su_syslog")
+    )
     parsed: Dict[str, Any] = {
-        "auth_format": "linux_sshd_syslog",
+        "auth_format": auth_format,
         "timestamp": ts_raw,
         "host": None if host_raw == "-" else host_raw,
-        "program": "sshd",
+        "program": program_lower,
         "pid": pid_raw,
         "source_event_id": None if msgid_raw in (None, "", "-") else msgid_raw,
-        "protocol": "ssh",
+        "protocol": "ssh" if program_lower == "sshd" else None,
         "auth_method": None,
         "user": None,
         "source_ip": None,
         "source_port": None,
         "invalid_user": False,
     }
+
+    if program_lower == "sudo":
+        return _parse_sudo_message(message, parsed)
+    if program_lower in ("su", "su-l"):
+        return _parse_su_message(message, program_lower, parsed)
 
     if (m := _SSHD_ACCEPTED_RE.match(message)):
         parsed.update(
@@ -877,47 +1460,8 @@ def _parse_auth_syslog(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]]
         )
         return True, parsed, None
 
-    if (m := _PAM_SESSION_OPENED_RE.match(message)):
-        parsed.update(
-            {
-                "action": "session_opened",
-                "outcome": "success",
-                "auth_method": "pam_session",
-                "user": m.group("user"),
-            }
-        )
-        return True, parsed, None
-
-    if (m := _PAM_SESSION_CLOSED_RE.match(message)):
-        parsed.update(
-            {
-                "action": "session_closed",
-                "outcome": "logoff",
-                "auth_method": "pam_session",
-                "user": m.group("user"),
-            }
-        )
-        return True, parsed, None
-
-    if _PAM_AUTH_FAILURE_RE.match(message):
-        rhost_m = _PAM_RHOST_RE.search(message)
-        user_m = _PAM_USER_RE.search(message)
-        if not rhost_m and not user_m:
-            return (
-                False,
-                None,
-                "PAM auth failure record missing identifiable user or remote host",
-            )
-        parsed.update(
-            {
-                "action": "pam_auth_failure",
-                "outcome": "failure",
-                "auth_method": "pam_auth",
-                "user": user_m.group("user") if user_m else None,
-                "source_ip": rhost_m.group("source_ip") if rhost_m else None,
-            }
-        )
-        return True, parsed, None
+    if (pam_res := _parse_pam_auth_message(message, parsed, expected_service="sshd")) is not None:
+        return pam_res
 
     return (
         False,
@@ -956,4 +1500,6 @@ class DeterministicSourceParser:
             return _parse_sysmon_xml(raw_payload)
         if source_type == "zeek":
             return _parse_zeek_payload(raw_payload)
+        if source_type == "windows_event_log":
+            return _parse_windows_event_log_xml(raw_payload)
         return _parse_auth_syslog(raw_payload)

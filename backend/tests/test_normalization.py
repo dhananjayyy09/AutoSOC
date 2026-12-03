@@ -273,7 +273,7 @@ class TestErrorHandlingUnsupportedAndInvalidFields(unittest.TestCase):
         self.assertIsNone(res_xml.event)
 
     def test_unsupported_source_formats(self):
-        for unsupported in ("auditd", "osquery", "windows_event_log", "custom", "unknown_siem"):
+        for unsupported in ("auditd", "osquery", "custom", "unknown_siem"):
             res = self.normalizer.normalize_envelope(_envelope(unsupported, '{"msg": "test"}'))
             self.assertEqual(res.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
             self.assertIsNone(res.event)

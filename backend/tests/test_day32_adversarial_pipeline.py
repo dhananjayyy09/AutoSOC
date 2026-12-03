@@ -375,18 +375,18 @@ class TestParserAdversarialRegression:
             assert res_int.event is None
 
         # Unsupported Zeek TSV #path isolated safely as UNSUPPORTED
-        http_tsv = "\n".join(
+        x509_tsv = "\n".join(
             [
                 "#separator \\x09",
-                "#path\thttp",
-                "#fields\tts\tuid\tid.orig_h\tmethod\turi\thost",
-                "#types\ttime\tstring\taddr\tstring\tstring\tstring",
-                "1710000000.0\tCH1\t10.0.0.1\tGET\t/index\texample.invalid",
+                "#path\tx509",
+                "#fields\tts\tid\tcertificate.subject",
+                "#types\ttime\tstring\tstring",
+                "1710000000.0\tFX1\tCN=example.invalid",
             ]
         )
-        res_http_tsv = normalizer.normalize_envelope(_make_envelope("zeek", http_tsv))
-        assert res_http_tsv.normalization_status == NormalizationStatusEnum.UNSUPPORTED
-        assert res_http_tsv.event is None
+        res_x509_tsv = normalizer.normalize_envelope(_make_envelope("zeek", x509_tsv))
+        assert res_x509_tsv.normalization_status == NormalizationStatusEnum.UNSUPPORTED
+        assert res_x509_tsv.event is None
 
     def test_sysmon_oversized_eventid_malformed_xml_and_protocol_sanitization(self) -> None:
         parser = DeterministicSourceParser()
@@ -451,7 +451,7 @@ class TestParserAdversarialRegression:
 
         # Explicitly unsupported sources never enter normalization or detection
         parser = DeterministicSourceParser()
-        for unsupported_src in ("windows_event_log", "auditd", "osquery", "custom"):
+        for unsupported_src in ("auditd", "osquery", "custom"):
             ok, _, _ = parser.parse("<Event/>", unsupported_src)
             assert ok is False
             env = _make_envelope(unsupported_src, "<Event/>")

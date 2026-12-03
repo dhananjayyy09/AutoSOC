@@ -922,7 +922,7 @@ class TestDay28AdversarialIntegrityAndExclusions(unittest.TestCase):
             _make_normalized_dict(timestamp="2026-12-01T15:00:00", source_ip="203.0.113.10"),
             _make_normalized_dict(
                 timestamp=_iso_utc(self.base_ts),
-                source="windows_event_log",
+                source="auditd",
                 source_ip="203.0.113.10",
             ),
             _make_normalized_dict(
