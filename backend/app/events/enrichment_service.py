@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.exceptions import format_validation_error_messages
 from app.events.enrichment_contract import (
     ENRICHMENT_PIPELINE_VERSION,
     CanonicalEnrichedObservable,
@@ -93,12 +94,7 @@ def _extract_hash_algorithm(file_hash: Optional[str]) -> Tuple[bool, Optional[st
 
 
 def _sanitize_validation_errors(exc: ValidationError) -> List[str]:
-    messages: List[str] = []
-    for err in exc.errors():
-        loc = ".".join(str(part) for part in err.get("loc", ()))
-        msg = err.get("msg", "Invalid enrichment contract value")
-        messages.append(f"{loc}: {msg}" if loc else msg)
-    return messages
+    return format_validation_error_messages(exc)
 
 
 def _norm_record_to_dict(norm_record: NormalizedEvent) -> Dict[str, Any]:

@@ -135,6 +135,7 @@ export class ApiError extends Error {
   get userMessage(): string {
     if (this.status === 503) return "One or more backend services are currently unavailable.";
     if (this.status >= 500) return "The server encountered an unexpected error. Please try again later.";
+    if (this.status === 429) return "Rate limit exceeded (HTTP 429): please wait briefly and try again.";
     if (this.status === 422) return "The submitted payload failed validation. Please review your input and try again.";
     if (this.status === 413) return "Payload too large: the submitted payload exceeds the maximum allowed size (64 KiB raw payload limit).";
     if (this.status === 409) return "Duplicate ingestion ID: an event envelope with this ingestion_id already exists.";
@@ -152,7 +153,7 @@ export class ApiError extends Error {
       return payload.errors
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
         .map((item) => ({
-          field: typeof item.field === "string" ? item.field : undefined,
+          field: sanitizeOperationalText(item.field, 80) ?? undefined,
           message: sanitizeOperationalText(item.message, 160) ?? "Invalid value",
           type: typeof item.type === "string" ? item.type : undefined,
         }));
@@ -161,7 +162,9 @@ export class ApiError extends Error {
       return payload.detail
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
         .map((item) => ({
-          field: Array.isArray(item.loc) ? item.loc.map(String).join(" -> ") : undefined,
+          field: Array.isArray(item.loc)
+            ? sanitizeOperationalText(item.loc.map(String).join(" -> "), 80) ?? undefined
+            : undefined,
           message: sanitizeOperationalText(item.msg ?? item.message, 160) ?? "Invalid value",
           type: typeof item.type === "string" ? item.type : undefined,
         }));
@@ -538,6 +541,59 @@ export const MAX_DOMAIN_LENGTH = 253;
 export const MAX_IP_LENGTH = 45;
 
 export const MAX_RAW_PAYLOAD_BYTES = 65_536;
+export const MAX_RESOURCE_ID_LENGTH = 128;
+
+const UNSAFE_CONTROL_CHAR_RE =
+  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+
+function validateResourceIdentifier(
+  rawId: unknown,
+  emptyMessage: string,
+  invalidMessage: string
+): string {
+  const trimmed = typeof rawId === "string" ? rawId.trim() : "";
+  if (!trimmed) {
+    throw new Error(emptyMessage);
+  }
+  if (trimmed.length > MAX_RESOURCE_ID_LENGTH || UNSAFE_CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error(invalidMessage);
+  }
+  return trimmed;
+}
+
+function normalizeIngestedEventRecord(raw: unknown): IngestedEventRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const ingestionId = typeof obj.ingestion_id === "string" ? obj.ingestion_id.trim() : "";
+  const status = typeof obj.status === "string" ? obj.status.trim() : "";
+  if (!ingestionId || !status) return null;
+
+  const record: IngestedEventRecord = {
+    ingestion_id: ingestionId,
+    status,
+  };
+  if (obj.event_id === null || typeof obj.event_id === "string") {
+    record.event_id = obj.event_id;
+  }
+  if (typeof obj.source === "string") record.source = obj.source;
+  if (typeof obj.source_type === "string") record.source_type = obj.source_type;
+  if (typeof obj.sensor_id === "string") record.sensor_id = obj.sensor_id;
+  if (typeof obj.event_type === "string") record.event_type = obj.event_type;
+  if (typeof obj.timestamp === "string") record.timestamp = obj.timestamp;
+  if (typeof obj.ingest_time === "string") record.ingest_time = obj.ingest_time;
+  if (typeof obj.raw_hash === "string") record.raw_hash = obj.raw_hash;
+  const payloadSize = sanitizeNonNegativeNumber(obj.payload_size_bytes);
+  if (payloadSize !== null) record.payload_size_bytes = payloadSize;
+  if (typeof obj.raw_payload_preview === "string") {
+    record.raw_payload_preview = obj.raw_payload_preview;
+  }
+  if (typeof obj.possible_duplicate === "boolean") {
+    record.possible_duplicate = obj.possible_duplicate;
+  }
+  if (typeof obj.received_at === "string") record.received_at = obj.received_at;
+
+  return record;
+}
 
 /**
  * Submits a JSON security event payload to POST /api/v1/events/ingest.
@@ -558,7 +614,40 @@ export const ingestSecurityEvent = async (
   ) {
     throw new Error("Malformed response from event ingestion endpoint");
   }
-  return res;
+
+  const obj = res as unknown as Record<string, unknown>;
+  const normalized: EventIngestionResponse = {
+    ingestion_id: res.ingestion_id,
+    status: res.status,
+  };
+
+  if (obj.event_id === null || typeof obj.event_id === "string") {
+    normalized.event_id = obj.event_id;
+  }
+  if (obj.normalization_status === null || typeof obj.normalization_status === "string") {
+    normalized.normalization_status = obj.normalization_status as EventIngestionResponse["normalization_status"];
+  }
+  if (obj.enrichment_status === null || typeof obj.enrichment_status === "string") {
+    normalized.enrichment_status = obj.enrichment_status as EventIngestionResponse["enrichment_status"];
+  }
+  if (typeof obj.source === "string") normalized.source = obj.source;
+  if (typeof obj.source_type === "string") normalized.source_type = obj.source_type;
+  if (typeof obj.possible_duplicate === "boolean") {
+    normalized.possible_duplicate = obj.possible_duplicate;
+  }
+  if (typeof obj.received_at === "string") normalized.received_at = obj.received_at;
+  if (typeof obj.event_type === "string") normalized.event_type = obj.event_type;
+  if (typeof obj.ingest_time === "string") normalized.ingest_time = obj.ingest_time;
+  if (typeof obj.timestamp === "string") normalized.timestamp = obj.timestamp;
+  if (Array.isArray(obj.warnings)) {
+    normalized.warnings = obj.warnings.filter((w): w is string => typeof w === "string");
+  }
+  if (typeof obj.message === "string") {
+    const safeMsg = sanitizeOperationalText(obj.message, 300);
+    if (safeMsg) normalized.message = safeMsg;
+  }
+
+  return normalized;
 };
 
 /**
@@ -569,7 +658,7 @@ export const ingestSecurityEvent = async (
 export const fetchRecentEvents = async (
   limit = DEFAULT_RECENT_EVENTS_LIMIT
 ): Promise<IngestedEventRecord[]> => {
-  const safeLimit = Math.max(1, Math.min(limit, 100));
+  const safeLimit = sanitizeQueryLimit(limit);
   const res = await ApiClient.get<IngestedEventRecord[] | RecentEventsEnvelope>(
     `${EVENTS_LIST_ENDPOINT}?limit=${safeLimit}`,
     { cache: "no-store" }
@@ -590,9 +679,16 @@ export const fetchRecentEvents = async (
     throw new Error("Malformed response from ingested events endpoint");
   }
 
-  return records
-    .filter((item): item is IngestedEventRecord => Boolean(item && typeof item === "object"))
-    .slice(0, safeLimit);
+  const boundedRecords = records.slice(0, safeLimit);
+  const validRecords = boundedRecords
+    .map(normalizeIngestedEventRecord)
+    .filter((item): item is IngestedEventRecord => item !== null);
+
+  if (boundedRecords.length > 0 && validRecords.length !== boundedRecords.length) {
+    throw new Error("Malformed response from ingested events endpoint");
+  }
+
+  return validRecords;
 };
 
 function asStringArray(value: unknown): string[] | undefined {
@@ -1002,17 +1098,47 @@ function normalizeEnrichmentContext(
   };
 }
 
+function asOptionalString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function asValidPortNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 65_535
+    ? value
+    : null;
+}
+
+function asValidSeverityRating(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 5
+    ? value
+    : null;
+}
+
+function isValidWireNormalizedEvent(raw: unknown): raw is NormalizedEventResponse {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    typeof obj.ingestion_id === "string" &&
+    obj.ingestion_id.trim().length > 0 &&
+    typeof obj.source_type === "string" &&
+    obj.source_type.trim().length > 0
+  );
+}
+
 /**
  * Maps backend NormalizedEventResponse wire format to NormalizedSecurityEvent.
  */
 export function mapNormalizedEventResponse(
   res: NormalizedEventResponse
 ): NormalizedSecurityEvent {
-  const safeMetadata = res.metadata && typeof res.metadata === "object" ? res.metadata : {};
+  const safeMetadata =
+    res.metadata && typeof res.metadata === "object" && !Array.isArray(res.metadata)
+      ? res.metadata
+      : {};
   const rawEnrichment =
     res.enrichment ?? (safeMetadata.enrichment as unknown) ?? null;
   const rawEnrichmentObj =
-    rawEnrichment && typeof rawEnrichment === "object"
+    rawEnrichment && typeof rawEnrichment === "object" && !Array.isArray(rawEnrichment)
       ? (rawEnrichment as Record<string, unknown>)
       : null;
   const enrichmentStatus =
@@ -1024,34 +1150,42 @@ export function mapNormalizedEventResponse(
           ? rawEnrichmentObj.status
           : null;
 
+  const normalizedStatus =
+    typeof res.normalization_status === "string" && res.normalization_status.trim()
+      ? res.normalization_status
+      : undefined;
+
   return {
-    event_id: res.event_id ?? null,
-    ingestion_id: res.ingestion_id,
-    raw_envelope_id: res.raw_envelope_id,
-    timestamp: res.timestamp ?? null,
-    source: res.source_type,
-    sensor_id: res.sensor_id ?? null,
-    event_category: res.event_category ?? null,
-    event_type: res.event_type ?? null,
-    host: res.host ?? null,
-    user: res.user ?? null,
-    source_ip: res.source_ip ?? null,
-    destination_ip: res.destination_ip ?? null,
-    source_port: res.source_port ?? null,
-    destination_port: res.destination_port ?? null,
-    protocol: res.protocol ?? null,
-    process: res.process ?? null,
-    file_hash: res.file_hash ?? null,
-    domain: res.domain ?? null,
-    command_line: res.command_line ?? null,
-    severity: res.severity ?? null,
+    event_id: asOptionalString(res.event_id),
+    ingestion_id: typeof res.ingestion_id === "string" ? res.ingestion_id : "",
+    raw_envelope_id:
+      typeof res.raw_envelope_id === "number" && Number.isFinite(res.raw_envelope_id)
+        ? res.raw_envelope_id
+        : undefined,
+    timestamp: asOptionalString(res.timestamp),
+    source: typeof res.source_type === "string" ? res.source_type : "unknown",
+    sensor_id: asOptionalString(res.sensor_id),
+    event_category: asOptionalString(res.event_category),
+    event_type: asOptionalString(res.event_type),
+    host: asOptionalString(res.host),
+    user: asOptionalString(res.user),
+    source_ip: asOptionalString(res.source_ip),
+    destination_ip: asOptionalString(res.destination_ip),
+    source_port: asValidPortNumber(res.source_port),
+    destination_port: asValidPortNumber(res.destination_port),
+    protocol: asOptionalString(res.protocol),
+    process: asOptionalString(res.process),
+    file_hash: asOptionalString(res.file_hash),
+    domain: asOptionalString(res.domain),
+    command_line: asOptionalString(res.command_line),
+    severity: asValidSeverityRating(res.severity),
     metadata: safeMetadata,
-    normalization_status: res.normalization_status,
-    warnings: Array.isArray(res.normalization_warnings) ? res.normalization_warnings : [],
-    errors: Array.isArray(res.normalization_errors) ? res.normalization_errors : [],
+    normalization_status: normalizedStatus,
+    warnings: asStringArray(res.normalization_warnings) ?? [],
+    errors: asStringArray(res.normalization_errors) ?? [],
     enrichment_status: enrichmentStatus,
     enrichment: normalizeEnrichmentContext(rawEnrichment, enrichmentStatus),
-    created_at: res.created_at,
+    created_at: typeof res.created_at === "string" ? res.created_at : undefined,
   };
 }
 
@@ -1185,10 +1319,12 @@ export const queryNormalizedEvents = async (
   );
 
   if (Array.isArray(res)) {
-    const items = res
-      .filter((item): item is NormalizedEventResponse => Boolean(item && typeof item === "object"))
-      .slice(0, safeLimit)
-      .map(mapNormalizedEventResponse);
+    const rawSlice = res.slice(0, safeLimit);
+    const validRaw = rawSlice.filter(isValidWireNormalizedEvent);
+    if (rawSlice.length > 0 && validRaw.length !== rawSlice.length) {
+      throw new Error("Malformed response from normalized events endpoint");
+    }
+    const items = validRaw.map(mapNormalizedEventResponse);
     return {
       items,
       count: items.length,
@@ -1199,10 +1335,12 @@ export const queryNormalizedEvents = async (
   }
 
   if (res && typeof res === "object" && !Array.isArray(res) && Array.isArray(res.items)) {
-    const items = res.items
-      .filter((item): item is NormalizedEventResponse => Boolean(item && typeof item === "object"))
-      .slice(0, safeLimit)
-      .map(mapNormalizedEventResponse);
+    const rawSlice = res.items.slice(0, safeLimit);
+    const validRaw = rawSlice.filter(isValidWireNormalizedEvent);
+    if (rawSlice.length > 0 && validRaw.length !== rawSlice.length) {
+      throw new Error("Malformed response from normalized events endpoint");
+    }
+    const items = validRaw.map(mapNormalizedEventResponse);
     const resolvedTotal = sanitizeNonNegativeNumber(res.total) ?? undefined;
     const resolvedOffset = sanitizeNonNegativeNumber(res.offset) ?? safeOffset;
     const resolvedHasMore =
@@ -1241,16 +1379,22 @@ export const fetchNormalizedEvents = async (
 export const fetchNormalizedEventById = async (
   eventId: string
 ): Promise<NormalizedSecurityEvent> => {
+  const trimmedId = validateResourceIdentifier(
+    eventId,
+    "Event ID is required",
+    "Invalid event ID"
+  );
   const res = await ApiClient.get<NormalizedEventResponse>(
-    `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(eventId)}`,
+    `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
     { cache: "no-store" }
   );
+  if (!isValidWireNormalizedEvent(res)) {
+    throw new Error("Malformed response from normalized event endpoint");
+  }
   if (
-    !res ||
-    typeof res !== "object" ||
-    Array.isArray(res) ||
-    typeof res.ingestion_id !== "string" ||
-    !res.ingestion_id.trim()
+    typeof res.event_id === "string" &&
+    res.event_id.trim() &&
+    res.event_id.trim().toLowerCase() !== trimmedId.toLowerCase()
   ) {
     throw new Error("Malformed response from normalized event endpoint");
   }
@@ -1264,8 +1408,13 @@ export const fetchNormalizedEventById = async (
 export const fetchNormalizedEventEnrichment = async (
   eventId: string
 ): Promise<EventEnrichmentContext> => {
+  const trimmedId = validateResourceIdentifier(
+    eventId,
+    "Event ID is required",
+    "Invalid event ID"
+  );
   const res = await ApiClient.get<Record<string, unknown>>(
-    `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(eventId)}/enrichment`,
+    `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(trimmedId)}/enrichment`,
     { cache: "no-store" }
   );
   if (
@@ -1293,9 +1442,14 @@ export const retryNormalizedEventEnrichment = async (
   eventId: string,
   forceRetry = false
 ): Promise<EventEnrichmentContext> => {
+  const trimmedId = validateResourceIdentifier(
+    eventId,
+    "Event ID is required",
+    "Invalid event ID"
+  );
   const suffix = forceRetry ? "?force_retry=true" : "";
   const res = await ApiClient.post<Record<string, unknown>>(
-    `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(eventId)}/enrich${suffix}`
+    `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(trimmedId)}/enrich${suffix}`
   );
   if (
     !res ||
@@ -1326,8 +1480,14 @@ export function sanitizeOperationalText(value: unknown, maxLength = 120): string
   const redacted = trimmed
     .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
     .replace(/(authorization)\s*:\s*Bearer\s*\[REDACTED\]/gi, "$1=[REDACTED]")
-    .replace(/(bearer|token|api[_-]?key|secret|password|authorization)\s*[:=]\s*\S+/gi, "$1=[REDACTED]")
-    .replace(/(https?:\/\/)[^/\s@]+:[^/\s@]+@/gi, "$1[REDACTED]@")
+    .replace(
+      /(bearer|token|api[_-]?key|secret|password|passwd|credential|private[_-]?key|authorization|\bauth)\s*[:=]\s*\S+/gi,
+      "$1=[REDACTED]"
+    )
+    .replace(
+      /((?:https?|postgresql(?:\+\w+)?|postgres|mysql(?:\+\w+)?|redis|rediss|amqps?|mongodb(?:\+\w+)?):\/\/)[^/\s@]+:[^/\s@]+@/gi,
+      "$1[REDACTED]@"
+    )
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
 
   const firstLine = redacted.split(/\r?\n/)[0]?.trim() ?? "";
@@ -1669,11 +1829,15 @@ function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
   const ruleName = typeof obj.rule_name === "string" ? obj.rule_name.trim() : "";
   if (!detectionId || !ruleId || !ruleName) return null;
 
-  const rawSeverity = sanitizeNonNegativeNumber(obj.severity);
-  const severity =
-    rawSeverity !== null && Number.isInteger(rawSeverity) && rawSeverity >= 1 && rawSeverity <= 5
-      ? rawSeverity
-      : 1;
+  const severity = asValidSeverityRating(obj.severity);
+  const status =
+    typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+  if (
+    severity === null ||
+    !VALID_LIFECYCLE_STATUSES.has(status as DetectionLifecycleStatus)
+  ) {
+    return null;
+  }
 
   const rawEvidenceIds = Array.isArray(obj.evidence_event_ids)
     ? obj.evidence_event_ids.filter(
@@ -1700,7 +1864,7 @@ function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
     matched_event_count: sanitizeNonNegativeNumber(obj.matched_event_count) ?? 0,
     source_ip: typeof obj.source_ip === "string" ? obj.source_ip : null,
     destination_ip: typeof obj.destination_ip === "string" ? obj.destination_ip : null,
-    destination_port: sanitizeNonNegativeNumber(obj.destination_port),
+    destination_port: asValidPortNumber(obj.destination_port),
     host: typeof obj.host === "string" ? obj.host : null,
     user: typeof obj.user === "string" ? obj.user : null,
     domain: typeof obj.domain === "string" ? obj.domain : null,
@@ -1708,10 +1872,7 @@ function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
       typeof obj.matched_condition_summary === "string" ? obj.matched_condition_summary : "",
     evidence_event_ids: rawEvidenceIds,
     evidence_refs: rawEvidenceRefs,
-    status:
-      typeof obj.status === "string" && obj.status.trim()
-        ? obj.status.trim().toLowerCase()
-        : "open",
+    status,
     status_updated_at:
       typeof obj.status_updated_at === "string" && obj.status_updated_at.trim()
         ? obj.status_updated_at.trim()
@@ -1733,11 +1894,8 @@ function normalizeDetectionRuleSummary(raw: unknown): DetectionRuleSummary | nul
   const ruleName = typeof obj.rule_name === "string" ? obj.rule_name.trim() : "";
   if (!ruleId || !ruleName) return null;
 
-  const rawSeverity = sanitizeNonNegativeNumber(obj.severity);
-  const severity =
-    rawSeverity !== null && Number.isInteger(rawSeverity) && rawSeverity >= 1 && rawSeverity <= 5
-      ? rawSeverity
-      : 1;
+  const severity = asValidSeverityRating(obj.severity);
+  if (severity === null) return null;
 
   return {
     rule_id: ruleId,
@@ -1833,7 +1991,7 @@ export const fetchDetectionRules = async (
     .map(normalizeDetectionRuleSummary)
     .filter((item): item is DetectionRuleSummary => item !== null);
 
-  if (res.items.length > 0 && items.length === 0) {
+  if (items.length !== res.items.length) {
     throw new Error("Malformed response from detection rules endpoint");
   }
 
@@ -1870,7 +2028,7 @@ export const queryDetections = async (
     .map(normalizeDetectionRecord)
     .filter((item): item is DetectionResponse => item !== null);
 
-  if (res.items.length > 0 && items.length === 0) {
+  if (items.length !== res.items.length) {
     throw new Error("Malformed response from detections endpoint");
   }
 
@@ -1897,10 +2055,11 @@ export const queryDetections = async (
  * GET /api/v1/detections/{detection_id}.
  */
 export const fetchDetectionById = async (detectionId: string): Promise<DetectionResponse> => {
-  const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
-  if (!trimmedId) {
-    throw new Error("Detection ID is required");
-  }
+  const trimmedId = validateResourceIdentifier(
+    detectionId,
+    "Detection ID is required",
+    "Invalid detection ID"
+  );
   const res = await ApiClient.get<Record<string, unknown>>(
     `${DETECTIONS_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
     { cache: "no-store" }
@@ -1960,11 +2119,19 @@ export const evaluateDetections = async (
         }))
     : [];
 
+  if (res.detections !== undefined && !Array.isArray(res.detections)) {
+    throw new Error("Malformed response from detection evaluation endpoint");
+  }
+
   const detections = Array.isArray(res.detections)
     ? res.detections
         .map(normalizeDetectionRecord)
         .filter((item): item is DetectionResponse => item !== null)
     : [];
+
+  if (Array.isArray(res.detections) && detections.length !== res.detections.length) {
+    throw new Error("Malformed response from detection evaluation endpoint");
+  }
 
   return {
     evaluated_events: evaluatedEvents,
@@ -1993,9 +2160,6 @@ const VALID_LIFECYCLE_STATUSES: ReadonlySet<DetectionLifecycleStatus> = new Set(
   "false_positive",
 ]);
 
-const LIFECYCLE_REASON_CONTROL_CHAR_RE =
-  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
-
 function normalizeDetectionLifecycleHistoryEntry(
   raw: unknown,
   fallbackDetectionId: string
@@ -2006,7 +2170,12 @@ function normalizeDetectionLifecycleHistoryEntry(
     typeof obj.previous_status === "string" ? obj.previous_status.trim().toLowerCase() : "";
   const newStatus =
     typeof obj.new_status === "string" ? obj.new_status.trim().toLowerCase() : "";
-  if (!previousStatus || !newStatus) return null;
+  if (
+    !VALID_LIFECYCLE_STATUSES.has(previousStatus as DetectionLifecycleStatus) ||
+    !VALID_LIFECYCLE_STATUSES.has(newStatus as DetectionLifecycleStatus)
+  ) {
+    return null;
+  }
 
   const detectionId =
     typeof obj.detection_id === "string" && obj.detection_id.trim()
@@ -2092,10 +2261,11 @@ export const fetchDetectionLifecycleHistory = async (
   detectionId: string,
   params?: DetectionLifecycleHistoryQueryParams
 ): Promise<DetectionLifecycleHistoryResponse> => {
-  const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
-  if (!trimmedId) {
-    throw new Error("Detection ID is required");
-  }
+  const trimmedId = validateResourceIdentifier(
+    detectionId,
+    "Detection ID is required",
+    "Invalid detection ID"
+  );
 
   const queryString = buildDetectionLifecycleHistoryQueryString(params);
   const endpointSuffix = queryString ? `?${queryString}` : "";
@@ -2160,15 +2330,23 @@ export const fetchDetectionLifecycleHistory = async (
   const hasMore =
     typeof res.has_more === "boolean" ? res.has_more : offset + uniqueItems.length < total;
 
+  const normalizedCurrentStatus =
+    typeof res.current_status === "string" && res.current_status.trim()
+      ? res.current_status.trim().toLowerCase()
+      : undefined;
+  if (
+    normalizedCurrentStatus !== undefined &&
+    !VALID_LIFECYCLE_STATUSES.has(normalizedCurrentStatus as DetectionLifecycleStatus)
+  ) {
+    throw new Error("Malformed response from detection lifecycle history endpoint");
+  }
+
   return {
     detection_id:
       typeof res.detection_id === "string" && res.detection_id.trim()
         ? res.detection_id.trim()
         : trimmedId,
-    current_status:
-      typeof res.current_status === "string" && res.current_status.trim()
-        ? res.current_status.trim().toLowerCase()
-        : undefined,
+    current_status: normalizedCurrentStatus,
     items: uniqueItems,
     count: uniqueItems.length === sortedItems.length ? count : uniqueItems.length,
     total,
@@ -2187,10 +2365,11 @@ export const updateDetectionStatusEnvelope = async (
   detectionId: string,
   payload: DetectionStatusUpdateRequest
 ): Promise<DetectionStatusUpdateResponse> => {
-  const trimmedId = typeof detectionId === "string" ? detectionId.trim() : "";
-  if (!trimmedId) {
-    throw new Error("Detection ID is required");
-  }
+  const trimmedId = validateResourceIdentifier(
+    detectionId,
+    "Detection ID is required",
+    "Invalid detection ID"
+  );
 
   const rawStatus = typeof payload?.status === "string" ? payload.status : "";
   if (!VALID_LIFECYCLE_STATUSES.has(rawStatus as DetectionLifecycleStatus)) {
@@ -2214,7 +2393,7 @@ export const updateDetectionStatusEnvelope = async (
     body.expected_previous_status = rawExpected as DetectionLifecycleStatus;
   }
   if (typeof payload.reason === "string") {
-    if (LIFECYCLE_REASON_CONTROL_CHAR_RE.test(payload.reason)) {
+    if (UNSAFE_CONTROL_CHAR_RE.test(payload.reason)) {
       throw new Error("Reason must not contain control characters");
     }
     if (payload.reason.length > MAX_DETECTION_STATUS_REASON_LENGTH) {

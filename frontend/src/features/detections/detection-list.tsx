@@ -243,15 +243,17 @@ export function DetectionList({
         const nextTitle =
           err instanceof ApiError && (err.status === 401 || err.status === 403)
             ? "Authorization Required"
-            : err instanceof ApiError && (err.status === 400 || err.status === 422)
-              ? "Invalid Detection Filter"
-              : classified.category === "network" ||
-                  classified.category === "timeout" ||
-                  (err instanceof ApiError && err.status === 503)
-                ? "Detection Service Unavailable"
-                : err instanceof ApiError && err.status >= 500
-                  ? "Detection Query Failed"
-                  : "Unable to Query Detections"
+            : err instanceof ApiError && err.status === 429
+              ? "Rate Limit Exceeded"
+              : err instanceof ApiError && (err.status === 400 || err.status === 422)
+                ? "Invalid Detection Filter"
+                : classified.category === "network" ||
+                    classified.category === "timeout" ||
+                    (err instanceof ApiError && err.status === 503)
+                  ? "Detection Service Unavailable"
+                  : err instanceof ApiError && err.status >= 500
+                    ? "Detection Query Failed"
+                    : "Unable to Query Detections"
 
         setErrorTitle(nextTitle)
         setError(detailMessage)

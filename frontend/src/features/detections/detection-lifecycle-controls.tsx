@@ -114,6 +114,13 @@ export function classifyLifecycleSubmitError(err: unknown): LifecycleStatusError
         correlationId: err.correlationId,
       }
     }
+    if (err.status === 429) {
+      return {
+        title: "Rate Limit Exceeded",
+        message: err.userMessage,
+        correlationId: err.correlationId,
+      }
+    }
     if (err.status === 503) {
       return {
         title: "Service Unavailable",

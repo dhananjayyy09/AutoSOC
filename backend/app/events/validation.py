@@ -12,6 +12,7 @@ from enum import Enum
 import hashlib
 import ipaddress
 import json
+import math
 import re
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, runtime_checkable
 import uuid
@@ -29,20 +30,39 @@ from app.events.schemas import (
 
 MAX_RAW_PAYLOAD_BYTES = 65_536  # 64 KiB per security-event-model.md §4.17
 MAX_SENSOR_ID_LENGTH = 255
+MAX_JSON_NESTING_DEPTH = 32
 DEFAULT_FUTURE_SKEW_SECONDS = 300  # 5 minutes per security-data-contract.md §4B
 DEFAULT_STALE_DAYS = 30
+MAX_METADATA_BYTES = 16_384
+MAX_METADATA_DEPTH = 6
+MAX_METADATA_LIST_ITEMS = 32
+MAX_METADATA_TAG_LENGTH = 64
+MAX_METADATA_HASHES = 16
+MAX_METADATA_KEY_LENGTH = 128
+_ALLOWED_ENVELOPE_KEYS = frozenset(
+    {
+        "ingestion_id",
+        "source_type",
+        "sensor_id",
+        "ingest_time",
+        "raw_hash",
+        "raw_payload",
+        "metadata",
+    }
+)
 
 _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 _UUID_V4_CANONICAL_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 )
 _FILE_HASH_PREFIX_RE = re.compile(r"^(?:sha256|sha1|md5|sha512):[0-9a-f]{8,128}$", re.IGNORECASE)
-_ALLOWED_CATEGORIES_BY_SOURCE: Dict[str, Set[str]] = {
+ALLOWED_CATEGORIES_BY_SOURCE: Dict[str, Set[str]] = {
     "suricata": {"network", "file", "alert", "unknown"},
     "zeek": {"network", "file", "alert", "unknown"},
     "sysmon": {"process", "network", "file", "registry", "unknown"},
     "auth": {"auth", "network", "unknown"},
 }
+_ALLOWED_CATEGORIES_BY_SOURCE = ALLOWED_CATEGORIES_BY_SOURCE
 _UNSAFE_CONTROL_CHAR_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
@@ -55,6 +75,125 @@ def has_unsafe_control_chars(value: str, *, allow_multiline_tabs: bool = False) 
     """Return True when value contains ASCII/C1 control, zero-width, or Bidi override characters."""
     pattern = _UNSAFE_MULTILINE_CONTROL_CHAR_RE if allow_multiline_tabs else _UNSAFE_CONTROL_CHAR_RE
     return bool(pattern.search(value))
+
+
+def normalize_lookup_id(value: Any, *, max_length: int = 64) -> Optional[str]:
+    """
+    Validate and normalize an untrusted path/lookup identifier before database access.
+    Returns None for non-strings, empty strings, whitespace/control chars, or oversized IDs.
+    Canonical UUID v4 strings are normalized to lowercase.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or len(value) > max_length
+        or has_unsafe_control_chars(value)
+        or any(ch.isspace() for ch in cleaned)
+    ):
+        return None
+    if _UUID_V4_CANONICAL_RE.fullmatch(cleaned):
+        return cleaned.lower()
+    return cleaned
+
+
+_DEDICATED_METADATA_FIELD_KEYS = frozenset(
+    {
+        "ingest_time",
+        "pipeline_version",
+        "raw_hash",
+        "raw_truncated",
+        "possible_duplicate",
+        "timestamp_future",
+        "timestamp_stale",
+        "is_internal_src",
+        "is_internal_dst",
+        "mitre_techniques",
+        "tags",
+        "sensor_id",
+        "correlation_id",
+        "alert_id",
+        "parent_process",
+        "process_path",
+        "user_domain",
+        "source_event_id",
+        "source_severity",
+        "pid",
+        "parent_pid",
+        "hashes",
+    }
+)
+
+
+def _inspect_metadata_structure(
+    metadata: Dict[str, Any],
+) -> Tuple[Optional[Tuple[str, str]], List[Tuple[str, str]]]:
+    """
+    Iteratively inspect metadata nesting depth, keys, finite floats, and nested
+    NUL/control characters without recursion.
+    Returns `(fatal_structural_error, non_fatal_nested_issues)`:
+      - `fatal_structural_error`: `(field, message)` when depth exceeds
+        `MAX_METADATA_DEPTH` or non-finite floats appear (must short-circuit
+        before `json.dumps` to prevent RecursionError/crash).
+      - `non_fatal_nested_issues`: key/string violations outside dedicated
+        reserved-field validators so Day 18/19 per-field errors still collect.
+    """
+    subobj_keys = ("geo", "threat_intel", "source_fields")
+    nested_issues: List[Tuple[str, str]] = []
+    seen_nested: Set[Tuple[str, str]] = set()
+    stack: List[Tuple[Any, int, Optional[str]]] = [(metadata, 0, None)]
+
+    def _record_nested(field_name: str, msg: str) -> None:
+        item = (field_name, msg)
+        if item not in seen_nested:
+            seen_nested.add(item)
+            nested_issues.append(item)
+
+    while stack:
+        current, depth, top_key = stack.pop()
+        target_field = f"metadata.{top_key}" if top_key in subobj_keys else "metadata"
+        if depth > MAX_METADATA_DEPTH:
+            msg = (
+                f"metadata.{top_key} exceeds maximum nesting depth of {MAX_METADATA_DEPTH}"
+                if top_key in subobj_keys
+                else f"metadata exceeds maximum nesting depth of {MAX_METADATA_DEPTH}"
+            )
+            return (target_field, msg), nested_issues
+
+        skip_dedicated = depth >= 1 and top_key in _DEDICATED_METADATA_FIELD_KEYS
+
+        if isinstance(current, dict):
+            next_depth = depth + 1
+            for k, v in current.items():
+                if not skip_dedicated and (
+                    not isinstance(k, str)
+                    or not k.strip()
+                    or len(k) > MAX_METADATA_KEY_LENGTH
+                    or has_unsafe_control_chars(k)
+                ):
+                    if isinstance(k, str) and "\x00" in k:
+                        _record_nested(target_field, f"{target_field} keys must not contain NUL bytes")
+                    else:
+                        _record_nested(
+                            target_field,
+                            "metadata contains invalid, empty, control-char, or oversized key",
+                        )
+                child_top = k if depth == 0 else top_key
+                stack.append((v, next_depth, child_top))
+        elif isinstance(current, (list, tuple)):
+            next_depth = depth + 1
+            for item in current:
+                stack.append((item, next_depth, top_key))
+        elif isinstance(current, float) and not math.isfinite(current):
+            return ("metadata", "metadata must not contain NaN or Infinity values"), nested_issues
+        elif isinstance(current, str) and not skip_dedicated:
+            if "\x00" in current or has_unsafe_control_chars(current, allow_multiline_tabs=True):
+                _record_nested(
+                    target_field,
+                    f"{target_field} string values must not contain NUL or unsafe control characters",
+                )
+    return None, nested_issues
 
 # Source types that have defined canonical ingestion formats vs. unsupported
 UNSUPPORTED_SOURCE_TYPES: Set[SourceTypeEnum] = {SourceTypeEnum.CUSTOM}
@@ -184,15 +323,65 @@ def _reject_json_constant(token: str) -> None:
     raise ValueError(f"Non-standard JSON constant {token!r} is not allowed")
 
 
-def _contains_nul_byte(value: Any) -> bool:
-    """Return True if any decoded JSON key or string value contains a NUL byte."""
-    if isinstance(value, str):
-        return "\x00" in value
-    if isinstance(value, dict):
-        return any(_contains_nul_byte(k) or _contains_nul_byte(v) for k, v in value.items())
-    if isinstance(value, list):
-        return any(_contains_nul_byte(item) for item in value)
-    return False
+def _inspect_json_object(
+    value: Any,
+    *,
+    max_depth: int = MAX_JSON_NESTING_DEPTH,
+) -> Tuple[bool, bool]:
+    """
+    Iteratively inspect a decoded JSON structure without Python recursion.
+    Returns `(has_nul_byte, exceeds_max_depth)`.
+    """
+    stack: List[Tuple[Any, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, str):
+            if "\x00" in current:
+                return True, False
+        elif isinstance(current, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                return False, True
+            for key, item in current.items():
+                if isinstance(key, str) and "\x00" in key:
+                    return True, False
+                stack.append((item, next_depth))
+        elif isinstance(current, list):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                return False, True
+            for item in current:
+                stack.append((item, next_depth))
+    return False, False
+
+
+def parse_bounded_json_dict(
+    raw_text: str,
+    *,
+    max_depth: int = MAX_JSON_NESTING_DEPTH,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Parse a JSON object bounded against non-standard constants, NUL bytes,
+    and pathological container nesting (`RecursionError` / `max_depth`).
+    Returns `(parsed_dict, error_code)` where `error_code` is one of:
+    `'malformed_json'`, `'not_object'`, `'excessive_depth'`, or `'nul_byte'`.
+    """
+    try:
+        parsed = json.loads(raw_text, parse_constant=_reject_json_constant)
+    except RecursionError:
+        return None, "excessive_depth"
+    except (json.JSONDecodeError, ValueError):
+        return None, "malformed_json"
+
+    if not isinstance(parsed, dict):
+        return None, "not_object"
+
+    has_nul, exceeds_depth = _inspect_json_object(parsed, max_depth=max_depth)
+    if exceeds_depth:
+        return None, "excessive_depth"
+    if has_nul:
+        return None, "nul_byte"
+    return parsed, None
 
 
 def _check_payload_structure(
@@ -211,23 +400,29 @@ def _check_payload_structure(
         )
     stripped = raw_payload.strip()
     if source_type == SourceTypeEnum.SURICATA:
-        try:
-            parsed = json.loads(stripped, parse_constant=_reject_json_constant)
-        except (json.JSONDecodeError, ValueError):
+        _, json_err = parse_bounded_json_dict(stripped)
+        if json_err == "malformed_json":
             return ValidationIssue(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
                 message="raw_payload for source_type 'suricata' must be valid JSON",
                 severity="error",
             )
-        if not isinstance(parsed, dict):
+        if json_err == "not_object":
             return ValidationIssue(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
                 message="raw_payload for source_type 'suricata' must be a JSON object",
                 severity="error",
             )
-        if _contains_nul_byte(parsed):
+        if json_err == "excessive_depth":
+            return ValidationIssue(
+                category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                field="raw_payload",
+                message="raw_payload JSON for source_type 'suricata' exceeds maximum nesting depth",
+                severity="error",
+            )
+        if json_err == "nul_byte":
             return ValidationIssue(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
@@ -251,23 +446,29 @@ def _check_payload_structure(
             )
     elif source_type == SourceTypeEnum.ZEEK:
         if stripped.startswith("{"):
-            try:
-                parsed = json.loads(stripped, parse_constant=_reject_json_constant)
-            except (json.JSONDecodeError, ValueError):
+            _, json_err = parse_bounded_json_dict(stripped)
+            if json_err == "malformed_json":
                 return ValidationIssue(
                     category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                     field="raw_payload",
                     message="raw_payload JSON for source_type 'zeek' is malformed",
                     severity="error",
                 )
-            if not isinstance(parsed, dict):
+            if json_err == "not_object":
                 return ValidationIssue(
                     category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                     field="raw_payload",
                     message="raw_payload JSON for source_type 'zeek' must be a JSON object",
                     severity="error",
                 )
-            if _contains_nul_byte(parsed):
+            if json_err == "excessive_depth":
+                return ValidationIssue(
+                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                    field="raw_payload",
+                    message="raw_payload JSON for source_type 'zeek' exceeds maximum nesting depth",
+                    severity="error",
+                )
+            if json_err == "nul_byte":
                 return ValidationIssue(
                     category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                     field="raw_payload",
@@ -296,6 +497,7 @@ def validate_event_metadata(
     metadata: Any,
     *,
     expected_raw_hash: Optional[str] = None,
+    require_provenance_keys: bool = True,
 ) -> List[ValidationIssue]:
     """
     Validate EventMetadata structure and reserved field constraints without leaking values.
@@ -312,18 +514,68 @@ def validate_event_metadata(
         )
         return issues
 
-    required_meta = ("ingest_time", "pipeline_version", "raw_hash")
-    for key in required_meta:
-        val = metadata.get(key)
-        if val is None or (isinstance(val, str) and not val.strip()):
-            issues.append(
-                ValidationIssue(
-                    category=ValidationErrorCategory.INVALID_METADATA,
-                    field=f"metadata.{key}",
-                    message=f"Required metadata field '{key}' is missing or empty",
-                    severity="error",
-                )
+    fatal_struct_err, nested_content_issues = _inspect_metadata_structure(metadata)
+    if fatal_struct_err is not None:
+        err_field, err_msg = fatal_struct_err
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field=err_field,
+                message=err_msg,
+                severity="error",
             )
+        )
+        return issues
+
+    try:
+        encoded_len = len(
+            json.dumps(metadata, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        )
+    except (TypeError, ValueError, RecursionError):
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field="metadata",
+                message="metadata must be JSON-serializable",
+                severity="error",
+            )
+        )
+        return issues
+
+    if encoded_len > MAX_METADATA_BYTES:
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field="metadata",
+                message=f"metadata must not exceed {MAX_METADATA_BYTES} serialized bytes",
+                severity="error",
+            )
+        )
+        return issues
+
+    for nested_field, nested_msg in nested_content_issues:
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field=nested_field,
+                message=nested_msg,
+                severity="error",
+            )
+        )
+
+    required_meta = ("ingest_time", "pipeline_version", "raw_hash")
+    if require_provenance_keys:
+        for key in required_meta:
+            val = metadata.get(key)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                issues.append(
+                    ValidationIssue(
+                        category=ValidationErrorCategory.INVALID_METADATA,
+                        field=f"metadata.{key}",
+                        message=f"Required metadata field '{key}' is missing or empty",
+                        severity="error",
+                    )
+                )
 
     if "ingest_time" in metadata and metadata["ingest_time"] is not None:
         if _parse_iso8601_utc(metadata["ingest_time"]) is None:
@@ -381,13 +633,22 @@ def validate_event_metadata(
             val = metadata[list_key]
             if (
                 not isinstance(val, list)
-                or not all(isinstance(item, str) and not has_unsafe_control_chars(item) for item in val)
+                or len(val) > MAX_METADATA_LIST_ITEMS
+                or not all(
+                    isinstance(item, str)
+                    and 0 < len(item.strip()) <= MAX_METADATA_TAG_LENGTH
+                    and not has_unsafe_control_chars(item)
+                    for item in val
+                )
             ):
                 issues.append(
                     ValidationIssue(
                         category=ValidationErrorCategory.INVALID_METADATA,
                         field=f"metadata.{list_key}",
-                        message=f"metadata.{list_key} must be an array of sanitized strings",
+                        message=(
+                            f"metadata.{list_key} must contain at most {MAX_METADATA_LIST_ITEMS} "
+                            f"sanitized non-empty strings of <= {MAX_METADATA_TAG_LENGTH} chars"
+                        ),
                         severity="error",
                     )
                 )
@@ -471,16 +732,20 @@ def validate_event_metadata(
 
     if "hashes" in metadata and metadata["hashes"] is not None:
         hashes_val = metadata["hashes"]
-        if not isinstance(hashes_val, dict) or any(
-            not isinstance(hk, str)
-            or not hk.strip()
-            or len(hk) > 32
-            or has_unsafe_control_chars(hk)
-            or not isinstance(hv, str)
-            or not hv.strip()
-            or len(hv) > 256
-            or has_unsafe_control_chars(hv)
-            for hk, hv in hashes_val.items()
+        if (
+            not isinstance(hashes_val, dict)
+            or len(hashes_val) > MAX_METADATA_HASHES
+            or any(
+                not isinstance(hk, str)
+                or not hk.strip()
+                or len(hk) > 32
+                or has_unsafe_control_chars(hk)
+                or not isinstance(hv, str)
+                or not hv.strip()
+                or len(hv) > 256
+                or has_unsafe_control_chars(hv)
+                for hk, hv in hashes_val.items()
+            )
         ):
             issues.append(
                 ValidationIssue(
@@ -535,6 +800,22 @@ def validate_ingestion_envelope(
             valid=False,
             disposition=IngestionDisposition.REJECTED,
             errors=errors,
+        )
+
+    extra_keys = sorted(str(k) for k in payload.keys() if k not in _ALLOWED_ENVELOPE_KEYS)
+    for extra_key in extra_keys:
+        safe_field = (
+            extra_key
+            if len(extra_key) <= 64 and not has_unsafe_control_chars(extra_key)
+            else "envelope"
+        )
+        errors.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                field=safe_field,
+                message="Extra inputs are not permitted",
+                severity="error",
+            )
         )
 
     required_fields = (
@@ -895,7 +1176,12 @@ def validate_normalized_event_semantics(
 
     ev_id = normalized_event.get("event_id")
     ing_id = normalized_event.get("ingestion_id")
-    if isinstance(ev_id, str) and isinstance(ing_id, str) and ev_id.strip() and ev_id.strip() == ing_id.strip():
+    if (
+        isinstance(ev_id, str)
+        and isinstance(ing_id, str)
+        and ev_id.strip()
+        and ev_id.strip().lower() == ing_id.strip().lower()
+    ):
         errors.append("event_id and ingestion_id must be distinct identifiers")
 
     host_val = normalized_event.get("host")
@@ -968,8 +1254,13 @@ def validate_normalized_event_semantics(
     metadata = normalized_event.get("metadata")
     if not isinstance(metadata, dict):
         errors.append("metadata must be a JSON object")
-    elif any(k in metadata for k in ("ingest_time", "pipeline_version", "raw_hash")):
-        for issue in validate_event_metadata(metadata):
+    else:
+        has_provenance = any(
+            k in metadata for k in ("ingest_time", "pipeline_version", "raw_hash")
+        )
+        for issue in validate_event_metadata(
+            metadata, require_provenance_keys=has_provenance
+        ):
             errors.append(issue.message)
 
     if errors:

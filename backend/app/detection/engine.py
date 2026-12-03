@@ -30,7 +30,11 @@ from app.detection.rules import (
 from app.events.models import NormalizedEvent
 from app.events.parser import SUPPORTED_PARSER_SOURCES
 from app.events.schemas import EventCategoryEnum
-from app.events.validation import UNSUPPORTED_SOURCE_TYPES, has_unsafe_control_chars
+from app.events.validation import (
+    ALLOWED_CATEGORIES_BY_SOURCE,
+    UNSUPPORTED_SOURCE_TYPES,
+    has_unsafe_control_chars,
+)
 
 logger = logging.getLogger("autosoc")
 
@@ -44,6 +48,16 @@ _SUPPORTED_SOURCES = frozenset(SUPPORTED_PARSER_SOURCES) - frozenset(
 _ALLOWED_CATEGORIES = frozenset(c.value for c in EventCategoryEnum)
 _UNSET_PLACEHOLDERS = frozenset({"-", "(empty)", "null", "none", "n/a", "unknown"})
 _EVENT_TYPE_TOKEN_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
+_UUID_CANONICAL_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _canonical_identifier(value: str) -> str:
+    stripped = value.strip()
+    if _UUID_CANONICAL_RE.fullmatch(stripped):
+        return stripped.lower()
+    return stripped
 
 
 class EngineEvaluationOutcome(BaseModel):
@@ -190,11 +204,17 @@ def _extract_event_view(item: Any) -> Optional[EventRecordView]:
     if metadata.get("possible_duplicate") is True:
         return None
 
-    clean_event_id = _clean_text(event_id)
-    if clean_event_id is None:
+    clean_event_id_raw = _clean_text(event_id)
+    if clean_event_id_raw is None:
         return None
+    clean_event_id = _canonical_identifier(clean_event_id_raw)
 
-    clean_ingestion_id = _clean_text(ingestion_id) if ingestion_id is not None else None
+    clean_ingestion_id_raw = _clean_text(ingestion_id) if ingestion_id is not None else None
+    clean_ingestion_id = (
+        _canonical_identifier(clean_ingestion_id_raw)
+        if clean_ingestion_id_raw is not None
+        else None
+    )
     if clean_ingestion_id is not None and clean_ingestion_id == clean_event_id:
         return None
 
@@ -211,18 +231,27 @@ def _extract_event_view(item: Any) -> Optional[EventRecordView]:
         return None
 
     clean_category = _enum_str(event_category) if event_category is not None else None
+    derived_category: Optional[str] = None
+    if clean_event_type == "unknown":
+        derived_category = EventCategoryEnum.UNKNOWN.value
+    elif "." in clean_event_type:
+        prefix, subtype = clean_event_type.split(".", 1)
+        if not prefix or not subtype:
+            return None
+        if prefix in _ALLOWED_CATEGORIES:
+            derived_category = prefix
+
     if clean_category is not None:
         if clean_category not in _ALLOWED_CATEGORIES:
             return None
-        if clean_event_type == "unknown":
-            if clean_category != EventCategoryEnum.UNKNOWN.value:
-                return None
-        elif "." in clean_event_type:
-            prefix, subtype = clean_event_type.split(".", 1)
-            if not prefix or not subtype:
-                return None
-            if prefix in _ALLOWED_CATEGORIES and prefix != clean_category:
-                return None
+        if derived_category is not None and derived_category != clean_category:
+            return None
+
+    effective_category = clean_category if clean_category is not None else derived_category
+    if clean_source is not None and effective_category is not None:
+        allowed_cats = ALLOWED_CATEGORIES_BY_SOURCE.get(clean_source)
+        if allowed_cats is not None and effective_category not in allowed_cats:
+            return None
 
     clean_host = _clean_text(host)
     if clean_host is None:

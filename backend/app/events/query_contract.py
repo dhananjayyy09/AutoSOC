@@ -197,8 +197,13 @@ def _validate_enum_field(value: Any, enum_cls: Any, field_name: str) -> Any:
             return enum_cls(cleaned.lower())
         except ValueError as exc:
             allowed = ", ".join(m.value for m in enum_cls)
+            safe_val = (
+                "invalid value"
+                if len(cleaned) > 64 or has_unsafe_control_chars(cleaned)
+                else cleaned
+            )
             raise ValueError(
-                f"Invalid {field_name} '{cleaned}'; allowed values: {allowed}"
+                f"Invalid {field_name} '{safe_val}'; allowed values: {allowed}"
             ) from exc
     raise ValueError(f"{field_name} must be a valid string enum value")
 

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 from uuid import RFC_4122, UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.events.enrichment_contract import (
     CanonicalEnrichedObservable,
@@ -47,6 +47,8 @@ class EventIngestionRequest(IngestionEnvelope):
     HTTP ingestion payload validated against the authoritative IngestionEnvelope
     contract with strict field-format checks aligned with `validate_ingestion_envelope`.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("ingestion_id")
     @classmethod
@@ -267,11 +269,23 @@ class NormalizedEventListResponse(BaseModel):
 class EventEnrichmentQueryParams(BaseModel):
     """Validated query parameters for listing persisted event enrichments."""
 
+    model_config = ConfigDict(extra="forbid")
+
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
     enrichment_status: Optional[EnrichmentStatusEnum] = None
     provider: Optional[str] = Field(default=None, max_length=MAX_PROVIDER_NAME_LENGTH)
     sort_order: SortOrderEnum = SortOrderEnum.DESC
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_bool_pagination(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        for field_name in ("limit", "offset"):
+            if field_name in data and isinstance(data[field_name], bool):
+                raise ValueError(f"{field_name} must be an integer")
+        return data
 
     @field_validator("provider")
     @classmethod

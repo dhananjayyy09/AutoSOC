@@ -298,13 +298,17 @@ export function NormalizedEventExplorer({
           }
         }
         const nextTitle =
-          err instanceof ApiError && (err.status === 400 || err.status === 422)
-            ? "Invalid Explorer Filter"
-            : classified.category === "network" ||
-                classified.category === "timeout" ||
-                (err instanceof ApiError && err.status === 503)
-              ? "Explorer Backend Unavailable"
-              : "Unable to Query Normalized Events"
+          err instanceof ApiError && (err.status === 401 || err.status === 403)
+            ? "Authorization Required"
+            : err instanceof ApiError && err.status === 429
+              ? "Rate Limit Exceeded"
+              : err instanceof ApiError && (err.status === 400 || err.status === 422)
+                ? "Invalid Explorer Filter"
+                : classified.category === "network" ||
+                    classified.category === "timeout" ||
+                    (err instanceof ApiError && err.status === 503)
+                  ? "Explorer Backend Unavailable"
+                  : "Unable to Query Normalized Events"
         setErrorTitle(nextTitle)
         setError(detailMessage)
         setErrorCorrelationId(classified.correlationId ?? null)
