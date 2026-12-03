@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import reject_unknown_query_params, validation_error_response
 from app.db.session import get_db
 from app.events.api_schemas import (
@@ -72,7 +73,7 @@ from app.events.schemas import (
     NormalizationStatusEnum,
     SourceTypeEnum,
 )
-from app.events.validation import normalize_lookup_id
+from app.events.validation import SemanticEventValidator, normalize_lookup_id
 from app.threat_intelligence import (
     ThreatIntelOrchestrator,
     ThreatIntelProvidersStatusResponse,
@@ -81,8 +82,15 @@ from app.threat_intelligence import (
 logger = logging.getLogger("autosoc")
 
 router = APIRouter()
+
+
+def build_default_normalization_service() -> NormalizationService:
+    """Construct the live NormalizationService with configured SemanticEventValidator."""
+    return NormalizationService(validator=SemanticEventValidator.from_settings(settings))
+
+
 _default_ingestion_service = IngestionService()
-_default_normalization_service = NormalizationService()
+_default_normalization_service = build_default_normalization_service()
 _default_enrichment_service = EnrichmentService()
 _ALLOWED_INGESTED_QUERY_KEYS = frozenset({"limit"})
 _ALLOWED_NORMALIZED_QUERY_KEYS = frozenset(

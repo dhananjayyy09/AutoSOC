@@ -619,7 +619,8 @@ def test_ingest_sysmon_zeek_and_warnings_end_to_end_via_deterministic_pipeline(d
     assert r_warn.json()["normalization_status"] == "normalized_with_warnings"
     warn_detail = client.get(f"/api/v1/events/normalized/{r_warn.json()['event_id']}").json()
     assert warn_detail["normalization_status"] == "normalized_with_warnings"
-    assert len(warn_detail["normalization_warnings"]) == 3
+    assert len(warn_detail["normalization_warnings"]) == 4
+    assert any("network_incomplete" in w for w in warn_detail["normalization_warnings"])
     assert warn_detail["source_ip"] is None
     assert warn_detail["destination_port"] is None
     assert warn_detail["protocol"] == "other"

@@ -62,6 +62,25 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"
     DEBUG: bool = False
 
+    # Security event normalization & validation policy (Day 33)
+    EVENT_CHECK_STALENESS: bool = False
+    EVENT_STALE_DAYS: int = Field(default=30, ge=1, le=3650)
+    EVENT_FUTURE_SKEW_SECONDS: int = Field(default=300, ge=0, le=86400)
+
+    @field_validator("EVENT_CHECK_STALENESS", mode="before")
+    @classmethod
+    def _validate_event_check_staleness(cls, value: object) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("EVENT_CHECK_STALENESS must be a boolean")
+        return value
+
+    @field_validator("EVENT_STALE_DAYS", "EVENT_FUTURE_SKEW_SECONDS", mode="before")
+    @classmethod
+    def _reject_bool_float_event_window(cls, value: object) -> object:
+        if isinstance(value, (bool, float)):
+            raise ValueError("Event timestamp window setting must be an integer")
+        return value
+
     # Logging
     LOG_LEVEL: str = "INFO"
 
