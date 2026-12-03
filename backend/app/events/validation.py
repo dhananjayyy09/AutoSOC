@@ -31,6 +31,23 @@ MAX_RAW_PAYLOAD_BYTES = 65_536  # 64 KiB per security-event-model.md §4.17
 MAX_SENSOR_ID_LENGTH = 255
 DEFAULT_FUTURE_SKEW_SECONDS = 300  # 5 minutes per security-data-contract.md §4B
 DEFAULT_STALE_DAYS = 30
+MAX_METADATA_BYTES = 16_384
+MAX_METADATA_DEPTH = 6
+MAX_METADATA_LIST_ITEMS = 32
+MAX_METADATA_TAG_LENGTH = 64
+MAX_METADATA_HASHES = 16
+MAX_METADATA_KEY_LENGTH = 128
+_ALLOWED_ENVELOPE_KEYS = frozenset(
+    {
+        "ingestion_id",
+        "source_type",
+        "sensor_id",
+        "ingest_time",
+        "raw_hash",
+        "raw_payload",
+        "metadata",
+    }
+)
 
 _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 _UUID_V4_CANONICAL_RE = re.compile(
@@ -55,6 +72,54 @@ def has_unsafe_control_chars(value: str, *, allow_multiline_tabs: bool = False) 
     """Return True when value contains ASCII/C1 control, zero-width, or Bidi override characters."""
     pattern = _UNSAFE_MULTILINE_CONTROL_CHAR_RE if allow_multiline_tabs else _UNSAFE_CONTROL_CHAR_RE
     return bool(pattern.search(value))
+
+
+def normalize_lookup_id(value: Any, *, max_length: int = 64) -> Optional[str]:
+    """
+    Validate and normalize an untrusted path/lookup identifier before database access.
+    Returns None for non-strings, empty strings, whitespace/control chars, or oversized IDs.
+    Canonical UUID v4 strings are normalized to lowercase.
+    """
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or len(value) > max_length
+        or has_unsafe_control_chars(value)
+        or any(ch.isspace() for ch in cleaned)
+    ):
+        return None
+    if _UUID_V4_CANONICAL_RE.fullmatch(cleaned):
+        return cleaned.lower()
+    return cleaned
+
+
+def _scan_metadata_value(value: Any, *, depth: int = 0) -> Optional[str]:
+    """Recursively validate metadata nesting depth, keys, and embedded control/NUL chars."""
+    if depth > MAX_METADATA_DEPTH:
+        return f"metadata exceeds maximum nesting depth of {MAX_METADATA_DEPTH}"
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if (
+                not isinstance(k, str)
+                or not k.strip()
+                or len(k) > MAX_METADATA_KEY_LENGTH
+                or has_unsafe_control_chars(k)
+            ):
+                return "metadata contains invalid, empty, control-char, or oversized key"
+            nested_err = _scan_metadata_value(v, depth=depth + 1)
+            if nested_err is not None:
+                return nested_err
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            nested_err = _scan_metadata_value(item, depth=depth + 1)
+            if nested_err is not None:
+                return nested_err
+    elif isinstance(value, str):
+        if has_unsafe_control_chars(value, allow_multiline_tabs=True):
+            return "metadata string values must not contain NUL or unsafe control characters"
+    return None
 
 # Source types that have defined canonical ingestion formats vs. unsupported
 UNSUPPORTED_SOURCE_TYPES: Set[SourceTypeEnum] = {SourceTypeEnum.CUSTOM}
@@ -312,6 +377,43 @@ def validate_event_metadata(
         )
         return issues
 
+    try:
+        encoded_len = len(
+            json.dumps(metadata, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        )
+    except (TypeError, ValueError):
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field="metadata",
+                message="metadata must be JSON-serializable",
+                severity="error",
+            )
+        )
+        return issues
+
+    if encoded_len > MAX_METADATA_BYTES:
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field="metadata",
+                message=f"metadata must not exceed {MAX_METADATA_BYTES} serialized bytes",
+                severity="error",
+            )
+        )
+        return issues
+
+    scan_err = _scan_metadata_value(metadata, depth=0)
+    if scan_err is not None:
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field="metadata",
+                message=scan_err,
+                severity="error",
+            )
+        )
+
     required_meta = ("ingest_time", "pipeline_version", "raw_hash")
     for key in required_meta:
         val = metadata.get(key)
@@ -381,13 +483,22 @@ def validate_event_metadata(
             val = metadata[list_key]
             if (
                 not isinstance(val, list)
-                or not all(isinstance(item, str) and not has_unsafe_control_chars(item) for item in val)
+                or len(val) > MAX_METADATA_LIST_ITEMS
+                or not all(
+                    isinstance(item, str)
+                    and 0 < len(item.strip()) <= MAX_METADATA_TAG_LENGTH
+                    and not has_unsafe_control_chars(item)
+                    for item in val
+                )
             ):
                 issues.append(
                     ValidationIssue(
                         category=ValidationErrorCategory.INVALID_METADATA,
                         field=f"metadata.{list_key}",
-                        message=f"metadata.{list_key} must be an array of sanitized strings",
+                        message=(
+                            f"metadata.{list_key} must contain at most {MAX_METADATA_LIST_ITEMS} "
+                            f"sanitized non-empty strings of <= {MAX_METADATA_TAG_LENGTH} chars"
+                        ),
                         severity="error",
                     )
                 )
@@ -471,16 +582,20 @@ def validate_event_metadata(
 
     if "hashes" in metadata and metadata["hashes"] is not None:
         hashes_val = metadata["hashes"]
-        if not isinstance(hashes_val, dict) or any(
-            not isinstance(hk, str)
-            or not hk.strip()
-            or len(hk) > 32
-            or has_unsafe_control_chars(hk)
-            or not isinstance(hv, str)
-            or not hv.strip()
-            or len(hv) > 256
-            or has_unsafe_control_chars(hv)
-            for hk, hv in hashes_val.items()
+        if (
+            not isinstance(hashes_val, dict)
+            or len(hashes_val) > MAX_METADATA_HASHES
+            or any(
+                not isinstance(hk, str)
+                or not hk.strip()
+                or len(hk) > 32
+                or has_unsafe_control_chars(hk)
+                or not isinstance(hv, str)
+                or not hv.strip()
+                or len(hv) > 256
+                or has_unsafe_control_chars(hv)
+                for hk, hv in hashes_val.items()
+            )
         ):
             issues.append(
                 ValidationIssue(
@@ -535,6 +650,22 @@ def validate_ingestion_envelope(
             valid=False,
             disposition=IngestionDisposition.REJECTED,
             errors=errors,
+        )
+
+    extra_keys = sorted(str(k) for k in payload.keys() if k not in _ALLOWED_ENVELOPE_KEYS)
+    for extra_key in extra_keys:
+        safe_field = (
+            extra_key
+            if len(extra_key) <= 64 and not has_unsafe_control_chars(extra_key)
+            else "envelope"
+        )
+        errors.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+                field=safe_field,
+                message="Extra inputs are not permitted",
+                severity="error",
+            )
         )
 
     required_fields = (

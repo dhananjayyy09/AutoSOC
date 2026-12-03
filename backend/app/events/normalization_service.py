@@ -15,6 +15,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import format_validation_error_messages
+
 from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
 from app.events.normalizer import (
     DeterministicEventNormalizer,
@@ -42,7 +44,7 @@ from app.events.schemas import (
     NormalizedSecurityEvent,
     SourceTypeEnum,
 )
-from app.events.validation import has_unsafe_control_chars
+from app.events.validation import normalize_lookup_id
 
 logger = logging.getLogger("autosoc")
 
@@ -55,12 +57,7 @@ _UNSUPPORTED_SOURCES = {
 
 
 def _sanitize_validation_errors(exc: ValidationError) -> List[str]:
-    messages: List[str] = []
-    for err in exc.errors():
-        loc = ".".join(str(part) for part in err.get("loc", ()))
-        msg = err.get("msg", "Invalid value")
-        messages.append(f"{loc}: {msg}" if loc else msg)
-    return messages
+    return format_validation_error_messages(exc)
 
 
 def _envelope_dict_from_raw(raw_envelope: RawEventEnvelope) -> Dict[str, Any]:
@@ -373,15 +370,10 @@ class NormalizationService:
         Retrieve a single normalized event and its optional enrichment context,
         safely rejecting malformed or oversized lookup identifiers as missing.
         """
-        if (
-            not isinstance(event_id, str)
-            or not event_id.strip()
-            or len(event_id) > 64
-            or has_unsafe_control_chars(event_id)
-        ):
+        clean_event_id = normalize_lookup_id(event_id)
+        if clean_event_id is None:
             return None
 
-        clean_event_id = event_id.strip()
         repo_get_event = event_fn or get_normalized_event_by_event_id
         repo_get_enrichment = enrichment_fn or get_event_enrichment_by_event_id
         record = await repo_get_event(session, clean_event_id)

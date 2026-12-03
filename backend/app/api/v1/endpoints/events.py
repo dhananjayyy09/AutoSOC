@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import reject_unknown_query_params, validation_error_response
 from app.db.session import get_db
 from app.events.api_schemas import (
     EventEnrichmentListResponse,
@@ -71,7 +72,7 @@ from app.events.schemas import (
     NormalizationStatusEnum,
     SourceTypeEnum,
 )
-from app.events.validation import has_unsafe_control_chars
+from app.events.validation import normalize_lookup_id
 from app.threat_intelligence import (
     ThreatIntelOrchestrator,
     ThreatIntelProvidersStatusResponse,
@@ -83,9 +84,14 @@ router = APIRouter()
 _default_ingestion_service = IngestionService()
 _default_normalization_service = NormalizationService()
 _default_enrichment_service = EnrichmentService()
+_ALLOWED_INGESTED_QUERY_KEYS = frozenset({"limit"})
 _ALLOWED_NORMALIZED_QUERY_KEYS = frozenset(
     NormalizedEventQueryParams.__annotations__.keys()
 )
+_ALLOWED_ENRICHMENT_QUERY_KEYS = frozenset(
+    EventEnrichmentQueryParams.__annotations__.keys()
+)
+_ALLOWED_ENRICH_TRIGGER_QUERY_KEYS = frozenset({"force_retry"})
 
 
 def get_ingestion_service() -> IngestionService:
@@ -247,6 +253,7 @@ async def ingest_event_envelope(
     summary="List Recently Ingested Event Envelopes",
 )
 async def get_recent_ingested_events(
+    request: Request,
     limit: int = Query(
         default=20,
         ge=1,
@@ -255,11 +262,14 @@ async def get_recent_ingested_events(
     ),
     db: AsyncSession = Depends(get_db),
     ingestion_service: IngestionService = Depends(get_ingestion_service),
-) -> IngestedEventListResponse:
+) -> Any:
     """
     Retrieve recently ingested raw event envelopes in deterministic descending order
     (`received_at DESC, id DESC`). Payloads are bounded to safe previews.
     """
+    rejected = reject_unknown_query_params(request, _ALLOWED_INGESTED_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
     return await ingestion_service.list_recent_ingested(db, limit=limit)
 
 
@@ -360,30 +370,9 @@ async def get_recent_normalized_events(
     (`query_contract.NormalizedEventQueryParams`), service orchestration, SQL filtering,
     deterministic sorting, and offset pagination. Raw payloads are omitted.
     """
-    unknown_keys = sorted(
-        k
-        for k in request.query_params.keys()
-        if k not in _ALLOWED_NORMALIZED_QUERY_KEYS
-    )
-    if unknown_keys:
-        errors = []
-        for key in unknown_keys:
-            safe_key = (
-                key
-                if len(key) <= 64 and not has_unsafe_control_chars(key)
-                else "unsupported"
-            )
-            errors.append(
-                {
-                    "field": f"query -> {safe_key}",
-                    "message": f"Unsupported query parameter '{safe_key}'",
-                    "type": "extra_forbidden",
-                }
-            )
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"message": "Validation error", "errors": errors},
-        )
+    rejected = reject_unknown_query_params(request, _ALLOWED_NORMALIZED_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
 
     try:
         query_params = NormalizedEventQueryParams(
@@ -406,18 +395,7 @@ async def get_recent_normalized_events(
             sort_order=sort_order,
         )
     except ValidationError as exc:
-        errors = [
-            {
-                "field": " -> ".join(["query", *(str(loc) for loc in err.get("loc", []))]),
-                "message": err.get("msg", ""),
-                "type": err.get("type", ""),
-            }
-            for err in exc.errors()
-        ]
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"message": "Validation error", "errors": errors},
-        )
+        return validation_error_response(exc, prefix="query", request=request)
 
     records, enrichment_map, total = (
         await normalization_service.query_normalized_events_with_enrichments(
@@ -450,6 +428,7 @@ async def get_recent_normalized_events(
     summary="Query and Paginate Normalized Event Enrichments",
 )
 async def list_event_enrichments(
+    request: Request,
     limit: int = Query(
         default=DEFAULT_QUERY_LIMIT,
         ge=1,
@@ -478,6 +457,10 @@ async def list_event_enrichments(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """List persisted security event enrichments with bounded offset pagination."""
+    rejected = reject_unknown_query_params(request, _ALLOWED_ENRICHMENT_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
+
     try:
         query_params = EventEnrichmentQueryParams(
             limit=limit,
@@ -487,18 +470,7 @@ async def list_event_enrichments(
             sort_order=sort_order,
         )
     except ValidationError as exc:
-        errors = [
-            {
-                "field": " -> ".join(["query", *(str(loc) for loc in err.get("loc", []))]),
-                "message": err.get("msg", ""),
-                "type": err.get("type", ""),
-            }
-            for err in exc.errors()
-        ]
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"message": "Validation error", "errors": errors},
-        )
+        return validation_error_response(exc, prefix="query", request=request)
 
     records, total = await query_event_enrichments(
         db,
@@ -526,11 +498,16 @@ async def list_event_enrichments(
     summary="Get Normalized Security Event by Event ID",
 )
 async def get_normalized_event(
+    request: Request,
     event_id: str,
     db: AsyncSession = Depends(get_db),
     normalization_service: NormalizationService = Depends(get_normalization_service),
-) -> NormalizedEventResponse:
+) -> Any:
     """Retrieve a single normalized security event by its stable event_id."""
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
+
     found = await normalization_service.get_normalized_event_with_enrichment(
         db,
         event_id,
@@ -550,11 +527,20 @@ async def get_normalized_event(
     summary="Get Enrichment Context for a Normalized Event",
 )
 async def get_normalized_event_enrichment(
+    request: Request,
     event_id: str,
     db: AsyncSession = Depends(get_db),
-) -> EventEnrichmentResponse:
+) -> Any:
     """Retrieve the enrichment record associated with a normalized event_id."""
-    record = await get_event_enrichment_by_event_id(db, event_id)
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
+
+    clean_event_id = normalize_lookup_id(event_id)
+    if clean_event_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    record = await get_event_enrichment_by_event_id(db, clean_event_id)
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return _to_enrichment_response(record)
@@ -567,6 +553,7 @@ async def get_normalized_event_enrichment(
     summary="Enrich or Retry Enrichment for a Normalized Event",
 )
 async def trigger_normalized_event_enrichment(
+    request: Request,
     event_id: str,
     force_retry: bool = Query(
         default=False,
@@ -574,16 +561,24 @@ async def trigger_normalized_event_enrichment(
     ),
     db: AsyncSession = Depends(get_db),
     enrichment_service: EnrichmentService = Depends(get_enrichment_service),
-) -> EventEnrichmentResponse:
+) -> Any:
     """
     Deterministically enrich a persisted NormalizedEvent by event_id, or retry
     a failed enrichment in place without creating duplicate enrichment records.
     """
-    norm_record = await get_normalized_event_by_event_id(db, event_id)
+    rejected = reject_unknown_query_params(request, _ALLOWED_ENRICH_TRIGGER_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
+
+    clean_event_id = normalize_lookup_id(event_id)
+    if clean_event_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+    norm_record = await get_normalized_event_by_event_id(db, clean_event_id)
     if norm_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
-    existing = await get_event_enrichment_by_event_id(db, event_id)
+    existing = await get_event_enrichment_by_event_id(db, clean_event_id)
     should_retry = force_retry or (
         existing is not None
         and existing.enrichment_status == EnrichmentStatusEnum.FAILED.value

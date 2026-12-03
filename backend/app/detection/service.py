@@ -38,7 +38,6 @@ from app.detection.repository import (
     upsert_detection,
 )
 from app.detection.rules import RuleRegistry, build_default_rule_registry
-from app.events.validation import has_unsafe_control_chars
 
 
 def _format_utc_iso(dt: datetime) -> str:
@@ -217,14 +216,10 @@ class DetectionService:
         session: AsyncSession,
         detection_id: str,
     ) -> Optional[DetectionResponse]:
-        if (
-            not isinstance(detection_id, str)
-            or not detection_id.strip()
-            or len(detection_id) > 64
-            or has_unsafe_control_chars(detection_id)
-        ):
+        canonical_id = parse_detection_uuid(detection_id)
+        if canonical_id is None:
             return None
-        record = await get_detection_by_id(session, detection_id.strip())
+        record = await get_detection_by_id(session, canonical_id)
         if record is None:
             return None
         return to_detection_response(record)

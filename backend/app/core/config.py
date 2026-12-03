@@ -69,6 +69,48 @@ class Settings(BaseSettings):
     INFRA_CONNECT_TIMEOUT_SECONDS: float = Field(default=3.0, gt=0.0, le=30.0)
     INFRA_HEALTH_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
 
+    # HTTP payload guardrails and explicit CORS origin allowlist
+    MAX_REQUEST_BODY_BYTES: int = Field(default=262_144, ge=65_536, le=10_485_760)
+    CORS_ALLOW_ORIGINS: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    @field_validator("MAX_REQUEST_BODY_BYTES", mode="before")
+    @classmethod
+    def _reject_bool_max_request_body_bytes(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("MAX_REQUEST_BODY_BYTES must be an integer")
+        return value
+
+    @field_validator("CORS_ALLOW_ORIGINS", mode="before")
+    @classmethod
+    def _normalize_cors_allow_origins(cls, value: object) -> list[str]:
+        if isinstance(value, str):
+            raw_items = value.split(",")
+        elif isinstance(value, (list, tuple)):
+            if any(not isinstance(item, str) for item in value):
+                raise ValueError("CORS_ALLOW_ORIGINS entries must be strings")
+            raw_items = list(value)
+        else:
+            raise ValueError("CORS_ALLOW_ORIGINS must be a list of origin strings")
+
+        normalized: list[str] = []
+        for raw_item in raw_items:
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_item):
+                raise ValueError("CORS_ALLOW_ORIGINS contains invalid control characters")
+            item = raw_item.strip()
+            if not item:
+                continue
+            if item == "*":
+                normalized.append("*")
+                continue
+            if not (item.startswith("http://") or item.startswith("https://")):
+                raise ValueError("CORS origins must start with http:// or https://")
+            normalized.append(item.rstrip("/"))
+        if not normalized:
+            raise ValueError("CORS_ALLOW_ORIGINS must contain at least one valid origin")
+        return normalized
+
     @field_validator("PROJECT_NAME", "VERSION")
     @classmethod
     def validate_non_blank_metadata(cls, value: str) -> str:
