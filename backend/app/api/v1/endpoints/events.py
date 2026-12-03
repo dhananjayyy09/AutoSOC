@@ -221,6 +221,7 @@ def _to_normalized_response(
     },
 )
 async def ingest_event_envelope(
+    request: Request,
     payload: Dict[str, Any] = Body(...),
     db: AsyncSession = Depends(get_db),
     ingestion_service: IngestionService = Depends(get_ingestion_service),
@@ -232,6 +233,9 @@ async def ingest_event_envelope(
     delegate validation and raw persistence to IngestionService, and trigger
     fault-isolated post-persist normalization and enrichment.
     """
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
     try:
         return await ingestion_service.ingest_envelope(
             db,
@@ -598,12 +602,16 @@ async def trigger_normalized_event_enrichment(
     summary="Get Threat Intelligence Provider Operational Status",
 )
 async def get_threat_intelligence_providers_status(
+    request: Request,
     enrichment_service: EnrichmentService = Depends(get_enrichment_service),
-) -> ThreatIntelProvidersStatusResponse:
+) -> Any:
     """
     Return safe, credential-free operational health and circuit-breaker status
     for configured Threat Intelligence providers without triggering live lookups.
     """
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
     enricher = enrichment_service.enricher
     orchestrator = getattr(enricher, "ti_orchestrator", None)
     if isinstance(orchestrator, ThreatIntelOrchestrator):

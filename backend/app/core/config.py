@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     @field_validator("MAX_REQUEST_BODY_BYTES", mode="before")
     @classmethod
     def _reject_bool_max_request_body_bytes(cls, value: object) -> object:
-        if isinstance(value, bool):
+        if isinstance(value, (bool, float)):
             raise ValueError("MAX_REQUEST_BODY_BYTES must be an integer")
         return value
 
@@ -104,8 +104,23 @@ class Settings(BaseSettings):
             if item == "*":
                 normalized.append("*")
                 continue
-            if not (item.startswith("http://") or item.startswith("https://")):
-                raise ValueError("CORS origins must start with http:// or https://")
+            if any(ch.isspace() for ch in item):
+                raise ValueError("CORS origins must not contain whitespace")
+            parsed = urlsplit(item)
+            try:
+                _ = parsed.port
+            except ValueError as exc:
+                raise ValueError("CORS origin contains an invalid port") from exc
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.path not in ("", "/")
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("CORS origins must be valid http:// or https:// origins without path, query, or credentials")
             normalized.append(item.rstrip("/"))
         if not normalized:
             raise ValueError("CORS_ALLOW_ORIGINS must contain at least one valid origin")
