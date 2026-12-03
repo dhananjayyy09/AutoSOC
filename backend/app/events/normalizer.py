@@ -97,6 +97,13 @@ _ZEEK_NOTICE_SEVERITY_MAP: Dict[str, int] = {
     "critical": 4,
 }
 
+_ZEEK_DOMAIN_KEY_BY_LOG_TYPE: Dict[str, str] = {
+    "dns": "query",
+    "http": "host",
+    "ssl": "server_name",
+    "tls": "server_name",
+}
+
 _UNSET_PLACEHOLDERS = frozenset({"-", "(empty)"})
 _HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{8,128}$")
 
@@ -255,11 +262,16 @@ def _normalize_protocol(
     try:
         return ProtocolEnum(lowered)
     except ValueError:
+        proto_detail = (
+            "unsafe or oversized value"
+            if has_unsafe_control_chars(lowered) or len(lowered) > 64
+            else f"'{lowered}'"
+        )
         warnings.append(
             ValidationIssue(
                 category=ValidationErrorCategory.INVALID_SCHEMA_TYPE,
                 field="protocol",
-                message=f"Unrecognized protocol '{lowered}'; mapped to 'other'",
+                message=f"Unrecognized protocol {proto_detail}; mapped to 'other'",
                 severity="warning",
             )
         )
@@ -601,7 +613,20 @@ def _map_sysmon(
     file_hash, hashes_map = _parse_sysmon_hashes(event_data.get("Hashes"))
 
     cmd_raw = event_data.get("CommandLine")
-    command_line = cmd_raw.strip() if isinstance(cmd_raw, str) and cmd_raw.strip() else None
+    command_line: Optional[str] = None
+    if isinstance(cmd_raw, str) and cmd_raw.strip():
+        cmd_stripped = cmd_raw.strip()
+        if has_unsafe_control_chars(cmd_stripped):
+            warnings.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                    field="command_line",
+                    message="Sysmon CommandLine contains unsafe control characters; cleared",
+                    severity="warning",
+                )
+            )
+        else:
+            command_line = cmd_stripped
 
     mapped_event_data_keys = {
         "User",
@@ -769,6 +794,9 @@ def _map_zeek(
         "tags": [],
     }
 
+    domain_key = _ZEEK_DOMAIN_KEY_BY_LOG_TYPE.get(log_type or "")
+    domain = _normalize_domain(parsed.get(domain_key)) if domain_key else None
+
     return {
         "timestamp": timestamp,
         "source": SourceTypeEnum.ZEEK,
@@ -784,9 +812,7 @@ def _map_zeek(
         "protocol": _normalize_protocol(parsed.get("service") or parsed.get("proto"), warnings),
         "process": None,
         "file_hash": file_hash,
-        "domain": _normalize_domain(
-            parsed.get("query") or parsed.get("host") or parsed.get("server_name")
-        ),
+        "domain": domain,
         "command_line": None,
         "metadata": metadata,
     }, None
