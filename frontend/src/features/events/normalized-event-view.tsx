@@ -50,7 +50,14 @@ function formatEndpoint(ip?: string | null, port?: number | null): string {
 }
 
 function FieldRow({ label, value, mono = false }: { label: string; value?: string | number | null; mono?: boolean }) {
-  const displayValue = value !== null && value !== undefined && value !== "" ? String(value) : "—"
+  const displayValue =
+    typeof value === "string"
+      ? value !== ""
+        ? value
+        : "—"
+      : typeof value === "number" && Number.isFinite(value)
+        ? String(value)
+        : "—"
   return (
     <div className="space-y-0.5">
       <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
@@ -79,7 +86,7 @@ function readMetadataText(
   metadata: Record<string, unknown> | null | undefined,
   key: string
 ): string | null {
-  if (!metadata) return null
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null
   const val = metadata[key]
   if (typeof val === "string") {
     const trimmed = val.trim()
@@ -134,8 +141,13 @@ export function NormalizedEventView({
             {rawEnvelope && (
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-medium text-muted-foreground">Ingestion:</span>
-                <Badge variant="outline" aria-label={`Ingestion status: ${rawEnvelope.status}`}>
-                  {rawEnvelope.status}
+                <Badge
+                  variant="outline"
+                  aria-label={`Ingestion status: ${typeof rawEnvelope.status === "string" && rawEnvelope.status.trim() ? rawEnvelope.status : "unknown"}`}
+                >
+                  {typeof rawEnvelope.status === "string" && rawEnvelope.status.trim()
+                    ? rawEnvelope.status
+                    : "unknown"}
                 </Badge>
               </div>
             )}
@@ -261,6 +273,9 @@ export function NormalizedEventView({
               )}
               <dl className="grid gap-3 sm:grid-cols-2">
               <FieldRow label="Event ID" value={normalizedEvent.event_id} mono />
+              {!rawEnvelope && (
+                <FieldRow label="Ingestion ID" value={normalizedEvent.ingestion_id} mono />
+              )}
               <FieldRow label="Event Timestamp" value={normalizedEvent.timestamp} mono />
               <FieldRow label="Source Type" value={normalizedEvent.source} mono />
               <FieldRow label="Host / Sensor" value={normalizedEvent.host ?? normalizedEvent.sensor_id} mono />
@@ -302,7 +317,12 @@ export function NormalizedEventView({
         {!isLoading && !error && normalizedEvent && (() => {
           const zeekDetails = extractZeekConnectionDetails(normalizedEvent)
           const dnsDetails = extractZeekDnsDetails(normalizedEvent)
-          const meta = normalizedEvent.metadata ?? null
+          const meta =
+            normalizedEvent.metadata &&
+            typeof normalizedEvent.metadata === "object" &&
+            !Array.isArray(normalizedEvent.metadata)
+              ? normalizedEvent.metadata
+              : null
           const sourceEventId = readMetadataText(meta, "source_event_id")
           const pipelineVersion = readMetadataText(meta, "pipeline_version")
           const ingestTime = readMetadataText(meta, "ingest_time") ?? rawEnvelope?.ingest_time ?? null

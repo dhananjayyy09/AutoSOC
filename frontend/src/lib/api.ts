@@ -554,8 +554,85 @@ export const MAX_IP_LENGTH = 45;
 export const MAX_RAW_PAYLOAD_BYTES = 65_536;
 export const MAX_RESOURCE_ID_LENGTH = 128;
 
+export const UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isValidUuidV4(value: unknown): boolean {
+  return typeof value === "string" && UUID_V4_RE.test(value.trim());
+}
+
+const VALID_EVENT_SOURCE_TYPES: ReadonlySet<string> = new Set([
+  "sysmon",
+  "zeek",
+  "suricata",
+  "auth",
+  "windows_event_log",
+  "auditd",
+  "osquery",
+  "custom",
+]);
+
 const UNSAFE_CONTROL_CHAR_RE =
   /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/;
+
+function isValidEventIdentifierString(
+  rawId: unknown,
+  { allowEmpty = false }: { allowEmpty?: boolean } = {}
+): boolean {
+  if (rawId === undefined || rawId === null) {
+    return allowEmpty;
+  }
+  if (typeof rawId !== "string") return false;
+  const trimmed = rawId.trim();
+  if (!trimmed) return false;
+  if (trimmed.length > MAX_RESOURCE_ID_LENGTH) return false;
+  if (UNSAFE_CONTROL_CHAR_RE.test(rawId) || /\s/.test(trimmed)) return false;
+  return true;
+}
+
+const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+const MAX_METADATA_SANITIZE_DEPTH = 6;
+
+function sanitizeMetadataValue(value: unknown, depth: number): unknown {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (depth >= MAX_METADATA_SANITIZE_DEPTH) {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeMetadataValue(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const src = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(src)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
+      out[key] = sanitizeMetadataValue(src[key], depth + 1);
+    }
+    return out;
+  }
+  return null;
+}
+
+function sanitizeEventMetadata(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  return sanitizeMetadataValue(raw, 0) as Record<string, unknown>;
+}
 
 function validateResourceIdentifier(
   rawId: unknown,
@@ -1140,12 +1217,26 @@ function asValidSeverityRating(value: unknown): number | null {
 function isValidWireNormalizedEvent(raw: unknown): raw is NormalizedEventResponse {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const obj = raw as Record<string, unknown>;
-  return (
-    typeof obj.ingestion_id === "string" &&
-    obj.ingestion_id.trim().length > 0 &&
-    typeof obj.source_type === "string" &&
-    obj.source_type.trim().length > 0
-  );
+  if (!isValidEventIdentifierString(obj.ingestion_id)) {
+    return false;
+  }
+  if (!isValidEventIdentifierString(obj.event_id, { allowEmpty: true })) {
+    return false;
+  }
+  const sourceType =
+    typeof obj.source_type === "string" ? obj.source_type.trim().toLowerCase() : "";
+  if (!VALID_EVENT_SOURCE_TYPES.has(sourceType)) {
+    return false;
+  }
+  if (
+    "metadata" in obj &&
+    obj.metadata !== undefined &&
+    obj.metadata !== null &&
+    (typeof obj.metadata !== "object" || Array.isArray(obj.metadata))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -1154,10 +1245,7 @@ function isValidWireNormalizedEvent(raw: unknown): raw is NormalizedEventRespons
 export function mapNormalizedEventResponse(
   res: NormalizedEventResponse
 ): NormalizedSecurityEvent {
-  const safeMetadata =
-    res.metadata && typeof res.metadata === "object" && !Array.isArray(res.metadata)
-      ? res.metadata
-      : {};
+  const safeMetadata = sanitizeEventMetadata(res.metadata);
   const rawEnrichment =
     res.enrichment ?? (safeMetadata.enrichment as unknown) ?? null;
   const rawEnrichmentObj =
@@ -1186,7 +1274,10 @@ export function mapNormalizedEventResponse(
         ? res.raw_envelope_id
         : undefined,
     timestamp: asSafeTimestampString(res.timestamp),
-    source: typeof res.source_type === "string" ? res.source_type : "unknown",
+    source:
+      typeof res.source_type === "string" && res.source_type.trim()
+        ? res.source_type.trim().toLowerCase()
+        : "unknown",
     sensor_id: asOptionalString(res.sensor_id),
     event_category: asOptionalString(res.event_category),
     event_type: asOptionalString(res.event_type),
@@ -1242,27 +1333,27 @@ export function buildNormalizedEventsQueryString(
   }
 
   const trimmedSearch = params.search?.trim();
-  if (trimmedSearch) {
+  if (trimmedSearch && !UNSAFE_CONTROL_CHAR_RE.test(trimmedSearch)) {
     searchParams.set("search", trimmedSearch.slice(0, MAX_SEARCH_LENGTH));
   }
 
   const trimmedSource = params.source_type?.trim();
-  if (trimmedSource) {
+  if (trimmedSource && !UNSAFE_CONTROL_CHAR_RE.test(trimmedSource)) {
     searchParams.set("source_type", trimmedSource);
   }
 
   const trimmedNormStatus = params.normalization_status?.trim();
-  if (trimmedNormStatus) {
+  if (trimmedNormStatus && !UNSAFE_CONTROL_CHAR_RE.test(trimmedNormStatus)) {
     searchParams.set("normalization_status", trimmedNormStatus);
   }
 
   const trimmedCategory = params.event_category?.trim();
-  if (trimmedCategory) {
+  if (trimmedCategory && !UNSAFE_CONTROL_CHAR_RE.test(trimmedCategory)) {
     searchParams.set("event_category", trimmedCategory);
   }
 
   const cleanedEventType = params.event_type?.trim().toLowerCase();
-  if (cleanedEventType) {
+  if (cleanedEventType && !UNSAFE_CONTROL_CHAR_RE.test(cleanedEventType)) {
     searchParams.set("event_type", cleanedEventType.slice(0, MAX_EVENT_TYPE_LENGTH));
   }
 
@@ -1276,37 +1367,37 @@ export function buildNormalizedEventsQueryString(
   }
 
   const trimmedHost = params.host?.trim();
-  if (trimmedHost) {
+  if (trimmedHost && !UNSAFE_CONTROL_CHAR_RE.test(trimmedHost)) {
     searchParams.set("host", trimmedHost.slice(0, MAX_HOST_LENGTH));
   }
 
   const cleanedDomain = params.domain?.trim().replace(/\.+$/, "").toLowerCase();
-  if (cleanedDomain) {
+  if (cleanedDomain && !UNSAFE_CONTROL_CHAR_RE.test(cleanedDomain)) {
     searchParams.set("domain", cleanedDomain.slice(0, MAX_DOMAIN_LENGTH));
   }
 
   const trimmedIp = params.ip?.trim();
-  if (trimmedIp) {
+  if (trimmedIp && !UNSAFE_CONTROL_CHAR_RE.test(trimmedIp)) {
     searchParams.set("ip", trimmedIp.slice(0, MAX_IP_LENGTH));
   }
 
   const trimmedSourceIp = params.source_ip?.trim();
-  if (trimmedSourceIp) {
+  if (trimmedSourceIp && !UNSAFE_CONTROL_CHAR_RE.test(trimmedSourceIp)) {
     searchParams.set("source_ip", trimmedSourceIp.slice(0, MAX_IP_LENGTH));
   }
 
   const trimmedDestIp = params.destination_ip?.trim();
-  if (trimmedDestIp) {
+  if (trimmedDestIp && !UNSAFE_CONTROL_CHAR_RE.test(trimmedDestIp)) {
     searchParams.set("destination_ip", trimmedDestIp.slice(0, MAX_IP_LENGTH));
   }
 
   const trimmedStart = params.start_time?.trim();
-  if (trimmedStart) {
+  if (trimmedStart && !UNSAFE_CONTROL_CHAR_RE.test(trimmedStart)) {
     searchParams.set("start_time", trimmedStart);
   }
 
   const trimmedEnd = params.end_time?.trim();
-  if (trimmedEnd) {
+  if (trimmedEnd && !UNSAFE_CONTROL_CHAR_RE.test(trimmedEnd)) {
     searchParams.set("end_time", trimmedEnd);
   }
 
@@ -1407,6 +1498,9 @@ export const fetchNormalizedEventById = async (
     "Event ID is required",
     "Invalid event ID"
   );
+  if (/\s/.test(trimmedId)) {
+    throw new Error("Invalid event ID");
+  }
   const res = await ApiClient.get<NormalizedEventResponse>(
     `${EVENTS_NORMALIZED_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
     { cache: "no-store" }

@@ -624,7 +624,7 @@ export interface NormalizedSecurityEvent {
   event_type: string | null;
   host: string | null;
   severity?: number | null;
-  raw_event?: string;
+  raw_event?: string | null;
   metadata: Record<string, unknown>;
 
   // Optional fields (null when absent)
