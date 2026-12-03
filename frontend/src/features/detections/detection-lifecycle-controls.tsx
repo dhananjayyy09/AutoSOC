@@ -121,9 +121,14 @@ export function classifyLifecycleSubmitError(err: unknown): LifecycleStatusError
         correlationId: err.correlationId,
       }
     }
-    if (err.status === 503) {
+    if (err.status === 502 || err.status === 503 || err.status === 504) {
       return {
-        title: "Service Unavailable",
+        title:
+          err.status === 502
+            ? "Bad Gateway"
+            : err.status === 504
+              ? "Gateway Timeout"
+              : "Service Unavailable",
         message: err.userMessage,
         correlationId: err.correlationId,
       }

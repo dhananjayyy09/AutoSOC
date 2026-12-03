@@ -133,11 +133,22 @@ export class ApiError extends Error {
 
   /** User-visible message, never leaking raw internal server errors. */
   get userMessage(): string {
+    if (this.status === 502) return "Bad gateway (HTTP 502): upstream service returned an invalid response. Please try again.";
     if (this.status === 503) return "One or more backend services are currently unavailable.";
+    if (this.status === 504) return "Gateway timeout (HTTP 504): upstream service did not respond in time. Please try again.";
     if (this.status >= 500) return "The server encountered an unexpected error. Please try again later.";
     if (this.status === 429) return "Rate limit exceeded (HTTP 429): please wait briefly and try again.";
     if (this.status === 422) return "The submitted payload failed validation. Please review your input and try again.";
-    if (this.status === 413) return "Payload too large: the submitted payload exceeds the maximum allowed size (64 KiB raw payload limit).";
+    if (this.status === 413) {
+      const maxBytes =
+        this.data && typeof this.data === "object"
+          ? (this.data as { max_bytes?: unknown }).max_bytes
+          : undefined;
+      if (typeof maxBytes === "number" && Number.isFinite(maxBytes) && maxBytes > 65_536) {
+        return "Payload too large: the submitted request exceeds the maximum allowed size.";
+      }
+      return "Payload too large: the submitted payload exceeds the maximum allowed size (64 KiB raw payload limit).";
+    }
     if (this.status === 409) return "Duplicate ingestion ID: an event envelope with this ingestion_id already exists.";
     if (this.status === 400) return "Bad request (HTTP 400): the backend could not process the submitted request format.";
     if (this.status === 404) return "The requested endpoint or resource was not found.";
@@ -561,6 +572,15 @@ function validateResourceIdentifier(
   return trimmed;
 }
 
+function asSafeTimestampString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64 || UNSAFE_CONTROL_CHAR_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 function normalizeIngestedEventRecord(raw: unknown): IngestedEventRecord | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -579,8 +599,10 @@ function normalizeIngestedEventRecord(raw: unknown): IngestedEventRecord | null 
   if (typeof obj.source_type === "string") record.source_type = obj.source_type;
   if (typeof obj.sensor_id === "string") record.sensor_id = obj.sensor_id;
   if (typeof obj.event_type === "string") record.event_type = obj.event_type;
-  if (typeof obj.timestamp === "string") record.timestamp = obj.timestamp;
-  if (typeof obj.ingest_time === "string") record.ingest_time = obj.ingest_time;
+  const safeTimestamp = asSafeTimestampString(obj.timestamp);
+  if (safeTimestamp !== null) record.timestamp = safeTimestamp;
+  const safeIngestTime = asSafeTimestampString(obj.ingest_time);
+  if (safeIngestTime !== null) record.ingest_time = safeIngestTime;
   if (typeof obj.raw_hash === "string") record.raw_hash = obj.raw_hash;
   const payloadSize = sanitizeNonNegativeNumber(obj.payload_size_bytes);
   if (payloadSize !== null) record.payload_size_bytes = payloadSize;
@@ -590,7 +612,8 @@ function normalizeIngestedEventRecord(raw: unknown): IngestedEventRecord | null 
   if (typeof obj.possible_duplicate === "boolean") {
     record.possible_duplicate = obj.possible_duplicate;
   }
-  if (typeof obj.received_at === "string") record.received_at = obj.received_at;
+  const safeReceivedAt = asSafeTimestampString(obj.received_at);
+  if (safeReceivedAt !== null) record.received_at = safeReceivedAt;
 
   return record;
 }
@@ -1162,7 +1185,7 @@ export function mapNormalizedEventResponse(
       typeof res.raw_envelope_id === "number" && Number.isFinite(res.raw_envelope_id)
         ? res.raw_envelope_id
         : undefined,
-    timestamp: asOptionalString(res.timestamp),
+    timestamp: asSafeTimestampString(res.timestamp),
     source: typeof res.source_type === "string" ? res.source_type : "unknown",
     sensor_id: asOptionalString(res.sensor_id),
     event_category: asOptionalString(res.event_category),
@@ -1185,7 +1208,7 @@ export function mapNormalizedEventResponse(
     errors: asStringArray(res.normalization_errors) ?? [],
     enrichment_status: enrichmentStatus,
     enrichment: normalizeEnrichmentContext(rawEnrichment, enrichmentStatus),
-    created_at: typeof res.created_at === "string" ? res.created_at : undefined,
+    created_at: asSafeTimestampString(res.created_at) ?? undefined,
   };
 }
 
@@ -1815,7 +1838,7 @@ function normalizeDetectionEvidenceRef(raw: unknown): DetectionEvidenceRef | nul
   if (!eventId) return null;
   return {
     event_id: eventId,
-    timestamp: typeof obj.timestamp === "string" ? obj.timestamp : "",
+    timestamp: asSafeTimestampString(obj.timestamp) ?? "",
     host: typeof obj.host === "string" ? obj.host : "",
     event_type: typeof obj.event_type === "string" ? obj.event_type : "",
   };
@@ -1855,12 +1878,9 @@ function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
     rule_id: ruleId,
     rule_name: ruleName,
     severity,
-    detection_timestamp:
-      typeof obj.detection_timestamp === "string" ? obj.detection_timestamp : "",
-    first_observed_timestamp:
-      typeof obj.first_observed_timestamp === "string" ? obj.first_observed_timestamp : "",
-    last_observed_timestamp:
-      typeof obj.last_observed_timestamp === "string" ? obj.last_observed_timestamp : "",
+    detection_timestamp: asSafeTimestampString(obj.detection_timestamp) ?? "",
+    first_observed_timestamp: asSafeTimestampString(obj.first_observed_timestamp) ?? "",
+    last_observed_timestamp: asSafeTimestampString(obj.last_observed_timestamp) ?? "",
     matched_event_count: sanitizeNonNegativeNumber(obj.matched_event_count) ?? 0,
     source_ip: typeof obj.source_ip === "string" ? obj.source_ip : null,
     destination_ip: typeof obj.destination_ip === "string" ? obj.destination_ip : null,
@@ -1873,17 +1893,14 @@ function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
     evidence_event_ids: rawEvidenceIds,
     evidence_refs: rawEvidenceRefs,
     status,
-    status_updated_at:
-      typeof obj.status_updated_at === "string" && obj.status_updated_at.trim()
-        ? obj.status_updated_at.trim()
-        : null,
+    status_updated_at: asSafeTimestampString(obj.status_updated_at),
     status_updated_by: sanitizeOperationalText(obj.status_updated_by, 128),
     status_reason: sanitizeOperationalText(
       obj.status_reason,
       MAX_DETECTION_STATUS_REASON_LENGTH
     ),
-    created_at: typeof obj.created_at === "string" ? obj.created_at : "",
-    updated_at: typeof obj.updated_at === "string" ? obj.updated_at : "",
+    created_at: asSafeTimestampString(obj.created_at) ?? "",
+    updated_at: asSafeTimestampString(obj.updated_at) ?? "",
   };
 }
 
@@ -2184,8 +2201,7 @@ function normalizeDetectionLifecycleHistoryEntry(
 
   const historyId =
     typeof obj.history_id === "string" && obj.history_id.trim() ? obj.history_id.trim() : null;
-  const changedAt =
-    typeof obj.changed_at === "string" && obj.changed_at.trim() ? obj.changed_at.trim() : null;
+  const changedAt = asSafeTimestampString(obj.changed_at);
 
   return {
     history_id: historyId,
