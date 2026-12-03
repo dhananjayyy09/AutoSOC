@@ -187,6 +187,7 @@ export interface EventIngestionResponse {
   source?: string;
   source_type?: SecurityEventSource | string;
   possible_duplicate?: boolean;
+  raw_truncated?: boolean;
   received_at?: string;
   warnings?: string[];
   event_type?: string;
@@ -333,7 +334,7 @@ export interface NormalizedEventResponse {
   domain?: string | null;
   command_line?: string | null;
   severity?: number | null;
-  metadata: Record<string, unknown>;
+  metadata: NormalizedEventMetadata;
   normalization_status: NormalizationStatus;
   normalization_errors: string[];
   normalization_warnings: string[];
@@ -609,6 +610,20 @@ export interface EventEnrichmentContext {
   providers?: string[];
 }
 
+/** Structured normalization/operational metadata flags aligned with backend EventMetadata. */
+export interface NormalizedEventMetadata extends Record<string, unknown> {
+  ingest_time?: string | null;
+  pipeline_version?: string | null;
+  raw_hash?: string | null;
+  sensor_id?: string | null;
+  source_event_id?: string | null;
+  raw_truncated?: boolean | null;
+  possible_duplicate?: boolean | null;
+  timestamp_future?: boolean | null;
+  timestamp_stale?: boolean | null;
+  source_fields?: Record<string, unknown>;
+}
+
 /**
  * Authoritative Normalized Security Event Model (v0.2.0).
  * Used across NormalizedEventView and tests (raw_event optional when omitted by safe API).
@@ -625,7 +640,7 @@ export interface NormalizedSecurityEvent {
   host: string | null;
   severity?: number | null;
   raw_event?: string | null;
-  metadata: Record<string, unknown>;
+  metadata: NormalizedEventMetadata;
 
   // Optional fields (null when absent)
   user?: string | null;

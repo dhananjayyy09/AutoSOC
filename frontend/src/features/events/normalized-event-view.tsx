@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/ui/empty-state"
 import { NormalizationStatusBadge } from "./normalization-status-badge"
 import { EnrichmentContextPanel } from "./enrichment-context-panel"
 import { extractZeekConnectionDetails, extractZeekDnsDetails } from "./envelope-utils"
+import { hasActiveMetadataFlag } from "@/lib/api"
 import type { IngestedEventRecord, NormalizedSecurityEvent, SeverityLevel } from "@/types"
 
 interface NormalizedEventViewProps {
@@ -251,8 +252,67 @@ export function NormalizedEventView({
             />
           )}
 
-          {!isLoading && !error && normalizedEvent && (
-            <div className="space-y-3">
+          {!isLoading && !error && normalizedEvent && (() => {
+            const isDuplicate = hasActiveMetadataFlag(normalizedEvent.metadata, "possible_duplicate")
+            const isRawTruncated = hasActiveMetadataFlag(normalizedEvent.metadata, "raw_truncated")
+            const isTimestampFuture = hasActiveMetadataFlag(normalizedEvent.metadata, "timestamp_future")
+            const isTimestampStale = hasActiveMetadataFlag(normalizedEvent.metadata, "timestamp_stale")
+            const hasActiveMetaFlags =
+              isDuplicate || isRawTruncated || isTimestampFuture || isTimestampStale
+
+            return (
+              <div className="space-y-3">
+              {hasActiveMetaFlags && (
+                <div
+                  aria-label="Normalized event metadata flags"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {isDuplicate && (
+                    <Badge
+                      variant="outline"
+                      aria-label="Normalized event metadata possible_duplicate"
+                      className="border-amber-500/40 text-amber-300"
+                    >
+                      Duplicate
+                    </Badge>
+                  )}
+                  {isRawTruncated && (
+                    <Badge
+                      variant="outline"
+                      aria-label="Normalized event metadata raw_truncated"
+                      className="border-amber-500/40 text-amber-300"
+                    >
+                      Raw Payload Truncated
+                    </Badge>
+                  )}
+                  {isTimestampFuture && (
+                    <Badge
+                      variant="outline"
+                      aria-label="Normalized event metadata timestamp_future"
+                      className="border-amber-500/40 text-amber-300"
+                    >
+                      Future Timestamp
+                    </Badge>
+                  )}
+                  {isTimestampStale && (
+                    <Badge
+                      variant="outline"
+                      aria-label="Normalized event metadata timestamp_stale"
+                      className="border-amber-500/40 text-amber-300"
+                    >
+                      Stale Timestamp
+                    </Badge>
+                  )}
+                </div>
+              )}
+              {isRawTruncated && (
+                <div
+                  role="status"
+                  className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200"
+                >
+                  Backend metadata indicates raw_truncated=true: stored raw telemetry exceeded the 65,536-byte (64 KiB) limit and may be truncated.
+                </div>
+              )}
               {(normalizedEvent.normalization_status === "failed" ||
                 normalizedEvent.normalization_status === "unsupported" ||
                 normalizedEvent.normalization_status === "rejected") && (
@@ -309,8 +369,9 @@ export function NormalizedEventView({
                 </div>
               )}
               </dl>
-            </div>
-          )}
+              </div>
+            )
+          })()}
         </section>
         </div>
 
