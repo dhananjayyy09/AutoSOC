@@ -105,9 +105,17 @@ export function classifyApiFailure(
       };
     }
     if (httpErr.status >= 500) {
+      const serverLabel =
+        httpErr.status === 502
+          ? "Bad Gateway"
+          : httpErr.status === 503
+            ? "Service Unavailable"
+            : httpErr.status === 504
+              ? "Gateway Timeout"
+              : "Server Error";
       return {
         category: "server",
-        label: httpErr.status === 503 ? "Service Unavailable" : "Server Error",
+        label: serverLabel,
         userMessage:
           httpErr.userMessage ??
           "The server encountered an unexpected error. Please try again later.",

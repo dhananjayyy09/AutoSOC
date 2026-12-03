@@ -77,9 +77,26 @@ def _parse_suricata_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any
         return False, None, "Suricata payload must be a JSON object"
     if json_err == "excessive_depth":
         return False, None, "Suricata EVE JSON payload exceeds maximum nesting depth"
+    if json_err == "excessive_complexity":
+        return False, None, "Suricata EVE JSON payload exceeds maximum node count"
     if json_err == "nul_byte":
         return False, None, "Suricata EVE JSON payload must not contain NUL bytes"
     return True, parsed, None
+
+
+_MAX_ZEEK_INT_DIGITS = 20
+_ZEEK_RESERVED_TSV_COLUMNS = frozenset({"log_type", "log_format", "_path"})
+
+
+def _parse_bounded_zeek_int(raw_token: str) -> Optional[int]:
+    """Safely parse integer strings bounded against Python int-str digit-limit DoS."""
+    digits = raw_token[1:] if raw_token.startswith("-") else raw_token
+    if not digits.isdigit() or len(digits) > _MAX_ZEEK_INT_DIGITS:
+        return None
+    try:
+        return int(raw_token)
+    except ValueError:
+        return None
 
 
 _ZEEK_ALLOWED_TYPES = frozenset(
@@ -241,9 +258,9 @@ def _coerce_zeek_collection_elements(
     if inner_type in ("count", "int"):
         coerced_ints: List[int] = []
         for item in raw_items:
-            if not re.fullmatch(r"-?\d+", item):
-                return False, None, f"Invalid numeric integer element in Zeek TSV field '{field_name}'"
-            num_val = int(item)
+            num_val = _parse_bounded_zeek_int(item)
+            if num_val is None:
+                return False, None, f"Invalid or oversized integer element in Zeek TSV field '{field_name}'"
             if inner_type == "count" and num_val < 0:
                 return False, None, f"Negative count element not allowed in Zeek TSV field '{field_name}'"
             coerced_ints.append(num_val)
@@ -261,7 +278,15 @@ def _coerce_zeek_collection_elements(
         return True, coerced_bools, None
 
     if inner_type == "port":
-        coerced_ports: List[Any] = [int(item) if re.fullmatch(r"-?\d+", item) else item for item in raw_items]
+        coerced_ports: List[Any] = []
+        for item in raw_items:
+            if re.fullmatch(r"-?\d+", item):
+                parsed_port = _parse_bounded_zeek_int(item)
+                if parsed_port is None:
+                    return False, None, f"Oversized port integer element in Zeek TSV field '{field_name}'"
+                coerced_ports.append(parsed_port)
+            else:
+                coerced_ports.append(item)
         return True, coerced_ports, None
 
     return True, raw_items, None
@@ -313,7 +338,10 @@ def _coerce_zeek_tsv_cell(
 
     if field_name in ("id.orig_p", "id.resp_p") or declared_type == "port":
         if re.fullmatch(r"-?\d+", raw_val):
-            return True, int(raw_val), None
+            parsed_port = _parse_bounded_zeek_int(raw_val)
+            if parsed_port is None:
+                return False, None, f"Oversized port integer value in Zeek TSV field '{field_name}'"
+            return True, parsed_port, None
         return True, raw_val, None
 
     if is_collection and collection_inner_type is not None:
@@ -332,9 +360,9 @@ def _coerce_zeek_tsv_cell(
         return False, None, f"Invalid boolean value in Zeek TSV field '{field_name}'"
 
     if field_name in _ZEEK_INT_COUNT_FIELDS or declared_type in ("count", "int"):
-        if not re.fullmatch(r"-?\d+", raw_val):
-            return False, None, f"Invalid numeric integer value in Zeek TSV field '{field_name}'"
-        num_val = int(raw_val)
+        num_val = _parse_bounded_zeek_int(raw_val)
+        if num_val is None:
+            return False, None, f"Invalid or oversized numeric integer value in Zeek TSV field '{field_name}'"
         if (declared_type == "count" or field_name in _ZEEK_INT_COUNT_FIELDS) and num_val < 0:
             return False, None, f"Negative count not allowed in Zeek TSV field '{field_name}'"
         return True, num_val, None
@@ -413,6 +441,13 @@ def _parse_zeek_tsv_header_and_row(
                     return False, None, "Malformed Zeek TSV '#fields' directive"
                 if len(set(candidate_fields)) != len(candidate_fields):
                     return False, None, "Duplicate columns in Zeek TSV '#fields' directive"
+                for reserved_col in candidate_fields:
+                    if reserved_col in _ZEEK_RESERVED_TSV_COLUMNS:
+                        return (
+                            False,
+                            None,
+                            f"Reserved internal field '{reserved_col}' is not permitted in Zeek TSV '#fields'",
+                        )
                 fields = candidate_fields
             elif directive == "#types":
                 if types is not None:
@@ -490,6 +525,8 @@ def _coerce_zeek_tsv_record(
             return False, None, err_msg
         parsed[field_name] = coerced
 
+    parsed["log_type"] = log_type
+    parsed["log_format"] = "zeek_tsv"
     return True, parsed, None
 
 
@@ -617,6 +654,8 @@ def _parse_zeek_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], 
         return False, None, "Zeek payload must be a JSON object"
     if json_err == "excessive_depth":
         return False, None, "Zeek JSON payload exceeds maximum nesting depth"
+    if json_err == "excessive_complexity":
+        return False, None, "Zeek JSON payload exceeds maximum node count"
     if json_err == "nul_byte":
         return False, None, "Zeek JSON payload must not contain NUL bytes"
 

@@ -352,6 +352,8 @@ class RequestSizeLimitMiddleware:
     """
 
     def __init__(self, app: ASGIApp, *, max_body_bytes: int) -> None:
+        if isinstance(max_body_bytes, bool) or not isinstance(max_body_bytes, int) or max_body_bytes <= 0:
+            raise ValueError("max_body_bytes must be a positive integer")
         self.app = app
         self.max_body_bytes = max_body_bytes
 
@@ -362,30 +364,27 @@ class RequestSizeLimitMiddleware:
 
         headers = Headers(scope=scope)
         content_length_values = headers.getlist("content-length")
-        if content_length_values:
-            parsed_lengths: set[int] = set()
-            for raw_val in content_length_values:
-                stripped = raw_val.strip()
-                if not stripped or not stripped.isdigit():
-                    response = JSONResponse(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        content={"message": "Invalid Content-Length header"},
-                        headers=_correlation_headers(Request(scope)),
-                    )
-                    await response(scope, receive, send)
-                    return
-                parsed_lengths.add(int(stripped))
+        if len(content_length_values) > 1:
+            response = JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"message": "Duplicate or conflicting Content-Length headers"},
+                headers=_correlation_headers(Request(scope)),
+            )
+            await response(scope, receive, send)
+            return
 
-            if len(parsed_lengths) != 1:
+        if content_length_values:
+            stripped = content_length_values[0].strip()
+            if not stripped or not stripped.isascii() or not stripped.isdigit():
                 response = JSONResponse(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    content={"message": "Conflicting Content-Length headers"},
+                    content={"message": "Invalid Content-Length header"},
                     headers=_correlation_headers(Request(scope)),
                 )
                 await response(scope, receive, send)
                 return
 
-            declared_length = next(iter(parsed_lengths))
+            declared_length = int(stripped)
             if declared_length > self.max_body_bytes:
                 response = await payload_too_large_handler(
                     Request(scope), PayloadTooLargeError(self.max_body_bytes)
@@ -401,7 +400,8 @@ class RequestSizeLimitMiddleware:
             nonlocal bytes_received, limit_exceeded
             message = await receive()
             if message["type"] == "http.request":
-                bytes_received += len(message.get("body", b""))
+                chunk = message.get("body") or b""
+                bytes_received += len(chunk)
                 if bytes_received > self.max_body_bytes:
                     limit_exceeded = True
                     raise PayloadTooLargeError(self.max_body_bytes)
