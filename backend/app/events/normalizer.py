@@ -492,9 +492,17 @@ def _map_suricata(
     fileinfo_obj = parsed.get("fileinfo") if isinstance(parsed.get("fileinfo"), dict) else {}
     alert_obj = parsed.get("alert") if isinstance(parsed.get("alert"), dict) else {}
 
-    domain = _normalize_domain(
-        dns_obj.get("rrname") or http_obj.get("hostname") or tls_obj.get("sni")
-    )
+    if raw_event_type_lower == "dns":
+        raw_domain = dns_obj.get("rrname")
+    elif raw_event_type_lower == "http":
+        raw_domain = http_obj.get("hostname")
+    elif raw_event_type_lower == "tls":
+        raw_domain = tls_obj.get("sni")
+    elif raw_event_type_lower == "alert":
+        raw_domain = dns_obj.get("rrname") or http_obj.get("hostname") or tls_obj.get("sni")
+    else:
+        raw_domain = None
+    domain = _normalize_domain(raw_domain)
 
     file_hash: Optional[str] = None
     hashes_map: Optional[Dict[str, str]] = None
@@ -567,7 +575,11 @@ def _map_sysmon(
     warnings: List[ValidationIssue],
 ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
     event_id_str = str(parsed.get("EventID", "")).strip()
-    if not re.fullmatch(r"\d+", event_id_str) or int(event_id_str) <= 0:
+    if (
+        not re.fullmatch(r"\d+", event_id_str)
+        or len(event_id_str) > 10
+        or int(event_id_str) <= 0
+    ):
         return None, ValidationIssue(
             category=ValidationErrorCategory.MALFORMED_PAYLOAD,
             field="EventID",

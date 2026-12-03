@@ -197,12 +197,14 @@ def _safe_unique_non_empty(burst: Sequence[EventRecordView], field_name: str) ->
 
 
 def _is_auth_failure_outcome(ev: EventRecordView) -> bool:
-    """Confirm auth.failure did not carry a contradictory non-failure outcome."""
+    """Confirm auth.failure did not carry a contradictory or malformed non-failure outcome."""
     src_fields = ev.get("source_fields")
-    if isinstance(src_fields, dict):
-        outcome = src_fields.get("outcome")
-        if isinstance(outcome, str) and outcome.strip():
-            return outcome.strip().lower() == "failure"
+    if isinstance(src_fields, dict) and "outcome" in src_fields and src_fields["outcome"] is not None:
+        outcome = src_fields["outcome"]
+        if isinstance(outcome, str):
+            cleaned = outcome.strip().lower()
+            return not cleaned or cleaned == "failure"
+        return False
     return True
 
 
