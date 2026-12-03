@@ -249,7 +249,8 @@ export function DetectionList({
                 ? "Invalid Detection Filter"
                 : classified.category === "network" ||
                     classified.category === "timeout" ||
-                    (err instanceof ApiError && err.status === 503)
+                    (err instanceof ApiError &&
+                      (err.status === 502 || err.status === 503 || err.status === 504))
                   ? "Detection Service Unavailable"
                   : err instanceof ApiError && err.status >= 500
                     ? "Detection Query Failed"

@@ -306,7 +306,8 @@ export function NormalizedEventExplorer({
                 ? "Invalid Explorer Filter"
                 : classified.category === "network" ||
                     classified.category === "timeout" ||
-                    (err instanceof ApiError && err.status === 503)
+                    (err instanceof ApiError &&
+                      (err.status === 502 || err.status === 503 || err.status === 504))
                   ? "Explorer Backend Unavailable"
                   : "Unable to Query Normalized Events"
         setErrorTitle(nextTitle)
