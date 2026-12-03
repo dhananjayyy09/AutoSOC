@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from app.services.redis_client import redis_service
 from app.services.qdrant_client import qdrant_service
 from app.services.kafka_client import kafka_service
+from app.events.kafka_bridge import kafka_ingestion_bridge
 from app.db.session import init_db, close_db
 import logging
 
@@ -27,10 +28,11 @@ async def lifespan(app: FastAPI):
         if not await qdrant_service.check_health():
             logger.warning("Qdrant startup check degraded: vector store connection failed.")
 
-        # 4. Kafka
+        # 4. Kafka + background raw ingestion bridge (non-blocking; HTTP /ingest stays isolated)
         await kafka_service.connect()
         if not await kafka_service.check_health():
             logger.warning("Kafka startup check degraded: broker connection failed.")
+        await kafka_ingestion_bridge.start()
 
         logger.info("AutoSOC backend startup completed.")
 
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Shutting down AutoSOC backend infrastructure...")
         for service_name, closer in (
+            ("kafka_bridge", kafka_ingestion_bridge.stop),
             ("kafka", kafka_service.close),
             ("qdrant", qdrant_service.close),
             ("redis", redis_service.close),

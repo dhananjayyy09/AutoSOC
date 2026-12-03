@@ -150,6 +150,10 @@ async def persist_raw_envelope(
     session: AsyncSession,
     envelope: IngestionEnvelope,
     processing_status: str = "accepted",
+    *,
+    dedup_cache: Optional[Any] = None,
+    source_event_id: Optional[str] = None,
+    redis_duplicate: Optional[bool] = None,
 ) -> RawEventEnvelope:
     """
     Persist a validated IngestionEnvelope to PostgreSQL.
@@ -157,11 +161,12 @@ async def persist_raw_envelope(
     - Preserves `raw_payload` verbatim.
     - Rejects duplicate `ingestion_id` (unique delivery attempt per contract §2.4).
     - Flags duplicate `raw_hash` (different `ingestion_id`) with
-      `possible_duplicate=True` and stores it rather than discarding (§7.4).
+      `possible_duplicate=True` via PostgreSQL lookup or Redis Level-1 cache hit
+      and stores it rather than discarding (§7.4).
     - Rolls back and raises EventPersistenceError on database failure.
     """
     try:
-        # 1. Enforce delivery-attempt uniqueness on ingestion_id
+        # 1. Enforce delivery-attempt uniqueness on ingestion_id before touching cache
         existing_id = await session.scalar(
             select(RawEventEnvelope.id)
             .where(RawEventEnvelope.ingestion_id == envelope.ingestion_id)
@@ -170,20 +175,39 @@ async def persist_raw_envelope(
         if existing_id is not None:
             raise DuplicateIngestionIdError(envelope.ingestion_id)
 
-        # 2. Check for byte-identical raw_hash already persisted (flag only, never discard)
-        existing_hash_id = await session.scalar(
-            select(RawEventEnvelope.id)
-            .where(RawEventEnvelope.raw_hash == envelope.raw_hash)
-            .limit(1)
-        )
-        is_possible_duplicate = existing_hash_id is not None
-
-        payload_bytes = len(envelope.raw_payload.encode("utf-8"))
         source_value = (
             envelope.source_type.value
             if hasattr(envelope.source_type, "value")
             else str(envelope.source_type)
         )
+
+        # 2. Optional fail-open Redis Level-1 dedup + durable PostgreSQL raw_hash fallback
+        effective_redis_dup = redis_duplicate
+        if effective_redis_dup is None and dedup_cache is not None:
+            try:
+                dedup_res = await dedup_cache.check_and_record_dedup(
+                    raw_hash=envelope.raw_hash,
+                    source_type=source_value,
+                    source_event_id=source_event_id,
+                )
+                if dedup_res is not None and getattr(dedup_res, "checked", False):
+                    effective_redis_dup = bool(getattr(dedup_res, "is_duplicate", False))
+            except Exception as exc:
+                logger.warning(
+                    "Redis Level-1 dedup degraded (%s); continuing with PostgreSQL.",
+                    type(exc).__name__,
+                )
+
+        existing_hash_id = await session.scalar(
+            select(RawEventEnvelope.id)
+            .where(RawEventEnvelope.raw_hash == envelope.raw_hash)
+            .limit(1)
+        )
+        is_possible_duplicate = bool(
+            existing_hash_id is not None or effective_redis_dup is True
+        )
+
+        payload_bytes = len(envelope.raw_payload.encode("utf-8"))
 
         record = RawEventEnvelope(
             ingestion_id=envelope.ingestion_id,
