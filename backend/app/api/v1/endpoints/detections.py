@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import reject_unknown_query_params, validation_error_response
 from app.db.session import get_db
 from app.detection.contracts import (
     DetectionEvaluationRequest,
@@ -42,10 +43,10 @@ from app.events.query_contract import (
     MAX_QUERY_OFFSET,
     SortOrderEnum,
 )
-from app.events.validation import has_unsafe_control_chars
 
 router = APIRouter()
 _default_detection_service = DetectionService()
+_ALLOWED_RULES_QUERY_KEYS = frozenset({"enabled_only"})
 _ALLOWED_DETECTION_QUERY_KEYS = frozenset(DetectionQueryParams.__annotations__.keys())
 _ALLOWED_HISTORY_QUERY_KEYS = frozenset(
     DetectionLifecycleHistoryQueryParams.__annotations__.keys()
@@ -74,18 +75,7 @@ def get_detection_service() -> DetectionService:
 
 
 def _validation_error_response(exc: ValidationError, *, prefix: str) -> JSONResponse:
-    errors = [
-        {
-            "field": " -> ".join([prefix, *(str(loc) for loc in err.get("loc", []))]),
-            "message": str(err.get("msg", "Invalid value")),
-            "type": str(err.get("type", "")),
-        }
-        for err in exc.errors()
-    ]
-    return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        content={"message": "Validation error", "errors": errors},
-    )
+    return validation_error_response(exc, prefix=prefix)
 
 
 @router.get(
@@ -95,13 +85,17 @@ def _validation_error_response(exc: ValidationError, *, prefix: str) -> JSONResp
     summary="List Registered Deterministic Detection Rules",
 )
 async def list_detection_rules(
+    request: Request,
     enabled_only: bool = Query(
         default=False,
         description="Return only enabled deterministic detection rules",
     ),
     detection_service: DetectionService = Depends(get_detection_service),
-) -> DetectionRuleListResponse:
+) -> Any:
     """Return metadata for registered deterministic detection rules."""
+    rejected = reject_unknown_query_params(request, _ALLOWED_RULES_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
     return detection_service.list_rules(enabled_only=enabled_only)
 
 
@@ -112,6 +106,7 @@ async def list_detection_rules(
     summary="Evaluate Stored Normalized Events Against Deterministic Rules",
 )
 async def evaluate_normalized_events(
+    request: Request,
     payload: Optional[Dict[str, Any]] = Body(default=None),
     db: AsyncSession = Depends(get_db),
     detection_service: DetectionService = Depends(get_detection_service),
@@ -120,6 +115,9 @@ async def evaluate_normalized_events(
     Evaluate eligible normalized security events against enabled deterministic rules
     and persist deduplicated detection findings.
     """
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
     if payload is not None and not isinstance(payload, dict):
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -201,28 +199,9 @@ async def list_detections(
     Query persisted deterministic detection records with strict validation,
     parameterized filtering, deterministic sorting, and bounded pagination.
     """
-    unknown_keys = sorted(
-        k for k in request.query_params.keys() if k not in _ALLOWED_DETECTION_QUERY_KEYS
-    )
-    if unknown_keys:
-        errors = []
-        for key in unknown_keys:
-            safe_key = (
-                key
-                if len(key) <= 64 and not has_unsafe_control_chars(key)
-                else "unsupported"
-            )
-            errors.append(
-                {
-                    "field": f"query -> {safe_key}",
-                    "message": f"Unsupported query parameter '{safe_key}'",
-                    "type": "extra_forbidden",
-                }
-            )
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"message": "Validation error", "errors": errors},
-        )
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETECTION_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
 
     try:
         query_params = DetectionQueryParams(
@@ -249,11 +228,15 @@ async def list_detections(
     summary="Get Detection Finding by Detection ID",
 )
 async def get_detection(
+    request: Request,
     detection_id: str,
     db: AsyncSession = Depends(get_db),
     detection_service: DetectionService = Depends(get_detection_service),
-) -> DetectionResponse:
+) -> Any:
     """Retrieve a single persisted detection finding by its detection_id."""
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
     found = await detection_service.get_detection_detail(db, detection_id)
     if found is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
@@ -267,6 +250,7 @@ async def get_detection(
     summary="Update Detection Lifecycle Status",
 )
 async def update_detection_lifecycle_status(
+    request: Request,
     detection_id: str,
     payload: Any = Body(...),
     db: AsyncSession = Depends(get_db),
@@ -279,6 +263,10 @@ async def update_detection_lifecycle_status(
     canonical_id = parse_detection_uuid(detection_id)
     if canonical_id is None:
         return _invalid_detection_id_response()
+
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
 
     if not isinstance(payload, dict):
         return JSONResponse(
@@ -339,28 +327,9 @@ async def get_detection_lifecycle_history(
     if canonical_id is None:
         return _invalid_detection_id_response()
 
-    unknown_keys = sorted(
-        k for k in request.query_params.keys() if k not in _ALLOWED_HISTORY_QUERY_KEYS
-    )
-    if unknown_keys:
-        errors = []
-        for key in unknown_keys:
-            safe_key = (
-                key
-                if len(key) <= 64 and not has_unsafe_control_chars(key)
-                else "unsupported"
-            )
-            errors.append(
-                {
-                    "field": f"query -> {safe_key}",
-                    "message": f"Unsupported query parameter '{safe_key}'",
-                    "type": "extra_forbidden",
-                }
-            )
-        return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"message": "Validation error", "errors": errors},
-        )
+    rejected = reject_unknown_query_params(request, _ALLOWED_HISTORY_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
 
     try:
         history_params = DetectionLifecycleHistoryQueryParams(

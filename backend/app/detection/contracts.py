@@ -31,6 +31,7 @@ MAX_SUMMARY_LENGTH = 512
 MAX_LIFECYCLE_REASON_LENGTH = 500
 DEFAULT_EVALUATION_EVENT_LIMIT = 500
 MAX_EVALUATION_EVENT_LIMIT = 2000
+MAX_EVALUATION_RULE_IDS = 32
 
 _RULE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
@@ -248,6 +249,8 @@ class DetectionListResponse(BaseModel):
 class DetectionEvaluationRequest(BaseModel):
     """Validated parameters for executing deterministic rules over stored events."""
 
+    model_config = ConfigDict(extra="forbid")
+
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     rule_ids: Optional[List[str]] = None
@@ -265,10 +268,25 @@ class DetectionEvaluationRequest(BaseModel):
         cleaned = dict(data)
         if "limit" in cleaned and isinstance(cleaned["limit"], bool):
             raise ValueError("limit must be an integer")
+        if "rule_ids" in cleaned and cleaned["rule_ids"] is not None:
+            raw_rule_ids = cleaned["rule_ids"]
+            if not isinstance(raw_rule_ids, list):
+                raise ValueError("rule_ids must be a list of rule identifiers")
+            if len(raw_rule_ids) > MAX_EVALUATION_RULE_IDS:
+                raise ValueError(
+                    f"rule_ids must contain at most {MAX_EVALUATION_RULE_IDS} entries"
+                )
         for ts_field in ("start_time", "end_time"):
             val = cleaned.get(ts_field)
-            if isinstance(val, str) and not val.strip():
+            if val is None:
+                continue
+            if not isinstance(val, str):
+                raise ValueError(f"{ts_field} must be an ISO 8601 string")
+            if not val.strip():
                 cleaned[ts_field] = None
+                continue
+            if len(val) > 64 or has_unsafe_control_chars(val):
+                raise ValueError(f"{ts_field} must be a valid bounded ISO 8601 timestamp")
         return cleaned
 
     @model_validator(mode="after")

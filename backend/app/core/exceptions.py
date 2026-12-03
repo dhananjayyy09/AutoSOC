@@ -1,8 +1,10 @@
+from typing import AbstractSet
 import logging
 import time
 from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -58,20 +60,125 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 # 422 Validation error handler
 # ---------------------------------------------------------------------------
 
+def format_pydantic_validation_errors(
+    exc: ValidationError | RequestValidationError,
+    *,
+    prefix: str | None = None,
+) -> list[dict[str, str]]:
+    """Format Pydantic validation errors with sanitized, length-bounded fields and messages."""
+    errors: list[dict[str, str]] = []
+    for err in exc.errors():
+        loc_tokens = [
+            sanitize_log_text(str(loc), max_length=64) or "unsupported"
+            for loc in err.get("loc", [])
+        ]
+        if prefix and (not loc_tokens or loc_tokens[0] != prefix):
+            loc_tokens.insert(0, prefix)
+        field_str = " -> ".join(loc_tokens) if loc_tokens else (prefix or "request")
+        errors.append(
+            {
+                "field": sanitize_log_text(field_str, max_length=128),
+                "message": sanitize_log_text(str(err.get("msg", "Invalid value")), max_length=256),
+                "type": sanitize_log_text(str(err.get("type", "")), max_length=64),
+            }
+        )
+    return errors
+
+
+def format_validation_error_messages(exc: ValidationError) -> list[str]:
+    """Return sanitized, single-line 'field: message' strings from a Pydantic ValidationError."""
+    formatted = format_pydantic_validation_errors(exc)
+    return [
+        f"{entry['field']}: {entry['message']}"
+        if entry["field"] and entry["field"] != "request"
+        else entry["message"]
+        for entry in formatted
+    ]
+
+
+def validation_error_response(
+    exc: ValidationError,
+    *,
+    prefix: str,
+    request: Request | None = None,
+) -> JSONResponse:
+    """Build a consistent 422 JSONResponse from a manually caught Pydantic ValidationError."""
+    headers = _correlation_headers(request) if request is not None else None
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={
+            "message": "Validation error",
+            "errors": format_pydantic_validation_errors(exc, prefix=prefix),
+        },
+        headers=headers,
+    )
+
+
+def reject_unknown_query_params(
+    request: Request,
+    allowed_keys: AbstractSet[str],
+) -> JSONResponse | None:
+    """Return a standardized 422 response if the request includes unsupported query keys."""
+    unknown_keys = sorted(k for k in request.query_params.keys() if k not in allowed_keys)
+    if not unknown_keys:
+        return None
+
+    errors: list[dict[str, str]] = []
+    for key in unknown_keys:
+        has_ctrl = any(ord(ch) < 32 or ord(ch) == 127 for ch in key)
+        safe_key = (
+            sanitize_log_text(key, max_length=64)
+            if len(key) <= 64 and not has_ctrl
+            else "unsupported"
+        ) or "unsupported"
+        errors.append(
+            {
+                "field": f"query -> {safe_key}",
+                "message": f"Unsupported query parameter '{safe_key}'",
+                "type": "extra_forbidden",
+            }
+        )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={"message": "Validation error", "errors": errors},
+        headers=_correlation_headers(request),
+    )
+
+
+class PayloadTooLargeError(Exception):
+    """Raised when an HTTP request body exceeds the configured byte budget."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        super().__init__(f"Request payload exceeds maximum allowed size of {max_bytes} bytes")
+
+
+async def payload_too_large_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Return a consistent 413 response when a request exceeds MAX_REQUEST_BODY_BYTES."""
+    max_bytes = getattr(exc, "max_bytes", None)
+    logger.warning(
+        "Request payload too large on %s %s [category=%s max_bytes=%s]",
+        request.method,
+        request.url.path,
+        ErrorCategory.VALIDATION_ERROR.value,
+        max_bytes,
+    )
+    content: dict[str, object] = {"message": "Request payload too large"}
+    if isinstance(max_bytes, int):
+        content["max_bytes"] = max_bytes
+    return JSONResponse(
+        status_code=413,
+        content=content,
+        headers=_correlation_headers(request),
+    )
+
+
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """
     Replace FastAPI's default verbose Pydantic 422 response with a consistent
     structure that matches the rest of the API's error format.
     """
-    errors = []
-    for err in exc.errors():
-        errors.append(
-            {
-                "field": " -> ".join(str(loc) for loc in err.get("loc", [])),
-                "message": sanitize_log_text(err.get("msg", ""), max_length=256),
-                "type": str(err.get("type", "")),
-            }
-        )
+    errors = format_pydantic_validation_errors(exc)
     logger.warning(
         "Request validation failed on %s %s [category=%s]: %s",
         request.method,
@@ -236,3 +343,91 @@ class RequestLoggingMiddleware:
                 )
             finally:
                 reset_correlation_id(log_token)
+
+
+class RequestSizeLimitMiddleware:
+    """
+    Pure ASGI middleware enforcing hard HTTP request body limits and rejecting
+    malformed, negative, or conflicting Content-Length headers prior to body parsing.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_body_bytes: int) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        content_length_values = headers.getlist("content-length")
+        if content_length_values:
+            parsed_lengths: set[int] = set()
+            for raw_val in content_length_values:
+                stripped = raw_val.strip()
+                if not stripped or not stripped.isdigit():
+                    response = JSONResponse(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        content={"message": "Invalid Content-Length header"},
+                        headers=_correlation_headers(Request(scope)),
+                    )
+                    await response(scope, receive, send)
+                    return
+                parsed_lengths.add(int(stripped))
+
+            if len(parsed_lengths) != 1:
+                response = JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"message": "Conflicting Content-Length headers"},
+                    headers=_correlation_headers(Request(scope)),
+                )
+                await response(scope, receive, send)
+                return
+
+            declared_length = next(iter(parsed_lengths))
+            if declared_length > self.max_body_bytes:
+                response = await payload_too_large_handler(
+                    Request(scope), PayloadTooLargeError(self.max_body_bytes)
+                )
+                await response(scope, receive, send)
+                return
+
+        bytes_received = 0
+        response_started = False
+        limit_exceeded = False
+
+        async def limited_receive() -> Message:
+            nonlocal bytes_received, limit_exceeded
+            message = await receive()
+            if message["type"] == "http.request":
+                bytes_received += len(message.get("body", b""))
+                if bytes_received > self.max_body_bytes:
+                    limit_exceeded = True
+                    raise PayloadTooLargeError(self.max_body_bytes)
+            return message
+
+        async def track_send(message: Message) -> None:
+            nonlocal response_started
+            # If FastAPI's internal body-parser caught PayloadTooLargeError and
+            # started emitting a generic 400 response, drop it so we return 413 below.
+            if limit_exceeded and not response_started:
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, track_send)
+        except PayloadTooLargeError as exc:
+            if response_started:
+                raise
+            response = await payload_too_large_handler(Request(scope), exc)
+            await response(scope, receive, send)
+            return
+
+        if limit_exceeded and not response_started:
+            response = await payload_too_large_handler(
+                Request(scope), PayloadTooLargeError(self.max_body_bytes)
+            )
+            await response(scope, receive, send)

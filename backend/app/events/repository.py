@@ -380,10 +380,13 @@ async def get_event_enrichment_by_event_id(
     session: AsyncSession, event_id: str
 ) -> Optional[EventEnrichment]:
     """Retrieve an EventEnrichment record by its linked normalized event_id."""
+    lookup_id = event_id.strip() if isinstance(event_id, str) else event_id
+    if isinstance(lookup_id, str) and _UUID_V4_CANONICAL_RE.fullmatch(lookup_id):
+        lookup_id = lookup_id.lower()
     try:
         return await session.scalar(
             select(EventEnrichment)
-            .where(EventEnrichment.event_id == event_id)
+            .where(EventEnrichment.event_id == lookup_id)
             .limit(1)
         )
     except SQLAlchemyError as exc:
