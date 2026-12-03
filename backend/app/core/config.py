@@ -1,8 +1,10 @@
+from datetime import timedelta, timezone
 import ipaddress
 import logging
 import re
 from typing import List, Optional
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -61,6 +63,55 @@ class Settings(BaseSettings):
     API_V1_STR: str = Field(default="/api/v1", min_length=2)
     APP_ENV: str = "development"
     DEBUG: bool = False
+
+    # Security event normalization & validation policy (Day 33)
+    EVENT_CHECK_STALENESS: bool = False
+    EVENT_STALE_DAYS: int = Field(default=30, ge=1, le=3650)
+    EVENT_FUTURE_SKEW_SECONDS: int = Field(default=300, ge=0, le=86400)
+    NAIVE_TIMESTAMP_FALLBACK_TIMEZONE: Optional[str] = None
+
+    @field_validator("EVENT_CHECK_STALENESS", mode="before")
+    @classmethod
+    def _validate_event_check_staleness(cls, value: object) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("EVENT_CHECK_STALENESS must be a boolean")
+        return value
+
+    @field_validator("EVENT_STALE_DAYS", "EVENT_FUTURE_SKEW_SECONDS", mode="before")
+    @classmethod
+    def _reject_bool_float_event_window(cls, value: object) -> object:
+        if isinstance(value, (bool, float)):
+            raise ValueError("Event timestamp window setting must be an integer")
+        return value
+
+    @field_validator("NAIVE_TIMESTAMP_FALLBACK_TIMEZONE")
+    @classmethod
+    def _validate_naive_fallback_timezone(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("NAIVE_TIMESTAMP_FALLBACK_TIMEZONE must be a string or null")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("NAIVE_TIMESTAMP_FALLBACK_TIMEZONE must not contain control characters")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if cleaned.upper() in ("UTC", "Z"):
+            return "UTC"
+        offset_match = re.fullmatch(r"([+-])(\d{2}):(\d{2})", cleaned)
+        if offset_match:
+            sign = 1 if offset_match.group(1) == "+" else -1
+            hours = int(offset_match.group(2))
+            minutes = int(offset_match.group(3))
+            if hours > 23 or minutes > 59 or (hours == 23 and minutes > 59):
+                raise ValueError(f"Invalid UTC offset timezone: {cleaned!r}")
+            _ = timezone(sign * timedelta(hours=hours, minutes=minutes))
+            return cleaned
+        try:
+            ZoneInfo(cleaned)
+        except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+            raise ValueError(f"Unknown fallback timezone {cleaned!r}") from exc
+        return cleaned
 
     # Logging
     LOG_LEVEL: str = "INFO"

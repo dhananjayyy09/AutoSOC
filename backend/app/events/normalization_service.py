@@ -9,12 +9,14 @@ persistence of the NormalizedEvent record without mutating or deleting the
 immutable raw source evidence.
 """
 
+from datetime import datetime
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import format_validation_error_messages
 
 from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
@@ -44,7 +46,12 @@ from app.events.schemas import (
     NormalizedSecurityEvent,
     SourceTypeEnum,
 )
-from app.events.validation import normalize_lookup_id
+from app.events.validation import (
+    DEFAULT_FUTURE_SKEW_SECONDS,
+    DEFAULT_STALE_DAYS,
+    SemanticEventValidator,
+    normalize_lookup_id,
+)
 
 logger = logging.getLogger("autosoc")
 
@@ -127,14 +134,49 @@ class NormalizationService:
         parser: Optional[SourceParserProtocol] = None,
         normalizer: Optional[EventNormalizerProtocol] = None,
         validator: Optional[EventValidatorProtocol] = None,
+        *,
+        check_staleness: Optional[bool] = None,
+        max_stale_days: Optional[int] = None,
+        max_skew_seconds: Optional[int] = None,
+        now_utc: Optional[datetime] = None,
+        naive_timestamp_timezone: Optional[str] = None,
     ) -> None:
         self._parser: SourceParserProtocol = parser or DeterministicSourceParser()
+        effective_naive_tz = (
+            settings.NAIVE_TIMESTAMP_FALLBACK_TIMEZONE
+            if naive_timestamp_timezone is None
+            else naive_timestamp_timezone
+        )
         self._normalizer: EventNormalizerProtocol = normalizer or DeterministicEventNormalizer(
             parser=self._parser
             if isinstance(self._parser, DeterministicSourceParser)
-            else None
+            else None,
+            naive_timestamp_timezone=effective_naive_tz,
         )
-        self._validator: Optional[EventValidatorProtocol] = validator
+        effective_check_staleness = (
+            bool(settings.EVENT_CHECK_STALENESS)
+            if check_staleness is None
+            else bool(check_staleness)
+        )
+        if validator is not None:
+            self._validator: Optional[EventValidatorProtocol] = validator
+        elif effective_check_staleness:
+            self._validator = SemanticEventValidator(
+                max_skew_seconds=(
+                    settings.EVENT_FUTURE_SKEW_SECONDS
+                    if max_skew_seconds is None
+                    else max_skew_seconds
+                ),
+                max_stale_days=(
+                    settings.EVENT_STALE_DAYS
+                    if max_stale_days is None
+                    else max_stale_days
+                ),
+                check_staleness=True,
+                now_utc=now_utc,
+            )
+        else:
+            self._validator = None
 
     async def normalize_by_ingestion_id(
         self, session: AsyncSession, ingestion_id: str
@@ -270,21 +312,45 @@ class NormalizationService:
         *,
         warnings: List[str],
     ) -> NormalizedEvent:
+        candidate: Dict[str, Any] = dict(normalized_dict)
+        if isinstance(candidate.get("metadata"), dict):
+            candidate["metadata"] = dict(candidate["metadata"])
+
+        if isinstance(self._validator, SemanticEventValidator):
+            disposition, val_messages = await self._validator.validate(candidate)
+            if disposition in ("rejected", "unsupported"):
+                failed_record = _build_outcome_record(
+                    raw_envelope,
+                    normalization_status=(
+                        NormalizationStatusEnum.UNSUPPORTED.value
+                        if disposition == "unsupported"
+                        else NormalizationStatusEnum.FAILED.value
+                    ),
+                    errors=list(val_messages),
+                    warnings=warnings,
+                    partial=candidate,
+                )
+                return await persist_normalized_event(session, failed_record)
+            if disposition == "accepted_with_warnings":
+                warnings.extend(val_messages)
+
         try:
-            validated_model = NormalizedSecurityEvent(**normalized_dict)
+            validated_model = NormalizedSecurityEvent(**candidate)
         except ValidationError as exc:
             failed_record = _build_outcome_record(
                 raw_envelope,
                 normalization_status=NormalizationStatusEnum.FAILED.value,
                 errors=_sanitize_validation_errors(exc),
                 warnings=warnings,
-                partial=normalized_dict,
+                partial=candidate,
             )
             return await persist_normalized_event(session, failed_record)
 
         dumped = validated_model.model_dump()
 
-        if self._validator is not None:
+        if self._validator is not None and not isinstance(
+            self._validator, SemanticEventValidator
+        ):
             disposition, val_messages = await self._validator.validate(dumped)
             if disposition in ("rejected", "unsupported"):
                 failed_record = _build_outcome_record(
