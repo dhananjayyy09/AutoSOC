@@ -1285,8 +1285,15 @@ def validate_normalized_event_semantics(
         )
 
     severity = normalized_event.get("severity")
-    if isinstance(severity, bool) or not isinstance(severity, int) or not (1 <= severity <= 5):
+    severity_clamped_msg: Optional[str] = None
+    if isinstance(severity, bool) or not isinstance(severity, int):
         errors.append("severity must be an integer within [1, 5]")
+    elif severity < 1 or severity > 5:
+        clamped = 1 if severity < 1 else 5
+        normalized_event["severity"] = clamped
+        severity_clamped_msg = (
+            f"severity_clamped: out-of-range severity {severity} clamped to {clamped}"
+        )
 
     for ip_field in ("source_ip", "destination_ip"):
         ip_val = normalized_event.get(ip_field)
@@ -1312,14 +1319,23 @@ def validate_normalized_event_semantics(
             errors.append("protocol must be a recognized ProtocolEnum member")
 
     file_hash_val = normalized_event.get("file_hash")
+    file_hash_warning_msg: Optional[str] = None
     if file_hash_val is not None:
-        if not isinstance(file_hash_val, str) or has_unsafe_control_chars(file_hash_val) or not _FILE_HASH_PREFIX_RE.match(file_hash_val.strip()):
-            errors.append("file_hash must match '<algorithm>:<hex>' when present")
+        if (
+            not isinstance(file_hash_val, str)
+            or has_unsafe_control_chars(file_hash_val)
+            or not _FILE_HASH_PREFIX_RE.match(file_hash_val.strip())
+        ):
+            normalized_event["file_hash"] = None
+            file_hash_warning_msg = "file_hash_sanitized: invalid file_hash cleared to null"
 
     metadata = normalized_event.get("metadata")
     if not isinstance(metadata, dict):
         errors.append("metadata must be a JSON object")
     else:
+        if severity_clamped_msg is not None and metadata.get("source_severity") is None:
+            if isinstance(severity, int) and -1_000_000 <= severity <= 1_000_000:
+                metadata["source_severity"] = severity
         has_provenance = any(
             k in metadata for k in ("ingest_time", "pipeline_version", "raw_hash")
         )
@@ -1330,6 +1346,26 @@ def validate_normalized_event_semantics(
 
     if errors:
         return IngestionDisposition.REJECTED.value, errors
+
+    if severity_clamped_msg is not None:
+        warnings.append(severity_clamped_msg)
+    if file_hash_warning_msg is not None:
+        warnings.append(file_hash_warning_msg)
+
+    raw_event_val = normalized_event.get("raw_event")
+    if isinstance(raw_event_val, str):
+        truncated_raw, was_raw_truncated = truncate_utf8_bytes(
+            raw_event_val, MAX_RAW_PAYLOAD_BYTES
+        )
+        if was_raw_truncated:
+            normalized_event["raw_event"] = truncated_raw
+            if isinstance(metadata, dict):
+                metadata["raw_truncated"] = True
+            warnings.append(
+                f"raw_truncated: raw_event exceeded {MAX_RAW_PAYLOAD_BYTES} UTF-8 bytes and was truncated"
+            )
+        elif isinstance(metadata, dict) and (has_provenance or "raw_truncated" in metadata):
+            metadata["raw_truncated"] = bool(metadata.get("raw_truncated") is True)
 
     # Stage 4B non-blocking semantic completeness & clock checks
     src_ip = normalized_event.get("source_ip")
@@ -1350,10 +1386,17 @@ def validate_normalized_event_semantics(
             _parse_iso8601_utc(metadata.get("ingest_time")) if isinstance(metadata, dict) else None
         )
         if ref_dt is not None:
-            if ev_dt > ref_dt + timedelta(seconds=max_skew_seconds):
+            is_future = ev_dt > ref_dt + timedelta(seconds=max_skew_seconds)
+            if isinstance(metadata, dict):
+                metadata["timestamp_future"] = is_future
+            if is_future:
                 warnings.append("timestamp_future: event timestamp exceeds future skew tolerance")
-            if check_staleness and ev_dt < ref_dt - timedelta(days=max_stale_days):
-                warnings.append("timestamp_stale: event timestamp exceeds retention window")
+            if check_staleness:
+                is_stale = ev_dt < ref_dt - timedelta(days=max_stale_days)
+                if isinstance(metadata, dict):
+                    metadata["timestamp_stale"] = is_stale
+                if is_stale:
+                    warnings.append("timestamp_stale: event timestamp exceeds retention window")
 
     if warnings:
         return IngestionDisposition.ACCEPTED_WITH_WARNINGS.value, warnings

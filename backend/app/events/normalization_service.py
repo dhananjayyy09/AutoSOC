@@ -158,12 +158,19 @@ class NormalizationService:
         max_stale_days: Optional[int] = None,
         max_skew_seconds: Optional[int] = None,
         now_utc: Optional[datetime] = None,
+        naive_timestamp_timezone: Optional[str] = None,
     ) -> None:
         self._parser: SourceParserProtocol = parser or DeterministicSourceParser()
+        effective_naive_tz = (
+            settings.NAIVE_TIMESTAMP_FALLBACK_TIMEZONE
+            if naive_timestamp_timezone is None
+            else naive_timestamp_timezone
+        )
         self._normalizer: EventNormalizerProtocol = normalizer or DeterministicEventNormalizer(
             parser=self._parser
             if isinstance(self._parser, DeterministicSourceParser)
-            else None
+            else None,
+            naive_timestamp_timezone=effective_naive_tz,
         )
         effective_check_staleness = (
             bool(settings.EVENT_CHECK_STALENESS)
@@ -352,6 +359,24 @@ class NormalizationService:
                         f"raw_truncated: raw_event exceeded {MAX_RAW_PAYLOAD_BYTES} UTF-8 bytes and was truncated"
                     )
 
+        if isinstance(self._validator, SemanticEventValidator):
+            disposition, val_messages = await self._validator.validate(candidate)
+            if disposition in ("rejected", "unsupported"):
+                failed_record = _build_outcome_record(
+                    raw_envelope,
+                    normalization_status=(
+                        NormalizationStatusEnum.UNSUPPORTED.value
+                        if disposition == "unsupported"
+                        else NormalizationStatusEnum.FAILED.value
+                    ),
+                    errors=list(val_messages),
+                    warnings=combined_warnings,
+                    partial=candidate,
+                )
+                return await persist_normalized_event(session, failed_record)
+            if disposition == "accepted_with_warnings":
+                combined_warnings.extend(val_messages)
+
         try:
             validated_model = NormalizedSecurityEvent(**candidate)
         except ValidationError as exc:
@@ -366,7 +391,9 @@ class NormalizationService:
 
         dumped = validated_model.model_dump()
 
-        if self._validator is not None:
+        if self._validator is not None and not isinstance(
+            self._validator, SemanticEventValidator
+        ):
             disposition, val_messages = await self._validator.validate(dumped)
             if disposition in ("rejected", "unsupported"):
                 failed_record = _build_outcome_record(
