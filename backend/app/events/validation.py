@@ -35,6 +35,8 @@ DEFAULT_FUTURE_SKEW_SECONDS = 300  # 5 minutes per security-data-contract.md §4
 DEFAULT_STALE_DAYS = 30
 MAX_METADATA_BYTES = 16_384
 MAX_METADATA_DEPTH = 6
+MAX_METADATA_NODES = 8_192
+MAX_JSON_NODES = 32_768
 MAX_METADATA_LIST_ITEMS = 32
 MAX_METADATA_TAG_LENGTH = 64
 MAX_METADATA_HASHES = 16
@@ -143,6 +145,7 @@ def _inspect_metadata_structure(
     nested_issues: List[Tuple[str, str]] = []
     seen_nested: Set[Tuple[str, str]] = set()
     stack: List[Tuple[Any, int, Optional[str]]] = [(metadata, 0, None)]
+    nodes_visited = 0
 
     def _record_nested(field_name: str, msg: str) -> None:
         item = (field_name, msg)
@@ -152,7 +155,13 @@ def _inspect_metadata_structure(
 
     while stack:
         current, depth, top_key = stack.pop()
+        nodes_visited += 1
         target_field = f"metadata.{top_key}" if top_key in subobj_keys else "metadata"
+        if nodes_visited > MAX_METADATA_NODES:
+            return (
+                target_field,
+                f"metadata exceeds maximum element count of {MAX_METADATA_NODES}",
+            ), nested_issues
         if depth > MAX_METADATA_DEPTH:
             msg = (
                 f"metadata.{top_key} exceeds maximum nesting depth of {MAX_METADATA_DEPTH}"
@@ -164,6 +173,11 @@ def _inspect_metadata_structure(
         skip_dedicated = depth >= 1 and top_key in _DEDICATED_METADATA_FIELD_KEYS
 
         if isinstance(current, dict):
+            if len(current) > MAX_METADATA_NODES or nodes_visited + len(current) > MAX_METADATA_NODES:
+                return (
+                    target_field,
+                    f"metadata exceeds maximum element count of {MAX_METADATA_NODES}",
+                ), nested_issues
             next_depth = depth + 1
             for k, v in current.items():
                 if not skip_dedicated and (
@@ -182,6 +196,11 @@ def _inspect_metadata_structure(
                 child_top = k if depth == 0 else top_key
                 stack.append((v, next_depth, child_top))
         elif isinstance(current, (list, tuple)):
+            if len(current) > MAX_METADATA_NODES or nodes_visited + len(current) > MAX_METADATA_NODES:
+                return (
+                    target_field,
+                    f"metadata exceeds maximum element count of {MAX_METADATA_NODES}",
+                ), nested_issues
             next_depth = depth + 1
             for item in current:
                 stack.append((item, next_depth, top_key))
@@ -327,44 +346,57 @@ def _inspect_json_object(
     value: Any,
     *,
     max_depth: int = MAX_JSON_NESTING_DEPTH,
-) -> Tuple[bool, bool]:
+    max_nodes: int = MAX_JSON_NODES,
+) -> Tuple[bool, Optional[str]]:
     """
     Iteratively inspect a decoded JSON structure without Python recursion.
-    Returns `(has_nul_byte, exceeds_max_depth)`.
+    Returns `(has_nul_byte, structural_error_code)` where `structural_error_code`
+    is `None`, `'excessive_depth'`, or `'excessive_complexity'`.
     """
     stack: List[Tuple[Any, int]] = [(value, 0)]
+    nodes_visited = 0
     while stack:
         current, depth = stack.pop()
+        nodes_visited += 1
+        if nodes_visited > max_nodes:
+            return False, "excessive_complexity"
         if isinstance(current, str):
             if "\x00" in current:
-                return True, False
+                return True, None
         elif isinstance(current, dict):
             next_depth = depth + 1
             if next_depth > max_depth:
-                return False, True
+                return False, "excessive_depth"
+            if len(current) > max_nodes or nodes_visited + len(current) > max_nodes:
+                return False, "excessive_complexity"
             for key, item in current.items():
                 if isinstance(key, str) and "\x00" in key:
-                    return True, False
+                    return True, None
                 stack.append((item, next_depth))
         elif isinstance(current, list):
             next_depth = depth + 1
             if next_depth > max_depth:
-                return False, True
+                return False, "excessive_depth"
+            if len(current) > max_nodes or nodes_visited + len(current) > max_nodes:
+                return False, "excessive_complexity"
             for item in current:
                 stack.append((item, next_depth))
-    return False, False
+    return False, None
 
 
 def parse_bounded_json_dict(
     raw_text: str,
     *,
     max_depth: int = MAX_JSON_NESTING_DEPTH,
+    max_nodes: int = MAX_JSON_NODES,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """
     Parse a JSON object bounded against non-standard constants, NUL bytes,
-    and pathological container nesting (`RecursionError` / `max_depth`).
+    pathological container nesting (`RecursionError` / `max_depth`), and excessive
+    node counts (`max_nodes`).
     Returns `(parsed_dict, error_code)` where `error_code` is one of:
-    `'malformed_json'`, `'not_object'`, `'excessive_depth'`, or `'nul_byte'`.
+    `'malformed_json'`, `'not_object'`, `'excessive_depth'`,
+    `'excessive_complexity'`, or `'nul_byte'`.
     """
     try:
         parsed = json.loads(raw_text, parse_constant=_reject_json_constant)
@@ -376,9 +408,11 @@ def parse_bounded_json_dict(
     if not isinstance(parsed, dict):
         return None, "not_object"
 
-    has_nul, exceeds_depth = _inspect_json_object(parsed, max_depth=max_depth)
-    if exceeds_depth:
-        return None, "excessive_depth"
+    has_nul, struct_err = _inspect_json_object(
+        parsed, max_depth=max_depth, max_nodes=max_nodes
+    )
+    if struct_err is not None:
+        return None, struct_err
     if has_nul:
         return None, "nul_byte"
     return parsed, None
@@ -420,6 +454,13 @@ def _check_payload_structure(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
                 message="raw_payload JSON for source_type 'suricata' exceeds maximum nesting depth",
+                severity="error",
+            )
+        if json_err == "excessive_complexity":
+            return ValidationIssue(
+                category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                field="raw_payload",
+                message="raw_payload JSON for source_type 'suricata' exceeds maximum node count",
                 severity="error",
             )
         if json_err == "nul_byte":
@@ -466,6 +507,13 @@ def _check_payload_structure(
                     category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                     field="raw_payload",
                     message="raw_payload JSON for source_type 'zeek' exceeds maximum nesting depth",
+                    severity="error",
+                )
+            if json_err == "excessive_complexity":
+                return ValidationIssue(
+                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                    field="raw_payload",
+                    message="raw_payload JSON for source_type 'zeek' exceeds maximum node count",
                     severity="error",
                 )
             if json_err == "nul_byte":
