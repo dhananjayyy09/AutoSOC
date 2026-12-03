@@ -114,36 +114,147 @@ _ZEEK_DOMAIN_KEY_BY_LOG_TYPE: Dict[str, str] = {
 _UNSET_PLACEHOLDERS = frozenset({"-", "(empty)"})
 _HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{8,128}$")
 
-# Pre-storage deterministic command-line credential redaction patterns
+# Pre-storage deterministic credential redaction patterns
+_CMD_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]{0,8192}?-----END [A-Z0-9 ]*PRIVATE KEY-----|[^\r\n]*)"
+)
 _CMD_URI_USERINFO_RE = re.compile(
     r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@\"'`]+)@"
+)
+_CMD_AUTH_BASIC_RE = re.compile(
+    r"(?i)\b((?:proxy-)?authorization\s*[:=]\s*basic\s+)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+)"
 )
 _CMD_BEARER_RE = re.compile(
     r"(?i)\b(bearer\s+)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+)"
 )
-_CMD_AUTH_BASIC_RE = re.compile(
-    r"(?i)\b(authorization\s*[:=]\s*basic\s+)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+)"
+_CMD_AUTH_OTHER_RE = re.compile(
+    r"(?i)\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:bearer|basic)\b)"
+    r"(?:(?:token|apikey|api-key|aws4-hmac-sha256|digest|negotiate|ntlm)\s+"
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+)|"
+    r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';,&|]+))"
 )
 _CMD_KV_SECRET_RE = re.compile(
-    r"(?i)(?<![^\s\"'`;,&|(])"
+    r"(?i)(?<![^\s\"'`;,&|(?])"
     r"((?:--|[-/])?(?:password|passwd|pass|pwd|secret|secret[_-]?key|client[_-]?secret|"
-    r"api[_-]?key|apikey|x-api-key|x-apikey|token|access[_-]?token|refresh[_-]?token|"
-    r"id[_-]?token|auth[_-]?token|private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|bearer))"
+    r"api[_-]?key|apikey|x-api-key|x-apikey|x-auth-token|x-amz-security-token|"
+    r"token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|"
+    r"private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|"
+    r"aws[_-]?session[_-]?token|db[_-]?password|database[_-]?password|"
+    r"accountkey|sas[_-]?token|sharedaccesssignature|bearer))"
     r"(\s*[:=]\s*)"
     r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|[^\s\"';&|]+)"
 )
-_CMD_FLAG_SECRET_RE = re.compile(
+_CMD_FLAG_SECRET_WITH_P_RE = re.compile(
     r"(?i)(?<![^\s\"'`;,&|(])"
     r"((?:--|[-/])(?:password|passwd|pass|pwd|secret|client[-_]?secret|token|"
-    r"access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|"
-    r"api[-_]?key|apikey|private[-_]?key|bearer)|-p)"
+    r"access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|"
+    r"api[-_]?key|apikey|private[-_]?key|aws[-_]?secret[-_]?access[-_]?key|"
+    r"aws[-_]?access[-_]?key[-_]?id|aws[-_]?session[-_]?token|bearer)|-p)"
+    r"\s+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|(?!--?(?:\S))[^\s\"'&|;]+)"
+)
+_CMD_FLAG_SECRET_NO_P_RE = re.compile(
+    r"(?i)(?<![^\s\"'`;,&|(])"
+    r"((?:--|[-/])(?:password|passwd|pass|pwd|secret|client[-_]?secret|token|"
+    r"access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|"
+    r"api[-_]?key|apikey|private[-_]?key|aws[-_]?secret[-_]?access[-_]?key|"
+    r"aws[-_]?access[-_]?key[-_]?id|aws[-_]?session[-_]?token|bearer))"
     r"\s+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\"[^\"]*$|'[^']*$|(?!--?(?:\S))[^\s\"'&|;]+)"
 )
 _CMD_TOKEN_PREFIX_RE = re.compile(
-    r"(?<![^\s\"'`;,&|(=:])(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|"
-    r"github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|"
-    r"xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,})"
+    r"(?<![^\s\"'`;,&|(=:])(?:sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|"
+    r"A[KS]IA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
 )
+_SENSITIVE_METADATA_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "secret_key",
+        "client_secret",
+        "api_key",
+        "apikey",
+        "x_api_key",
+        "x_apikey",
+        "x_auth_token",
+        "x_amz_security_token",
+        "authorization",
+        "proxy_authorization",
+        "token",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "session_token",
+        "private_key",
+        "aws_secret_access_key",
+        "aws_access_key_id",
+        "aws_session_token",
+        "db_password",
+        "database_password",
+        "shared_access_signature",
+        "sas_token",
+        "account_key",
+        "accountkey",
+    }
+)
+_PROTECTED_METADATA_KEYS = frozenset(
+    {
+        "ingest_time",
+        "pipeline_version",
+        "raw_hash",
+        "sensor_id",
+        "source_event_id",
+        "hashes",
+        "possible_duplicate",
+        "raw_truncated",
+        "timestamp_future",
+        "timestamp_stale",
+        "source_severity",
+        "is_internal_src",
+        "is_internal_dst",
+        "pid",
+        "parent_pid",
+        "tags",
+        "mitre_techniques",
+    }
+)
+_CMD_METADATA_KEYS = frozenset(
+    {
+        "command_line",
+        "commandline",
+        "parent_command_line",
+        "parentcommandline",
+        "cmd",
+        "cmdline",
+    }
+)
+
+
+def redact_sensitive_text(value: str, *, include_short_p_flag: bool = True) -> str:
+    """
+    Deterministically redact sensitive credentials, headers, URIs, cloud keys,
+    tokens, and private key blocks from text prior to persistence.
+    Note: covers explicit patterns only and does not claim complete secret detection.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    redacted = _CMD_PEM_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", value)
+    redacted = _CMD_URI_USERINFO_RE.sub(r"\1[REDACTED]@", redacted)
+    redacted = _CMD_AUTH_BASIC_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _CMD_BEARER_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _CMD_AUTH_OTHER_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _CMD_KV_SECRET_RE.sub(r"\1\2[REDACTED]", redacted)
+    flag_re = (
+        _CMD_FLAG_SECRET_WITH_P_RE
+        if include_short_p_flag
+        else _CMD_FLAG_SECRET_NO_P_RE
+    )
+    redacted = flag_re.sub(r"\1 [REDACTED]", redacted)
+    redacted = _CMD_TOKEN_PREFIX_RE.sub("[REDACTED]", redacted)
+    return redacted
 
 
 def redact_command_line(value: str) -> str:
@@ -152,15 +263,72 @@ def redact_command_line(value: str) -> str:
     and URI userinfo credentials from a command line prior to persistence.
     Note: covers explicit patterns only and does not claim complete secret detection.
     """
-    if not isinstance(value, str) or not value:
-        return value
-    redacted = _CMD_URI_USERINFO_RE.sub(r"\1[REDACTED]@", value)
-    redacted = _CMD_AUTH_BASIC_RE.sub(r"\1[REDACTED]", redacted)
-    redacted = _CMD_BEARER_RE.sub(r"\1[REDACTED]", redacted)
-    redacted = _CMD_KV_SECRET_RE.sub(r"\1\2[REDACTED]", redacted)
-    redacted = _CMD_FLAG_SECRET_RE.sub(r"\1 [REDACTED]", redacted)
-    redacted = _CMD_TOKEN_PREFIX_RE.sub("[REDACTED]", redacted)
-    return redacted
+    return redact_sensitive_text(value, include_short_p_flag=True)
+
+
+def _normalize_secret_key_name(key: str) -> str:
+    return re.sub(r"[-_\s]+", "_", key.strip().lower())
+
+
+def redact_sensitive_metadata(
+    metadata: Any, *, max_depth: int = 8, max_nodes: int = 512
+) -> Any:
+    """
+    Recursively scrub explicit secret keys, authorization headers, database URIs,
+    cloud credentials, and private-key material from normalized metadata before storage,
+    preserving provenance and contract fields intact.
+    """
+    if not isinstance(metadata, dict):
+        return metadata
+    nodes_remaining = [max_nodes]
+
+    def _scrub_scalar_for_sensitive_key(key_norm: str, raw_val: str) -> str:
+        stripped = raw_val.strip()
+        if not stripped:
+            return raw_val
+        if "[REDACTED" in stripped and len(stripped) <= 32:
+            return raw_val
+        if "PRIVATE KEY" in stripped and "-----BEGIN" in stripped:
+            return "[REDACTED PRIVATE KEY]"
+        if key_norm in ("authorization", "proxy_authorization"):
+            lower = stripped.lower()
+            if lower.startswith("bearer "):
+                return "Bearer [REDACTED]"
+            if lower.startswith("basic "):
+                return "Basic [REDACTED]"
+        return "[REDACTED]"
+
+    def _walk(node: Any, depth: int, *, cmd_context: bool = False) -> Any:
+        if nodes_remaining[0] <= 0 or depth > max_depth:
+            return node
+        nodes_remaining[0] -= 1
+
+        if isinstance(node, dict):
+            out: Dict[str, Any] = {}
+            for k, v in node.items():
+                if not isinstance(k, str):
+                    out[k] = v
+                    continue
+                if depth == 0 and k in _PROTECTED_METADATA_KEYS:
+                    out[k] = v
+                    continue
+                key_norm = _normalize_secret_key_name(k)
+                is_cmd_key = key_norm in _CMD_METADATA_KEYS
+                if key_norm in _SENSITIVE_METADATA_KEYS and isinstance(v, str):
+                    out[k] = _scrub_scalar_for_sensitive_key(key_norm, v)
+                else:
+                    out[k] = _walk(v, depth + 1, cmd_context=cmd_context or is_cmd_key)
+            return out
+
+        if isinstance(node, list):
+            return [_walk(item, depth + 1, cmd_context=cmd_context) for item in node]
+
+        if isinstance(node, str):
+            return redact_sensitive_text(node, include_short_p_flag=cmd_context)
+
+        return node
+
+    return _walk(metadata, 0, cmd_context=False)
 
 
 def _resolve_fallback_timezone(
@@ -1350,24 +1518,31 @@ class DeterministicEventNormalizer:
         naive_fallback_tz: Optional[tzinfo] = None,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
         if source_type == "suricata":
-            return _map_suricata(
+            mapped, issue = _map_suricata(
                 parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
             )
-        if source_type == "sysmon":
-            return _map_sysmon(
+        elif source_type == "sysmon":
+            mapped, issue = _map_sysmon(
                 parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
             )
-        if source_type == "zeek":
-            return _map_zeek(
+        elif source_type == "zeek":
+            mapped, issue = _map_zeek(
                 parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
             )
-        if source_type == "auth":
-            return _map_auth(
+        elif source_type == "auth":
+            mapped, issue = _map_auth(
                 parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
             )
-        return None, ValidationIssue(
-            category=ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE,
-            field="source_type",
-            message=f"Unsupported source_type '{source_type}'",
-            severity="error",
-        )
+        else:
+            return None, ValidationIssue(
+                category=ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE,
+                field="source_type",
+                message=f"Unsupported source_type '{source_type}'",
+                severity="error",
+            )
+        if mapped is not None:
+            if isinstance(mapped.get("command_line"), str):
+                mapped["command_line"] = redact_command_line(mapped["command_line"])
+            if isinstance(mapped.get("metadata"), dict):
+                mapped["metadata"] = redact_sensitive_metadata(mapped["metadata"])
+        return mapped, issue

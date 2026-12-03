@@ -313,12 +313,18 @@ def truncate_utf8_bytes(
 ) -> Tuple[str, bool]:
     """
     Truncate `value` so its UTF-8 byte length is at most `max_bytes`,
-    never splitting a multi-byte character or producing invalid UTF-8.
+    never splitting a multi-byte character or producing invalid UTF-8 / surrogates.
     Returns `(resulting_str, was_truncated)`.
     """
     if max_bytes <= 0:
         return "", bool(value)
-    encoded = value.encode("utf-8")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = value.encode("utf-8", errors="ignore")
+        if len(encoded) <= max_bytes:
+            return encoded.decode("utf-8"), False
+        return encoded[:max_bytes].decode("utf-8", errors="ignore"), True
     if len(encoded) <= max_bytes:
         return value, False
     truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
@@ -1057,8 +1063,19 @@ def validate_ingestion_envelope(
             )
         )
     else:
-        payload_bytes = len(raw_payload.encode("utf-8"))
-        if payload_bytes > MAX_RAW_PAYLOAD_BYTES:
+        payload_bytes: Optional[int] = None
+        try:
+            payload_bytes = len(raw_payload.encode("utf-8"))
+        except UnicodeEncodeError:
+            errors.append(
+                ValidationIssue(
+                    category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+                    field="raw_payload",
+                    message="raw_payload contains invalid UTF-8 or unpaired surrogate code points",
+                    severity="error",
+                )
+            )
+        if payload_bytes is not None and payload_bytes > MAX_RAW_PAYLOAD_BYTES:
             raw_truncated = True
             warnings.append(
                 ValidationIssue(
@@ -1069,7 +1086,7 @@ def validate_ingestion_envelope(
                 )
             )
 
-        if verify_raw_hash and valid_raw_hash is not None:
+        if verify_raw_hash and valid_raw_hash is not None and payload_bytes is not None:
             expected_hash = compute_raw_hash(raw_payload)
             if valid_raw_hash != expected_hash:
                 errors.append(

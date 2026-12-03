@@ -25,6 +25,8 @@ from app.events.normalizer import (
     NormalizationResult,
     PIPELINE_VERSION,
     _normalize_timestamp,
+    redact_command_line,
+    redact_sensitive_metadata,
 )
 from app.events.parser import DeterministicSourceParser
 from app.events.protocols import (
@@ -341,6 +343,11 @@ class NormalizationService:
             and isinstance(candidate.get("metadata"), dict)
         ):
             candidate["metadata"]["possible_duplicate"] = True
+
+        if isinstance(candidate.get("command_line"), str):
+            candidate["command_line"] = redact_command_line(candidate["command_line"])
+        if isinstance(candidate.get("metadata"), dict):
+            candidate["metadata"] = redact_sensitive_metadata(candidate["metadata"])
 
         raw_event_val = candidate.get("raw_event")
         if isinstance(raw_event_val, str):
