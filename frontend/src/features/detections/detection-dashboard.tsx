@@ -171,9 +171,11 @@ export function DetectionDashboard() {
         const msg =
           err instanceof ApiError && (err.status === 401 || err.status === 403)
             ? "Authorization required to inspect registered detection rules."
-            : classified.category === "network"
-              ? "Unable to reach the backend detection rules endpoint."
-              : classified.userMessage
+            : err instanceof ApiError && err.status === 429
+              ? "Rate limit exceeded while loading detection rules. Please wait before retrying."
+              : classified.category === "network"
+                ? "Unable to reach the backend detection rules endpoint."
+                : classified.userMessage
         setRulesError(msg)
         setRulesErrorCorrelationId(classified.correlationId ?? null)
       })

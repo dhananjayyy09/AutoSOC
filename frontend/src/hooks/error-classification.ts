@@ -85,6 +85,25 @@ export function classifyApiFailure(
         correlationId: httpErr.correlationId,
       };
     }
+    if (httpErr.status === 429) {
+      return {
+        category: "http",
+        label: "Rate Limit Exceeded",
+        userMessage:
+          httpErr.userMessage ??
+          "Too many requests (HTTP 429). Please wait briefly and try again.",
+        correlationId: httpErr.correlationId,
+      };
+    }
+    if (httpErr.status === 401 || httpErr.status === 403) {
+      return {
+        category: "http",
+        label: "Authorization Required",
+        userMessage:
+          httpErr.userMessage ?? "You do not have permission to perform this action.",
+        correlationId: httpErr.correlationId,
+      };
+    }
     if (httpErr.status >= 500) {
       return {
         category: "server",

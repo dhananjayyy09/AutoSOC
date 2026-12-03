@@ -93,7 +93,8 @@ function getIngestionOutcomePresentation(
     typeof result.normalization_status === "string"
       ? result.normalization_status.trim().toLowerCase()
       : ""
-  const ingStatus = result.status.trim().toLowerCase()
+  const ingStatus =
+    typeof result.status === "string" ? result.status.trim().toLowerCase() : ""
   const isDupRaw = Boolean(result.possible_duplicate)
 
   if (normStatus === "failed") {
@@ -197,24 +198,28 @@ function classifyApiSubmissionError(err: ApiError): SubmissionError {
   const title =
     err.status === 400
       ? "Bad Request"
-      : err.status === 409
-        ? "Duplicate Event"
-        : err.status === 413
-          ? "Payload Too Large"
-          : err.status === 422
-            ? "Validation Error"
-            : err.status === 503
-              ? "Service Unavailable"
-              : err.status >= 500
-                ? "Server Error"
-                : `Request Failed (HTTP ${err.status})`
+      : err.status === 401 || err.status === 403
+        ? "Authorization Required"
+        : err.status === 409
+          ? "Duplicate Event"
+          : err.status === 413
+            ? "Payload Too Large"
+            : err.status === 422
+              ? "Validation Error"
+              : err.status === 429
+                ? "Rate Limit Exceeded"
+                : err.status === 503
+                  ? "Service Unavailable"
+                  : err.status >= 500
+                    ? "Server Error"
+                    : `Request Failed (HTTP ${err.status})`
 
   return {
     title,
     message: err.userMessage,
     correlationId: err.correlationId,
     fieldErrors: fieldErrors.length > 0 ? fieldErrors : undefined,
-    retryable: err.status >= 500,
+    retryable: err.status === 429 || err.status >= 500,
   }
 }
 
@@ -672,7 +677,9 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                           : "border-green-500/40 text-green-300"
                       }
                     >
-                      {successResult.status}
+                      {typeof successResult.status === "string" && successResult.status.trim()
+                        ? successResult.status
+                        : "unknown"}
                     </Badge>
                     {successResult.normalization_status && (
                       <Badge
@@ -719,14 +726,23 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                     </div>
                   )}
                 </dl>
-                {successResult.warnings && successResult.warnings.length > 0 && (
-                  <ul className="ml-5 list-disc space-y-0.5 text-xs text-amber-300">
-                    {successResult.warnings.map((warning, idx) => (
-                      <li key={idx}>{warning}</li>
-                    ))}
-                  </ul>
-                )}
-                {successResult.message && (
+                {Array.isArray(successResult.warnings) &&
+                  successResult.warnings.filter(
+                    (warning): warning is string =>
+                      typeof warning === "string" && warning.trim().length > 0
+                  ).length > 0 && (
+                    <ul className="ml-5 list-disc space-y-0.5 text-xs text-amber-300">
+                      {successResult.warnings
+                        .filter(
+                          (warning): warning is string =>
+                            typeof warning === "string" && warning.trim().length > 0
+                        )
+                        .map((warning, idx) => (
+                          <li key={idx}>{warning}</li>
+                        ))}
+                    </ul>
+                  )}
+                {typeof successResult.message === "string" && successResult.message.trim() && (
                   <p className="text-xs text-muted-foreground">{successResult.message}</p>
                 )}
               </div>
