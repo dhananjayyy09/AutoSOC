@@ -12,6 +12,7 @@ from enum import Enum
 import hashlib
 import ipaddress
 import json
+import math
 import re
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, runtime_checkable
 import uuid
@@ -97,31 +98,102 @@ def normalize_lookup_id(value: Any, *, max_length: int = 64) -> Optional[str]:
     return cleaned
 
 
-def _scan_metadata_value(value: Any, *, depth: int = 0) -> Optional[str]:
-    """Recursively validate metadata nesting depth, keys, and embedded control/NUL chars."""
-    if depth > MAX_METADATA_DEPTH:
-        return f"metadata exceeds maximum nesting depth of {MAX_METADATA_DEPTH}"
-    if isinstance(value, dict):
-        for k, v in value.items():
-            if (
-                not isinstance(k, str)
-                or not k.strip()
-                or len(k) > MAX_METADATA_KEY_LENGTH
-                or has_unsafe_control_chars(k)
-            ):
-                return "metadata contains invalid, empty, control-char, or oversized key"
-            nested_err = _scan_metadata_value(v, depth=depth + 1)
-            if nested_err is not None:
-                return nested_err
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            nested_err = _scan_metadata_value(item, depth=depth + 1)
-            if nested_err is not None:
-                return nested_err
-    elif isinstance(value, str):
-        if has_unsafe_control_chars(value, allow_multiline_tabs=True):
-            return "metadata string values must not contain NUL or unsafe control characters"
-    return None
+_DEDICATED_METADATA_FIELD_KEYS = frozenset(
+    {
+        "ingest_time",
+        "pipeline_version",
+        "raw_hash",
+        "raw_truncated",
+        "possible_duplicate",
+        "timestamp_future",
+        "timestamp_stale",
+        "is_internal_src",
+        "is_internal_dst",
+        "mitre_techniques",
+        "tags",
+        "sensor_id",
+        "correlation_id",
+        "alert_id",
+        "parent_process",
+        "process_path",
+        "user_domain",
+        "source_event_id",
+        "source_severity",
+        "pid",
+        "parent_pid",
+        "hashes",
+    }
+)
+
+
+def _inspect_metadata_structure(
+    metadata: Dict[str, Any],
+) -> Tuple[Optional[Tuple[str, str]], List[Tuple[str, str]]]:
+    """
+    Iteratively inspect metadata nesting depth, keys, finite floats, and nested
+    NUL/control characters without recursion.
+    Returns `(fatal_structural_error, non_fatal_nested_issues)`:
+      - `fatal_structural_error`: `(field, message)` when depth exceeds
+        `MAX_METADATA_DEPTH` or non-finite floats appear (must short-circuit
+        before `json.dumps` to prevent RecursionError/crash).
+      - `non_fatal_nested_issues`: key/string violations outside dedicated
+        reserved-field validators so Day 18/19 per-field errors still collect.
+    """
+    subobj_keys = ("geo", "threat_intel", "source_fields")
+    nested_issues: List[Tuple[str, str]] = []
+    seen_nested: Set[Tuple[str, str]] = set()
+    stack: List[Tuple[Any, int, Optional[str]]] = [(metadata, 0, None)]
+
+    def _record_nested(field_name: str, msg: str) -> None:
+        item = (field_name, msg)
+        if item not in seen_nested:
+            seen_nested.add(item)
+            nested_issues.append(item)
+
+    while stack:
+        current, depth, top_key = stack.pop()
+        target_field = f"metadata.{top_key}" if top_key in subobj_keys else "metadata"
+        if depth > MAX_METADATA_DEPTH:
+            msg = (
+                f"metadata.{top_key} exceeds maximum nesting depth of {MAX_METADATA_DEPTH}"
+                if top_key in subobj_keys
+                else f"metadata exceeds maximum nesting depth of {MAX_METADATA_DEPTH}"
+            )
+            return (target_field, msg), nested_issues
+
+        skip_dedicated = depth >= 1 and top_key in _DEDICATED_METADATA_FIELD_KEYS
+
+        if isinstance(current, dict):
+            next_depth = depth + 1
+            for k, v in current.items():
+                if not skip_dedicated and (
+                    not isinstance(k, str)
+                    or not k.strip()
+                    or len(k) > MAX_METADATA_KEY_LENGTH
+                    or has_unsafe_control_chars(k)
+                ):
+                    if isinstance(k, str) and "\x00" in k:
+                        _record_nested(target_field, f"{target_field} keys must not contain NUL bytes")
+                    else:
+                        _record_nested(
+                            target_field,
+                            "metadata contains invalid, empty, control-char, or oversized key",
+                        )
+                child_top = k if depth == 0 else top_key
+                stack.append((v, next_depth, child_top))
+        elif isinstance(current, (list, tuple)):
+            next_depth = depth + 1
+            for item in current:
+                stack.append((item, next_depth, top_key))
+        elif isinstance(current, float) and not math.isfinite(current):
+            return ("metadata", "metadata must not contain NaN or Infinity values"), nested_issues
+        elif isinstance(current, str) and not skip_dedicated:
+            if "\x00" in current or has_unsafe_control_chars(current, allow_multiline_tabs=True):
+                _record_nested(
+                    target_field,
+                    f"{target_field} string values must not contain NUL or unsafe control characters",
+                )
+    return None, nested_issues
 
 # Source types that have defined canonical ingestion formats vs. unsupported
 UNSUPPORTED_SOURCE_TYPES: Set[SourceTypeEnum] = {SourceTypeEnum.CUSTOM}
@@ -442,11 +514,24 @@ def validate_event_metadata(
         )
         return issues
 
+    fatal_struct_err, nested_content_issues = _inspect_metadata_structure(metadata)
+    if fatal_struct_err is not None:
+        err_field, err_msg = fatal_struct_err
+        issues.append(
+            ValidationIssue(
+                category=ValidationErrorCategory.INVALID_METADATA,
+                field=err_field,
+                message=err_msg,
+                severity="error",
+            )
+        )
+        return issues
+
     try:
         encoded_len = len(
             json.dumps(metadata, ensure_ascii=False, allow_nan=False).encode("utf-8")
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         issues.append(
             ValidationIssue(
                 category=ValidationErrorCategory.INVALID_METADATA,
@@ -468,13 +553,12 @@ def validate_event_metadata(
         )
         return issues
 
-    scan_err = _scan_metadata_value(metadata, depth=0)
-    if scan_err is not None:
+    for nested_field, nested_msg in nested_content_issues:
         issues.append(
             ValidationIssue(
                 category=ValidationErrorCategory.INVALID_METADATA,
-                field="metadata",
-                message=scan_err,
+                field=nested_field,
+                message=nested_msg,
                 severity="error",
             )
         )
@@ -674,8 +758,7 @@ def validate_event_metadata(
 
     for obj_key in ("geo", "threat_intel", "source_fields"):
         if obj_key in metadata and metadata[obj_key] is not None:
-            obj_val = metadata[obj_key]
-            if not isinstance(obj_val, dict):
+            if not isinstance(metadata[obj_key], dict):
                 issues.append(
                     ValidationIssue(
                         category=ValidationErrorCategory.INVALID_METADATA,
@@ -684,26 +767,6 @@ def validate_event_metadata(
                         severity="error",
                     )
                 )
-            else:
-                has_nul, exceeds_depth = _inspect_json_object(obj_val)
-                if exceeds_depth:
-                    issues.append(
-                        ValidationIssue(
-                            category=ValidationErrorCategory.INVALID_METADATA,
-                            field=f"metadata.{obj_key}",
-                            message=f"metadata.{obj_key} exceeds maximum nesting depth",
-                            severity="error",
-                        )
-                    )
-                elif has_nul:
-                    issues.append(
-                        ValidationIssue(
-                            category=ValidationErrorCategory.INVALID_METADATA,
-                            field=f"metadata.{obj_key}",
-                            message=f"metadata.{obj_key} must not contain NUL bytes",
-                            severity="error",
-                        )
-                    )
 
     return issues
 

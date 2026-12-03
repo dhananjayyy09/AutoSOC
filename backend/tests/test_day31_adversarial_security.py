@@ -88,7 +88,6 @@ def _make_envelope(
         "ingest_time": ingest_time or _recent_utc(5),
         "raw_payload": raw_payload,
         "raw_hash": raw_hash if raw_hash is not None else _sha256_prefixed(raw_payload),
-        "schema_version": "1.0",
     }
 
 
@@ -215,6 +214,28 @@ class TestDay31ConfirmedDefectRegressions:
         }
         issues_nul = validate_event_metadata(meta_nul)
         assert any(i.field == "metadata.geo" and "NUL" in i.message for i in issues_nul)
+
+        # Pathological 1200-level nesting (beyond CPython recursion limit) must never raise RecursionError
+        extreme_meta: dict = {"leaf": "ok"}
+        for _ in range(1200):
+            extreme_meta = {"nested": extreme_meta}
+        extreme_issues = validate_event_metadata(
+            {
+                "ingest_time": _recent_utc(),
+                "pipeline_version": "0.2.0",
+                "raw_hash": _sha256_prefixed("x"),
+                "source_fields": extreme_meta,
+            }
+        )
+        assert any(i.field == "metadata.source_fields" and "depth" in i.message for i in extreme_issues)
+
+        # Unexpected top-level envelope keys (e.g. schema_version) must be rejected cleanly pre-parse
+        with_extra = _make_envelope("suricata", '{"timestamp":"2026-03-15T10:00:00Z","event_type":"flow"}')
+        with_extra["schema_version"] = "1.0"
+        extra_res = validate_ingestion_envelope(with_extra)
+        assert not extra_res.valid
+        assert extra_res.disposition == IngestionDisposition.REJECTED
+        assert any(i.field == "schema_version" for i in extra_res.errors)
 
     def test_defect2_normalized_event_metadata_validation_cannot_be_bypassed(self) -> None:
         """
