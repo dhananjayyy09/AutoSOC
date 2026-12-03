@@ -10,11 +10,12 @@ Implements SourceParserProtocol for explicitly supported telemetry formats:
 Stateless, deterministic, no LLM usage, no network/DB calls, and sanitized errors.
 """
 
-import json
 import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import xml.etree.ElementTree as ET
+
+from app.events.validation import parse_bounded_json_dict
 
 SUPPORTED_PARSER_SOURCES = frozenset({"suricata", "sysmon", "zeek", "auth"})
 
@@ -68,20 +69,16 @@ def _strip_xml_ns(tag: str) -> str:
     return tag
 
 
-def _reject_json_constant(token: str) -> None:
-    """Reject non-standard RFC 8259 JSON constants (NaN, Infinity, -Infinity)."""
-    raise ValueError(f"Non-standard JSON constant {token!r} is not allowed")
-
-
 def _parse_suricata_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
-    try:
-        parsed = json.loads(raw_payload.strip(), parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError):
+    parsed, json_err = parse_bounded_json_dict(raw_payload.strip())
+    if json_err == "malformed_json":
         return False, None, "Malformed Suricata EVE JSON payload"
-
-    if not isinstance(parsed, dict):
+    if json_err == "not_object":
         return False, None, "Suricata payload must be a JSON object"
-
+    if json_err == "excessive_depth":
+        return False, None, "Suricata EVE JSON payload exceeds maximum nesting depth"
+    if json_err == "nul_byte":
+        return False, None, "Suricata EVE JSON payload must not contain NUL bytes"
     return True, parsed, None
 
 
@@ -613,13 +610,15 @@ def _parse_zeek_json(raw_payload: str) -> Tuple[bool, Optional[Dict[str, Any]], 
             None,
             "Unsupported Zeek payload format; Day 7 parser supports Zeek JSON objects only",
         )
-    try:
-        parsed = json.loads(stripped, parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError):
+    parsed, json_err = parse_bounded_json_dict(stripped)
+    if json_err == "malformed_json":
         return False, None, "Malformed Zeek JSON payload"
-
-    if not isinstance(parsed, dict):
+    if json_err == "not_object":
         return False, None, "Zeek payload must be a JSON object"
+    if json_err == "excessive_depth":
+        return False, None, "Zeek JSON payload exceeds maximum nesting depth"
+    if json_err == "nul_byte":
+        return False, None, "Zeek JSON payload must not contain NUL bytes"
 
     return True, parsed, None
 
