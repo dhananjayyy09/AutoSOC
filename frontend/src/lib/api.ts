@@ -657,6 +657,21 @@ function sanitizeEventMetadata(raw: unknown): NormalizedEventMetadata {
 }
 
 /**
+ * Returns the explicit boolean value for a backend metadata flag, or null when
+ * the key is absent, null, or malformed non-boolean. Never fabricates defaults.
+ */
+export function getMetadataBooleanFlag(
+  metadata: NormalizedEventMetadata | Record<string, unknown> | null | undefined,
+  flag: NormalizedEventBooleanFlag
+): boolean | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return null;
+  }
+  const value = metadata[flag];
+  return typeof value === "boolean" ? value : null;
+}
+
+/**
  * Returns true only when the given backend metadata flag is explicitly boolean `true`.
  * Absent, null, false, or malformed non-boolean values always return false.
  */
@@ -664,10 +679,7 @@ export function hasActiveMetadataFlag(
   metadata: NormalizedEventMetadata | Record<string, unknown> | null | undefined,
   flag: NormalizedEventBooleanFlag
 ): boolean {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return false;
-  }
-  return metadata[flag] === true;
+  return getMetadataBooleanFlag(metadata, flag) === true;
 }
 
 function validateResourceIdentifier(
@@ -1625,6 +1637,29 @@ export const retryNormalizedEventEnrichment = async (
 };
 
 /**
+ * Masks common secret, token, password, credential-flag, and DSN patterns
+ * in text before displaying or logging telemetry/diagnostic strings.
+ */
+export function redactSensitiveText(value: string): string {
+  return value
+    .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/(authorization)\s*:\s*Bearer\s*\[REDACTED\]/gi, "$1=[REDACTED]")
+    .replace(
+      /(bearer|token|api[_-]?key|secret|password|passwd|credential|private[_-]?key|authorization|\bauth)\s*[:=]\s*\S+/gi,
+      "$1=[REDACTED]"
+    )
+    .replace(
+      /(--?(?:password|passwd|secret|token|api[_-]?key|apikey|auth[_-]?token))\s+(?![-=])(\S+)/gi,
+      "$1 [REDACTED]"
+    )
+    .replace(
+      /((?:https?|postgresql(?:\+\w+)?|postgres|mysql(?:\+\w+)?|redis|rediss|amqps?|mongodb(?:\+\w+)?):\/\/)[^/\s@]+:[^/\s@]+@/gi,
+      "$1[REDACTED]@"
+    )
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
+}
+
+/**
  * Sanitizes operational text/messages so credentials, bearer tokens, URL auth,
  * provider keys, and multi-line exception traces are never surfaced in UI telemetry.
  */
@@ -1633,18 +1668,7 @@ export function sanitizeOperationalText(value: unknown, maxLength = 120): string
   const trimmed = value.trim();
   if (!trimmed) return null;
 
-  const redacted = trimmed
-    .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
-    .replace(/(authorization)\s*:\s*Bearer\s*\[REDACTED\]/gi, "$1=[REDACTED]")
-    .replace(
-      /(bearer|token|api[_-]?key|secret|password|passwd|credential|private[_-]?key|authorization|\bauth)\s*[:=]\s*\S+/gi,
-      "$1=[REDACTED]"
-    )
-    .replace(
-      /((?:https?|postgresql(?:\+\w+)?|postgres|mysql(?:\+\w+)?|redis|rediss|amqps?|mongodb(?:\+\w+)?):\/\/)[^/\s@]+:[^/\s@]+@/gi,
-      "$1[REDACTED]@"
-    )
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
+  const redacted = redactSensitiveText(trimmed);
 
   const firstLine = redacted.split(/\r?\n/)[0]?.trim() ?? "";
   if (!firstLine) return null;

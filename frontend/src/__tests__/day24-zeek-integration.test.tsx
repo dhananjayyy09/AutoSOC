@@ -102,13 +102,13 @@ describe("Day 24 — Zeek conn.log Frontend Integration", () => {
     jest.clearAllMocks()
   })
 
-  it("exposes 'Zeek (conn.log / dns.log TSV)' and supported sources without unsupported parser options", () => {
+  it("exposes supported Zeek and baseline sources without advertising unsupported parser options", () => {
     render(<EventIngestionForm />)
     const sourceSelect = screen.getByLabelText(/telemetry format/i) as HTMLSelectElement
     const optionValues = Array.from(sourceSelect.options).map((o) => o.value)
     const optionLabels = Array.from(sourceSelect.options).map((o) => o.text)
 
-    expect(optionLabels).toContain("Zeek (conn.log / dns.log TSV)")
+    expect(optionLabels).toContain("Zeek (conn, dns, http, ssl, files, weird, notice)")
     expect(optionValues).toEqual(["", "zeek", "suricata", "sysmon", "auth"])
     expect(optionValues).not.toContain("windows_event_log")
     expect(optionValues).not.toContain("auditd")
