@@ -38,27 +38,33 @@ Establish the PostgreSQL schema, SQLAlchemy ORM model, idempotent repository lay
 
 ---
 
-## Day 37 (Project Week 6, Day 2) — Feature Extraction Storage Readiness & Coordination (`[PROPOSED] — Advisory`)
+## Day 37 (Project Week 6, Day 2) — Adapter Parity, JSON/Size Guards, Metadata Contract & Query Plans (`VERIFIED`)
 
 ### Objective
-Confirm schema/payload alignment with Pranjal's Week 6 feature extraction module and ensure `feature_snapshot` serialization, bounded sizing, and read-only configuration boundaries are ready before Sigma evaluation wiring.
+Validate normalized-event adapter compatibility against Pranjal's implemented `FeatureExtractorProtocol` and `SigmaDetectionEngine` across all 5 supported sources, add deterministic JSON-serializability and documented payload-size guards before PostgreSQL persistence, resolve the `explanation_data` vs `rule_metadata` contract, and inspect live PostgreSQL query plans on `detection_results` without activating the runtime Sigma hook yet.
 
-### Specific DJ Workstream Tasks
-- **`[PROPOSED]`** Validate `normalized_event_to_pipeline_dict()` field mapping (`event_type`, `process`, `command_line`, `metadata.parent_process`, `source_ip`, `destination_ip`, `domain`, `timestamp`) against Pranjal's implemented `Categorical`/`Network`/`Process`/`Dns`/`Temporal` feature outputs (`FeatureSetContract`).
-- **`[PROPOSED]`** Add size/sanitization guards and JSON-serializability checks for `feature_snapshot` and `rule_metadata` before PostgreSQL `detection_results` inserts.
-- **`[PROPOSED]`** Review PostgreSQL query plans on `detection_results` (`idx_detection_results_source_event_id`, `idx_detection_results_detector_id`, GIN index suitability if metadata queries are required later).
+### Specific DJ Workstream Tasks (Implemented Today)
+- **`[PROPOSED]` Adapter Compatibility & Immutability (`result_service.py`):**
+  - Verified `normalized_event_to_pipeline_dict()` matches `DeterministicFeatureExtractor` directly on `NormalizedEvent` across `sysmon`, `zeek` (`conn`/`dns`/`http`/`ssl`/`files`/`weird`/`notice`), `suricata`, `auth` (`sshd`/`sudo`), and `windows_event_log`.
+  - Updated `normalized_event_to_pipeline_dict()` and `detection_result_to_record()` to use `copy.deepcopy`, unwrap `Enum` values, normalize aware `datetime` values, and guard `created_at=None`.
+- **`[PROPOSED]` Deterministic JSON & Payload-Size Validation (`results_repository.py`):**
+  - Added `DetectionResultValidationError`, `sanitize_detection_json_field()`, and `validate_detection_result_record_payloads()` rejecting non-finite floats (`NaN`/`Inf`), NUL bytes, non-string/oversized keys (`>128`), nesting depth (`>16`), unsupported Python objects, and oversized payloads anchored to existing project limits (`16_384` bytes for `feature_snapshot`/`explanation_data`/`rule_metadata`/`source_event_ref`; `65_536` bytes for `evidence`/`matched_indicators`) BEFORE touching `AsyncSession`.
+- **`[PROPOSED]` Rule Metadata Persistence Contract Resolution (`models.py`, `result_service.py`, `results_repository.py`):**
+  - Documented that `explanation_data` remains the single canonical storage column for Sigma rule & match metadata (`rule_title`, `rule_hash`, `rule_status`, `logsource`, `matched_fields`), while `rule_metadata` intentionally defaults to `{}` without duplicate copying.
+- **`[PROPOSED]` Live PostgreSQL Query Plan Audit:**
+  - Executed `EXPLAIN (ANALYZE, BUFFERS)` against live `detection_results` (`LIVE_ROW_COUNT=0`); confirmed index scans for `detection_id` (`uq_detection_results_detection_id`), `source_event_id` (`idx_detection_results_source_event_id`), `detector_id` (`idx_detection_results_detector_id`), and `detector_type` (`idx_detection_results_detector_type`), and documented empty-table planner behavior for `Q2` and `Q7` without adding speculative indexes.
 
-### Expected Files / Components
-- `backend/app/detection/result_service.py`, `backend/app/detection/results_repository.py`, `backend/tests/test_day37_*.py`
+### Actual Files / Components
+- `backend/app/detection/models.py`, `backend/app/detection/result_service.py`, `backend/app/detection/results_repository.py`, `backend/tests/test_day37_adapter_json_guards.py`
 
 ### Dependencies & Coordination
-- Pranjal's concrete `FeatureExtractorProtocol` output schema & `FeatureSetContract` fields; no frontend work by Shreyash.
+- Verified against Pranjal's `DeterministicFeatureExtractor` (`app/events/features.py`) and `SigmaDetectionEngine` (`app/detection/sigma_engine.py`); frontend stays untouched (`runtime` Sigma hook remains disabled in HTTP/Kafka until Days 38–40).
 
 ### Acceptance Criteria & Verification Approach
-- Feature snapshots produced from Sysmon, Zeek, Suricata, Auth, and Windows EventLog normalized events serialize deterministically into `detection_results.feature_snapshot` in live PostgreSQL without exceeding size/type invariants.
+- Adapter outputs identical `EventFeatures` across all 5 sources; invalid JSON/oversized payloads reject cleanly pre-transaction with zero `AsyncSession` poisoning; Sigma `rule_metadata == {}` and `explanation_data` canonical contract verified; `test_day37_adapter_json_guards.py`, Day 36 tests, `compileall`, `verify.py`, and full backend suite pass.
 
 ### Explicit Out-of-Scope Items
-- Behavioral/historical `temporal.time_since_last_event_from_host` or `behavioral.*` features, ML feature scaling, and Sigma rule authoring.
+- Enabling runtime Sigma detection hook in HTTP/Kafka (`Days 38–40`), behavioral/historical `temporal.time_since_last_event_from_host` or `behavioral.*` features, ML models, OpenAI integration, Week 7 alerts/incidents, and modifying `ChangeLog.md`/`Decisions.md`/`Flow.md`.
 
 ---
 

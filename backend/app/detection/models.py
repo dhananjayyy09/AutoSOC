@@ -154,6 +154,12 @@ class DetectionResultRecord(Base):
     Supports multiple rule/detector results per NormalizedEvent while guaranteeing
     idempotency for identical `(source_event_id, detector_type, detector_id, detector_version)`.
     Matches app.detection.schemas.DetectionResult and docs/security/security-data-contract.md §5.
+
+    Rule metadata contract (Day 37):
+      - `explanation_data` is the canonical storage column for Sigma rule & match
+        metadata (`rule_title`, `rule_hash`, `rule_status`, `logsource`, `matched_fields`).
+      - `rule_metadata` intentionally defaults to `{}` for Sigma results to avoid
+        duplicating `explanation_data` or creating conflicting sources of truth.
     """
 
     __tablename__ = "detection_results"
