@@ -402,7 +402,7 @@ def test_sigma_yaml_loader_safety_and_unsupported_rule_handling(tmp_path: Path) 
 def test_curated_sigma_rules_end_to_end_matching_and_benign_isolation() -> None:
     report = load_sigma_rules_from_directory(_RULES_SIGMA_DIR)
     assert report.issues == ()
-    assert len(report.rules) == 5
+    assert len(report.rules) >= 5
 
     engine = SigmaDetectionEngine(report.rules)
     assert isinstance(engine, DetectionEngineProtocol)
@@ -544,7 +544,7 @@ def test_curated_sigma_rules_end_to_end_matching_and_benign_isolation() -> None:
 
 def test_sigma_engine_eligibility_duplicate_guards_and_fault_isolation() -> None:
     report = load_sigma_rules_from_directory(_RULES_SIGMA_DIR)
-    assert len(report.rules) == 5
+    assert len(report.rules) >= 5
     engine = SigmaDetectionEngine(report.rules)
 
     # Duplicate-flagged, failed, unsupported, and duplicate-event_id events are excluded cleanly

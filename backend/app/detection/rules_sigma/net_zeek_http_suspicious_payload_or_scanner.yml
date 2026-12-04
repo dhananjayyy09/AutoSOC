@@ -1,0 +1,34 @@
+title: Zeek HTTP Suspicious Script Staging or Offensive Scanner
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d2003
+status: experimental
+description: Detects Zeek HTTP transactions requesting high-risk script/payload staging URIs or using well-known offensive scanner User-Agents.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1071/001/
+logsource:
+  product: zeek
+  service: http
+detection:
+  sel_staging_uri:
+    method:
+      - 'GET'
+      - 'POST'
+    uri|endswith:
+      - '.hta'
+      - '.ps1'
+      - '.vbs'
+      - '.vbe'
+  sel_scanner_ua:
+    user_agent|contains:
+      - 'sqlmap'
+      - 'nikto'
+      - 'masscan'
+      - 'nuclei'
+  condition: sel_staging_uri or sel_scanner_ua
+falsepositives:
+  - Authorized vulnerability scanning or internal PowerShell repository downloads
+level: medium
+tags:
+  - attack.command_and_control
+  - attack.t1071.001

@@ -1,0 +1,31 @@
+title: Linux Sudo Interactive Root Shell or Auth Configuration Tampering
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d2004
+status: experimental
+description: Detects sudo executions targeting root to spawn interactive shells or modify sudoers/shadow files.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1548/003/
+logsource:
+  product: linux
+  service: sudo
+detection:
+  selection:
+    action: 'sudo_command'
+    target_user: 'root'
+  sel_risk_cmd:
+    command|contains:
+      - '/bin/bash'
+      - '/bin/sh'
+      - 'visudo'
+      - '/etc/sudoers'
+      - '/etc/shadow'
+      - 'chmod u+s'
+      - 'chmod +s'
+  condition: selection and sel_risk_cmd
+falsepositives:
+  - Authorized root maintenance sessions via interactive sudo shell or visudo
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.t1548.003

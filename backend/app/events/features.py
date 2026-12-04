@@ -267,11 +267,11 @@ def _extract_file_extension(event_dict: Dict[str, Any], meta: Dict[str, Any]) ->
     source_fields = meta.get("source_fields") if isinstance(meta.get("source_fields"), dict) else {}
     fileinfo = source_fields.get("fileinfo") if isinstance(source_fields.get("fileinfo"), dict) else {}
     candidates = (
-        meta.get("process_path"),
         source_fields.get("TargetFilename"),
         source_fields.get("target_filename"),
         source_fields.get("filename"),
         fileinfo.get("filename"),
+        meta.get("process_path"),
     )
     for raw_path in candidates:
         cleaned = _clean_str(raw_path)
