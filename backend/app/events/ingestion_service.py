@@ -167,11 +167,19 @@ class IngestionService:
         """
         validation_result = self.validate_envelope_payload(payload)
         record = await self.persist_raw_receipt(session, validation_result)
+        # Snapshot raw and normalized attributes before downstream post-persist hooks
+        # so an internal DB rollback inside an isolated stage never expires response fields.
+        raw_ingestion_id = record.ingestion_id
+        raw_source_type = record.source_type
+        raw_processing_status = record.processing_status
+        raw_possible_duplicate = record.possible_duplicate
+        raw_received_at = record.received_at
 
         event_id: Optional[str] = None
         norm_status: Optional[str] = None
         enrichment_status: Optional[str] = None
         norm_record: Optional[NormalizedEvent] = None
+        norm_raw_truncated = False
 
         if normalization_service is not None:
             norm_status = "failed"
@@ -181,10 +189,14 @@ class IngestionService:
                 )
                 event_id = norm_record.event_id
                 norm_status = norm_record.normalization_status
+                norm_raw_truncated = (
+                    isinstance(norm_record.event_metadata, dict)
+                    and norm_record.event_metadata.get("raw_truncated") is True
+                )
             except Exception as exc:
                 logger.error(
                     "Post-ingest normalization failed for ingestion_id=%s: %s",
-                    record.ingestion_id,
+                    raw_ingestion_id,
                     type(exc).__name__,
                 )
 
@@ -203,7 +215,7 @@ class IngestionService:
                 enrichment_status = EnrichmentStatusEnum.FAILED.value
                 logger.error(
                     "Post-ingest enrichment failed for ingestion_id=%s: %s",
-                    record.ingestion_id,
+                    raw_ingestion_id,
                     type(exc).__name__,
                 )
 
@@ -222,30 +234,25 @@ class IngestionService:
             except Exception as exc:
                 logger.error(
                     "Post-ingest detection hook failed for ingestion_id=%s event_id=%s: %s",
-                    record.ingestion_id,
+                    raw_ingestion_id,
                     event_id,
                     type(exc).__name__,
                 )
 
         is_raw_truncated = bool(
-            validation_result.raw_truncated
-            or (
-                norm_record is not None
-                and isinstance(norm_record.event_metadata, dict)
-                and norm_record.event_metadata.get("raw_truncated") is True
-            )
+            validation_result.raw_truncated or norm_raw_truncated
         )
 
         return EventIngestionResponse(
-            ingestion_id=record.ingestion_id,
+            ingestion_id=raw_ingestion_id,
             event_id=event_id,
-            source_type=SourceTypeEnum(record.source_type),
-            status=record.processing_status,
+            source_type=SourceTypeEnum(raw_source_type),
+            status=raw_processing_status,
             normalization_status=norm_status,
             enrichment_status=enrichment_status,
-            possible_duplicate=record.possible_duplicate,
+            possible_duplicate=raw_possible_duplicate,
             raw_truncated=is_raw_truncated,
-            received_at=format_utc_iso(record.received_at),
+            received_at=format_utc_iso(raw_received_at),
             warnings=[w.message for w in validation_result.warnings],
         )
 

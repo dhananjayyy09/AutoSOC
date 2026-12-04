@@ -518,7 +518,9 @@ class KafkaIngestionBridge:
             )
 
         # 4. Inspect normalization disposition: unsupported/failed route to DLQ; accepted commits
-        norm_status = str(norm_record.normalization_status or "").lower()
+        norm_status_raw = norm_record.normalization_status
+        norm_status = str(norm_status_raw or "").lower()
+        norm_event_id = norm_record.event_id
         if norm_status == NormalizationStatusEnum.UNSUPPORTED.value:
             err_msg = (
                 norm_record.normalization_errors[0]
@@ -575,7 +577,7 @@ class KafkaIngestionBridge:
 
         if (
             self._detection_hook is not None
-            and norm_record.event_id is not None
+            and norm_event_id is not None
             and norm_status
             in (
                 NormalizationStatusEnum.NORMALIZED.value,
@@ -591,7 +593,7 @@ class KafkaIngestionBridge:
                 logger.warning(
                     "Post-normalization detection hook failed for ingestion_id=%s event_id=%s [type=%s].",
                     env.ingestion_id,
-                    norm_record.event_id,
+                    norm_event_id,
                     type(exc).__name__,
                 )
 
@@ -600,8 +602,8 @@ class KafkaIngestionBridge:
             outcome="persisted" if committed else "failed_no_commit",
             committed=committed,
             ingestion_id=env.ingestion_id,
-            event_id=norm_record.event_id,
-            normalization_status=norm_record.normalization_status,
+            event_id=norm_event_id,
+            normalization_status=norm_status_raw,
             attempts=1,
         )
 

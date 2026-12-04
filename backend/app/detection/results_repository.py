@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
 from app.detection.models import DetectionResultRecord
-from app.detection.repository import _safe_rollback
+from app.detection.repository import _release_read_transaction, _safe_rollback
 from app.events.validation import _UUID_V4_CANONICAL_RE
 
 logger = logging.getLogger("autosoc")
@@ -122,6 +122,30 @@ async def get_existing_detection_result_for_detector(
         raise DetectionResultPersistenceError("Failed to look up detection result") from exc
 
 
+async def _resolve_duplicate_detection_result(
+    session: AsyncSession,
+    record: DetectionResultRecord,
+) -> Optional[DetectionResultRecord]:
+    """Resolve an existing persisted DetectionResultRecord after a unique-key conflict."""
+    existing = await get_existing_detection_result_for_detector(
+        session,
+        source_event_id=record.source_event_id,
+        detector_type=record.detector_type,
+        detector_id=record.detector_id,
+        detector_version=record.detector_version,
+    )
+    if existing is None:
+        existing = await get_detection_result_by_id(session, record.detection_id)
+    if existing is not None:
+        logger.info(
+            "Resolved duplicate detection_result idempotently detection_id=%s source_event_id=%s detector_id=%s",
+            existing.detection_id,
+            existing.source_event_id,
+            existing.detector_id,
+        )
+    return existing
+
+
 async def persist_detection_result(
     session: AsyncSession,
     record: DetectionResultRecord,
@@ -134,7 +158,22 @@ async def persist_detection_result(
     detector_id, detector_version)` or `detection_id` resolves idempotently.
     """
     try:
-        session.add(record)
+        begin_nested = getattr(session, "begin_nested", None)
+        if callable(begin_nested):
+            try:
+                async with begin_nested():
+                    session.add(record)
+                    await session.flush()
+            except IntegrityError as exc:
+                if _is_detection_result_unique_conflict(exc):
+                    existing = await _resolve_duplicate_detection_result(session, record)
+                    if existing is not None:
+                        await _release_read_transaction(session)
+                        return existing, "deduplicated"
+                raise
+        else:
+            session.add(record)
+
         await session.commit()
         await session.refresh(record)
         logger.info(
@@ -148,22 +187,9 @@ async def persist_detection_result(
     except IntegrityError as exc:
         await _safe_rollback(session)
         if _is_detection_result_unique_conflict(exc):
-            existing = await get_existing_detection_result_for_detector(
-                session,
-                source_event_id=record.source_event_id,
-                detector_type=record.detector_type,
-                detector_id=record.detector_id,
-                detector_version=record.detector_version,
-            )
-            if existing is None:
-                existing = await get_detection_result_by_id(session, record.detection_id)
+            existing = await _resolve_duplicate_detection_result(session, record)
             if existing is not None:
-                logger.info(
-                    "Resolved duplicate detection_result idempotently detection_id=%s source_event_id=%s detector_id=%s",
-                    existing.detection_id,
-                    existing.source_event_id,
-                    existing.detector_id,
-                )
+                await _release_read_transaction(session)
                 return existing, "deduplicated"
         _log_results_db_error(
             "persist_detection_result",
