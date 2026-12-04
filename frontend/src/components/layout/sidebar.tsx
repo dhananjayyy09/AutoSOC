@@ -35,25 +35,31 @@ const navigation = [
   { name: "Settings", href: "/settings", icon: Settings },
 ]
 
-export function Sidebar() {
+interface SidebarProps {
+  className?: string
+  onNavigate?: () => void
+}
+
+export function Sidebar({ className, onNavigate }: SidebarProps) {
   const pathname = usePathname()
 
   return (
-    <div className="flex h-full w-64 flex-col border-r bg-sidebar text-sidebar-foreground">
+    <div className={cn("flex h-full w-64 flex-col border-r bg-sidebar text-sidebar-foreground", className)}>
       <div className="flex h-16 items-center border-b px-6">
-        <Link href="/" className="flex items-center gap-2 font-bold tracking-tight text-lg text-primary">
+        <Link href="/" onClick={onNavigate} className="flex items-center gap-2 font-bold tracking-tight text-lg text-primary">
           <Activity className="h-6 w-6" />
           <span>AutoSOC</span>
         </Link>
       </div>
       <div className="flex-1 overflow-auto py-4">
-        <nav className="grid gap-1 px-4">
+        <nav aria-label="Sidebar navigation" className="grid gap-1 px-4">
           {navigation.map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
             return (
               <Link
                 key={item.name}
                 href={item.href}
+                onClick={onNavigate}
                 className={cn(
                   "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
                   isActive 

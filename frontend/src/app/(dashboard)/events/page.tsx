@@ -226,10 +226,10 @@ export default function EventsPage() {
     >
       <div className="space-y-6">
         <div className="grid gap-6 xl:grid-cols-12">
-          <div className="xl:col-span-5">
+          <div className="min-w-0 xl:col-span-5">
             <EventIngestionForm onSuccess={handleIngestionSuccess} />
           </div>
-          <div className="xl:col-span-7">
+          <div className="min-w-0 xl:col-span-7">
             <RecentEventsList
               refreshTrigger={refreshTrigger}
               selectedIngestionId={selectedEvent?.ingestion_id ?? null}

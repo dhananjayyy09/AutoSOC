@@ -945,14 +945,20 @@ def test_live_kafka_postgres_redis_end_to_end_and_dlq_publish() -> None:
                         pipeline_stage=PipelineFailureStage.INGESTION,
                     ),
                 )
-                await live_kafka.publish_raw_envelope(contract)
-
-                # Consume with dedicated test group and drive KafkaIngestionBridge -> live PG + DLQ
+                # Consume with dedicated test group at tail offset before publishing so prior backlog cannot starve polling
                 group_id = f"day34-live-test-{uuid4().hex[:8]}"
                 consumer = await asyncio.to_thread(
-                    live_kafka.create_consumer, group_id=group_id, auto_offset_reset="earliest"
+                    live_kafka.create_consumer, group_id=group_id, auto_offset_reset="latest"
                 )
                 await asyncio.to_thread(consumer.subscribe, [KafkaTopic.RAW_SURICATA.value])
+                for _ in range(30):
+                    await asyncio.to_thread(consumer.poll, 0.25)
+                    assigned = await asyncio.to_thread(consumer.assignment)
+                    if assigned:
+                        await asyncio.to_thread(consumer.poll, 0.1)
+                        break
+
+                await live_kafka.publish_raw_envelope(contract)
 
                 bridge = KafkaIngestionBridge(
                     kafka=live_kafka,

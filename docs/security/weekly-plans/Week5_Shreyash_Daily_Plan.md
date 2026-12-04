@@ -3,8 +3,8 @@
 **Owner:** Shreyash (Senior Frontend Engineer — Next.js, TypeScript, Tailwind, Dashboard UX, API Integration & Frontend Testing)
 **Roadmap Position:** Phase 2 — Security Data Layer | Week 5: Parsing and Normalization
 **Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/phase2-implementation-plan.md), [security-data-contract.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/security-data-contract.md), [security-event-model.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/security-event-model.md)
-**Verified Baseline:** `develop` (`149818b`, integrating Day 33 commit `a644f30`)
-**Active Branch:** `feature/shreyash/day34`
+**Verified Baseline:** `develop` (`24fed4b`, integrating `integration/day34` `38ae65f`)
+**Active Branch:** `feature/shreyash/day35`
 **Scope Notice:** This document tracks **Shreyash's** frontend engineering work only. DJ's backend storage/Redis/Kafka infrastructure and Pranjal's parsers/normalizers appear strictly as external API and data dependencies.
 
 ---
@@ -26,6 +26,7 @@ No pre-existing `docs/security/weekly-plans/Week5_Shreyash_Daily_Plan.md` file e
 | **Day 31** | `77cbfeb` (merged `670967d`) | Strengthened API envelope/UUID validation, error classification, secret redaction, and failure-state UI tests. | `CARRY-FORWARD` |
 | **Day 32** | `a39ffd4` (merged `35ea800`, `599092e`) | Audited normalized event TypeScript contracts against backend `NormalizedEventResponse`, hardened nullables and unsafe metadata sanitization, and added adversarial security + contract regression tests. | `CARRY-FORWARD` |
 | **Day 33** | `01139e2` (merged `abafd01`, `a644f30`, `149818b`) | Corrected Sysmon form to `Sysmon (XML only)` with valid EventID=1 XML sample, added backend `SourceTypeEnum` filter-only parity (`windows_event_log`, `auditd`, `osquery`), surfaced `possible_duplicate` Explorer badges + `raw_truncated`/`timestamp_future`/`timestamp_stale` detail indicators, and aligned 64 KiB HTTP 422 guidance. | `CARRY-FORWARD` |
+| **Day 34** | `38ae65f` (merged into `develop` `24fed4b`) | Added Validation & Integrity Flags, Process & Identity Metadata, and collapsible redacted `metadata.source_fields` panels; expanded Zeek selector to 7 log types + `sudo`/`su` auth samples + `windows_event_log` active ingestion option; updated Day 34 Jest suites (`30/30` sequential pass reported). | `CARRY-FORWARD` |
 
 ---
 
@@ -56,12 +57,17 @@ No pre-existing `docs/security/weekly-plans/Week5_Shreyash_Daily_Plan.md` file e
 
 ---
 
-## 3. Day 35 Plan — Week 5 Contract Verification & Live Browser E2E Sign-Off (Planned)
+## 3. Day 35 Plan & Execution Status — Week 5 Contract Verification & Live Browser E2E Sign-Off
 
 > Note: Week 6 detection UI work must not begin until Day 35 Week 5 verification and live integration sign-off complete.
 
-| Task ID | Task | Classification | Deliverables & UI Flows | External Dependencies | Acceptance Criteria |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **D35-F1** | **Normalized-Event Contract & Post-Merge Selector Sync**: reconcile Day 34 frontend tests against integrated `develop` backend responses (`NormalizedEventMetadata` flags, 7x Zeek logs, Linux `sshd`/`sudo`/`su`, and `windows_event_log` selector activation **only if** Pranjal's Day 34 parser merge into `develop` removes `windows_event_log` from `_UNSUPPORTED_SOURCES`). | `CARRY-FORWARD` / `PROPOSED` | Contract tests for all integrated Day 34 payload shapes (`conn`, `dns`, `http`, `ssl`, `files`, `weird`, `notice`, `sysmon`, `suricata`, `auth`, and `windows_event_log` if merged). | Merged `feature/pranjal/day34` & `feature/dj/day34` on `develop`. | 100% schema/UI parity across all merged sources with zero unverified ingestion claims. |
-| **D35-F2** | **Live Stack Browser E2E Campaign (`/events`)**: execute end-to-end Playwright / Chrome DevTools UI verification against running Next.js + FastAPI + PostgreSQL + Redis + Kafka stack covering: (a) Sysmon XML submission & JSON rejection `422`; (b) Zeek TSV/JSON ingestion & Explorer filtering; (c) duplicate submission `possible_duplicate` visibility across Explorer and `NormalizedEventView`; (d) Validation & Integrity Flags, Process & Identity Metadata, Source-Native Fields panel expand/collapse & responsive layout on desktop + mobile viewports. | `ORIGINAL` / `PROPOSED` | Live browser E2E run log + console/network error-free verification report + keyboard navigation/accessibility audit. | Running PostgreSQL (with Migration 008), Redis, Kafka, FastAPI backend (`uvicorn`), and Chrome / Playwright runtime. | Zero console errors, zero uncaught page errors, all live UI flows verified end-to-end with real persisted records. |
-| **D35-F3** | **Week 5 Frontend Closeout Documentation**: record final verified test/E2E matrix and document Week 6 readiness handoff prerequisites (without starting Week 6 feature/detection UI implementation prematurely). | `PROPOSED` | Day 35 completion report mapping every Week 5 contract test & live browser scenario to evidence. | D35-F1 and D35-F2 completion. | Week 5 closure approved before transitioning to Phase 2 Week 6. |
+| Task ID | Task | Classification | Status | Verification Evidence |
+| :--- | :--- | :--- | :--- | :--- |
+| **D35-F1** | **Normalized-Event Contract & Post-Merge Selector Sync**: verified frontend `SupportedParserSource` (`zeek`, `suricata`, `sysmon`, `auth`, `windows_event_log`), 7 Zeek log types (`conn`, `dns`, `http`, `ssl`, `files`, `weird`, `notice`), Explorer `SOURCE_OPTIONS`/`STATUS_OPTIONS`/`CATEGORY_OPTIONS`, nullable `NormalizedSecurityEvent` fields, metadata flags, and secret redaction against integrated `develop` (`24fed4b` / `38ae65f`). | `CARRY-FORWARD` / `PROPOSED` | **VERIFIED** | `tsc --noEmit` (0), `npm run lint` (0), Jest focused (9 suites / 69 tests), full `--runInBand` (31 suites / 389 tests), full `--maxWorkers=2` (31 suites / 389 tests), plus `day35-layout-verification.test.tsx`. |
+| **D35-F2** | **Live Stack Browser E2E Campaign**: executed Playwright headless Microsoft Edge (`158.0.4370.45`) against live Next.js (`localhost:3000`) + FastAPI (`localhost:8000`) + Docker Postgres/Redis/Qdrant/Kafka across `/`, `/dashboard`, `/events`, `/detections`, `/alerts`; fixed critical production build CSS omission (`next build --webpack` -> `next build`) and responsive layout/mobile drawer + `#main-content` skip-link defects (`1440x900`, `768x1024`, `390x844`). Google Chrome was absent on host (`DevToolsActivePort` root cause); route-mocked Edge test also exercised `raw_truncated`/`timestamp_future`/`timestamp_stale`/`>1200`-char toggle. | `ORIGINAL` / `PROPOSED` | **VERIFIED** | Edge `158.0.4370.45` E2E run (`E2E_EXIT:0`), SSR HTML checks (`200 OK` with CSS & `#main-content`), zero uncaught `pageerror`, zero horizontal overflow on desktop/tablet/mobile (`docScrollWidth === innerWidth`). |
+| **D35-F3** | **Week 5 Frontend Closeout Documentation**: recorded complete Week 5 verification matrix, environment limitations (no Chrome binary on host; `raw_truncated`/`timestamp_future`/`timestamp_stale` checked via Jest + route-mocked Edge), and Week 6 handoff readiness without starting Week 6 features. | `PROPOSED` | **VERIFIED** | Updated `Week5_Shreyash_Daily_Plan.md`, committed Day 35 fixes/tests cleanly on `feature/shreyash/day35`, verified all listeners stopped (`NO_LISTENERS_3000_8000`). |
+
+
+### Central Integration Verification & Closure (`integration/day35`)
+- **Unified Post-Merge Verification on `integration/day35`:** `npx tsc --noEmit` (`0`), `npm run lint` (`0 errors, 0 warnings`), focused `day35-layout-verification.test.tsx` (`1/1` suite, `3/3` tests), full serial Jest (`31/31` suites, `389/389` tests), full parallel Jest `--maxWorkers=2` (`31/31` suites, `389/389` tests), `npm run build` (`17/17` static pages), SSR HTML `HTTP 200` on `/dashboard`, `/events`, `/detections`, `/alerts`, and live Playwright browser E2E (`Microsoft Edge Chromium 158.0.4370.45`, zero `pageerror`, zero failed network requests, zero horizontal overflow across `1440x900` / `768x1024` / `390x844`).
+- **Remaining Non-Blocking Limitations Preserved:** Google Chrome unavailable on host (Edge Chromium used cleanly); `raw_truncated`, `timestamp_future`, and `timestamp_stale` badge/banner paths verified via Jest + route-mocked Edge check rather than live backend clock-skew/truncation ingestion fixtures. Phase 2 Week 5 formally closed (`INTEGRATION ACCEPTED WITH NON-BLOCKING LIMITATIONS`).

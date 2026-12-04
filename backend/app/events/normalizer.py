@@ -1477,6 +1477,21 @@ def _map_auth(
     }
     if redacted_command is not None:
         source_fields["command"] = redacted_command
+    if parsed.get("program") == "sudo" and isinstance(source_fields.get("message"), str):
+        # Ensure short `-p` password flags in raw sudo `COMMAND=...` tails are redacted consistently.
+        msg_text = source_fields["message"]
+        if isinstance(raw_command, str) and raw_command.strip() and redacted_command is None:
+            source_fields["message"] = re.sub(
+                r"((?:^|;\s*)COMMAND=).+$",
+                r"\1[REDACTED]",
+                msg_text,
+            )
+        else:
+            source_fields["message"] = re.sub(
+                r"((?:^|;\s*)COMMAND=)(.+)$",
+                lambda m: m.group(1) + redact_command_line(m.group(2)),
+                msg_text,
+            )
 
     metadata: Dict[str, Any] = {
         "ingest_time": envelope["ingest_time"],

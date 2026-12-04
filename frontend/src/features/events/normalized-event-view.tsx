@@ -415,7 +415,7 @@ export function NormalizedEventView({
       <CardContent className="space-y-6">
         <div className="grid gap-6 lg:grid-cols-2">
           {/* Raw Ingestion Evidence */}
-        <section aria-label="Raw ingestion envelope" className="space-y-3 rounded-md border bg-muted/20 p-4">
+        <section aria-label="Raw ingestion envelope" className="min-w-0 space-y-3 rounded-md border bg-muted/20 p-4">
           <div className="flex items-center justify-between gap-2 border-b pb-2">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <FileCode2 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -467,7 +467,7 @@ export function NormalizedEventView({
         </section>
 
         {/* Normalized Security Event */}
-        <section aria-label="Normalized security event" className="space-y-3 rounded-md border bg-muted/20 p-4">
+        <section aria-label="Normalized security event" className="min-w-0 space-y-3 rounded-md border bg-muted/20 p-4">
           <div className="flex items-center justify-between gap-2 border-b pb-2">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
