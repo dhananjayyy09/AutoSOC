@@ -544,6 +544,7 @@ export const MAX_QUERY_OFFSET = 10_000;
 export const MAX_SEARCH_LENGTH = 128;
 export const MAX_EVENT_TYPE_LENGTH = 64;
 export const MAX_RULE_ID_LENGTH = 64;
+export const RULE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const DEFAULT_DETECTIONS_EVALUATE_LIMIT = 500;
 export const MAX_DETECTIONS_EVALUATE_LIMIT = 2000;
 export const MAX_DETECTIONS_RULE_IDS = 32;
@@ -561,6 +562,13 @@ export const UUID_V4_RE =
 
 export function isValidUuidV4(value: unknown): boolean {
   return typeof value === "string" && UUID_V4_RE.test(value.trim());
+}
+
+/** Validates detection rule IDs against backend contracts._RULE_ID_PATTERN (<= 64 chars). */
+export function isValidRuleId(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_RULE_ID_LENGTH && RULE_ID_PATTERN.test(trimmed);
 }
 
 const VALID_EVENT_SOURCE_TYPES: ReadonlySet<string> = new Set([

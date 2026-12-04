@@ -968,6 +968,118 @@ export interface DetectionEvaluationResponse {
   detections: DetectionResponse[];
 }
 
+// ---------------------------------------------------------------------------
+// Week 6 Foundation Contracts: Feature Extraction & Per-Event DetectionResult
+// Aligned with backend/app/events/schemas.py (EventFeatures) and
+// backend/app/detection/schemas.py (DetectionResult & DetectorTypeEnum).
+// Internal pipeline DTOs only — no dedicated HTTP API endpoints exposed yet.
+// ---------------------------------------------------------------------------
+
+/** Categorical features derived from validated normalized event metadata (EventFeatures.categorical). */
+export interface CategoricalFeatures {
+  event_type: string;
+  event_category: EventCategory | string;
+  source: SecurityEventSource | string;
+  protocol?: EventProtocol | string | null;
+  severity: number;
+  is_internal_src?: boolean | null;
+  is_internal_dst?: boolean | null;
+}
+
+/** Network-boundary and port features (EventFeatures.network). */
+export interface NetworkFeatures {
+  src_ip_private?: boolean | null;
+  dst_ip_private?: boolean | null;
+  dst_port_well_known?: boolean | null;
+  dst_port_suspicious?: boolean | null;
+  geo_country_src?: string | null;
+  geo_country_dst?: string | null;
+  is_external_to_internal?: boolean | null;
+}
+
+/** Process execution features excluding historical host baselines (EventFeatures.process). */
+export interface ProcessFeatures {
+  process_name?: string | null;
+  has_encoded_command?: boolean | null;
+  command_line_length?: number | null;
+  parent_child_suspicious?: boolean | null;
+  is_lolbin?: boolean | null;
+}
+
+/** File indicator features derived from hash and path metadata (EventFeatures.file). */
+export interface FileFeatures {
+  has_hash?: boolean | null;
+  hash_known_malware?: boolean | null;
+  file_extension?: string | null;
+}
+
+/** DNS domain structure and Shannon entropy features (EventFeatures.dns). */
+export interface DnsFeatures {
+  domain_length?: number | null;
+  subdomain_count?: number | null;
+  tld?: string | null;
+  domain_entropy?: number | null;
+}
+
+/** Event UTC calendar/clock features excluding inter-event intervals (EventFeatures.temporal). */
+export interface TemporalFeatures {
+  hour_of_day?: number | null;
+  day_of_week?: number | null;
+  is_business_hours?: boolean | null;
+}
+
+/**
+ * Structured deterministic feature set produced by backend FeatureExtractorProtocol.
+ * Excludes deferred behavioral.* and temporal.time_since_last_event_from_host fields.
+ */
+export interface EventFeatures {
+  categorical: CategoricalFeatures;
+  network: NetworkFeatures;
+  process: ProcessFeatures;
+  file: FileFeatures;
+  dns: DnsFeatures;
+  temporal: TemporalFeatures;
+}
+
+/** Detection mechanism enumeration aligned with backend DetectorTypeEnum. */
+export type DetectorType =
+  | "rule_sigma"
+  | "ml_classification"
+  | "ml_anomaly"
+  | "correlation"
+  | "threat_intel";
+
+/** Structured evidence entry inside DetectionResult.evidence (backend EvidenceItem). */
+export interface DetectionEvidenceItem {
+  field: string;
+  value: unknown;
+  indicator?: string | null;
+}
+
+/**
+ * Canonical per-event detection result emitted by Week 6 Sigma evaluation and
+ * reconstructed by backend DetectionResultPipelineService.to_detection_result_dto().
+ */
+export interface DetectionResult {
+  detection_id: string;
+  created_at: string;
+  source_event_id: string;
+  source_event_ref: DetectionEvidenceRef;
+  detector_type: DetectorType;
+  detector_id: string;
+  detector_version: string;
+  severity: number;
+  confidence: number;
+  matched_indicators: string[];
+  evidence: DetectionEvidenceItem[];
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  explanation?: string | null;
+  explanation_data?: Record<string, unknown> | null;
+  raw_score?: number | null;
+  feature_snapshot?: EventFeatures | Record<string, unknown> | null;
+}
+
 /** Presentation state for a verified backend metadata boolean integrity flag (Day 34). */
 export interface NormalizedIntegrityFlagState {
   flag: "possible_duplicate" | "raw_truncated" | "timestamp_future" | "timestamp_stale";
