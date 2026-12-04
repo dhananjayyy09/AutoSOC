@@ -25,6 +25,7 @@ from sigma.conditions import (
     ConditionValueExpression,
 )
 from sigma.exceptions import SigmaConditionError, SigmaError
+from sigma.processing.conditions import LogsourceCondition
 from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
 from sigma.processing.transformations import FieldMappingTransformation
 from sigma.rule import SigmaRule
@@ -79,15 +80,48 @@ _RULE_ID_SANITIZE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 # Canonical mapping from Sigma rule fields -> AutoSOC NormalizedSecurityEvent / EventFeatures paths
 AUTOSOC_SIGMA_FIELD_MAP: Dict[str, str | List[str]] = {
+    # Common host, identity, and Windows/Auth event context
     "EventID": "metadata.source_fields.EventID",
+    "EventType": "metadata.source_fields.EventType",
     "Computer": "host",
     "Hostname": "host",
     "User": "user",
-    "SubjectUserName": "user",
     "TargetUserName": ["metadata.source_fields.TargetUserName", "user"],
+    "TargetDomainName": ["metadata.source_fields.TargetDomainName", "metadata.user_domain"],
+    "TargetUserSid": "metadata.source_fields.TargetUserSid",
+    "TargetLogonId": "metadata.source_fields.TargetLogonId",
+    "TargetServerName": "metadata.source_fields.TargetServerName",
+    "TargetInfo": "metadata.source_fields.TargetInfo",
+    "SubjectUserName": "metadata.source_fields.SubjectUserName",
+    "SubjectDomainName": "metadata.source_fields.SubjectDomainName",
+    "SubjectUserSid": "metadata.source_fields.SubjectUserSid",
+    "SubjectLogonId": "metadata.source_fields.SubjectLogonId",
+    "LogonType": [
+        "metadata.source_fields.LogonType",
+        "metadata.source_fields.logon_type",
+    ],
+    "logon_type_name": "metadata.source_fields.logon_type_name",
+    "WorkstationName": "metadata.source_fields.WorkstationName",
+    "IpAddress": ["metadata.source_fields.IpAddress", "source_ip"],
+    "IpPort": ["metadata.source_fields.IpPort", "source_port"],
+    "AuthenticationPackageName": "metadata.source_fields.AuthenticationPackageName",
+    "LogonProcessName": "metadata.source_fields.LogonProcessName",
+    "Status": "metadata.source_fields.Status",
+    "SubStatus": "metadata.source_fields.SubStatus",
+    "FailureReason": [
+        "metadata.source_fields.FailureReason",
+        "metadata.source_fields.failure_reason",
+    ],
+    "Channel": "metadata.source_fields.Channel",
+    "Provider_Name": "metadata.source_fields.Provider",
+    # Process, file, and registry telemetry (Sysmon EventIDs 1, 10, 11, 12, 13 & Windows)
     "Image": ["metadata.process_path", "process"],
     "NewProcessName": ["metadata.process_path", "process"],
-    "ProcessName": "process",
+    "ProcessName": [
+        "metadata.source_fields.ProcessName",
+        "metadata.process_path",
+        "process",
+    ],
     "CommandLine": "command_line",
     "ParentImage": "metadata.parent_process",
     "ParentProcessName": "metadata.parent_process",
@@ -100,30 +134,174 @@ AUTOSOC_SIGMA_FIELD_MAP: Dict[str, str | List[str]] = {
         "metadata.source_fields.CurrentDirectory",
         "metadata.source_fields.working_directory",
     ],
+    "ProcessId": ["metadata.pid", "metadata.source_fields.ProcessId"],
+    "ParentProcessId": [
+        "metadata.parent_pid",
+        "metadata.source_fields.ParentProcessId",
+    ],
+    "ProcessGuid": [
+        "metadata.source_fields.ProcessGuid",
+        "metadata.source_fields.ProcessGUID",
+    ],
+    "ParentProcessGuid": [
+        "metadata.source_fields.ParentProcessGuid",
+        "metadata.source_fields.ParentProcessGUID",
+    ],
+    "RuleName": "metadata.source_fields.RuleName",
     "TargetFilename": "metadata.source_fields.TargetFilename",
+    "CreationUtcTime": "metadata.source_fields.CreationUtcTime",
     "TargetObject": "metadata.source_fields.TargetObject",
+    "Details": "metadata.source_fields.Details",
     "TargetImage": "metadata.source_fields.TargetImage",
     "SourceImage": "metadata.source_fields.SourceImage",
+    "SourceProcessId": "metadata.source_fields.SourceProcessId",
+    "TargetProcessId": "metadata.source_fields.TargetProcessId",
+    "SourceProcessGUID": "metadata.source_fields.SourceProcessGUID",
+    "TargetProcessGUID": "metadata.source_fields.TargetProcessGUID",
+    "SourceThreadId": "metadata.source_fields.SourceThreadId",
+    "SourceUser": ["metadata.source_fields.SourceUser", "user"],
+    "TargetUser": ["metadata.source_fields.TargetUser", "user"],
     "GrantedAccess": "metadata.source_fields.GrantedAccess",
     "CallTrace": "metadata.source_fields.CallTrace",
+    "Hashes": ["metadata.source_fields.Hashes", "file_hash"],
+    # Network / DNS / Zeek (dns, conn, http, ssl, files)
     "QueryName": "domain",
     "query": "domain",
     "SourceIp": "source_ip",
     "src_ip": "source_ip",
+    "id.orig_h": "source_ip",
     "DestinationIp": "destination_ip",
     "dst_ip": "destination_ip",
     "dest_ip": "destination_ip",
+    "id.resp_h": "destination_ip",
     "SourcePort": "source_port",
     "src_port": "source_port",
+    "id.orig_p": "source_port",
     "DestinationPort": "destination_port",
     "dst_port": "destination_port",
     "dest_port": "destination_port",
+    "id.resp_p": "destination_port",
     "Protocol": "protocol",
     "proto": "protocol",
-    "LogonType": [
-        "metadata.source_fields.LogonType",
-        "metadata.source_fields.logon_type",
+    "log_type": "metadata.source_fields.log_type",
+    "uid": "metadata.source_fields.uid",
+    "service": ["metadata.source_fields.service", "protocol"],
+    "qtype_name": "metadata.source_fields.qtype_name",
+    "rcode_name": "metadata.source_fields.rcode_name",
+    "answers": "metadata.source_fields.answers",
+    "method": "metadata.source_fields.method",
+    "uri": "metadata.source_fields.uri",
+    "user_agent": "metadata.source_fields.user_agent",
+    "status_code": "metadata.source_fields.status_code",
+    "status_msg": "metadata.source_fields.status_msg",
+    "referrer": "metadata.source_fields.referrer",
+    "trans_depth": "metadata.source_fields.trans_depth",
+    "request_body_len": "metadata.source_fields.request_body_len",
+    "response_body_len": "metadata.source_fields.response_body_len",
+    "orig_mime_types": "metadata.source_fields.orig_mime_types",
+    "resp_mime_types": "metadata.source_fields.resp_mime_types",
+    "orig_fuids": "metadata.source_fields.orig_fuids",
+    "resp_fuids": "metadata.source_fields.resp_fuids",
+    "cs-method": [
+        "metadata.source_fields.method",
+        "metadata.source_fields.http.http_method",
     ],
+    "c-uri": ["metadata.source_fields.uri", "metadata.source_fields.http.url"],
+    "cs-host": [
+        "metadata.source_fields.host",
+        "metadata.source_fields.http.hostname",
+        "domain",
+    ],
+    "cs-user-agent": [
+        "metadata.source_fields.user_agent",
+        "metadata.source_fields.http.http_user_agent",
+    ],
+    "sc-status": [
+        "metadata.source_fields.status_code",
+        "metadata.source_fields.http.status",
+    ],
+    "server_name": ["metadata.source_fields.server_name", "domain"],
+    "cipher": "metadata.source_fields.cipher",
+    "curve": "metadata.source_fields.curve",
+    "version": "metadata.source_fields.version",
+    "ssl_version": "metadata.source_fields.version",
+    "ssl_history": "metadata.source_fields.ssl_history",
+    "validation_status": "metadata.source_fields.validation_status",
+    "next_protocol": "metadata.source_fields.next_protocol",
+    "resumed": "metadata.source_fields.resumed",
+    "established": "metadata.source_fields.established",
+    "cert_chain_fuids": "metadata.source_fields.cert_chain_fuids",
+    "client_cert_chain_fuids": "metadata.source_fields.client_cert_chain_fuids",
+    "subject": ["metadata.source_fields.subject", "metadata.source_fields.tls.subject"],
+    "issuer": ["metadata.source_fields.issuer", "metadata.source_fields.tls.issuerdn"],
+    "ja3": ["metadata.source_fields.ja3", "metadata.source_fields.tls.ja3.hash"],
+    "ja3s": ["metadata.source_fields.ja3s", "metadata.source_fields.tls.ja3s.hash"],
+    "fuid": "metadata.source_fields.fuid",
+    "tx_hosts": "metadata.source_fields.tx_hosts",
+    "rx_hosts": "metadata.source_fields.rx_hosts",
+    "conn_uids": "metadata.source_fields.conn_uids",
+    "mime_type": [
+        "metadata.source_fields.mime_type",
+        "metadata.source_fields.fileinfo.mime_type",
+    ],
+    "filename": [
+        "metadata.source_fields.filename",
+        "metadata.source_fields.fileinfo.filename",
+    ],
+    "extracted": "metadata.source_fields.extracted",
+    "analyzers": "metadata.source_fields.analyzers",
+    "seen_bytes": "metadata.source_fields.seen_bytes",
+    "total_bytes": "metadata.source_fields.total_bytes",
+    "missing_bytes": "metadata.source_fields.missing_bytes",
+    "overflow_bytes": "metadata.source_fields.overflow_bytes",
+    "timedout": "metadata.source_fields.timedout",
+    "parent_fuid": "metadata.source_fields.parent_fuid",
+    "file_source": "metadata.source_fields.source",
+    "sha256": ["metadata.hashes.sha256", "metadata.source_fields.sha256"],
+    "sha1": ["metadata.hashes.sha1", "metadata.source_fields.sha1"],
+    "md5": ["metadata.hashes.md5", "metadata.source_fields.md5"],
+    "file_hash": "file_hash",
+    # Suricata EVE alert and protocol sub-objects
+    "alert.signature": "metadata.source_fields.alert.signature",
+    "signature": "metadata.source_fields.alert.signature",
+    "alert.signature_id": "metadata.source_fields.alert.signature_id",
+    "signature_id": "metadata.source_fields.alert.signature_id",
+    "alert.category": "metadata.source_fields.alert.category",
+    "signature_category": "metadata.source_fields.alert.category",
+    "alert.severity": "metadata.source_fields.alert.severity",
+    "source_severity": "metadata.source_severity",
+    "alert.action": "metadata.source_fields.alert.action",
+    "alert.gid": "metadata.source_fields.alert.gid",
+    "alert.rev": "metadata.source_fields.alert.rev",
+    "app_proto": "metadata.source_fields.app_proto",
+    "flow_id": "metadata.source_fields.flow_id",
+    "in_iface": "metadata.source_fields.in_iface",
+    "payload_printable": "metadata.source_fields.payload_printable",
+    "http.hostname": ["metadata.source_fields.http.hostname", "domain"],
+    "http.url": "metadata.source_fields.http.url",
+    "http.http_method": "metadata.source_fields.http.http_method",
+    "http.http_user_agent": "metadata.source_fields.http.http_user_agent",
+    "http.status": "metadata.source_fields.http.status",
+    "tls.sni": ["metadata.source_fields.tls.sni", "domain"],
+    "dns.rrname": ["metadata.source_fields.dns.rrname", "domain"],
+    "fileinfo.filename": "metadata.source_fields.fileinfo.filename",
+    "fileinfo.magic": "metadata.source_fields.fileinfo.magic",
+    "fileinfo.sha256": [
+        "metadata.source_fields.fileinfo.sha256",
+        "metadata.hashes.sha256",
+    ],
+    # Linux auth syslog (sshd, sudo)
+    "program": ["metadata.source_fields.program", "process"],
+    "auth_format": "metadata.source_fields.auth_format",
+    "auth_method": "metadata.source_fields.auth_method",
+    "outcome": "metadata.source_fields.outcome",
+    "action": ["metadata.source_fields.action", "metadata.source_fields.alert.action"],
+    "invalid_user": "metadata.source_fields.invalid_user",
+    "target_user": "metadata.source_fields.target_user",
+    "tty": "metadata.source_fields.tty",
+    "working_directory": "metadata.source_fields.working_directory",
+    "command": ["metadata.source_fields.command", "command_line"],
+    "message": "metadata.source_fields.message",
 }
 
 # Supported logsource scopes -> normalized target event_types (empty tuple allows any normalized event)
@@ -138,7 +316,13 @@ _SUPPORTED_LOGSOURCE_CATEGORIES: Dict[Optional[str], Tuple[str, ...]] = {
     "dns": ("network.dns",),
     "network_connection": ("network.connection",),
     "firewall": ("network.connection", "alert.ids"),
+    "ids": ("alert.ids", "alert.anomaly"),
+    "proxy": ("network.http",),
+    "webserver": ("network.http",),
     "file_event": ("file.create", "file.modify", "file.delete", "file.rename"),
+    "file_change": ("file.modify",),
+    "file_delete": ("file.delete",),
+    "file_rename": ("file.rename",),
     "registry_event": ("registry.create", "registry.modify", "registry.delete"),
     "registry_set": ("registry.modify",),
     "registry_add": ("registry.create",),
@@ -151,12 +335,30 @@ _SUPPORTED_LOGSOURCE_SERVICES: Dict[Optional[str], Tuple[str, ...]] = {
     "sysmon": (),
     "security": ("auth.logon", "auth.logoff", "auth.failure"),
     "sshd": ("auth.logon", "auth.logoff", "auth.failure"),
-    "sudo": ("auth.logon", "auth.failure"),
+    "sudo": ("auth.logon", "auth.logoff", "auth.failure"),
     "dns": ("network.dns",),
     "conn": ("network.connection",),
     "http": ("network.http",),
+    "ssl": ("network.connection",),
+    "tls": ("network.connection",),
+    "files": ("file.create",),
+    "weird": ("network.alert",),
     "alert": ("alert.ids", "alert.anomaly"),
     None: (),
+}
+_SERVICE_ALLOWED_PRODUCTS: Dict[str, FrozenSet[Optional[str]]] = {
+    "sysmon": frozenset({None, "windows"}),
+    "security": frozenset({None, "windows"}),
+    "sshd": frozenset({None, "linux"}),
+    "sudo": frozenset({None, "linux"}),
+    "conn": frozenset({None, "zeek"}),
+    "ssl": frozenset({None, "zeek"}),
+    "tls": frozenset({None, "zeek"}),
+    "files": frozenset({None, "zeek"}),
+    "weird": frozenset({None, "zeek"}),
+    "dns": frozenset({None, "zeek", "suricata"}),
+    "http": frozenset({None, "zeek", "suricata"}),
+    "alert": frozenset({None, "suricata", "zeek"}),
 }
 
 _SUPPORTED_AST_TYPES = (
@@ -250,9 +452,45 @@ def build_autosoc_sigma_pipeline() -> ProcessingPipeline:
         name="autosoc-normalized-v0.2.1",
         items=[
             ProcessingItem(
+                identifier="autosoc-zeek-http-host",
+                rule_conditions=[
+                    LogsourceCondition(product="zeek", service="http"),
+                ],
+                transformation=FieldMappingTransformation(
+                    {"host": ["metadata.source_fields.host", "domain"]}
+                ),
+            ),
+            ProcessingItem(
+                identifier="autosoc-zeek-proxy-host",
+                rule_conditions=[
+                    LogsourceCondition(product="zeek", category="proxy"),
+                ],
+                transformation=FieldMappingTransformation(
+                    {"host": ["metadata.source_fields.host", "domain"]}
+                ),
+            ),
+            ProcessingItem(
+                identifier="autosoc-zeek-webserver-host",
+                rule_conditions=[
+                    LogsourceCondition(product="zeek", category="webserver"),
+                ],
+                transformation=FieldMappingTransformation(
+                    {"host": ["metadata.source_fields.host", "domain"]}
+                ),
+            ),
+            ProcessingItem(
+                identifier="autosoc-zeek-files-source",
+                rule_conditions=[
+                    LogsourceCondition(product="zeek", service="files"),
+                ],
+                transformation=FieldMappingTransformation(
+                    {"source": "metadata.source_fields.source"}
+                ),
+            ),
+            ProcessingItem(
                 identifier="autosoc-field-mapping",
                 transformation=FieldMappingTransformation(AUTOSOC_SIGMA_FIELD_MAP),
-            )
+            ),
         ],
     )
 
@@ -323,6 +561,12 @@ def _resolve_target_event_types(
         raise SigmaUnsupportedRuleError(f"Unsupported Sigma logsource.category '{cat_key}'")
     if svc_key not in _SUPPORTED_LOGSOURCE_SERVICES:
         raise SigmaUnsupportedRuleError(f"Unsupported Sigma logsource.service '{svc_key}'")
+    if svc_key is not None and prod_key not in _SERVICE_ALLOWED_PRODUCTS.get(
+        svc_key, frozenset({None})
+    ):
+        raise SigmaUnsupportedRuleError(
+            f"Incompatible Sigma logsource product '{prod_key}' and service '{svc_key}'"
+        )
 
     cat_types = _SUPPORTED_LOGSOURCE_CATEGORIES[cat_key]
     svc_types = _SUPPORTED_LOGSOURCE_SERVICES[svc_key]

@@ -3,8 +3,8 @@
 **Owner:** Pranjal (Cybersecurity Data Processing, Feature Extraction & Threat-Detection Engineering)  
 **Roadmap Position:** Phase 2 — Security Data Layer | Week 6: Feature Extraction and Detection  
 **Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L203-L303), [security-data-contract.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md#L322-L478), [detection-pipeline.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/detection-pipeline.md#L199-L260), [Week5_Pranjal_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week5_Pranjal_Daily_Plan.md)  
-**Verified Baseline:** `develop` (`56087d6`, integrating `origin/integration/day35` `5d89dfc`, `PIPELINE_VERSION == "0.2.1"`)  
-**Branch:** `feature/pranjal/day36`  
+**Verified Baseline:** `develop` (`3f6fffa`, integrating `origin/integration/day36` `a6a482a`, `PIPELINE_VERSION == "0.2.1"`)
+**Branch:** `feature/pranjal/day37`
 **Scope Notice:** Tracks Pranjal's feature extraction, pySigma pipeline, curated Sigma rules, and `DetectionResult` logic only. DJ's database/API persistence and Shreyash's frontend rendering appear strictly as coordinated interface dependencies.
 
 ---
@@ -38,15 +38,33 @@
 
 ---
 
-## 2. Days 37–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
+## 2. Day 37 — Source-Specific Sigma Mappings, Feature Preservation & Persistence Alignment *(Implemented)*
 
-### Day 37 (Week 6, Day 2) — Feature Extraction & Sigma Field-Mapping Expansion *(Advisory)*
-- **Objective:** Extend `sigma_pipeline.py` field/logsource coverage across Sysmon EventID 10 (`process_access`: `TargetImage`, `GrantedAccess`), EventID 11 (`file_event`), EventID 12/13 (`registry_event`), Zeek HTTP/SSL/Files, Suricata EVE alerts, Windows Security (`4624`/`4625`/`4648`), and Linux `sudo`/`sshd`.
-- **Planned Files:** `backend/app/detection/sigma_pipeline.py`, `backend/app/events/features.py` (refinements if needed), `backend/tests/test_day37_sigma_field_mappings.py`.
-- **Dependencies / Coordination:** Confirm any new `DetectionResult` storage fields (`detector_type`, `mitre_techniques`, `evidence`, `feature_snapshot`) with DJ before DJ writes Week 6 DB migrations (`detection_results`).
-- **Acceptance Criteria:** Multi-source Sigma logsource mappings resolve cleanly across Windows, Sysmon, Zeek, Suricata, and Linux Auth fixtures without altering `NormalizedSecurityEvent` v0.2.1.
-- **Verification Approach:** Unit mapping + modifier coverage tests (`|re`, `|all`, `|startswith`, `|endswith`, `|base64offset`, `|cidr`, numeric compare) across real normalized telemetry from all 5 sources.
-- **Out of Scope:** Live DB schema edits (DJ-owned), ML models, behavioral aggregations.
+- **Project Week / Day:** Week 6, Day 2 (Project Day 37).
+- **Objective:** Expand `sigma_pipeline.py` and `sigma_engine.py` across Sysmon (`10, 11, 12, 13`), Zeek (`http, ssl, files`), Suricata EVE `alert`, Windows EventLog (`4624, 4625, 4648`), and Linux `auth` (`sudo, sshd`) using verified Week 5 normalized fields, align `DetectionResult` / `rule_metadata` vs `explanation_data` cleanly with DJ's PostgreSQL persistence layer, preserve deterministic feature extraction, and add a small verified set of curated rules.
+- **Pranjal Workstream Tasks Implemented:**
+  1. **Expanded pySigma Source & Field Mappings (`sigma_pipeline.py`):**
+     - Added explicit verified field mappings for Sysmon EventIDs `10` (`TargetImage`, `SourceImage`, `GrantedAccess`, `CallTrace`, `SourceUser`, `TargetUser`, `SourceProcessId`, `TargetProcessId`, `SourceProcessGUID`, `TargetProcessGUID`, `SourceThreadId`, `RuleName`), `11` (`TargetFilename`, `CreationUtcTime`, `ProcessId`), and `12`/`13` (`EventType`, `TargetObject`, `Details`).
+     - Added Zeek mappings across `http` (`method`, `uri`, `user_agent`, `status_code`, `status_msg`, `referrer`, `trans_depth`, `request_body_len`, `response_body_len`, `orig_mime_types`, `resp_mime_types`, `orig_fuids`, `resp_fuids`, proxy aliases `cs-method`/`c-uri`/`cs-host`/`cs-user-agent`/`sc-status`), `ssl` (`server_name`, `cipher`, `version`/`ssl_version`, `curve`, `ssl_history`, `validation_status`, `next_protocol`, `resumed`, `established`, `cert_chain_fuids`, `client_cert_chain_fuids`, `subject`, `issuer`, `ja3`, `ja3s`), `files` (`fuid`, `tx_hosts`, `rx_hosts`, `conn_uids`, `mime_type`, `filename`, `extracted`, `analyzers`, `seen_bytes`, `total_bytes`, `missing_bytes`, `overflow_bytes`, `timedout`, `parent_fuid`, `file_source`, `sha256`/`sha1`/`md5`/`file_hash`), plus conditional `LogsourceCondition` rules in `build_autosoc_sigma_pipeline()` mapping `host` -> `["metadata.source_fields.host", "domain"]` for Zeek HTTP/proxy/webserver and `source` -> `"metadata.source_fields.source"` for Zeek `files`.
+     - Added Suricata EVE `alert` mappings (`alert.signature`/`signature`, `alert.signature_id`/`signature_id`, `alert.category`/`signature_category`, `alert.severity`, `source_severity`, `alert.action`, `alert.gid`, `alert.rev`, `app_proto`, `flow_id`, `in_iface`, `payload_printable`, and embedded `http.*`/`tls.sni`/`dns.rrname`/`fileinfo.*`).
+     - Fixed Windows Auth (`windows_event_log`: `4624`, `4625`, `4648`) mappings: mapped `SubjectUserName` explicitly to `metadata.source_fields.SubjectUserName` (instead of overwriting `TargetUserName`), mapped `ProcessName` to `["metadata.source_fields.ProcessName", "metadata.process_path", "process"]`, and added `TargetDomainName`, `SubjectDomainName`, `TargetServerName`, `TargetInfo`, `IpAddress`, `IpPort`, `WorkstationName`, `Status`, `SubStatus`, `FailureReason`, `AuthenticationPackageName`, `LogonProcessName`, `Channel`, `Provider_Name`, and `logon_type_name`.
+     - Added Linux Auth (`auth`: `sudo`, `sshd`) mappings: `program`, `auth_format`, `auth_method`, `outcome`, `action`, `invalid_user`, `target_user` (`metadata.source_fields.target_user` only), `tty`, `working_directory`, `command`, `message`.
+     - Expanded supported logsource scopes (`ids`, `proxy`, `webserver`, `file_change`, `file_delete`, `file_rename`; services `ssl`, `tls`, `files`, `weird`; `sudo` including `auth.logoff`) and added explicit incompatible product/service rejection (`_SERVICE_ALLOWED_PRODUCTS` raising `SigmaUnsupportedRuleError`).
+  2. **Engine Isolation, Evidence Redaction & Persistence Alignment (`sigma_engine.py` & `features.py`):**
+     - Enforced Zeek `log_type` isolation in `_rule_matches_logsource()` so `ssl`/`tls` and `conn` never cross-match on shared `network.connection`, tightened `sshd`/`sudo` isolation on `auth`, refined `SigmaExists` for empty collections, and ensured `EvidenceItem.value` / indicators run `redact_sensitive_text` cleanly before truncation.
+     - Aligned `SigmaDetectionEngine.evaluate()` with DJ's [result_service.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/result_service.py) & [DetectionResultRecord](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/models.py#L140-L250): added `build_sigma_rule_metadata()` populating non-empty `rule_metadata` JSONB via `DetectionEngineProtocol.evaluate()`, trimmed `explanation_data` to non-duplicative match context (`rule_title`, `matched_fields`, `indicator_count`), and extended `sigma_result_to_detection_candidate(..., rule_metadata=...)`.
+     - Refined [features.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/features.py#L266-L286) `_extract_file_extension` candidate order (`TargetFilename` / `filename` ahead of `process_path`) so Sysmon EventID 11 (`file.create`) extracts the created file's extension rather than the spawning process's `.exe` while preserving `process_path` fallback for `process.create`.
+  3. **Cautious Curated Rule Expansion (`rules_sigma/`):** Added 4 verified single-event rules (9 total rules loaded with zero issues):
+     - `win_sysmon_lsass_process_access.yml` (`T1003.001` — Sysmon EventID 10 LSASS access)
+     - `win_sysmon_registry_run_key_persistence.yml` (`T1547.001` — Sysmon EventID 13 Run-key persistence)
+     - `net_zeek_http_suspicious_payload_or_scanner.yml` (`T1071.001` — Zeek HTTP payload staging / scanner UA)
+     - `lin_sudo_suspicious_privilege_shell_or_tamper.yml` (`T1548.003` — Linux `sudo` root shell / auth file tampering)
+  4. **Verification Suite:** Created [test_day37_source_mappings_sigma.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day37_source_mappings_sigma.py) covering positive, negative, missing, malformed, and cross-source isolation cases across all expanded sources, `DeterministicFeatureExtractor` parity, DJ persistence alignment, and HTTP/Kafka non-activation checks; updated Day 36 rule-directory count guards from `== 5` to `>= 5` in [test_day36_feature_sigma_foundation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day36_feature_sigma_foundation.py) and [test_day36_central_integration.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day36_central_integration.py).
+- **Explicit Out of Scope Preserved:** HTTP `/ingest` & Kafka ingestion auto-activation, ML scoring, behavioral rolling-window features, `time_since_last_event_from_host`, Week 7 alert deduplication, OpenAI, and roadmap/log docs.
+
+---
+
+## 3. Days 38–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
 
 ### Day 38 (Week 6, Day 3) — Detection Engine Convergence & Read-Only Rule Registry Integration *(Advisory)*
 - **Objective:** Coordinate unifying `SigmaDetectionEngine` execution alongside DJ's `DetectionService` / `RuleRegistry` workflow so stored normalized events can be evaluated by both deterministic Day 28 threshold rules and Week 6 Sigma YAML rules cleanly.

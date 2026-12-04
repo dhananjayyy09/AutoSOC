@@ -1,0 +1,42 @@
+title: LSASS Process Access by Non-System Binary
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d2001
+status: experimental
+description: Detects Sysmon ProcessAccess events targeting lsass.exe with credential-reading access masks from non-system executables.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1003/001/
+logsource:
+  category: process_access
+  product: windows
+  service: sysmon
+detection:
+  selection:
+    EventID: 10
+    TargetImage|endswith: '\lsass.exe'
+    GrantedAccess:
+      - '0x1010'
+      - '0x1410'
+      - '0x1438'
+      - '0x143a'
+      - '0x1418'
+      - '0x1f0fff'
+      - '0x1f1fff'
+      - '0x1f2fff'
+      - '0x1f3fff'
+      - '0x1fffff'
+  filter_system:
+    SourceImage|endswith:
+      - '\svchost.exe'
+      - '\csrss.exe'
+      - '\wininit.exe'
+      - '\services.exe'
+      - '\lsass.exe'
+      - '\MsMpEng.exe'
+  condition: selection and not filter_system
+falsepositives:
+  - Authorized EDR, antivirus, or backup agents opening LSASS handles
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1003.001
