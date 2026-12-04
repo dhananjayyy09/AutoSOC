@@ -1076,6 +1076,7 @@ export interface DetectionResult {
   mitre_techniques: string[];
   explanation?: string | null;
   explanation_data?: Record<string, unknown> | null;
+  rule_metadata?: Record<string, unknown> | null;
   raw_score?: number | null;
   feature_snapshot?: EventFeatures | Record<string, unknown> | null;
 }

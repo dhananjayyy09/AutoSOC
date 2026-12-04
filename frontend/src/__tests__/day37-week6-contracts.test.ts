@@ -156,8 +156,17 @@ describe("Day 37 Backend-Confirmed Week 6 Contracts", () => {
       explanation: "Sigma rule 'Encoded PowerShell Command Execution' matched process.create",
       explanation_data: {
         rule_title: "Encoded PowerShell Command Execution",
-        rule_status: "experimental",
         matched_fields: ["command_line"],
+        indicator_count: 1,
+      },
+      rule_metadata: {
+        rule_id: "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+        title: "Encoded PowerShell Command Execution",
+        rule_version: "1.0.0",
+        rule_hash: "sha256:0123456789abcdef",
+        status: "experimental",
+        level: "high",
+        logsource: { product: "windows", category: "process_creation" },
       },
       raw_score: null,
       feature_snapshot: features,
@@ -167,6 +176,7 @@ describe("Day 37 Backend-Confirmed Week 6 Contracts", () => {
     expect(sigmaResult.confidence).toBe(1.0);
     expect(sigmaResult.mitre_tactics).toEqual(["TA0002"]);
     expect(sigmaResult.mitre_techniques).toEqual(["T1059.001"]);
+    expect(sigmaResult.rule_metadata?.status).toBe("experimental");
     expect(isValidUuidV4(sigmaResult.detection_id)).toBe(true);
     expect(isValidRuleId(sigmaResult.detector_id)).toBe(true);
 
@@ -187,10 +197,12 @@ describe("Day 37 Backend-Confirmed Week 6 Contracts", () => {
       mitre_techniques: [],
       explanation: null,
       explanation_data: null,
+      rule_metadata: null,
       raw_score: 0.75,
       feature_snapshot: null,
     };
     expect(minimalResult.explanation).toBeNull();
+    expect(minimalResult.rule_metadata).toBeNull();
     expect(minimalResult.feature_snapshot).toBeNull();
 
     const supportedTypes: DetectorType[] = [

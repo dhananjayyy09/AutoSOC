@@ -114,17 +114,22 @@ def detection_result_to_record(
     Map a validated DetectionResult contract object to a validated, isolated
     DetectionResultRecord ORM entity without mutating caller inputs.
 
-    Rule metadata contract (Day 37):
-      - `explanation_data` carries canonical Sigma rule/match metadata
-        (`rule_title`, `rule_hash`, `rule_status`, `logsource`, `matched_fields`).
-      - `rule_metadata` intentionally stays `{}` unless explicitly provided by a
-        downstream persistence caller.
+    Rule metadata contract (Day 37 reconciled):
+      - `explanation_data` carries per-event match explanation details
+        (`rule_title`, `matched_fields`, `indicator_count` for Sigma; SHAP/attribution for ML).
+      - `rule_metadata` carries compact Sigma rule catalog provenance
+        (`rule_id`, `title`, `rule_version`, `rule_hash`, `status`, `level`, `logsource`),
+        sourced from explicit `rule_metadata` override or `result.rule_metadata`,
+        and defaulting to `{}` for non-Sigma detectors or legacy rows.
     """
     dumped = result.model_dump()
     source_ref = copy.deepcopy(
         dict(dumped.get("source_event_ref") or _default_source_event_ref(norm_record))
     )
     detector_type_val = _unwrap_enum(dumped["detector_type"])
+    effective_rule_meta = (
+        rule_metadata if rule_metadata is not None else dumped.get("rule_metadata")
+    )
 
     record = DetectionResultRecord(
         detection_id=str(dumped["detection_id"]),
@@ -147,7 +152,7 @@ def detection_result_to_record(
         mitre_techniques=[str(x) for x in (dumped.get("mitre_techniques") or [])],
         explanation=dumped.get("explanation"),
         explanation_data=copy.deepcopy(dumped.get("explanation_data")),
-        rule_metadata=copy.deepcopy(dict(rule_metadata or {})),
+        rule_metadata=copy.deepcopy(dict(effective_rule_meta or {})),
         raw_score=dumped.get("raw_score"),
         feature_snapshot=copy.deepcopy(dumped.get("feature_snapshot")),
     )
@@ -159,7 +164,7 @@ def to_detection_result_dto(record: DetectionResultRecord) -> DetectionResult:
     """Reconstruct a canonical DetectionResult contract DTO from a DetectionResultRecord."""
     return DetectionResult(
         detection_id=record.detection_id,
-        created_at=_format_utc_iso(record.created_at),
+        created_at=_format_utc_iso(record.created_at or datetime.now(timezone.utc)),
         source_event_id=record.source_event_id,
         source_event_ref=SourceEventRef(**(record.source_event_ref or {})),
         detector_type=DetectorTypeEnum(record.detector_type),
@@ -172,9 +177,10 @@ def to_detection_result_dto(record: DetectionResultRecord) -> DetectionResult:
         mitre_tactics=list(record.mitre_tactics or []),
         mitre_techniques=list(record.mitre_techniques or []),
         explanation=record.explanation,
-        explanation_data=record.explanation_data,
+        explanation_data=copy.deepcopy(record.explanation_data),
+        rule_metadata=copy.deepcopy(record.rule_metadata) if record.rule_metadata else None,
         raw_score=record.raw_score,
-        feature_snapshot=record.feature_snapshot,
+        feature_snapshot=copy.deepcopy(record.feature_snapshot),
     )
 
 
@@ -256,7 +262,6 @@ class DetectionResultPipelineService:
             if not isinstance(item, dict):
                 continue
             payload = copy.deepcopy(item)
-            rule_meta = payload.pop("rule_metadata", None)
             payload.setdefault("detection_id", str(uuid4()))
             payload.setdefault("created_at", now_iso)
             payload["source_event_id"] = str(normalized_event.event_id)
@@ -270,7 +275,6 @@ class DetectionResultPipelineService:
                 detection_result_to_record(
                     validated,
                     norm_record=normalized_event,
-                    rule_metadata=rule_meta if isinstance(rule_meta, dict) else None,
                 )
             )
 

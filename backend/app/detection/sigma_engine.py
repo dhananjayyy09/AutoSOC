@@ -493,6 +493,7 @@ def sigma_result_to_detection_candidate(
     )
     meta_title = (
         (rule_metadata or {}).get("title")
+        or (result.rule_metadata or {}).get("title")
         or (result.explanation_data or {}).get("rule_title")
         or result.detector_id
     )
@@ -652,6 +653,7 @@ class SigmaDetectionEngine:
                     "matched_fields": [item.field for item in clean_ev],
                     "indicator_count": len(clean_ind),
                 },
+                rule_metadata=build_sigma_rule_metadata(meta),
                 raw_score=None,
                 feature_snapshot=feat_snapshot,
             )
@@ -718,11 +720,7 @@ class SigmaDetectionEngine:
         `DetectionEngineProtocol` async entry point returning serialized `DetectionResult`
         payloads paired with compact `rule_metadata` for `DetectionResultPipelineService`.
         """
-        out: List[Dict[str, Any]] = []
-        for loaded_rule, res in self._evaluate_event_pairs(
-            normalized_event, features=features
-        ):
-            payload = res.model_dump()
-            payload["rule_metadata"] = build_sigma_rule_metadata(loaded_rule.metadata)
-            out.append(payload)
-        return out
+        return [
+            res.model_dump()
+            for _, res in self._evaluate_event_pairs(normalized_event, features=features)
+        ]

@@ -49,19 +49,19 @@ Validate normalized-event adapter compatibility against Pranjal's implemented `F
   - Updated `normalized_event_to_pipeline_dict()` and `detection_result_to_record()` to use `copy.deepcopy`, unwrap `Enum` values, normalize aware `datetime` values, and guard `created_at=None`.
 - **`[PROPOSED]` Deterministic JSON & Payload-Size Validation (`results_repository.py`):**
   - Added `DetectionResultValidationError`, `sanitize_detection_json_field()`, and `validate_detection_result_record_payloads()` rejecting non-finite floats (`NaN`/`Inf`), NUL bytes, non-string/oversized keys (`>128`), nesting depth (`>16`), unsupported Python objects, and oversized payloads anchored to existing project limits (`16_384` bytes for `feature_snapshot`/`explanation_data`/`rule_metadata`/`source_event_ref`; `65_536` bytes for `evidence`/`matched_indicators`) BEFORE touching `AsyncSession`.
-- **`[PROPOSED]` Rule Metadata Persistence Contract Resolution (`models.py`, `result_service.py`, `results_repository.py`):**
-  - Documented that `explanation_data` remains the single canonical storage column for Sigma rule & match metadata (`rule_title`, `rule_hash`, `rule_status`, `logsource`, `matched_fields`), while `rule_metadata` intentionally defaults to `{}` without duplicate copying.
+- **`[PROPOSED]` Rule Metadata Persistence Contract Resolution (`schemas.py`, `models.py`, `result_service.py`, `results_repository.py`):**
+  - Reconciled cleanly with Pranjal (`SigmaDetectionEngine`) and Shreyash (`DetectionResult` TS contract) during Central Integration without schema/DDL changes: `explanation_data` stores per-event match explanation details (`rule_title`, `matched_fields`, `indicator_count` for Sigma; SHAP/attribution for ML), while `rule_metadata` stores compact rule catalog provenance (`rule_id`, `title`, `rule_version`, `rule_hash`, `status`, `level`, `logsource`) and defaults to `{}` (DTO `None`) for non-Sigma or legacy rows without duplicating JSONB payloads.
 - **`[PROPOSED]` Live PostgreSQL Query Plan Audit:**
-  - Executed `EXPLAIN (ANALYZE, BUFFERS)` against live `detection_results` (`LIVE_ROW_COUNT=0`); confirmed index scans for `detection_id` (`uq_detection_results_detection_id`), `source_event_id` (`idx_detection_results_source_event_id`), `detector_id` (`idx_detection_results_detector_id`), and `detector_type` (`idx_detection_results_detector_type`), and documented empty-table planner behavior for `Q2` and `Q7` without adding speculative indexes.
+  - Verified Migration 009 indexes in `pg_indexes` and executed live `EXPLAIN (ANALYZE, BUFFERS)` across all 7 repository query patterns on `detection_results` + `normalized_events` (`test_day37_adapter_json_guards.py` and `test_day37_central_integration.py`), documenting small-table planner behavior without adding speculative indexes.
 
-### Actual Files / Components
-- `backend/app/detection/models.py`, `backend/app/detection/result_service.py`, `backend/app/detection/results_repository.py`, `backend/tests/test_day37_adapter_json_guards.py`
+- ### Actual Files / Components
+- `backend/app/detection/schemas.py`, `backend/app/detection/models.py`, `backend/app/detection/result_service.py`, `backend/app/detection/results_repository.py`, `backend/tests/test_day37_adapter_json_guards.py`, `backend/tests/test_day37_central_integration.py`
 
 ### Dependencies & Coordination
-- Verified against Pranjal's `DeterministicFeatureExtractor` (`app/events/features.py`) and `SigmaDetectionEngine` (`app/detection/sigma_engine.py`); frontend stays untouched (`runtime` Sigma hook remains disabled in HTTP/Kafka until Days 38–40).
+- Verified against Pranjal's `DeterministicFeatureExtractor` (`app/events/features.py`) and `SigmaDetectionEngine` (`app/detection/sigma_engine.py`); reconciled `DetectionResult.rule_metadata` across backend Pydantic, SQLAlchemy ORM, and Shreyash's TypeScript `DetectionResult` contract; runtime Sigma hook remains `None` by default in HTTP/Kafka until Days 38–40.
 
 ### Acceptance Criteria & Verification Approach
-- Adapter outputs identical `EventFeatures` across all 5 sources; invalid JSON/oversized payloads reject cleanly pre-transaction with zero `AsyncSession` poisoning; Sigma `rule_metadata == {}` and `explanation_data` canonical contract verified; `test_day37_adapter_json_guards.py`, Day 36 tests, `compileall`, `verify.py`, and full backend suite pass.
+- Adapter outputs identical `EventFeatures` across all 5 sources; invalid JSON/oversized payloads reject cleanly pre-transaction with zero `AsyncSession` poisoning; reconciled non-duplicative `explanation_data` vs `rule_metadata` contract (`{}` for non-Sigma/legacy) round-trips end-to-end; `test_day37_adapter_json_guards.py`, `test_day37_central_integration.py`, Day 36 tests, `compileall`, `verify.py`, and full backend suite pass.
 
 ### Explicit Out-of-Scope Items
 - Enabling runtime Sigma detection hook in HTTP/Kafka (`Days 38–40`), behavioral/historical `temporal.time_since_last_event_from_host` or `behavioral.*` features, ML models, OpenAI integration, Week 7 alerts/incidents, and modifying `ChangeLog.md`/`Decisions.md`/`Flow.md`.

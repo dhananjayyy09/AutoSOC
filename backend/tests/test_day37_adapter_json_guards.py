@@ -10,8 +10,8 @@ Tests Day 37 DJ objectives cleanly without activating the runtime Sigma hook in 
      `rule_metadata`, `explanation_data`, `evidence`) with rejection of non-finite floats,
      unsupported objects, NUL bytes, excessive nesting, and oversized payloads (no silent
      truncation), plus `AsyncSession` preservation and HTTP/Kafka fault isolation.
-  C. Resolved rule metadata contract (`explanation_data` canonical for Sigma rules,
-     `rule_metadata == {}` intentionally by default without duplicate drift).
+  C. Reconciled rule metadata contract (`explanation_data` for per-event match tree,
+     `rule_metadata` for compact Sigma rule catalog provenance, `{}` when omitted).
   D. Live PostgreSQL round-trip, un-poisoned AsyncSession transaction recovery after
      validation failure, SAVEPOINT duplicate-conflict idempotency, and `EXPLAIN` query plans.
 """
@@ -39,6 +39,7 @@ from app.db.session import _init_db_schema, close_db, engine as global_db_engine
 from app.detection.models import DetectionResultRecord  # noqa: E402
 from app.detection.result_service import (  # noqa: E402
     DetectionResultPipelineService,
+    detection_result_to_record,
     normalized_event_to_pipeline_dict,
     to_detection_result_dto,
 )
@@ -53,7 +54,7 @@ from app.detection.results_repository import (  # noqa: E402
     persist_detection_results_batch,
     query_detection_results,
 )
-from app.detection.schemas import DetectorTypeEnum  # noqa: E402
+from app.detection.schemas import DetectionResult, DetectorTypeEnum  # noqa: E402
 from app.detection.sigma_engine import SigmaDetectionEngine  # noqa: E402
 from app.detection.sigma_pipeline import load_sigma_rules_from_directory  # noqa: E402
 from app.events.features import DeterministicFeatureExtractor, FeatureExtractionError  # noqa: E402
@@ -407,7 +408,8 @@ def test_day37_json_validation_unsupported_types_limits_and_immutability() -> No
 
 def test_day37_rule_metadata_contract_and_http_kafka_isolation() -> None:
     """
-    Verify Sigma rule metadata contract (`explanation_data` canonical, `rule_metadata == {}`),
+    Verify reconciled Day 37 metadata contract (`explanation_data` for match tree,
+    `rule_metadata` for compact Sigma rule catalog provenance, `{}` when omitted),
     DTO round-trip, and validation fault isolation in HTTP IngestionService & KafkaIngestionBridge.
     """
     report = load_sigma_rules_from_directory(_RULES_DIR)
@@ -446,12 +448,51 @@ def test_day37_rule_metadata_contract_and_http_kafka_isolation() -> None:
         rec = sess.detection_result_rows[0]
         assert rec.explanation_data is not None
         assert "rule_title" in rec.explanation_data
-        assert "rule_hash" in rec.explanation_data
         assert "matched_fields" in rec.explanation_data
-        # Canonical Day 37 rule metadata contract: rule_metadata stays empty unless explicitly extended
-        assert rec.rule_metadata == {}
+        assert "indicator_count" in rec.explanation_data
+        # Non-duplicative separation: catalog provenance stays in rule_metadata, not duplicated in explanation_data
+        assert "rule_hash" not in rec.explanation_data
+        assert "logsource" not in rec.explanation_data
+        assert isinstance(rec.rule_metadata, dict) and rec.rule_metadata
+        assert rec.rule_metadata["rule_id"] == rec.detector_id
+        assert "title" in rec.rule_metadata
+        assert "rule_hash" in rec.rule_metadata
+        assert "logsource" in rec.rule_metadata
         dto = to_detection_result_dto(rec)
         assert dto.explanation_data == rec.explanation_data
+        assert dto.rule_metadata == rec.rule_metadata
+
+        # Backward compatibility: non-Sigma / omitted-metadata results keep rule_metadata == {} -> DTO None
+        class _MlStubDetector:
+            async def evaluate(self, normalized_event: Dict[str, Any], features: Dict[str, Any]) -> List[Dict[str, Any]]:
+                return [
+                    {
+                        "detector_type": DetectorTypeEnum.ML_CLASSIFICATION.value,
+                        "detector_id": "ml-xgb-v1",
+                        "detector_version": "1.0.0",
+                        "severity": 3,
+                        "confidence": 0.88,
+                        "explanation_data": {"shap_top": [{"feature": "has_encoded_command", "value": 0.42}]},
+                        "raw_score": 0.88,
+                    }
+                ]
+
+        ml_hook = DetectionResultPipelineService(
+            feature_extractor=extractor, detector=_MlStubDetector()
+        )
+        ml_env = _make_envelope(
+            "suricata",
+            json.dumps({"timestamp": "2026-12-04T19:00:00.000Z", "event_type": "alert", "host": "sur-ml-37", "alert": {"severity": 3}}),
+            "ml-compat",
+        )
+        ml_resp = await ing.ingest_envelope(sess, ml_env, normalization_service=ns, detection_hook=ml_hook)
+        assert ml_resp.normalization_status == "normalized"
+        ml_rec = sess.detection_result_rows[-1]
+        assert ml_rec.detector_id == "ml-xgb-v1"
+        assert ml_rec.rule_metadata == {}
+        ml_dto = to_detection_result_dto(ml_rec)
+        assert ml_dto.rule_metadata is None
+        assert ml_dto.explanation_data == ml_rec.explanation_data
 
         # Oversized/invalid detection output inside hook never fails IngestionService or Kafka commits
         class _BadPayloadDetector:

@@ -273,8 +273,8 @@ def validate_detection_result_record_payloads(record: DetectionResultRecord) -> 
         allow_none=True,
         expect_type=dict,
     )
-    # Canonical contract: Sigma rule metadata resides in `explanation_data`.
-    # `rule_metadata` intentionally defaults to `{}` unless an explicit persistence extension supplies it.
+    # Reconciled Day 37 contract: `explanation_data` carries match explanation details
+    # and `rule_metadata` carries compact Sigma catalog provenance (defaulting to `{}`).
     clean_rule_metadata = sanitize_detection_json_field(
         record.rule_metadata if record.rule_metadata is not None else {},
         field_name="rule_metadata",
