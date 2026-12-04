@@ -610,7 +610,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <label
                 htmlFor="ingestion-source-type"
                 className="block text-sm font-medium leading-none"
@@ -635,7 +635,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
             </div>
 
             {selectedSource === "zeek" && (
-              <div className="space-y-2">
+              <div className="min-w-0 space-y-2">
                 <label
                   htmlFor="zeek-log-type"
                   className="block text-sm font-medium leading-none"
@@ -660,7 +660,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
             )}
 
             {activeSourceOption && (
-              <div className="space-y-2">
+              <div className="min-w-0 space-y-2">
                 <label
                   htmlFor="ingestion-sensor-id"
                   className="block text-sm font-medium leading-none"
@@ -793,7 +793,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
               </span>
             </div>
             {selectedSource === "zeek" && (
-              <p className="rounded border bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+              <p className="overflow-x-auto break-words rounded border bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
                 {activeZeekConfig.directives}
               </p>
             )}

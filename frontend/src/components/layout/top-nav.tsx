@@ -1,11 +1,30 @@
 import * as React from "react"
-import { Bell, Search } from "lucide-react"
+import { Bell, Menu, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
-export function TopNav() {
+interface TopNavProps {
+  onOpenMobileMenu?: () => void
+  mobileMenuOpen?: boolean
+}
+
+export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps) {
   return (
-    <header className="flex h-16 items-center justify-between border-b px-6 bg-background">
-      <div className="flex items-center gap-4 flex-1">
+    <header className="flex h-16 items-center justify-between border-b bg-background px-4 lg:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
+        {onOpenMobileMenu && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={onOpenMobileMenu}
+            className="lg:hidden"
+            aria-label="Open navigation menu"
+            aria-expanded={mobileMenuOpen}
+            aria-controls="mobile-navigation-drawer"
+          >
+            <Menu className="h-5 w-5" aria-hidden="true" />
+          </Button>
+        )}
         <div className="relative w-full max-w-md hidden md:block">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <input
