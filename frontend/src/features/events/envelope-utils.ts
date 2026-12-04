@@ -1,7 +1,13 @@
+import { getMetadataBooleanFlag, redactSensitiveText } from "@/lib/api";
 import type {
   EventIngestionRequest,
+  NormalizedEventMetadata,
+  NormalizedIntegrityFlagState,
   NormalizedSecurityEvent,
-  SupportedParserSource,
+  ProcessAndIdentityMetadata,
+  ProcessHashEntry,
+  SecurityEventSource,
+  SourceNativeEntry,
   ZeekConnectionDetails,
   ZeekDnsDetails,
 } from "@/types";
@@ -133,7 +139,7 @@ export function generateUuidV4(): string {
 
 /** Builds a backend-compliant IngestionEnvelope from raw telemetry input. */
 export async function buildIngestionEnvelope(
-  sourceType: SupportedParserSource,
+  sourceType: SecurityEventSource,
   sensorId: string,
   rawPayload: string
 ): Promise<EventIngestionRequest> {
@@ -456,4 +462,187 @@ export function extractZeekDnsDetails(
     queryFlags,
     hasAnyQueryFlag,
   };
+}
+
+const INTEGRITY_FLAG_SPECS: ReadonlyArray<{
+  flag: NormalizedIntegrityFlagState["flag"];
+  label: string;
+  activeDescription: string;
+  clearDescription: string;
+}> = [
+  {
+    flag: "possible_duplicate",
+    label: "Possible Duplicate",
+    activeDescription: "Matching raw_hash observed during ingestion.",
+    clearDescription: "No duplicate raw_hash match reported.",
+  },
+  {
+    flag: "raw_truncated",
+    label: "Raw Truncated",
+    activeDescription: "Raw telemetry exceeded 65,536 bytes and was truncated.",
+    clearDescription: "Raw telemetry stored within the 65,536-byte limit.",
+  },
+  {
+    flag: "timestamp_future",
+    label: "Future Timestamp",
+    activeDescription: "Event timestamp exceeded backend future-skew threshold.",
+    clearDescription: "Event timestamp within allowed future clock skew.",
+  },
+  {
+    flag: "timestamp_stale",
+    label: "Stale Timestamp",
+    activeDescription: "Event timestamp exceeded backend staleness threshold.",
+    clearDescription: "Event timestamp within configured retention window.",
+  },
+];
+
+/**
+ * Extracts explicitly present boolean integrity flags from backend metadata
+ * without inferring or fabricating absent or malformed values.
+ */
+export function extractNormalizedIntegrityFlags(
+  metadata: NormalizedEventMetadata | Record<string, unknown> | null | undefined
+): NormalizedIntegrityFlagState[] {
+  const result: NormalizedIntegrityFlagState[] = [];
+  for (const spec of INTEGRITY_FLAG_SPECS) {
+    const value = getMetadataBooleanFlag(metadata, spec.flag);
+    if (value === null) continue;
+    result.push({
+      flag: spec.flag,
+      label: spec.label,
+      active: value,
+      description: value ? spec.activeDescription : spec.clearDescription,
+    });
+  }
+  return result;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function formatSafeNonObjectScalar(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? redactSensitiveText(trimmed) : null;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : null;
+  }
+  if (typeof value === "boolean") {
+    return value ? "true" : "false";
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    if (!serialized) return null;
+    return redactSensitiveText(serialized);
+  } catch {
+    return null;
+  }
+}
+
+function readValidProcessId(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Extracts process and identity fields from backend NormalizedEventMetadata,
+ * skipping absent, null, empty, or unsafe values without fabricating defaults.
+ */
+export function extractProcessAndIdentityMetadata(
+  metadata: NormalizedEventMetadata | Record<string, unknown> | null | undefined
+): ProcessAndIdentityMetadata | null {
+  if (!isPlainRecord(metadata)) {
+    return null;
+  }
+
+  const pid = readValidProcessId(metadata.pid);
+  const parentPid = readValidProcessId(metadata.parent_pid);
+  const parentProcess =
+    typeof metadata.parent_process === "string" && metadata.parent_process.trim()
+      ? redactSensitiveText(metadata.parent_process.trim())
+      : null;
+  const processPath =
+    typeof metadata.process_path === "string" && metadata.process_path.trim()
+      ? redactSensitiveText(metadata.process_path.trim())
+      : null;
+  const userDomain =
+    typeof metadata.user_domain === "string" && metadata.user_domain.trim()
+      ? redactSensitiveText(metadata.user_domain.trim())
+      : null;
+
+  const hashes: ProcessHashEntry[] = [];
+  if (isPlainRecord(metadata.hashes)) {
+    for (const key of Object.keys(metadata.hashes)) {
+      const algo = key.trim();
+      if (!algo) continue;
+      const safeDigest = formatSafeNonObjectScalar(metadata.hashes[key]);
+      if (safeDigest) {
+        hashes.push({ algorithm: algo, digest: safeDigest });
+      }
+    }
+  }
+
+  const tags: string[] = [];
+  if (Array.isArray(metadata.tags)) {
+    for (const item of metadata.tags) {
+      const safeTag = formatSafeNonObjectScalar(item);
+      if (safeTag) {
+        tags.push(safeTag);
+      }
+    }
+  }
+
+  const hasAny =
+    pid !== null ||
+    parentPid !== null ||
+    parentProcess !== null ||
+    processPath !== null ||
+    userDomain !== null ||
+    hashes.length > 0 ||
+    tags.length > 0;
+
+  if (!hasAny) {
+    return null;
+  }
+
+  return {
+    pid,
+    parentPid,
+    parentProcess,
+    processPath,
+    userDomain,
+    hashes,
+    tags,
+  };
+}
+
+const SENSITIVE_SOURCE_KEY_RE =
+  /^(?:password|passwd|passphrase|secret|api_?key|apikey|access_?token|refresh_?token|id_?token|bearer_?token|session_?token|client_?secret|private_?key|credential|credentials|authorization|auth_header|set_cookie|cookie|raw_payload|raw_event)$|_(?:password|passwd|passphrase|secret|api_?key|apikey|token|private_?key|credential|credentials)$/i;
+
+/**
+ * Identifies metadata.source_fields keys that could carry raw secrets or raw payloads.
+ */
+export function isSensitiveSourceFieldKey(key: string): boolean {
+  return SENSITIVE_SOURCE_KEY_RE.test(key.trim());
+}
+
+/**
+ * Extracts non-empty top-level metadata.source_fields entries safely.
+ */
+export function extractSourceNativeEntries(
+  metadata: NormalizedEventMetadata | Record<string, unknown> | null | undefined
+): SourceNativeEntry[] {
+  if (!isPlainRecord(metadata) || !isPlainRecord(metadata.source_fields)) {
+    return [];
+  }
+  const sourceFields = metadata.source_fields;
+  return Object.keys(sourceFields).map((key) => ({
+    key,
+    value: sourceFields[key],
+  }));
 }

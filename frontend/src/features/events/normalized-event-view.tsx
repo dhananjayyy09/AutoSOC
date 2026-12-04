@@ -1,18 +1,43 @@
 "use client"
 
 import * as React from "react"
-import { FileCode2, Globe, Layers, Network, ShieldCheck } from "lucide-react"
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  FileCode2,
+  Globe,
+  Layers,
+  Network,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+} from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { SeverityBadge } from "@/components/ui/severity-badge"
 import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
 import { NormalizationStatusBadge } from "./normalization-status-badge"
 import { EnrichmentContextPanel } from "./enrichment-context-panel"
-import { extractZeekConnectionDetails, extractZeekDnsDetails } from "./envelope-utils"
-import { hasActiveMetadataFlag } from "@/lib/api"
-import type { IngestedEventRecord, NormalizedSecurityEvent, SeverityLevel } from "@/types"
+import {
+  extractNormalizedIntegrityFlags,
+  extractProcessAndIdentityMetadata,
+  extractSourceNativeEntries,
+  extractZeekConnectionDetails,
+  extractZeekDnsDetails,
+  isSensitiveSourceFieldKey,
+} from "./envelope-utils"
+import { hasActiveMetadataFlag, redactSensitiveText } from "@/lib/api"
+import type {
+  IngestedEventRecord,
+  NormalizedSecurityEvent,
+  SeverityLevel,
+  SourceNativeEntry,
+} from "@/types"
 
 interface NormalizedEventViewProps {
   rawEnvelope?: IngestedEventRecord | null
@@ -97,6 +122,227 @@ function readMetadataText(
     return String(val)
   }
   return null
+}
+
+const MAX_SOURCE_STRING_PREVIEW = 1200
+const MAX_SOURCE_NESTED_DEPTH = 4
+
+function safeFallbackSerialize(value: unknown): string {
+  try {
+    const serialized = JSON.stringify(value)
+    return serialized ? redactSensitiveText(serialized) : "null"
+  } catch {
+    return "[unserializable]"
+  }
+}
+
+function ExpandableSourceText({ text }: { text: string }) {
+  const [showFull, setShowFull] = React.useState(false)
+  const needsTruncate = text.length > MAX_SOURCE_STRING_PREVIEW
+  const visible = needsTruncate && !showFull ? `${text.slice(0, MAX_SOURCE_STRING_PREVIEW)}…` : text
+
+  if (!needsTruncate && text.length < 160 && !text.includes("\n")) {
+    return <span className="font-mono text-xs break-all text-foreground">{text}</span>
+  }
+
+  return (
+    <div className="space-y-1">
+      <div className="max-h-36 overflow-y-auto rounded border bg-background/70 p-2 font-mono text-xs whitespace-pre-wrap break-all text-foreground">
+        {visible}
+      </div>
+      {needsTruncate && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => setShowFull((prev) => !prev)}
+          className="h-6 px-2 text-[11px]"
+        >
+          {showFull
+            ? "Collapse long value"
+            : `Show full value (${text.length.toLocaleString()} chars)`}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+function SourceFieldValue({
+  fieldKey,
+  value,
+  depth = 0,
+}: {
+  fieldKey: string
+  value: unknown
+  depth?: number
+}) {
+  if (isSensitiveSourceFieldKey(fieldKey)) {
+    return <span className="font-mono text-xs text-muted-foreground">[REDACTED]</span>
+  }
+
+  if (value === null || value === undefined) {
+    return <span className="font-mono text-xs text-muted-foreground">null</span>
+  }
+  if (typeof value === "boolean") {
+    return <span className="font-mono text-xs text-foreground">{value ? "true" : "false"}</span>
+  }
+  if (typeof value === "number") {
+    return (
+      <span className="font-mono text-xs text-foreground">
+        {Number.isFinite(value) ? String(value) : "null"}
+      </span>
+    )
+  }
+  if (typeof value === "string") {
+    if (value === "") {
+      return <span className="font-mono text-xs italic text-muted-foreground">(empty)</span>
+    }
+    return <ExpandableSourceText text={redactSensitiveText(value)} />
+  }
+
+  if (depth >= MAX_SOURCE_NESTED_DEPTH) {
+    return <ExpandableSourceText text={safeFallbackSerialize(value)} />
+  }
+
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return <span className="font-mono text-xs text-muted-foreground">[]</span>
+    }
+    const allPrimitive = value.every(
+      (item) =>
+        item === null ||
+        typeof item === "string" ||
+        typeof item === "number" ||
+        typeof item === "boolean"
+    )
+    if (allPrimitive) {
+      return (
+        <div className="flex flex-wrap gap-1.5">
+          {value.map((item, idx) => (
+            <Badge
+              key={`${fieldKey}-${idx}`}
+              variant="secondary"
+              className="max-w-full font-mono text-xs whitespace-normal break-all"
+            >
+              {item === null
+                ? "null"
+                : typeof item === "string"
+                  ? redactSensitiveText(item) || '""'
+                  : String(item)}
+            </Badge>
+          ))}
+        </div>
+      )
+    }
+    return (
+      <div className="space-y-1.5 border-l border-border/60 pl-3">
+        {value.map((item, idx) => (
+          <div key={`${fieldKey}-item-${idx}`} className="rounded border border-border/50 bg-background/40 p-2">
+            <span className="mb-1 block font-mono text-[11px] text-muted-foreground">
+              [{idx}]
+            </span>
+            <SourceFieldValue fieldKey={fieldKey} value={item} depth={depth + 1} />
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>
+    const keys = Object.keys(record)
+    if (keys.length === 0) {
+      return <span className="font-mono text-xs text-muted-foreground">{"{}"}</span>
+    }
+    return (
+      <dl className="space-y-2 border-l border-border/60 pl-3">
+        {keys.map((childKey) => (
+          <div key={childKey} className="space-y-0.5 min-w-0">
+            <dt className="font-mono text-[11px] font-medium break-all text-muted-foreground">
+              {childKey}
+            </dt>
+            <dd className="min-w-0">
+              <SourceFieldValue fieldKey={childKey} value={record[childKey]} depth={depth + 1} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+    )
+  }
+
+  return <span className="font-mono text-xs text-muted-foreground">—</span>
+}
+
+function SourceNativeMetadataSection({ entries }: { entries: SourceNativeEntry[] }) {
+  const [isExpanded, setIsExpanded] = React.useState(true)
+  const contentId = React.useId()
+
+  if (entries.length === 0) {
+    return null
+  }
+
+  return (
+    <section
+      aria-label="Source-native metadata"
+      className="space-y-3 rounded-md border bg-muted/20 p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Terminal className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h3 className="text-sm font-semibold">Source-Native Fields</h3>
+          <Badge variant="outline" className="font-mono text-xs">
+            {entries.length} {entries.length === 1 ? "field" : "fields"}
+          </Badge>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-expanded={isExpanded}
+          aria-controls={contentId}
+          onClick={() => setIsExpanded((prev) => !prev)}
+          className="h-7 px-2 text-xs"
+        >
+          {isExpanded ? (
+            <>
+              <ChevronDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              Collapse
+            </>
+          ) : (
+            <>
+              <ChevronRight className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              Expand
+            </>
+          )}
+        </Button>
+      </div>
+
+      {isExpanded && (
+        <div id={contentId} className="max-h-96 overflow-y-auto pr-1">
+          <dl className="grid gap-3 sm:grid-cols-2">
+            {entries.map((entry) => {
+              const isWideValue =
+                (typeof entry.value === "object" && entry.value !== null) ||
+                (typeof entry.value === "string" && entry.value.length > 80)
+              return (
+                <div
+                  key={entry.key}
+                  className={isWideValue ? "sm:col-span-2 space-y-1 min-w-0" : "space-y-0.5 min-w-0"}
+                >
+                  <dt className="font-mono text-xs font-medium break-all text-muted-foreground">
+                    {entry.key}
+                  </dt>
+                  <dd className="min-w-0">
+                    <SourceFieldValue fieldKey={entry.key} value={entry.value} />
+                  </dd>
+                </div>
+              )
+            })}
+          </dl>
+        </div>
+      )}
+    </section>
+  )
 }
 
 export function NormalizedEventView({
@@ -389,6 +635,9 @@ export function NormalizedEventView({
           const ingestTime = readMetadataText(meta, "ingest_time") ?? rawEnvelope?.ingest_time ?? null
           const provenanceSensorId = readMetadataText(meta, "sensor_id") ?? normalizedEvent.sensor_id ?? null
           const provenanceRawHash = readMetadataText(meta, "raw_hash") ?? rawEnvelope?.raw_hash ?? null
+          const integrityFlags = extractNormalizedIntegrityFlags(meta)
+          const processIdentity = extractProcessAndIdentityMetadata(meta)
+          const sourceNativeEntries = extractSourceNativeEntries(meta)
           const hasProvenance = Boolean(
             zeekDetails || dnsDetails || sourceEventId || pipelineVersion || ingestTime || provenanceSensorId || provenanceRawHash
           )
@@ -562,6 +811,117 @@ export function NormalizedEventView({
                   </dl>
                 </section>
               )}
+
+              {integrityFlags.length > 0 && (
+                <section
+                  aria-label="Validation and integrity flags"
+                  className="space-y-3 rounded-md border bg-muted/20 p-4"
+                >
+                  <div className="flex items-center gap-2 border-b pb-2">
+                    <ShieldAlert className="h-4 w-4 text-primary" aria-hidden="true" />
+                    <h3 className="text-sm font-semibold">Validation & Integrity Flags</h3>
+                  </div>
+                  <dl className="grid gap-3 sm:grid-cols-2">
+                    {integrityFlags.map((item) => (
+                      <div
+                        key={item.flag}
+                        className="flex flex-col gap-1 rounded border border-border/60 bg-background/50 p-2.5"
+                      >
+                        <dt className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
+                          <span>{item.label}</span>
+                          {item.active ? (
+                            <Badge
+                              variant="outline"
+                              className="border-amber-500/40 text-amber-300"
+                            >
+                              Active Warning
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="border-border text-muted-foreground"
+                            >
+                              <CheckCircle2 className="mr-1 h-3 w-3" aria-hidden="true" />
+                              Clear (false)
+                            </Badge>
+                          )}
+                        </dt>
+                        <dd className="space-y-0.5 text-xs text-foreground">
+                          <span className="block font-mono text-[11px] text-muted-foreground">
+                            metadata.{item.flag} = {item.active ? "true" : "false"}
+                          </span>
+                          <span className="block">{item.description}</span>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              )}
+
+              {processIdentity && (
+                <section
+                  aria-label="Process and identity metadata"
+                  className="space-y-3 rounded-md border bg-muted/20 p-4"
+                >
+                  <div className="flex items-center gap-2 border-b pb-2">
+                    <Cpu className="h-4 w-4 text-primary" aria-hidden="true" />
+                    <h3 className="text-sm font-semibold">Process & Identity Metadata</h3>
+                  </div>
+                  <dl className="grid gap-3 sm:grid-cols-2">
+                    {processIdentity.pid !== null && (
+                      <FieldRow label="Process ID (PID)" value={processIdentity.pid} mono />
+                    )}
+                    {processIdentity.parentPid !== null && (
+                      <FieldRow label="Parent Process ID (PPID)" value={processIdentity.parentPid} mono />
+                    )}
+                    {processIdentity.parentProcess !== null && (
+                      <FieldRow label="Parent Process" value={processIdentity.parentProcess} mono />
+                    )}
+                    {processIdentity.userDomain !== null && (
+                      <FieldRow label="User Domain" value={processIdentity.userDomain} mono />
+                    )}
+                    {processIdentity.processPath !== null && (
+                      <div className="sm:col-span-2">
+                        <FieldRow label="Process Path" value={processIdentity.processPath} mono />
+                      </div>
+                    )}
+                    {processIdentity.hashes.length > 0 && (
+                      <div className="sm:col-span-2 space-y-1">
+                        <dt className="text-xs font-medium text-muted-foreground">Hashes</dt>
+                        <dd className="flex flex-wrap gap-1.5">
+                          {processIdentity.hashes.map((entry) => (
+                            <Badge
+                              key={entry.algorithm}
+                              variant="secondary"
+                              className="max-w-full font-mono text-xs whitespace-normal break-all"
+                            >
+                              {entry.algorithm}: {entry.digest}
+                            </Badge>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                    {processIdentity.tags.length > 0 && (
+                      <div className="sm:col-span-2 space-y-1">
+                        <dt className="text-xs font-medium text-muted-foreground">Metadata Tags</dt>
+                        <dd className="flex flex-wrap gap-1.5">
+                          {processIdentity.tags.map((tag, idx) => (
+                            <Badge
+                              key={`${tag}-${idx}`}
+                              variant="outline"
+                              className="max-w-full font-mono text-xs whitespace-normal break-all"
+                            >
+                              {tag}
+                            </Badge>
+                          ))}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                </section>
+              )}
+
+              <SourceNativeMetadataSection entries={sourceNativeEntries} />
 
               {hasProvenance && (
                 <section

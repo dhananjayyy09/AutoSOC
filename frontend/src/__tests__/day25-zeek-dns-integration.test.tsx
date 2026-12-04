@@ -162,7 +162,15 @@ describe("Day 25 — Zeek DNS TSV Frontend Integration (Mocked HTTP)", () => {
 
     fireEvent.change(screen.getByLabelText(/telemetry format/i), { target: { value: "zeek" } })
     const logTypeSelect = screen.getByLabelText(/zeek log type/i) as HTMLSelectElement
-    expect(Array.from(logTypeSelect.options).map((o) => o.value)).toEqual(["conn", "dns"])
+    expect(Array.from(logTypeSelect.options).map((o) => o.value)).toEqual([
+      "conn",
+      "dns",
+      "http",
+      "ssl",
+      "files",
+      "weird",
+      "notice",
+    ])
 
     fireEvent.change(logTypeSelect, { target: { value: "dns" } })
     expect(screen.getByLabelText(/raw payload \(zeek dns\.log \(tsv\)\)/i)).toBeInTheDocument()
