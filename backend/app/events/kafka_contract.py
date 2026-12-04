@@ -53,6 +53,7 @@ RAW_SOURCE_TOPIC_MAP: Dict[SourceTypeEnum, KafkaTopic] = {
     SourceTypeEnum.ZEEK: KafkaTopic.RAW_ZEEK,
     SourceTypeEnum.SURICATA: KafkaTopic.RAW_SURICATA,
     SourceTypeEnum.AUTH: KafkaTopic.RAW_AUTH,
+    SourceTypeEnum.WINDOWS_EVENT_LOG: KafkaTopic.RAW_AUTH,
 }
 
 STAGE_TO_FAILURE_TOPIC: Dict[PipelineFailureStage, KafkaTopic] = {
@@ -62,18 +63,17 @@ STAGE_TO_FAILURE_TOPIC: Dict[PipelineFailureStage, KafkaTopic] = {
     PipelineFailureStage.UNSUPPORTED: KafkaTopic.UNSUPPORTED,
 }
 
-# Reconciled Day 23 contract summary: 'auth' (Linux sshd/PAM syslog) is implemented
-# and routes to autosoc.raw.auth, while windows_event_log and auditd remain distinct
-# unsupported source identifiers targeting autosoc.unsupported until Day 24+ parsers exist.
+# Reconciled Day 34 coordination summary: Linux syslog ('auth') and Windows EventLog XML
+# ('windows_event_log') are implemented and route via autosoc.raw.auth; auditd remains deferred.
 AUTH_SOURCE_COORDINATION_CONTRACT: Dict[str, object] = {
     "source_type": SourceTypeEnum.AUTH.value,
     "parser_implemented": True,
     "kafka_topic": KafkaTopic.RAW_AUTH.value,
-    "payload_format": "Strict ISO 8601/timezone-offset Linux sshd/PAM syslog (linux_sshd_syslog)",
+    "payload_format": "Strict ISO 8601 Linux sshd/sudo/su/PAM syslog; windows_event_log uses XML auth events",
     "event_category": "auth",
     "event_types": ("auth.logon", "auth.logoff", "auth.failure"),
+    "supported_windows_event_ids": ("4624", "4625", "4634", "4648", "4768", "4769", "4776"),
     "planned_future_sources": (
-        SourceTypeEnum.WINDOWS_EVENT_LOG.value,
         SourceTypeEnum.AUDITD.value,
     ),
     "planned_future_windows_event_ids": ("4624", "4625", "4634", "4648", "4768", "4769", "4776"),

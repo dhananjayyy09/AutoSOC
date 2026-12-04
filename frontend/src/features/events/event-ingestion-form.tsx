@@ -88,7 +88,7 @@ const ZEEK_LOG_CONFIGS: readonly ZeekLogOptionConfig[] = [
     value: "http",
     optionLabel: "Zeek http.log (TSV / JSON)",
     payloadLabel: "Raw Payload (Zeek http.log (TSV))",
-    hint: "Paste raw Zeek http.log TSV (#path http) or Zeek JSON (submitted under source_type 'zeek'; full TSV normalization requires Day 34 parser merge).",
+    hint: "Paste raw Zeek http.log TSV (#path http) or Zeek JSON (submitted under source_type 'zeek').",
     directives:
       "Expected directives: #separator \\x09 · #path http · #fields ts uid id.orig_h id.orig_p id.resp_h id.resp_p trans_depth method host uri user_agent status_code",
     exampleButtonLabel: "Load Example HTTP TSV",
@@ -98,7 +98,7 @@ const ZEEK_LOG_CONFIGS: readonly ZeekLogOptionConfig[] = [
     value: "ssl",
     optionLabel: "Zeek ssl.log (TSV / JSON)",
     payloadLabel: "Raw Payload (Zeek ssl.log (TSV))",
-    hint: "Paste raw Zeek ssl.log TSV (#path ssl) or Zeek JSON (submitted under source_type 'zeek'; full TSV normalization requires Day 34 parser merge).",
+    hint: "Paste raw Zeek ssl.log TSV (#path ssl) or Zeek JSON (submitted under source_type 'zeek').",
     directives:
       "Expected directives: #separator \\x09 · #path ssl · #fields ts uid id.orig_h id.orig_p id.resp_h id.resp_p version cipher server_name resumed established validation_status",
     exampleButtonLabel: "Load Example SSL TSV",
@@ -108,7 +108,7 @@ const ZEEK_LOG_CONFIGS: readonly ZeekLogOptionConfig[] = [
     value: "files",
     optionLabel: "Zeek files.log (TSV / JSON)",
     payloadLabel: "Raw Payload (Zeek files.log (TSV))",
-    hint: "Paste raw Zeek files.log TSV (#path files) or Zeek JSON (submitted under source_type 'zeek'; full TSV normalization requires Day 34 parser merge).",
+    hint: "Paste raw Zeek files.log TSV (#path files) or Zeek JSON (submitted under source_type 'zeek').",
     directives:
       "Expected directives: #separator \\x09 · #path files · #fields ts fuid tx_hosts rx_hosts conn_uids source depth mime_type filename seen_bytes md5 sha256",
     exampleButtonLabel: "Load Example FILES TSV",
@@ -118,7 +118,7 @@ const ZEEK_LOG_CONFIGS: readonly ZeekLogOptionConfig[] = [
     value: "weird",
     optionLabel: "Zeek weird.log (TSV / JSON)",
     payloadLabel: "Raw Payload (Zeek weird.log (TSV))",
-    hint: "Paste raw Zeek weird.log TSV (#path weird) or Zeek JSON (submitted under source_type 'zeek'; full TSV normalization requires Day 34 parser merge).",
+    hint: "Paste raw Zeek weird.log TSV (#path weird) or Zeek JSON (submitted under source_type 'zeek').",
     directives:
       "Expected directives: #separator \\x09 · #path weird · #fields ts uid id.orig_h id.orig_p id.resp_h id.resp_p name addl notice peer",
     exampleButtonLabel: "Load Example WEIRD TSV",
@@ -128,7 +128,7 @@ const ZEEK_LOG_CONFIGS: readonly ZeekLogOptionConfig[] = [
     value: "notice",
     optionLabel: "Zeek notice.log (TSV / JSON)",
     payloadLabel: "Raw Payload (Zeek notice.log (TSV))",
-    hint: "Paste raw Zeek notice.log TSV (#path notice) or Zeek JSON (submitted under source_type 'zeek'; full TSV normalization requires Day 34 parser merge).",
+    hint: "Paste raw Zeek notice.log TSV (#path notice) or Zeek JSON (submitted under source_type 'zeek').",
     directives:
       "Expected directives: #separator \\x09 · #path notice · #fields ts uid note msg sub src dst p proto n actions suppress_for severity",
     exampleButtonLabel: "Load Example NOTICE TSV",
@@ -172,8 +172,15 @@ const SUPPORTED_INGESTION_SOURCES: readonly SourceOption[] = [
     value: "auth",
     label: "Auth Log (Linux sshd / sudo / su Syslog)",
     defaultSensorId: "auth-sensor-01",
-    hint: "Paste strict ISO-8601 Linux sshd, sudo, su, or pam_unix syslog lines (sshd is active on baseline; sudo/su and separate source_type 'windows_event_log' XML require Day 34 parser merge).",
+    hint: "Paste strict ISO-8601 Linux sshd, sudo, su, or pam_unix syslog lines (for Windows EventLog XML, select Windows EventLog Auth).",
     placeholder: AUTH_SYSLOG_EXAMPLES.sshd,
+  },
+  {
+    value: "windows_event_log",
+    label: "Windows EventLog Auth (XML only)",
+    defaultSensorId: "win-dc-01",
+    hint: "Paste raw Windows EventLog XML for supported auth EventIDs (4624, 4625, 4634, 4648, 4768, 4769, 4776; no <!DOCTYPE>/<!ENTITY>).",
+    placeholder: WINDOWS_EVENT_LOG_AUTH_XML_EXAMPLE,
   },
 ]
 
@@ -585,7 +592,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
     ? selectedSource === "zeek"
       ? activeZeekConfig.hint
       : activeSourceOption.hint
-    : "Enter a valid JSON object matching the backend ingestion schema. For Windows EventLog authentication XML (EventIDs 4624, 4625, 4634, 4648, 4768, 4769, 4776), use source_type 'windows_event_log' (normalizes after Day 34 parser merge)."
+    : "Enter a valid JSON object matching the backend ingestion schema. Windows EventLog authentication XML supports EventIDs 4624, 4625, 4634, 4648, 4768, 4769, and 4776 under source_type 'windows_event_log'."
   const activePlaceholder = activeSourceOption
     ? selectedSource === "zeek"
       ? activeZeekConfig.sampleTsv
@@ -597,7 +604,7 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
       <CardHeader>
         <CardTitle className="text-lg">Submit Security Event</CardTitle>
         <CardDescription>
-          Submit a full ingestion envelope JSON or select a supported telemetry parser (Zeek TSV/JSON, Suricata, Sysmon XML, Linux Auth syslog).
+          Submit a full ingestion envelope JSON or select a supported telemetry parser (Zeek TSV/JSON, Suricata, Sysmon XML, Linux Auth syslog, Windows EventLog XML).
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -727,6 +734,23 @@ export function EventIngestionForm({ onSuccess }: EventIngestionFormProps) {
                     Load su Example
                   </Button>
                 </div>
+              )}
+              {selectedSource === "windows_event_log" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setRawJson(WINDOWS_EVENT_LOG_AUTH_XML_EXAMPLE)
+                    if (validationError) setValidationError(null)
+                    if (submissionError) setSubmissionError(null)
+                    if (successResult) setSuccessResult(null)
+                  }}
+                  disabled={isSubmitting}
+                  className="h-7 px-2 text-xs"
+                >
+                  Load Example 4624 XML
+                </Button>
               )}
               {!activeSourceOption && (
                 <Button

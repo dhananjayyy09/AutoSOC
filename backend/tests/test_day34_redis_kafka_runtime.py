@@ -538,22 +538,52 @@ def test_task_b_kafka_dlq_routing_across_all_four_failure_topics(caplog) -> None
             # Accepted normalized events (with non-null event_id) must NEVER include failed records
             assert all(n.event_id is None for n in mem_session.normalized_rows)
 
-            # 4. Unsupported source (`windows_event_log` & unsupported Zeek `#path ssl`) -> autosoc.unsupported
-            unsup_src_env = _make_valid_envelope_dict(
+            # Windows EventLog malformed XML now triggers parse failure -> autosoc.errors.parse
+            win_parse_env = _make_valid_envelope_dict(
                 source_type="windows_event_log", raw_payload="<Event/>"
+            )
+            r_win_parse = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_AUTH.value,
+                    value=json.dumps(win_parse_env).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert r_win_parse.outcome == "dlq_routed" and r_win_parse.committed is True
+            assert r_win_parse.dlq_topic == KafkaTopic.ERRORS_PARSE.value
+
+            # 4. Unsupported source (`auditd`, unsupported EventID `4688`, & Zeek `#path x509`) -> autosoc.unsupported
+            unsup_src_env = _make_valid_envelope_dict(
+                source_type="auditd", raw_payload="type=SYSCALL msg=audit(1732530000.0:1): arch=c000003e"
             )
             r_unsup1 = await bridge.process_message(
                 FakeKafkaMessage(
-                    topic=KafkaTopic.RAW_AUTH.value,
+                    topic=KafkaTopic.UNSUPPORTED.value,
                     value=json.dumps(unsup_src_env).encode("utf-8"),
                 ),
                 consumer=consumer,
             )
             assert r_unsup1.dlq_topic == KafkaTopic.UNSUPPORTED.value
 
-            zeek_ssl = "#separator \\x09\n#path\tssl\n#fields\tts\tuid\n1732530000.0\tUid1"
+            unsup_eid_xml = (
+                "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>"
+                "<System><EventID>4688</EventID><TimeCreated SystemTime='2026-12-03T10:00:00Z'/>"
+                "<Computer>DC-01.corp.local</Computer></System></Event>"
+            )
+            r_unsup_eid = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_AUTH.value,
+                    value=json.dumps(
+                        _make_valid_envelope_dict(source_type="windows_event_log", raw_payload=unsup_eid_xml)
+                    ).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert r_unsup_eid.dlq_topic == KafkaTopic.UNSUPPORTED.value
+
+            zeek_x509 = "#separator \\x09\n#path\tx509\n#fields\tts\tid\tcertificate.subject\n1732530000.0\tFX1\tCN=example"
             unsup_zeek_env = _make_valid_envelope_dict(
-                source_type="zeek", raw_payload=zeek_ssl
+                source_type="zeek", raw_payload=zeek_x509
             )
             r_unsup2 = await bridge.process_message(
                 FakeKafkaMessage(
@@ -564,6 +594,59 @@ def test_task_b_kafka_dlq_routing_across_all_four_failure_topics(caplog) -> None
             )
             assert r_unsup2.dlq_topic == KafkaTopic.UNSUPPORTED.value
             assert all(n.event_id is None for n in mem_session.normalized_rows)
+
+            # 5. Valid Day 34 integrated formats (windows_event_log 4624 + Zeek ssl + Linux sudo) persist cleanly
+            win_valid_xml = (
+                "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>"
+                "<System><EventID>4624</EventID><EventRecordID>44001</EventRecordID>"
+                "<TimeCreated SystemTime='2026-12-04T10:00:00Z'/><Computer>DC-01.corp.local</Computer></System>"
+                "<EventData><Data Name='TargetUserName'>alice</Data><Data Name='LogonType'>3</Data></EventData>"
+                "</Event>"
+            )
+            r_win_ok = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_AUTH.value,
+                    value=json.dumps(
+                        _make_valid_envelope_dict(source_type="windows_event_log", raw_payload=win_valid_xml)
+                    ).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert r_win_ok.outcome == "persisted" and r_win_ok.committed is True
+            assert r_win_ok.normalization_status == "normalized"
+
+            zeek_ssl = (
+                "#separator \\x09\n#path\tssl\n"
+                "#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tversion\tcipher\tserver_name\tresumed\testablished\n"
+                "1796378400.0\tCSslInt1\t10.0.1.15\t52100\t93.184.216.34\t443\tTLSv13\tTLS_AES_256_GCM_SHA384\ttls.example.com\tF\tT"
+            )
+            r_ssl_ok = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_ZEEK.value,
+                    value=json.dumps(
+                        _make_valid_envelope_dict(source_type="zeek", raw_payload=zeek_ssl)
+                    ).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert r_ssl_ok.outcome == "persisted" and r_ssl_ok.committed is True
+            assert r_ssl_ok.normalization_status == "normalized"
+
+            sudo_line = (
+                "2026-12-04T10:00:00Z bastion-01 sudo[4100]: "
+                "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl status nginx"
+            )
+            r_sudo_ok = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_AUTH.value,
+                    value=json.dumps(
+                        _make_valid_envelope_dict(source_type="auth", raw_payload=sudo_line)
+                    ).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert r_sudo_ok.outcome == "persisted" and r_sudo_ok.committed is True
+            assert r_sudo_ok.normalization_status == "normalized"
 
         # Verify all 4 DLQ topics received structured DeadLetterEventContracts cleanly
         topics_sent = [p["topic"] for p in producer.produced]

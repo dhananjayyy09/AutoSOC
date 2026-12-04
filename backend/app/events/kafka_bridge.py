@@ -90,9 +90,19 @@ def _is_parse_failure_message(messages: Sequence[str]) -> bool:
                 "syntax",
                 "unparseable",
                 "zeek tsv",
+                "zeek payload field",
+                "zeek payload contains conflicting",
                 "invalid sysmon xml",
+                "sysmon xml",
+                "windows eventlog xml",
+                "xml root element must be",
+                "xml missing required",
+                "unsupported auth syslog",
+                "unsupported or ambiguous",
+                "incomplete sudo auth syslog",
                 "suricata payload must be",
                 "must not contain nul bytes",
+                "raw_payload must be a non-empty string",
             )
         ):
             return True

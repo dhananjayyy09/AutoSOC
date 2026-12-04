@@ -432,18 +432,35 @@ describe("Day 34 — Task B: EventIngestionForm Zeek 7-Log Selector, Auth Exampl
     ])
   })
 
-  it("loads valid Windows EventLog XML auth envelope in Manual mode, provides Linux sshd/sudo/su examples, preserves Sysmon XML-only, and does not advertise unsupported sources", async () => {
+  it("promotes verified windows_event_log XML ingestion, provides Linux sshd/sudo/su examples, preserves Sysmon XML-only, and never advertises auditd/osquery", async () => {
     render(<EventIngestionForm />)
 
-    // Unsupported sources remain excluded from Telemetry Format supported list
+    // Only backend-verified active sources appear in Telemetry Format; auditd/osquery stay excluded
     const sourceSelect = screen.getByLabelText(/telemetry format/i) as HTMLSelectElement
     const sourceValues = Array.from(sourceSelect.options).map((o) => o.value)
-    expect(sourceValues).toEqual(["", "zeek", "suricata", "sysmon", "auth"])
-    expect(sourceValues).not.toContain("windows_event_log")
+    expect(sourceValues).toEqual(["", "zeek", "suricata", "sysmon", "auth", "windows_event_log"])
     expect(sourceValues).not.toContain("auditd")
     expect(sourceValues).not.toContain("osquery")
+    expect(sourceValues).not.toContain("custom")
 
-    // Manual Envelope JSON mode provides realistic Windows EventLog XML example (EventID 4624)
+    // Windows EventLog Auth option loads realistic EventID 4624 XML and submits cleanly
+    mockedIngest.mockResolvedValueOnce({
+      ingestion_id: "44444444-4444-4444-8444-444444444444",
+      status: "accepted",
+      source_type: "windows_event_log",
+      normalization_status: "normalized",
+    })
+    await userEvent.selectOptions(sourceSelect, "windows_event_log")
+    await userEvent.click(screen.getByRole("button", { name: /load example 4624 xml/i }))
+    const winXmlTextarea = screen.getByLabelText(/raw payload \(windows eventlog auth/i) as HTMLTextAreaElement
+    expect(winXmlTextarea.value).toContain("<EventID>4624</EventID>")
+    expect(winXmlTextarea.value).not.toMatch(/<!DOCTYPE|<!ENTITY/i)
+    await userEvent.click(screen.getByRole("button", { name: /submit event/i }))
+    await waitFor(() => expect(mockedIngest).toHaveBeenCalledTimes(1))
+    expect(mockedIngest.mock.calls[0][0].source_type).toBe("windows_event_log")
+
+    // Manual Envelope JSON mode also offers Windows EventLog XML example
+    await userEvent.selectOptions(sourceSelect, "")
     const winBtn = screen.getByRole("button", { name: /load windows eventlog xml envelope/i })
     await userEvent.click(winBtn)
     const manualTextarea = screen.getByLabelText(/event payload \(json\)/i) as HTMLTextAreaElement

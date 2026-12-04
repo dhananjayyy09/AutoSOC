@@ -110,7 +110,12 @@ export type SecurityEventSource =
   | "custom";
 
 /** Sources backed by active deterministic backend parsers. */
-export type SupportedParserSource = "zeek" | "suricata" | "sysmon" | "auth";
+export type SupportedParserSource =
+  | "zeek"
+  | "suricata"
+  | "sysmon"
+  | "auth"
+  | "windows_event_log";
 
 /** Supported Zeek log sub-formats submitted under source_type "zeek". */
 export type ZeekLogType =

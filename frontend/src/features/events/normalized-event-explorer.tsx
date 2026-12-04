@@ -143,7 +143,7 @@ const SOURCE_OPTIONS: { value: SecurityEventSource; label: string }[] = [
   { value: "sysmon", label: "Sysmon" },
   { value: "suricata", label: "Suricata" },
   { value: "auth", label: "Auth" },
-  { value: "windows_event_log", label: "Windows Event Log (Filter Only)" },
+  { value: "windows_event_log", label: "Windows Event Log" },
   { value: "auditd", label: "Auditd (Filter Only)" },
   { value: "osquery", label: "osquery (Filter Only)" },
   { value: "custom", label: "Custom" },

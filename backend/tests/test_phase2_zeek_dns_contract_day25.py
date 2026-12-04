@@ -461,8 +461,8 @@ def test_malformed_dns_records_fail_safely_without_leaking_payload_and_unsupport
         assert r_bad.event_id is None
         assert session.rows[-1].raw_payload == bad_ts_tsv
 
-        # Unsupported Zeek paths (http, ssl, files, weird, notice) never enter DNS or conn parsing
-        for unsup_path in ("http", "ssl", "files", "weird", "notice"):
+        # Unsupported Zeek paths (x509, pe, dhcp, krb, smb_files) stay unsupported
+        for unsup_path in ("x509", "pe", "dhcp", "krb", "smb_files"):
             unsup_tsv = "\n".join(
                 [
                     r"#separator \x09",
