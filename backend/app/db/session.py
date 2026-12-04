@@ -161,6 +161,15 @@ async def _init_db_schema() -> None:
                     "END IF; END $$;"
                 )
             )
+            sync_conn.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_detection_results_detector_type_valid' AND conrelid = 'detection_results'::regclass) THEN "
+                    "ALTER TABLE detection_results ADD CONSTRAINT ck_detection_results_detector_type_valid "
+                    "CHECK (detector_type IN ('rule_sigma', 'ml_classification', 'ml_anomaly', 'correlation', 'threat_intel')); "
+                    "END IF; END $$;"
+                )
+            )
         for table in Base.metadata.tables.values():
             for idx in table.indexes:
                 idx.create(sync_conn, checkfirst=True)

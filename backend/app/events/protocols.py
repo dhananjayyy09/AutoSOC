@@ -104,3 +104,20 @@ class EventEnricherProtocol(Protocol):
         provenance, enrichment_data, warnings, and errors.
         """
         ...
+
+
+@runtime_checkable
+class NormalizedEventDetectionHookProtocol(Protocol):
+    """
+    Fault-isolated post-normalization hook for per-event feature extraction and
+    detection result persistence (Week 6 foundation).
+    """
+
+    async def process_normalized_event(
+        self, session: Any, normalized_event: Any
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Evaluate a persisted NormalizedEvent cleanly and persist any DetectionResults.
+        Implementations must remain idempotent and never mutate normalized evidence.
+        """
+        ...

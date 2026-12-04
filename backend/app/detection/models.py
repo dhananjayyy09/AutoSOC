@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -143,4 +144,107 @@ class DetectionLifecycleHistoryRecord(Base):
             name="ck_dlh_valid_transition",
         ),
         Index("idx_dlh_detection_changed_id", "detection_id", "changed_at", "id"),
+    )
+
+
+class DetectionResultRecord(Base):
+    """
+    SQLAlchemy model for persisted per-event DetectionResult findings (Week 6).
+
+    Supports multiple rule/detector results per NormalizedEvent while guaranteeing
+    idempotency for identical `(source_event_id, detector_type, detector_id, detector_version)`.
+    Matches app.detection.schemas.DetectionResult and docs/security/security-data-contract.md §5.
+    """
+
+    __tablename__ = "detection_results"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    detection_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    normalized_event_row_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("normalized_events.id", ondelete="RESTRICT", name="fk_detection_results_norm_row"),
+        nullable=False,
+    )
+    source_event_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("normalized_events.event_id", ondelete="RESTRICT", name="fk_detection_results_source_event"),
+        nullable=False,
+    )
+    ingestion_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_event_ref: Mapped[Dict[str, Any]] = mapped_column(
+        _JSONB_VARIANT, nullable=False, default=dict
+    )
+    event_timestamp: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    detector_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    detector_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    detector_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[int] = mapped_column(Integer, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+
+    matched_indicators: Mapped[List[str]] = mapped_column(
+        _JSONB_VARIANT, nullable=False, default=list
+    )
+    evidence: Mapped[List[Dict[str, Any]]] = mapped_column(
+        _JSONB_VARIANT, nullable=False, default=list
+    )
+    mitre_tactics: Mapped[List[str]] = mapped_column(
+        _JSONB_VARIANT, nullable=False, default=list
+    )
+    mitre_techniques: Mapped[List[str]] = mapped_column(
+        _JSONB_VARIANT, nullable=False, default=list
+    )
+    explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    explanation_data: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        _JSONB_VARIANT, nullable=True
+    )
+    rule_metadata: Mapped[Dict[str, Any]] = mapped_column(
+        _JSONB_VARIANT, nullable=False, default=dict
+    )
+    raw_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    feature_snapshot: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        _JSONB_VARIANT, nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint("detection_id", name="uq_detection_results_detection_id"),
+        UniqueConstraint(
+            "source_event_id",
+            "detector_type",
+            "detector_id",
+            "detector_version",
+            name="uq_detection_results_event_detector",
+        ),
+        CheckConstraint(
+            "severity >= 1 AND severity <= 5",
+            name="ck_detection_results_severity_range",
+        ),
+        CheckConstraint(
+            "confidence >= 0.0 AND confidence <= 1.0",
+            name="ck_detection_results_confidence_range",
+        ),
+        CheckConstraint(
+            "detector_type IN ('rule_sigma', 'ml_classification', 'ml_anomaly', 'correlation', 'threat_intel')",
+            name="ck_detection_results_detector_type_valid",
+        ),
+        Index("idx_detection_results_source_event_id", "source_event_id"),
+        Index("idx_detection_results_norm_row_id", "normalized_event_row_id"),
+        Index("idx_detection_results_detector_id", "detector_id"),
+        Index("idx_detection_results_detector_type", "detector_type"),
+        Index("idx_detection_results_severity", "severity"),
+        Index("idx_detection_results_event_timestamp", "event_timestamp", "id"),
+        Index("idx_detection_results_created_at_id", "created_at", "id"),
     )
