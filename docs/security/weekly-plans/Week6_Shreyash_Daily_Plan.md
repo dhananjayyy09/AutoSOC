@@ -38,18 +38,24 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 ---
 
-## 2. Advisory Week 6 Plan (Days 37–42 — Planned, Not Implemented)
+## 2. Day 37 (Week 6, Day 2) — Backend Contract Alignment & Type Definitions *(Completed — Domain Contracts Confirmed; HTTP Envelopes Deferred)*
 
-> **Advisory Notice:** Tasks for Days 37–42 below depend on Pranjal and DJ freezing backend feature extraction (`EventFeatures`) and Sigma detection (`DetectionResult` / `DetectionResponse`) DTOs. Do not implement speculative fields prior to backend agreement.
+- **Verified Baseline:** `develop` (`3f6fffa`, merging `integration/day36` `a6a482a`); active branch `feature/shreyash/day37` (uncommitted).
+- **Backend Inspection Findings:**
+  - Verified domain Pydantic models already implemented on `3f6fffa`: [events/schemas.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/events/schemas.py#L356-L410) (`EventFeatures`, `CategoricalFeatures`, `NetworkFeatures`, `ProcessFeatures`, `FileFeatures`, `DnsFeatures`, `TemporalFeatures`) via [features.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/events/features.py#L479-L587), and [detection/schemas.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/detection/schemas.py#L83-L137) (`DetectorTypeEnum`, `EvidenceItem`, `SourceEventRef`, `DetectionResult`) via [result_service.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/detection/result_service.py#L127-L147) & [sigma_engine.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/detection/sigma_engine.py#L528-L559).
+  - Recorded **unresolved / blocked API contracts** (no Day 37 DJ/Pranjal branches exist yet in local or `origin`; no speculative types added): (1) no HTTP endpoint or list envelope yet for `EventFeatures`, (2) no HTTP endpoint or `DetectionResultListResponse` yet for `detection_results` (including whether DB-only `rule_metadata`/`ingestion_id`/`event_timestamp` or 128-char `detector_id` vs 64-char `MAX_RULE_ID_LENGTH` will be exposed), and (3) `SigmaRuleMetadata` ([sigma_pipeline.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/detection/sigma_pipeline.py#L203-L223)) is not yet unified into `DetectionRuleSummary` / `DetectionRuleTypeEnum` (`contracts.py`).
+- **Shreyash Workstream Tasks Completed:**
+  - Added strictly aligned Week 6 TypeScript interfaces in [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts#L971-L1081): `CategoricalFeatures`, `NetworkFeatures`, `ProcessFeatures`, `FileFeatures`, `DnsFeatures`, `TemporalFeatures`, `EventFeatures`, `DetectorType`, `DetectionEvidenceItem`, and `DetectionResult` (reusing `DetectionEvidenceRef` for `source_event_ref`, preserving existing normalized-event & Day 28 contracts, excluding deferred `behavioral.*` and `time_since_last_event_from_host`).
+  - Exported `RULE_ID_PATTERN` (`/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/`) and `isValidRuleId()` in [api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts#L546-L572) matching backend `contracts.py` (`MAX_RULE_ID_LENGTH = 64`), with zero unapproved HTTP API functions.
+  - Added contract test suite [day37-week6-contracts.test.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day37-week6-contracts.test.ts) (`4` tests + `@ts-expect-error` negative type assertions).
+- **Verification Evidence:** `npx tsc --noEmit` (`exit 0`), `npm run lint` (`exit 0`, 0 errors), focused Jest `day37-week6-contracts.test.ts` (`4/4 passed`), full serial Jest `npx jest --runInBand` (`33/33` suites, `397/397` tests), `npm run build` (`17/17` static pages generated).
+- **Explicit Out of Scope:** Any Day 38+ UI panels, `DetectionResult` tables, Sigma rule lists, `EventFeatures` visualizations, ML detection fields, or fabricated HTTP API wrappers.
 
-### Day 37 (Week 6, Day 2) — Backend Contract Alignment & Type Definitions `[PLANNED]`
-- **Objective:** Reconcile finalized backend Week 6 `EventFeatures` (`categorical`, `network`, `process`, `file`, `dns`, `temporal`) and Sigma `DetectionResult` / rule metadata contracts with DJ and Pranjal before writing detection UI.
-- **Tasks:** Inspect merged backend schemas; define finalized TypeScript interfaces in `frontend/src/types/index.ts`; confirm `rule_id`, `detector_type`, `detector_version`, `confidence`, `mitre_tactics`, `mitre_techniques`, and `evidence` nullability/bounds.
-- **Expected Targets:** `frontend/src/types/index.ts`, contract notes in `Week6_Shreyash_Daily_Plan.md`.
-- **Dependencies:** Pranjal Sigma / `EventFeatures` schemas + DJ API DTO & PostgreSQL schema decisions.
-- **Acceptance Criteria:** Zero unverified TypeScript fields; strict runtime wire validators planned for `api.ts`.
-- **Verification:** `npx tsc --noEmit`, contract unit tests.
-- **Out of Scope:** Unconfirmed UI panels, ML detection fields.
+---
+
+## 3. Advisory Week 6 Plan (Days 38–42 — Planned, Not Implemented)
+
+> **Advisory Notice:** Tasks for Days 38–42 below depend on Pranjal and DJ freezing backend HTTP API routes/DTOs for `EventFeatures`, `DetectionResult`, and Sigma rule summaries (`DetectionRuleSummary` vs `SigmaRuleMetadata`). Do not implement speculative fields or endpoints prior to backend agreement.
 
 ### Day 38 (Week 6, Day 3) — Detection & Rule Wire Validation (`api.ts`) `[PLANNED]`
 - **Objective:** Implement defensive runtime validation and sanitization in `api.ts` for stabilized Week 6 detection and Sigma rule responses.
