@@ -9,6 +9,7 @@ import {
   ApiError,
   DEFAULT_DETECTIONS_EVALUATE_LIMIT,
   MAX_DETECTIONS_EVALUATE_LIMIT,
+  MAX_DETECTIONS_RULE_IDS,
   evaluateDetections,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
@@ -88,6 +89,13 @@ export function DetectionEvaluateControl({
       return {
         ok: false,
         error: `Event evaluation limit must be an integer between 1 and ${MAX_DETECTIONS_EVALUATE_LIMIT}.`,
+      }
+    }
+
+    if (selectedRuleIds.length > MAX_DETECTIONS_RULE_IDS) {
+      return {
+        ok: false,
+        error: `Select at most ${MAX_DETECTIONS_RULE_IDS} target rules per evaluation request (or leave unchecked to run all enabled rules).`,
       }
     }
 
@@ -261,9 +269,9 @@ export function DetectionEvaluateControl({
           {enabledRules.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">
-                Target Rules (leave unchecked to run all enabled rules)
+                Target Rules (leave unchecked to run all enabled rules; max {MAX_DETECTIONS_RULE_IDS} explicit selections)
               </p>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex max-h-40 flex-wrap gap-2 overflow-y-auto pr-1">
                 {enabledRules.map((rule) => {
                   const checked = selectedRuleIds.includes(rule.rule_id)
                   return (

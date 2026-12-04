@@ -35,6 +35,7 @@ from app.events.kafka_contract import (
     resolve_failure_route,
 )
 from app.events.normalization_service import NormalizationService
+from app.events.protocols import NormalizedEventDetectionHookProtocol
 from app.events.repository import DuplicateIngestionIdError, EventPersistenceError
 from app.events.schemas import NormalizationStatusEnum
 from app.events.validation import SemanticEventValidator, ValidationErrorCategory, compute_raw_hash
@@ -158,6 +159,7 @@ class KafkaIngestionBridge:
         kafka: Optional[KafkaService] = None,
         ingestion_service: Optional[IngestionService] = None,
         normalization_service: Optional[NormalizationService] = None,
+        detection_hook: Optional[NormalizedEventDetectionHookProtocol] = None,
         session_factory: Optional[Callable[[], Any]] = None,
         max_retries: Optional[int] = None,
         retry_base_delay_seconds: Optional[float] = None,
@@ -170,6 +172,7 @@ class KafkaIngestionBridge:
             if normalization_service is not None
             else NormalizationService(validator=SemanticEventValidator.from_settings(settings))
         )
+        self._detection_hook = detection_hook
         self._session_factory = session_factory if session_factory is not None else AsyncSessionLocal
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay_seconds
@@ -515,7 +518,9 @@ class KafkaIngestionBridge:
             )
 
         # 4. Inspect normalization disposition: unsupported/failed route to DLQ; accepted commits
-        norm_status = str(norm_record.normalization_status or "").lower()
+        norm_status_raw = norm_record.normalization_status
+        norm_status = str(norm_status_raw or "").lower()
+        norm_event_id = norm_record.event_id
         if norm_status == NormalizationStatusEnum.UNSUPPORTED.value:
             err_msg = (
                 norm_record.normalization_errors[0]
@@ -570,13 +575,35 @@ class KafkaIngestionBridge:
                 retryable=False,
             )
 
+        if (
+            self._detection_hook is not None
+            and norm_event_id is not None
+            and norm_status
+            in (
+                NormalizationStatusEnum.NORMALIZED.value,
+                NormalizationStatusEnum.NORMALIZED_WITH_WARNINGS.value,
+            )
+        ):
+            try:
+                async with self._session_factory() as hook_session:
+                    await self._detection_hook.process_normalized_event(
+                        hook_session, norm_record
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Post-normalization detection hook failed for ingestion_id=%s event_id=%s [type=%s].",
+                    env.ingestion_id,
+                    norm_event_id,
+                    type(exc).__name__,
+                )
+
         committed = await self._commit_message(consumer, message)
         return KafkaMessageProcessOutcome(
             outcome="persisted" if committed else "failed_no_commit",
             committed=committed,
             ingestion_id=env.ingestion_id,
-            event_id=norm_record.event_id,
-            normalization_status=norm_record.normalization_status,
+            event_id=norm_event_id,
+            normalization_status=norm_status_raw,
             attempts=1,
         )
 

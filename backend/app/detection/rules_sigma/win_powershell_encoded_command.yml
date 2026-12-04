@@ -1,0 +1,27 @@
+title: Encoded PowerShell Command Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001
+status: experimental
+description: Detects PowerShell or pwsh execution using encoded command flags or Base64 decoding constructs.
+author: Pranjal (AutoSOC)
+date: 2026-12-04
+references:
+  - https://attack.mitre.org/techniques/T1059/001/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  sel_encoded_cli:
+    CommandLine|re: '(?i)(?:^|\s)[-/](?:ec|en(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)(?:\s|$)|frombase64string'
+  sel_feature_flag:
+    features.process.has_encoded_command: true
+  condition: sel_image and (sel_encoded_cli or sel_feature_flag)
+falsepositives:
+  - Legitimate administrative scripts distributed via Base64-encoded commands
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.001

@@ -1,0 +1,40 @@
+title: Suspicious Office or Service Parent Spawning Script or Shell Child
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1003
+status: experimental
+description: Detects suspicious process injection or execution chains where Office applications or server daemons spawn script/shell interpreters.
+author: Pranjal (AutoSOC)
+date: 2026-12-04
+references:
+  - https://attack.mitre.org/techniques/T1055/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_parent:
+    ParentImage|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+      - '\powerpnt.exe'
+      - '\outlook.exe'
+      - '\onenote.exe'
+      - '\w3wp.exe'
+      - '\sqlservr.exe'
+  sel_child:
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\mshta.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+      - '\certutil.exe'
+  condition: sel_parent and sel_child
+falsepositives:
+  - Enterprise add-ins invoking sanctioned shell utilities (tune per environment)
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.privilege_escalation
+  - attack.t1055

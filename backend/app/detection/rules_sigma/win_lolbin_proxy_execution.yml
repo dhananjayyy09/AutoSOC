@@ -1,0 +1,41 @@
+title: Windows Signed Binary Proxy LOLBIN Abuse
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1002
+status: experimental
+description: Detects high-confidence living-off-the-land proxy execution via certutil, mshta, regsvr32, or rundll32.
+author: Pranjal (AutoSOC)
+date: 2026-12-04
+references:
+  - https://attack.mitre.org/techniques/T1218/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_certutil:
+    Image|endswith: '\certutil.exe'
+    CommandLine|contains|all:
+      - '-urlcache'
+      - '-split'
+  sel_mshta:
+    Image|endswith: '\mshta.exe'
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+      - 'javascript:'
+      - 'vbscript:'
+  sel_regsvr32:
+    Image|endswith: '\regsvr32.exe'
+    CommandLine|contains|all:
+      - '/i:'
+      - 'scrobj.dll'
+  sel_rundll32:
+    Image|endswith: '\rundll32.exe'
+    CommandLine|contains:
+      - 'javascript:'
+      - 'mshtml,RunHTMLApplication'
+  condition: sel_certutil or sel_mshta or sel_regsvr32 or sel_rundll32
+falsepositives:
+  - Rare authorized legacy installers using remote scriptlets
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1218
