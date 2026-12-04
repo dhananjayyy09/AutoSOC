@@ -323,16 +323,16 @@ class TestDay24ZeekConnTsvValidationAndIsolation(unittest.TestCase):
         multi_row = _build_zeek_tsv(["ts", "uid", "proto"], ["1796057400.0", "U1", "tcp"]) + "\n1796057401.0\tU2\tudp"
         self.assertEqual(self.normalizer.normalize_envelope(_zeek_envelope(multi_row)).normalization_status, NormalizationStatusEnum.FAILED)
 
-        # Unsupported Zeek log formats (#path http/ssl/files/notice or HTTP #fields)
-        for path_name in ("http", "ssl", "files", "notice"):
+        # Unsupported Zeek log formats (#path x509/pe/dhcp/smb_files or unsupported field sets)
+        for path_name in ("x509", "pe", "dhcp", "smb_files"):
             unsup_path = _build_zeek_tsv(["ts", "uid", "proto"], ["1796057400.0", "U1", "udp"], path=path_name)
             res = self.normalizer.normalize_envelope(_zeek_envelope(unsup_path))
             self.assertEqual(res.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
             self.assertEqual(res.errors[0].category, ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE)
 
-        http_no_path = _build_zeek_tsv(["ts", "uid", "method", "uri"], ["1796057400.0", "UHttp1", "GET", "/login"], path=None)
-        res_http = self.normalizer.normalize_envelope(_zeek_envelope(http_no_path))
-        self.assertEqual(res_http.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
+        pe_no_path = _build_zeek_tsv(["ts", "id", "machine", "subsystem"], ["1796057400.0", "FPe1", "AMD64", "GUI"], path=None)
+        res_pe = self.normalizer.normalize_envelope(_zeek_envelope(pe_no_path))
+        self.assertEqual(res_pe.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
 
     def test_oversized_zeek_tsv_payload_and_sanitized_errors(self) -> None:
         secret = "SYNTHETIC_ZEEK_SECRET_MUST_NOT_LEAK"
@@ -346,7 +346,10 @@ class TestDay24ZeekConnTsvValidationAndIsolation(unittest.TestCase):
     def test_existing_parsers_regression_and_protocol_conformance(self) -> None:
         self.assertIsInstance(self.parser, SourceParserProtocol)
         self.assertIsInstance(self.normalizer, EventNormalizerProtocol)
-        self.assertEqual(SUPPORTED_PARSER_SOURCES, frozenset({"suricata", "sysmon", "zeek", "auth"}))
+        self.assertEqual(
+            SUPPORTED_PARSER_SOURCES,
+            frozenset({"suricata", "sysmon", "zeek", "auth", "windows_event_log"}),
+        )
 
         zeek_json = json.dumps({"ts": 1796057400.0, "uid": "CJsonDns01", "proto": "udp", "query": "sub.example.invalid"})
         res_json = self.normalizer.normalize_envelope(_zeek_envelope(zeek_json))
@@ -376,16 +379,16 @@ class TestDay24RawEvidencePreservationOnFailure(unittest.TestCase):
             self.assertEqual(session.rows[0].raw_payload, malformed_tsv)
             self.assertEqual(session.rows[0].raw_hash, compute_raw_hash(malformed_tsv))
 
-            http_tsv = _build_zeek_tsv(["ts", "uid", "method", "uri"], ["1796057400.0", "UHttp1", "GET", "/health"], path="http")
+            x509_tsv = _build_zeek_tsv(["ts", "id", "certificate.subject"], ["1796057400.0", "FX1", "CN=example"], path="x509")
             r_unsup = await ingestion_svc.ingest_envelope(
                 session,
-                _zeek_envelope(http_tsv),
+                _zeek_envelope(x509_tsv),
                 normalization_service=norm_svc,
             )
             self.assertEqual(r_unsup.status, "accepted")
             self.assertEqual(r_unsup.normalization_status, "unsupported")
             self.assertIsNone(r_unsup.event_id)
-            self.assertEqual(session.rows[1].raw_payload, http_tsv)
+            self.assertEqual(session.rows[1].raw_payload, x509_tsv)
 
             # Oversized payload rejected cleanly by IngestionService without echoing payload
             oversized = _build_zeek_tsv(["ts", "uid", "history"], ["1796057400.0", "UOver", "X" * (MAX_RAW_PAYLOAD_BYTES + 100)])

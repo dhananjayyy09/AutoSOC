@@ -63,6 +63,7 @@ ALLOWED_CATEGORIES_BY_SOURCE: Dict[str, Set[str]] = {
     "zeek": {"network", "file", "alert", "unknown"},
     "sysmon": {"process", "network", "file", "registry", "unknown"},
     "auth": {"auth", "network", "unknown"},
+    "windows_event_log": {"auth", "unknown"},
 }
 _ALLOWED_CATEGORIES_BY_SOURCE = ALLOWED_CATEGORIES_BY_SOURCE
 _UNSAFE_CONTROL_CHAR_RE = re.compile(
@@ -493,19 +494,19 @@ def _check_payload_structure(
                 message="raw_payload JSON for source_type 'suricata' must not contain NUL bytes",
                 severity="error",
             )
-    elif source_type == SourceTypeEnum.SYSMON:
+    elif source_type in (SourceTypeEnum.SYSMON, SourceTypeEnum.WINDOWS_EVENT_LOG):
         if not (stripped.startswith("<") and stripped.endswith(">")):
             return ValidationIssue(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
-                message="raw_payload for source_type 'sysmon' must be XML-formatted",
+                message=f"raw_payload for source_type '{source_type.value}' must be XML-formatted",
                 severity="error",
             )
         if has_unsafe_control_chars(raw_payload, allow_multiline_tabs=True):
             return ValidationIssue(
                 category=ValidationErrorCategory.MALFORMED_PAYLOAD,
                 field="raw_payload",
-                message="raw_payload for source_type 'sysmon' contains disallowed control characters",
+                message=f"raw_payload for source_type '{source_type.value}' contains disallowed control characters",
                 severity="error",
             )
     elif source_type == SourceTypeEnum.ZEEK:

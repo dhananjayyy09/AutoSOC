@@ -60,7 +60,6 @@ logger = logging.getLogger("autosoc")
 
 _UNSUPPORTED_SOURCES = {
     SourceTypeEnum.CUSTOM.value,
-    SourceTypeEnum.WINDOWS_EVENT_LOG.value,
     SourceTypeEnum.AUDITD.value,
     SourceTypeEnum.OSQUERY.value,
 }

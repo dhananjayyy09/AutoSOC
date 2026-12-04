@@ -95,7 +95,9 @@ class TestStatelessParserAndProtocolContracts:
         assert isinstance(parser, SourceParserProtocol)
         assert isinstance(DeterministicEventNormalizer(parser=parser), EventNormalizerProtocol)
         assert isinstance(SemanticEventValidator(), EventValidatorProtocol)
-        assert SUPPORTED_PARSER_SOURCES == frozenset({"suricata", "sysmon", "zeek", "auth"})
+        assert SUPPORTED_PARSER_SOURCES == frozenset(
+            {"suricata", "sysmon", "zeek", "auth", "windows_event_log"}
+        )
 
         valid_auth = (
             "2026-12-01T10:00:00Z ssh-edge-01 sshd[101]: "
@@ -533,15 +535,15 @@ class TestValidationHardeningDispositionsAndVersioning:
             assert rec_ok.event_id is not None
             assert rec_ok.event_metadata["pipeline_version"] == PIPELINE_VERSION
 
-            # 2. Unsupported event (windows_event_log) stays UNSUPPORTED with event_id=None
-            win_xml = "<Event><System><EventID>4625</EventID><TimeCreated SystemTime='2026-12-01T12:00:00Z'/></System></Event>"
-            raw_unsup = await _persist_raw("windows_event_log", win_xml)
+            # 2. Unsupported event (auditd) stays UNSUPPORTED with event_id=None
+            raw_unsup = await _persist_raw("auditd", "type=USER_AUTH msg=audit(1796050800.000:10): pid=1")
             rec_unsup = await svc.normalize_and_persist(session, raw_unsup)
             assert rec_unsup.normalization_status == NormalizationStatusEnum.UNSUPPORTED.value
             assert rec_unsup.event_id is None
             assert rec_unsup.event_category is None
 
             # 3. Malformed supported payload (auth with Windows XML) stays FAILED (not UNSUPPORTED)
+            win_xml = "<Event><System><EventID>4625</EventID><TimeCreated SystemTime='2026-12-01T12:00:00Z'/></System></Event>"
             raw_bad_auth = await _persist_raw("auth", win_xml)
             rec_bad_auth = await svc.normalize_and_persist(session, raw_bad_auth)
             assert rec_bad_auth.normalization_status == NormalizationStatusEnum.FAILED.value

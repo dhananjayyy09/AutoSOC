@@ -75,7 +75,7 @@ class TestDay23AuthParserAndDispatch(unittest.TestCase):
         self.assertIsInstance(self.normalizer, EventNormalizerProtocol)
         self.assertEqual(
             SUPPORTED_PARSER_SOURCES,
-            frozenset({"suricata", "sysmon", "zeek", "auth"}),
+            frozenset({"suricata", "sysmon", "zeek", "auth", "windows_event_log"}),
         )
         self.assertEqual(SourceTypeEnum.AUTH.value, "auth")
         self.assertEqual(EventCategoryEnum.AUTH.value, "auth")
@@ -243,16 +243,16 @@ class TestDay23AuthValidationTimestampsAndBoundaries(unittest.TestCase):
 
     def test_unsupported_source_identifiers_remain_isolated(self) -> None:
         sample_auth = "2026-11-30T15:30:00Z bastion sshd[1]: Accepted password for alice from 203.0.113.10 port 1 ssh2"
-        for unsupported in ("windows_event_log", "auditd", "osquery", "custom", "authentication", "linux_auth"):
+        for unsupported in ("auditd", "osquery", "custom", "authentication", "linux_auth"):
             res = self.normalizer.normalize_envelope(_auth_envelope(sample_auth, source_type=unsupported))
             self.assertEqual(res.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
             self.assertIsNone(res.event)
             self.assertEqual(res.errors[0].category, ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE)
 
-        # Windows Event Log XML must never be conflated into 'auth'
-        win_xml = "<Event><System><EventID>4625</EventID><TimeCreated SystemTime='2026-11-30T15:30:00Z'/></System></Event>"
+        # Windows Event Log XML must never be accepted under Linux syslog 'auth'
+        win_xml = "<Event><System><EventID>4625</EventID><TimeCreated SystemTime='2026-11-30T15:30:00Z'/><Computer>DC-01</Computer></System></Event>"
         res_xml = self.normalizer.normalize_envelope(_auth_envelope(win_xml, source_type="windows_event_log"))
-        self.assertEqual(res_xml.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
+        self.assertEqual(res_xml.normalization_status, NormalizationStatusEnum.NORMALIZED)
         res_xml_as_auth = self.normalizer.normalize_envelope(_auth_envelope(win_xml, source_type="auth"))
         self.assertEqual(res_xml_as_auth.normalization_status, NormalizationStatusEnum.FAILED)
 
