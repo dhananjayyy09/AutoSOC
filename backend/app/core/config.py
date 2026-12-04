@@ -218,9 +218,12 @@ class Settings(BaseSettings):
             f"@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 
-    # Redis
+    # Redis & Level-1 Deduplication Cache (Day 34)
     REDIS_HOST: str = Field(default="localhost", min_length=1)
     REDIS_PORT: int = Field(default=6379, ge=1, le=65535)
+    DEDUP_REDIS_ENABLED: bool = True
+    DEDUP_CACHE_TTL_SECONDS: int = Field(default=300, ge=1, le=604800)
+    DEDUP_REDIS_OP_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0.0, le=30.0)
 
     @property
     def redis_uri(self) -> str:
@@ -230,12 +233,22 @@ class Settings(BaseSettings):
     QDRANT_HOST: str = Field(default="localhost", min_length=1)
     QDRANT_PORT: int = Field(default=6333, ge=1, le=65535)
 
-    # Kafka
+    # Kafka & Runtime Ingestion Bridge (Day 34)
     KAFKA_BROKERS: str = Field(
         default="localhost:9092",
         min_length=1,
         validation_alias=AliasChoices("KAFKA_BROKERS", "KAFKA_BOOTSTRAP_SERVERS"),
     )
+    KAFKA_CONSUMER_ENABLED: bool = True
+    KAFKA_CONSUMER_GROUP_ID: str = Field(
+        default="autosoc-ingestion-workers", min_length=1, max_length=128
+    )
+    KAFKA_CONSUMER_AUTO_OFFSET_RESET: str = "earliest"
+    KAFKA_CONSUMER_POLL_TIMEOUT_SECONDS: float = Field(default=0.5, gt=0.05, le=10.0)
+    KAFKA_PRODUCER_FLUSH_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.1, le=60.0)
+    KAFKA_CONSUMER_MAX_RETRIES: int = Field(default=2, ge=0, le=10)
+    KAFKA_CONSUMER_RETRY_BASE_DELAY_SECONDS: float = Field(default=0.1, ge=0.0, le=10.0)
+    KAFKA_CONSUMER_RETRY_MAX_DELAY_SECONDS: float = Field(default=2.0, ge=0.0, le=60.0)
 
     @field_validator("APP_ENV")
     @classmethod
@@ -300,6 +313,36 @@ class Settings(BaseSettings):
             return value
         _validate_dns_or_ipv4_host(value)
         return value
+
+    @field_validator("DEDUP_REDIS_ENABLED", "KAFKA_CONSUMER_ENABLED", mode="before")
+    @classmethod
+    def validate_day34_bool_flags(cls, value: object) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("Boolean feature flag must be true or false")
+        return value
+
+    @field_validator("DEDUP_CACHE_TTL_SECONDS", "KAFKA_CONSUMER_MAX_RETRIES", mode="before")
+    @classmethod
+    def validate_day34_int_bounds(cls, value: object) -> object:
+        if isinstance(value, (bool, float)):
+            raise ValueError("Setting must be an integer, not boolean or float")
+        return value
+
+    @field_validator("KAFKA_CONSUMER_GROUP_ID")
+    @classmethod
+    def validate_kafka_consumer_group(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("KAFKA_CONSUMER_GROUP_ID must be a non-empty token without whitespace")
+        return cleaned
+
+    @field_validator("KAFKA_CONSUMER_AUTO_OFFSET_RESET")
+    @classmethod
+    def validate_kafka_offset_reset(cls, value: str) -> str:
+        cleaned = str(value or "").strip().lower()
+        if cleaned not in ("earliest", "latest"):
+            raise ValueError("KAFKA_CONSUMER_AUTO_OFFSET_RESET must be 'earliest' or 'latest'")
+        return cleaned
 
     @field_validator("KAFKA_BROKERS")
     @classmethod
@@ -454,6 +497,10 @@ class Settings(BaseSettings):
         if self.TI_RETRY_MAX_DELAY_SECONDS < self.TI_RETRY_BASE_DELAY_SECONDS:
             raise ValueError(
                 "TI_RETRY_MAX_DELAY_SECONDS must be >= TI_RETRY_BASE_DELAY_SECONDS"
+            )
+        if self.KAFKA_CONSUMER_RETRY_MAX_DELAY_SECONDS < self.KAFKA_CONSUMER_RETRY_BASE_DELAY_SECONDS:
+            raise ValueError(
+                "KAFKA_CONSUMER_RETRY_MAX_DELAY_SECONDS must be >= KAFKA_CONSUMER_RETRY_BASE_DELAY_SECONDS"
             )
         # Validate LOG_LEVEL is a known Python logging level
         valid_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}

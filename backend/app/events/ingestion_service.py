@@ -37,6 +37,7 @@ from app.events.validation import (
     ValidationErrorCategory,
     validate_ingestion_envelope,
 )
+from app.services.redis_client import RedisDedupOutcome, RedisService, redis_service
 
 logger = logging.getLogger("autosoc")
 
@@ -59,8 +60,39 @@ class IngestionValidationFailedError(Exception):
 class IngestionService:
     """
     Application service coordinating raw security-event receipt, validation,
-    immutable raw-envelope persistence, and isolated post-persist processing.
+    Level-1 Redis deduplication (failing open gracefully), immutable raw-envelope
+    persistence in PostgreSQL, and isolated post-persist processing.
     """
+
+    def __init__(self, *, dedup_cache: Optional[RedisService] = None) -> None:
+        self._dedup_cache = dedup_cache if dedup_cache is not None else redis_service
+
+    async def check_level1_duplicate(
+        self,
+        validation_result: IngestionValidationResult,
+        *,
+        source_event_id: Optional[str] = None,
+    ) -> Optional[RedisDedupOutcome]:
+        """Run optional fail-open Redis Level-1 dedup without dropping events on failure."""
+        if validation_result.envelope is None or self._dedup_cache is None:
+            return None
+        try:
+            source_val = (
+                validation_result.envelope.source_type.value
+                if hasattr(validation_result.envelope.source_type, "value")
+                else str(validation_result.envelope.source_type)
+            )
+            return await self._dedup_cache.check_and_record_dedup(
+                raw_hash=validation_result.envelope.raw_hash,
+                source_type=source_val,
+                source_event_id=source_event_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Redis Level-1 dedup check failed (%s); falling back to PostgreSQL.",
+                type(exc).__name__,
+            )
+            return None
 
     def validate_envelope_payload(self, payload: Any) -> IngestionValidationResult:
         """Validate envelope structure, timestamps, SHA-256 integrity, and size limits."""
@@ -97,6 +129,8 @@ class IngestionService:
         self,
         session: AsyncSession,
         validation_result: IngestionValidationResult,
+        *,
+        source_event_id: Optional[str] = None,
     ) -> RawEventEnvelope:
         """Persist a validated RawEventEnvelope verbatim before normalization."""
         if validation_result.envelope is None:
@@ -113,6 +147,8 @@ class IngestionService:
             session,
             validation_result.envelope,
             processing_status=validation_result.disposition.value,
+            dedup_cache=self._dedup_cache,
+            source_event_id=source_event_id,
         )
 
     async def ingest_envelope(
