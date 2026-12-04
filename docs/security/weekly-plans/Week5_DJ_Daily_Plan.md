@@ -49,20 +49,22 @@ No pre-existing `docs/security/weekly-plans/Week5_DJ_Daily_Plan.md` file existed
 
 ---
 
-## Day 35 — Week 5 Infrastructure Convergence & End-to-End Verification (Planned)
+## Day 35 — Week 5 Infrastructure Convergence & End-to-End Verification (Verified)
 
 ### Daily Objectives
-- **`[PROPOSED]` Live Multi-Container Streaming & Storage Verification:** Execute end-to-end validation across live Kafka (`autosoc.raw.*` + `autosoc.errors.*` + `autosoc.unsupported`), live Redis Level-1 dedup TTL expiry/recovery, and live PostgreSQL `raw_event_envelopes` / `normalized_events` persistence under restart and concurrent load.
-- **`[PROPOSED]` Week 5 Infrastructure Hardening & Observability Check:** Validate health/readiness telemetry (`kafka_bridge` worker diagnostics if exposed via health/system endpoints), verify zero resource leaks across repeated FastAPI lifespan cycles, confirm migration `001`–`008` clean baseline consistency, and coordinate with Pranjal/Shreyash Day 35 Week-5 closure integration.
+- **`[PROPOSED]` Live Multi-Container Streaming & Storage Verification:** Execute end-to-end validation across live Kafka (`autosoc.raw.*` + `autosoc.errors.*` + `autosoc.unsupported`), live Redis Level-1 dedup TTL expiry/recovery, and live PostgreSQL `raw_event_envelopes` / `normalized_events` persistence under restart, outage/recovery, and concurrent load.
+- **`[PROPOSED]` Week 5 Infrastructure Hardening & Observability Check:** Validate `verify.py` and FastAPI `/health` & `/ready` telemetry, confirm repeated lifespan start/stop cycles leave zero leaked background consumer tasks or unclosed infra clients, verify Migrations `001`–`008` parity on live PostgreSQL, and diagnose/fix the combined-run Day 28 `live_postgres_day28` asyncpg pooled-connection skip without weakening any assertions.
 
 ### Prerequisites
-- Merged Day 34 Redis Level-1 dedup and Kafka runtime ingestion/DLQ bridge on `develop`.
-- Healthy local Docker Compose services (`postgres`, `redis`, `kafka`, `zookeeper`).
+- Merged Day 34 Redis Level-1 dedup, Kafka runtime ingestion/DLQ bridge, Pranjal Day 34 parsers, and Shreyash Day 34 UI alignment on `develop` (`24fed4b` / `integration/day34` `38ae65f`).
+- Healthy local Docker Compose services (`postgres`, `redis`, `kafka`, `zookeeper`, `qdrant`).
 
-### Expected Deliverables
-- Multi-service live integration tests and Week 5 infrastructure readiness verification report.
-- Verified clean handoff baseline for Phase 2 Week 6 feature extraction & detection pipeline.
+### Actual Deliverables
+- Live multi-container convergence, outage/recovery, dedup, migration parity, and readiness verification suite (`backend/tests/test_day35_week5_verification.py`).
+- Combined-run PostgreSQL test fixture pool-disposal fix resolving the cross-loop `'NoneType' object has no attribute 'send'` skip (`backend/tests/test_phase2_detection_concurrency_day30.py`, `backend/tests/test_phase2_detection_day28.py`).
+- Updated DJ Week 5 Daily Plan (`docs/security/weekly-plans/Week5_DJ_Daily_Plan.md`).
 
-### Acceptance Criteria
-- End-to-end Kafka-ingested telemetry flows deterministically into PostgreSQL and/or exact DLQ topics under live broker execution without duplicate offsets or silent loss.
-- Full backend test suite, compile/lint checks, and infrastructure health probes pass cleanly for Week 5 closure.
+### Acceptance Criteria & Day 35 Verification Status
+- End-to-end Kafka-ingested telemetry (`sysmon`, `zeek`, `suricata`, `auth`, `windows_event_log`) flows deterministically into PostgreSQL and/or all 4 DLQ topics (`autosoc.errors.ingestion`, `autosoc.errors.parse`, `autosoc.errors.validation`, `autosoc.unsupported`) under live broker execution with strict manual offset commits, bounded retries, outage `/ingest` compatibility, and zero message loss on recovery.
+- Live Redis atomic `SET NX EX` concurrency, real TTL expiration, PostgreSQL Level-2 fallback during Redis outage, and recovery preserve `possible_duplicate` metadata accurately across DB and API retrieval.
+- Full backend test suite (`pytest backend/tests`), `compileall`, `verify.py`, and `git diff --check` execute cleanly with zero failures and zero skipped Day 28 live PostgreSQL tests for Week 5 closure and clean Week 6 handoff.
