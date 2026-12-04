@@ -164,6 +164,32 @@ async def _init_db_schema() -> None:
         for table in Base.metadata.tables.values():
             for idx in table.indexes:
                 idx.create(sync_conn, checkfirst=True)
+        if sync_conn.dialect.name == "postgresql":
+            sync_conn.execute(
+                text(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS ("
+                    "SELECT 1 FROM pg_constraint "
+                    "WHERE conname = 'uq_raw_event_envelopes_ingestion_id' "
+                    "AND conrelid = 'raw_event_envelopes'::regclass"
+                    ") THEN "
+                    "IF EXISTS ("
+                    "SELECT 1 FROM pg_indexes "
+                    "WHERE schemaname = current_schema() "
+                    "AND tablename = 'raw_event_envelopes' "
+                    "AND indexname = 'ix_raw_event_envelopes_ingestion_id'"
+                    ") THEN "
+                    "ALTER TABLE raw_event_envelopes "
+                    "ADD CONSTRAINT uq_raw_event_envelopes_ingestion_id "
+                    "UNIQUE USING INDEX ix_raw_event_envelopes_ingestion_id; "
+                    "ELSE "
+                    "ALTER TABLE raw_event_envelopes "
+                    "ADD CONSTRAINT uq_raw_event_envelopes_ingestion_id "
+                    "UNIQUE (ingestion_id); "
+                    "END IF; "
+                    "END IF; END $$;"
+                )
+            )
 
     async with engine.begin() as conn:
         await conn.execute(text("SELECT 1"))

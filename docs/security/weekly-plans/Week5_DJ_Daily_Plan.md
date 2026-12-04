@@ -68,3 +68,11 @@ No pre-existing `docs/security/weekly-plans/Week5_DJ_Daily_Plan.md` file existed
 - End-to-end Kafka-ingested telemetry (`sysmon`, `zeek`, `suricata`, `auth`, `windows_event_log`) flows deterministically into PostgreSQL and/or all 4 DLQ topics (`autosoc.errors.ingestion`, `autosoc.errors.parse`, `autosoc.errors.validation`, `autosoc.unsupported`) under live broker execution with strict manual offset commits, bounded retries, outage `/ingest` compatibility, and zero message loss on recovery.
 - Live Redis atomic `SET NX EX` concurrency, real TTL expiration, PostgreSQL Level-2 fallback during Redis outage, and recovery preserve `possible_duplicate` metadata accurately across DB and API retrieval.
 - Full backend test suite (`pytest backend/tests`), `compileall`, `verify.py`, and `git diff --check` execute cleanly with zero failures and zero skipped Day 28 live PostgreSQL tests for Week 5 closure and clean Week 6 handoff.
+
+
+### Central Integration Reconciliation & Closure (`integration/day35`)
+- **Cross-Team Fixes Applied & Verified:**
+  - Updated `_is_parse_failure_message` in `backend/app/events/kafka_bridge.py` so Stage-2 Zeek typed TSV (`".log tsv payload"`) and Zeek JSON parser errors (`"zeek json payload"`, `"zeek payload must be"`) plus Suricata JSON parser errors route deterministically to `autosoc.errors.parse` while genuine validation errors continue routing to `autosoc.errors.validation`.
+  - Added idempotent `uq_raw_event_envelopes_ingestion_id` unique-constraint reconciliation inside `_init_db_schema()` (`backend/app/db/session.py`) matching Migration `001` for databases initialized through SQLAlchemy metadata.
+  - Resolved the `test_day35_week5_verification.py` filename collision by retaining all 5 DJ infrastructure tests alongside Pranjal's 9 parser/persistence tests plus 2 integration Zeek DLQ regression tests (`16/16` passed).
+- **Unified Central Verification:** `verify.py` (Postgres, Redis, Qdrant, Kafka all OK), Day 28 standalone (`6 passed`), combined Day 28–35 (`248 passed, 0 failed, 0 skipped`), and full backend suite (`719 passed, 0 failed, 0 skipped`). Phase 2 Week 5 formally closed (`INTEGRATION ACCEPTED WITH NON-BLOCKING LIMITATIONS`).

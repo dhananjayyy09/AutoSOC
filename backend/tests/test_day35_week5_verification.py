@@ -2314,3 +2314,279 @@ def test_section_2e_failure_isolation_and_dlq_routing_compatibility() -> None:
         assert all("ParseSecret!" not in item["error_summary"] for item in parse_dlqs)
 
     asyncio.run(_run_bridge_cases())
+
+
+# ===========================================================================
+# PART III — Central Integration Reconciliation: Zeek DLQ Routing (Day 35)
+# ===========================================================================
+
+
+def test_day35_integration_zeek_parse_vs_validation_dlq_classification() -> None:
+    """
+    Verify both deterministic bridge and Stage-1/Stage-2 error routing for Zeek TSV,
+    Zeek JSON, genuine Zeek validation errors, Sysmon/Suricata, and unsupported paths.
+    """
+    async def _run() -> None:
+        producer = RecordingKafkaProducer()
+        session_factory, mem_session = _make_memory_session_factory()
+        bridge = KafkaIngestionBridge(
+            kafka=KafkaService(producer_factory=lambda _c: producer),
+            ingestion_service=IngestionService(dedup_cache=RedisService()),
+            session_factory=session_factory,
+        )
+        consumer = FakeKafkaConsumer()
+
+        # 1. Zeek TSV parser failures (Stage 2) -> MUST route to autosoc.errors.parse
+        zeek_tsv_parse_cases = [
+            _zeek_tsv(["ts", "uid", "qtype_name"], ["1796378400.0", "CD1", "A"], path="dns"),  # missing query
+            _zeek_tsv(["ts", "uid", "query", "conn_state"], ["1796378400.0", "CD2", "a.invalid", "S0"], path="dns"),  # incompatible field
+            _zeek_tsv(["uid", "method", "uri"], ["CH1", "GET", "/"], path="http"),  # missing ts
+            _zeek_tsv(["ts", "uid", "method", "query"], ["1796378400.0", "CH2", "GET", "bad.invalid"], path="http"),  # incompatible field
+            _zeek_tsv(["ts", "uid", "server_name", "status_code"], ["1796378400.0", "CS1", "bad.invalid", "notanint"], path="ssl"),
+            _zeek_tsv(["ts", "uid", "method"], ["1796378400.0", "CH3"], path="http"),  # column count mismatch
+        ]
+        for bad_tsv in zeek_tsv_parse_cases:
+            out = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_ZEEK.value,
+                    value=json.dumps(_make_pranjal_envelope("zeek", bad_tsv)).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert out.dlq_topic == KafkaTopic.ERRORS_PARSE.value, f"Expected errors.parse for TSV, got {out}"
+
+        # 2. Zeek JSON parser failures (Stage 1 & Stage 2) -> MUST route to autosoc.errors.parse
+        zeek_json_parse_cases = [
+            json.dumps({"log_format": "csv", "ts": 1796378400.0, "uid": "CJ1", "query": "a.invalid"}),  # Stage 2 invalid log_format
+            json.dumps({"_path": 123, "ts": 1796378400.0}),  # Stage 2 non-string _path
+            json.dumps({"_path": "dns", "log_type": "conn", "ts": 1796378400.0}),  # Stage 2 conflicting _path/log_type
+            "{broken-zeek-json",  # Stage 1 malformed JSON
+            "[1, 2, 3]",  # Stage 1 non-object JSON
+        ]
+        for bad_json in zeek_json_parse_cases:
+            out = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_ZEEK.value,
+                    value=json.dumps(_make_pranjal_envelope("zeek", bad_json)).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert out.dlq_topic == KafkaTopic.ERRORS_PARSE.value, f"Expected errors.parse for JSON {bad_json!r}, got {out}"
+
+        # 3. Negative tests: genuine Zeek validation failures MUST remain autosoc.errors.validation
+        zeek_validation_cases = [
+            json.dumps({"conn_state": "S0", "proto": "tcp", "id.orig_h": "10.0.0.1"}),  # valid JSON missing 'ts'
+            _zeek_tsv(
+                ["ts", "uid", "method", "uri"],
+                ["not-a-timestamp", "CHVAL1", "GET", "/"],
+                path="http",
+            ),  # valid http.log TSV structure, invalid timestamp in Stage 2 normalizer validation
+        ]
+        for bad_val in zeek_validation_cases:
+            out = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_ZEEK.value,
+                    value=json.dumps(_make_pranjal_envelope("zeek", bad_val)).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert out.dlq_topic == KafkaTopic.ERRORS_VALIDATION.value, f"Expected errors.validation for {bad_val!r}, got {out}"
+
+        # 4. Preserve existing Day 24/25 unsupported disposition behavior (x509 & conn.log non-conn columns)
+        for unsup_tsv in (
+            _zeek_tsv(["ts", "id", "certificate.subject"], ["1796378400.0", "FX1", "CN=test"], path="x509"),
+            _zeek_tsv(["ts", "uid", "query"], ["1796378400.0", "C1", "q.invalid"], path="conn"),
+        ):
+            out_u = await bridge.process_message(
+                FakeKafkaMessage(
+                    topic=KafkaTopic.RAW_ZEEK.value,
+                    value=json.dumps(_make_pranjal_envelope("zeek", unsup_tsv)).encode("utf-8"),
+                ),
+                consumer=consumer,
+            )
+            assert out_u.dlq_topic == KafkaTopic.UNSUPPORTED.value
+
+        # 5. Preserve Sysmon parse failure & Suricata parse/validation failure routing
+        out_sys = await bridge.process_message(
+            FakeKafkaMessage(
+                topic=KafkaTopic.RAW_SYSMON.value,
+                value=json.dumps(_make_pranjal_envelope("sysmon", "<Event><BadXml")).encode("utf-8"),
+            ),
+            consumer=consumer,
+        )
+        assert out_sys.dlq_topic == KafkaTopic.ERRORS_PARSE.value
+
+        out_sur_parse = await bridge.process_message(
+            FakeKafkaMessage(
+                topic=KafkaTopic.RAW_SURICATA.value,
+                value=json.dumps(_make_pranjal_envelope("suricata", "{not-json")).encode("utf-8"),
+            ),
+            consumer=consumer,
+        )
+        assert out_sur_parse.dlq_topic == KafkaTopic.ERRORS_PARSE.value
+
+        out_sur_val = await bridge.process_message(
+            FakeKafkaMessage(
+                topic=KafkaTopic.RAW_SURICATA.value,
+                value=json.dumps(_make_pranjal_envelope("suricata", json.dumps({"event_type": "alert"}))).encode("utf-8"),
+            ),
+            consumer=consumer,
+        )
+        assert out_sur_val.dlq_topic == KafkaTopic.ERRORS_VALIDATION.value
+
+        assert all(row.event_id is None for row in mem_session.normalized_rows)
+
+    asyncio.run(_run())
+
+
+def test_day35_live_kafka_zeek_dlq_routing_parse_vs_validation() -> None:
+    """
+    Live multi-container Kafka + PostgreSQL + Redis verification confirming Stage-2
+    Zeek TSV and Zeek JSON parser failures publish to live `autosoc.errors.parse`
+    while genuine Zeek validation failures publish to live `autosoc.errors.validation`.
+    """
+    async def _run() -> None:
+        await _ensure_live_schema_or_skip()
+        live_kafka = KafkaService()
+        await live_kafka.connect()
+        if live_kafka.admin is None or not await live_kafka.check_health():
+            await live_kafka.close()
+            pytest.skip("Live Kafka broker unavailable for Day 35 Zeek DLQ test")
+
+        live_redis = RedisService()
+        await live_redis.connect()
+        if live_redis.client is None:
+            await live_kafka.close()
+            await live_redis.close()
+            pytest.skip("Live Redis unavailable for Day 35 Zeek DLQ test")
+
+        await _cleanup_dj_day35_pg()
+        pg_eng, pg_fac = _make_pg_factory()
+        raw_consumer = None
+        dlq_consumer = None
+        created_hashes: List[str] = []
+
+        try:
+            await live_kafka.ensure_topics(
+                [
+                    KafkaTopic.RAW_ZEEK.value,
+                    KafkaTopic.ERRORS_PARSE.value,
+                    KafkaTopic.ERRORS_VALIDATION.value,
+                ],
+                timeout_seconds=10.0,
+            )
+            raw_consumer = await asyncio.to_thread(
+                live_kafka.create_consumer,
+                group_id=f"day35-zeek-raw-{uuid4().hex[:8]}",
+                auto_offset_reset="latest",
+            )
+            dlq_consumer = await asyncio.to_thread(
+                live_kafka.create_consumer,
+                group_id=f"day35-zeek-dlq-{uuid4().hex[:8]}",
+                auto_offset_reset="latest",
+            )
+            await _subscribe_at_latest(raw_consumer, [KafkaTopic.RAW_ZEEK.value])
+            await _subscribe_at_latest(
+                dlq_consumer,
+                [KafkaTopic.ERRORS_PARSE.value, KafkaTopic.ERRORS_VALIDATION.value],
+            )
+
+            now_iso = _iso_utc()
+            zeek_tsv_parse_env = _make_dj_envelope(
+                source_type="zeek",
+                sensor_suffix="zeek-tsv-parse",
+                ingest_time=now_iso,
+                raw_payload=_zeek_tsv(["uid", "method", "uri"], ["ZH1", "GET", "/login"], path="http"),
+            )
+            zeek_json_parse_env = _make_dj_envelope(
+                source_type="zeek",
+                sensor_suffix="zeek-json-parse",
+                ingest_time=now_iso,
+                raw_payload=json.dumps({"log_format": "zeek_tsv", "ts": 1796378400.0, "uid": "ZJ1"}),
+            )
+            zeek_val_env = _make_dj_envelope(
+                source_type="zeek",
+                sensor_suffix="zeek-val",
+                ingest_time=now_iso,
+                raw_payload=json.dumps({"conn_state": "S0", "proto": "tcp", "id.orig_h": "10.0.0.88"}),
+            )
+            for env_item in (zeek_tsv_parse_env, zeek_json_parse_env, zeek_val_env):
+                created_hashes.append(env_item["raw_hash"])
+                await live_kafka.publish_raw_envelope(_make_raw_contract(env_item))
+
+            bridge = KafkaIngestionBridge(
+                kafka=live_kafka,
+                ingestion_service=IngestionService(dedup_cache=live_redis),
+                session_factory=pg_fac,
+                max_retries=1,
+            )
+            expected_routes = {
+                zeek_tsv_parse_env["ingestion_id"]: KafkaTopic.ERRORS_PARSE.value,
+                zeek_json_parse_env["ingestion_id"]: KafkaTopic.ERRORS_PARSE.value,
+                zeek_val_env["ingestion_id"]: KafkaTopic.ERRORS_VALIDATION.value,
+            }
+            observed_routes: Dict[str, str] = {}
+            for _ in range(40):
+                if len(observed_routes) == len(expected_routes):
+                    break
+                msg = await asyncio.to_thread(raw_consumer.poll, 0.5)
+                if msg is None or msg.error() is not None:
+                    continue
+                out = await bridge.process_message(msg, consumer=raw_consumer)
+                if out.ingestion_id in expected_routes:
+                    observed_routes[out.ingestion_id] = out.dlq_topic or ""
+            assert observed_routes == expected_routes
+
+            dlq_records: Dict[str, Dict[str, Any]] = {}
+            for _ in range(40):
+                if len(dlq_records) == len(expected_routes):
+                    break
+                dmsg = await asyncio.to_thread(dlq_consumer.poll, 0.5)
+                if dmsg is None or dmsg.error() is not None:
+                    continue
+                payload = json.loads(dmsg.value().decode("utf-8"))
+                ing_id = payload.get("correlation", {}).get("ingestion_id")
+                if ing_id in expected_routes:
+                    dlq_records[ing_id] = {
+                        "broker_topic": dmsg.topic(),
+                        "target_topic": payload.get("target_topic"),
+                        "failure_stage": payload.get("failure_stage"),
+                    }
+
+            assert dlq_records == {
+                zeek_tsv_parse_env["ingestion_id"]: {
+                    "broker_topic": KafkaTopic.ERRORS_PARSE.value,
+                    "target_topic": KafkaTopic.ERRORS_PARSE.value,
+                    "failure_stage": PipelineFailureStage.PARSE.value,
+                },
+                zeek_json_parse_env["ingestion_id"]: {
+                    "broker_topic": KafkaTopic.ERRORS_PARSE.value,
+                    "target_topic": KafkaTopic.ERRORS_PARSE.value,
+                    "failure_stage": PipelineFailureStage.PARSE.value,
+                },
+                zeek_val_env["ingestion_id"]: {
+                    "broker_topic": KafkaTopic.ERRORS_VALIDATION.value,
+                    "target_topic": KafkaTopic.ERRORS_VALIDATION.value,
+                    "failure_stage": PipelineFailureStage.VALIDATION.value,
+                },
+            }
+        finally:
+            for c in (raw_consumer, dlq_consumer):
+                if c is not None:
+                    try:
+                        await asyncio.to_thread(c.close)
+                    except Exception:
+                        pass
+            if live_redis.client is not None:
+                for h in created_hashes:
+                    try:
+                        await live_redis.client.delete(build_raw_hash_dedup_key(h))
+                    except Exception:
+                        pass
+            await live_redis.close()
+            await live_kafka.close()
+            await pg_eng.dispose()
+            global_db_engine.sync_engine.dispose(close=False)
+            await _cleanup_dj_day35_pg()
+
+    asyncio.run(_run())
