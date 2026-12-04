@@ -110,10 +110,22 @@ export type SecurityEventSource =
   | "custom";
 
 /** Sources backed by active deterministic backend parsers. */
-export type SupportedParserSource = "zeek" | "suricata" | "sysmon" | "auth";
+export type SupportedParserSource =
+  | "zeek"
+  | "suricata"
+  | "sysmon"
+  | "auth"
+  | "windows_event_log";
 
 /** Supported Zeek log sub-formats submitted under source_type "zeek". */
-export type ZeekLogType = "conn" | "dns";
+export type ZeekLogType =
+  | "conn"
+  | "dns"
+  | "http"
+  | "ssl"
+  | "files"
+  | "weird"
+  | "notice";
 
 /** Normalized Zeek connection fields extracted safely from event + metadata.source_fields. */
 export interface ZeekConnectionDetails {
@@ -617,11 +629,19 @@ export interface NormalizedEventMetadata extends Record<string, unknown> {
   raw_hash?: string | null;
   sensor_id?: string | null;
   source_event_id?: string | null;
+  source_severity?: string | number | null;
   raw_truncated?: boolean | null;
   possible_duplicate?: boolean | null;
   timestamp_future?: boolean | null;
   timestamp_stale?: boolean | null;
-  source_fields?: Record<string, unknown>;
+  pid?: number | null;
+  parent_pid?: number | null;
+  parent_process?: string | null;
+  process_path?: string | null;
+  user_domain?: string | null;
+  hashes?: Record<string, string> | null;
+  tags?: string[] | null;
+  source_fields?: Record<string, unknown> | null;
 }
 
 /**
@@ -943,4 +963,35 @@ export interface DetectionEvaluationResponse {
   deduplicated_count: number;
   rule_errors: DetectionRuleErrorSummary[];
   detections: DetectionResponse[];
+}
+
+/** Presentation state for a verified backend metadata boolean integrity flag (Day 34). */
+export interface NormalizedIntegrityFlagState {
+  flag: "possible_duplicate" | "raw_truncated" | "timestamp_future" | "timestamp_stale";
+  label: string;
+  active: boolean;
+  description: string;
+}
+
+/** Extracted hash entry inside process/file identity metadata (Day 34). */
+export interface ProcessHashEntry {
+  algorithm: string;
+  digest: string;
+}
+
+/** Extracted process and identity metadata fields from NormalizedEventMetadata (Day 34). */
+export interface ProcessAndIdentityMetadata {
+  pid: number | null;
+  parentPid: number | null;
+  parentProcess: string | null;
+  processPath: string | null;
+  userDomain: string | null;
+  hashes: ProcessHashEntry[];
+  tags: string[];
+}
+
+/** Top-level entry inside metadata.source_fields for structured presentation (Day 34). */
+export interface SourceNativeEntry {
+  key: string;
+  value: unknown;
 }

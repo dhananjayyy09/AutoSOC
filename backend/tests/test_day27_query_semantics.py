@@ -559,10 +559,10 @@ async def _seed_day27_realistic_dataset() -> Dict[str, Any]:
             json.dumps({"timestamp": "2026-11-30T14:00:00.000Z", "host": "DAY27-FW-01"}),
             sensor_id=f"{_DAY27_SENSOR_PREFIX}07",
         ),
-        # 8. Unsupported Zeek TSV (#path http) -> normalization_status='unsupported'
+        # 8. Unsupported Zeek TSV (#path x509) -> normalization_status='unsupported'
         _make_envelope(
             "zeek",
-            "#separator \\x09\n#path\thttp\n#fields\tts\tuid\n1796047200.0\tCUnsup27",
+            "#separator \\x09\n#path\tx509\n#fields\tts\tid\n1796047200.0\tFXUnsup27",
             sensor_id=f"{_DAY27_SENSOR_PREFIX}08",
         ),
     ]

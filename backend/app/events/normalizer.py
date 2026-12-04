@@ -40,7 +40,7 @@ from app.events.validation import (
     validate_ingestion_envelope,
 )
 
-PIPELINE_VERSION = "0.2.0"
+PIPELINE_VERSION = "0.2.1"
 
 _SURICATA_EVENT_TYPE_MAP: Dict[str, str] = {
     "alert": "alert.ids",
@@ -1173,22 +1173,42 @@ def _map_zeek(
             source_fields["service"] = parsed["service"]
         if "query" in parsed:
             source_fields["query"] = parsed["query"]
+        if log_type == "http" and "host" in parsed:
+            source_fields["host"] = parsed["host"]
+        if log_type in ("ssl", "tls") and "server_name" in parsed:
+            source_fields["server_name"] = parsed["server_name"]
     if event_type == "unknown" and log_type is not None:
         source_fields["original_event_type"] = log_type
+
+    raw_event_id_val = parsed.get("uid")
+    if raw_event_id_val is None and log_type == "files":
+        raw_event_id_val = parsed.get("fuid")
 
     metadata: Dict[str, Any] = {
         "ingest_time": envelope["ingest_time"],
         "pipeline_version": PIPELINE_VERSION,
         "raw_hash": envelope["raw_hash"],
         "sensor_id": envelope["sensor_id"],
-        "source_event_id": _sanitize_source_event_id(parsed.get("uid"), warnings),
+        "source_event_id": _sanitize_source_event_id(raw_event_id_val, warnings),
         "hashes": hashes_map or None,
         "source_fields": source_fields,
         "tags": [],
     }
+    if log_type == "notice" and parsed.get("severity") is not None:
+        metadata["source_severity"] = _sanitize_source_severity(
+            parsed.get("severity"), warnings
+        )
 
     domain_key = _ZEEK_DOMAIN_KEY_BY_LOG_TYPE.get(log_type or "")
     domain = _normalize_domain(parsed.get(domain_key)) if domain_key else None
+
+    raw_src_ip = parsed.get("id.orig_h")
+    raw_dst_ip = parsed.get("id.resp_h")
+    if log_type == "notice":
+        if raw_src_ip is None:
+            raw_src_ip = parsed.get("src")
+        if raw_dst_ip is None:
+            raw_dst_ip = parsed.get("dst")
 
     return {
         "timestamp": timestamp,
@@ -1198,8 +1218,8 @@ def _map_zeek(
         "host": envelope["sensor_id"],
         "severity": severity,
         "user": None,
-        "source_ip": _normalize_ip(parsed.get("id.orig_h"), "source_ip", warnings),
-        "destination_ip": _normalize_ip(parsed.get("id.resp_h"), "destination_ip", warnings),
+        "source_ip": _normalize_ip(raw_src_ip, "source_ip", warnings),
+        "destination_ip": _normalize_ip(raw_dst_ip, "destination_ip", warnings),
         "source_port": _normalize_port(parsed.get("id.orig_p"), "source_port", warnings),
         "destination_port": _normalize_port(parsed.get("id.resp_p"), "destination_port", warnings),
         "protocol": _normalize_protocol(parsed.get("service") or parsed.get("proto"), warnings),
@@ -1216,6 +1236,179 @@ _AUTH_OUTCOME_MAP: Dict[str, Tuple[str, int]] = {
     "logoff": ("auth.logoff", 1),
     "failure": ("auth.failure", 2),
 }
+
+_WINDOWS_LOGON_TYPE_MAP: Dict[int, str] = {
+    0: "system",
+    2: "interactive",
+    3: "network",
+    4: "batch",
+    5: "service",
+    7: "unlock",
+    8: "network_cleartext",
+    9: "new_credentials",
+    10: "remote_interactive",
+    11: "cached_interactive",
+    12: "cached_remote_interactive",
+    13: "cached_unlock",
+}
+
+_WINDOWS_AUTH_EVENT_ACTIONS: Dict[str, Tuple[str, Optional[str]]] = {
+    "4624": ("logon", "success"),
+    "4625": ("logon_failed", "failure"),
+    "4634": ("logoff", "logoff"),
+    "4648": ("explicit_credential_logon", "success"),
+    "4768": ("kerberos_tgt_request", None),
+    "4769": ("kerberos_service_ticket_request", None),
+    "4776": ("credential_validation", None),
+}
+
+
+def _clean_unset_placeholder(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or cleaned.lower() in _UNSET_PLACEHOLDERS:
+        return None
+    return cleaned
+
+
+def _parse_windows_status_nonzero(status_val: Any) -> Optional[bool]:
+    cleaned = _clean_unset_placeholder(status_val)
+    if cleaned is None:
+        return None
+    lower = cleaned.lower()
+    if lower.startswith("0x"):
+        hex_digits = lower[2:]
+        if not hex_digits or len(hex_digits) > 16 or not re.fullmatch(r"[0-9a-f]+", hex_digits):
+            return None
+        return int(hex_digits, 16) != 0
+    if re.fullmatch(r"\d{1,12}", lower):
+        return int(lower) != 0
+    return None
+
+
+def _normalize_target_user_and_domain(
+    raw_user: Any, raw_domain: Any
+) -> Tuple[Optional[str], Optional[str]]:
+    clean_user_in = _clean_unset_placeholder(raw_user)
+    user, inline_domain = _normalize_user(clean_user_in)
+    explicit_domain = _clean_unset_placeholder(raw_domain)
+    if explicit_domain and has_unsafe_control_chars(explicit_domain):
+        explicit_domain = None
+    return user, (inline_domain or explicit_domain)
+
+
+def _map_windows_event_log(
+    parsed: Dict[str, Any],
+    envelope: Dict[str, Any],
+    warnings: List[ValidationIssue],
+    *,
+    naive_fallback_tz: Optional[tzinfo] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[ValidationIssue]]:
+    event_id_str = str(parsed.get("EventID", "")).strip()
+    if (
+        not re.fullmatch(r"\d+", event_id_str)
+        or len(event_id_str) > 10
+        or int(event_id_str) <= 0
+    ):
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.MALFORMED_PAYLOAD,
+            field="EventID",
+            message="Windows EventLog event missing valid positive integer 'System.EventID'",
+            severity="error",
+        )
+    if event_id_str not in _WINDOWS_AUTH_EVENT_ACTIONS:
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.UNSUPPORTED_SOURCE_TYPE,
+            field="EventID",
+            message=f"Unsupported Windows EventLog EventID '{event_id_str}'",
+            severity="error",
+        )
+
+    timestamp = _normalize_timestamp(
+        parsed.get("TimeCreated"),
+        naive_fallback_tz=naive_fallback_tz,
+        warnings=warnings,
+    )
+    if timestamp is None:
+        return None, ValidationIssue(
+            category=ValidationErrorCategory.INVALID_TIMESTAMP,
+            field="timestamp",
+            message="Windows EventLog event missing or invalid UTC ISO 8601 'System.TimeCreated'",
+            severity="error",
+        )
+
+    host = _sanitize_host(parsed.get("Computer"), envelope["sensor_id"], warnings)
+    event_data = parsed.get("EventData") if isinstance(parsed.get("EventData"), dict) else {}
+
+    action, fixed_outcome = _WINDOWS_AUTH_EVENT_ACTIONS[event_id_str]
+    if fixed_outcome is not None:
+        outcome = fixed_outcome
+    else:
+        status_nonzero = _parse_windows_status_nonzero(event_data.get("Status"))
+        sub_status_nonzero = _parse_windows_status_nonzero(event_data.get("SubStatus"))
+        if status_nonzero is True or (status_nonzero is None and sub_status_nonzero is True):
+            outcome = "failure"
+        else:
+            outcome = "success"
+
+    event_type, severity = _AUTH_OUTCOME_MAP[outcome]
+    user, user_domain = _normalize_target_user_and_domain(
+        event_data.get("TargetUserName"),
+        event_data.get("TargetDomainName"),
+    )
+
+    raw_ip = _clean_unset_placeholder(event_data.get("IpAddress"))
+    raw_port = _clean_unset_placeholder(event_data.get("IpPort"))
+    source_event_id = _sanitize_source_event_id(parsed.get("EventRecordID"), warnings)
+
+    source_fields: Dict[str, Any] = dict(event_data)
+    source_fields["EventID"] = event_id_str
+    source_fields["auth_format"] = "windows_event_log_xml"
+    source_fields["action"] = action
+    source_fields["outcome"] = outcome
+    if parsed.get("Channel"):
+        source_fields["Channel"] = parsed["Channel"]
+    if parsed.get("Provider"):
+        source_fields["Provider"] = parsed["Provider"]
+
+    raw_logon_type = _clean_unset_placeholder(event_data.get("LogonType"))
+    if raw_logon_type is not None and re.fullmatch(r"\d{1,10}", raw_logon_type):
+        logon_type_num = int(raw_logon_type)
+        source_fields["logon_type"] = logon_type_num
+        if logon_type_num in _WINDOWS_LOGON_TYPE_MAP:
+            source_fields["logon_type_name"] = _WINDOWS_LOGON_TYPE_MAP[logon_type_num]
+
+    metadata: Dict[str, Any] = {
+        "ingest_time": envelope["ingest_time"],
+        "pipeline_version": PIPELINE_VERSION,
+        "raw_hash": envelope["raw_hash"],
+        "sensor_id": envelope["sensor_id"],
+        "source_event_id": source_event_id,
+        "user_domain": user_domain,
+        "source_fields": source_fields,
+        "tags": [],
+    }
+
+    return {
+        "timestamp": timestamp,
+        "source": SourceTypeEnum.WINDOWS_EVENT_LOG,
+        "event_category": EventCategoryEnum.AUTH,
+        "event_type": event_type,
+        "host": host,
+        "severity": severity,
+        "user": user,
+        "source_ip": _normalize_ip(raw_ip, "source_ip", warnings),
+        "destination_ip": None,
+        "source_port": _normalize_port(raw_port, "source_port", warnings),
+        "destination_port": None,
+        "protocol": None,
+        "process": None,
+        "file_hash": None,
+        "domain": None,
+        "command_line": None,
+        "metadata": metadata,
+    }, None
 
 
 def _map_auth(
@@ -1256,6 +1449,13 @@ def _map_auth(
 
     source_event_id = _sanitize_source_event_id(parsed.get("source_event_id"), warnings)
 
+    raw_command = parsed.get("command")
+    redacted_command: Optional[str] = None
+    if isinstance(raw_command, str) and raw_command.strip():
+        cmd_clean = raw_command.strip()
+        if not has_unsafe_control_chars(cmd_clean):
+            redacted_command = redact_command_line(cmd_clean)
+
     source_fields = {
         k: v
         for k, v in parsed.items()
@@ -1267,9 +1467,16 @@ def _map_auth(
             "auth_method",
             "invalid_user",
             "program",
+            "target_user",
+            "tty",
+            "working_directory",
+            "failure_reason",
+            "message",
         )
         and v is not None
     }
+    if redacted_command is not None:
+        source_fields["command"] = redacted_command
 
     metadata: Dict[str, Any] = {
         "ingest_time": envelope["ingest_time"],
@@ -1299,7 +1506,7 @@ def _map_auth(
         "process": process,
         "file_hash": None,
         "domain": None,
-        "command_line": None,
+        "command_line": redacted_command if parsed.get("program") == "sudo" else None,
         "metadata": metadata,
     }, None
 
@@ -1422,9 +1629,16 @@ class DeterministicEventNormalizer:
         ok, parsed, parse_err = self._parser.parse(env.raw_payload, source_type)
         if not ok or parsed is None:
             is_unsupported_format = (
-                source_type == "zeek"
-                and isinstance(parse_err, str)
-                and parse_err.startswith("Unsupported Zeek TSV")
+                (
+                    source_type == "zeek"
+                    and isinstance(parse_err, str)
+                    and parse_err.startswith("Unsupported Zeek TSV")
+                )
+                or (
+                    source_type == "windows_event_log"
+                    and isinstance(parse_err, str)
+                    and parse_err.startswith("Unsupported Windows EventLog EventID")
+                )
             )
             return NormalizationResult(
                 normalization_status=(
@@ -1531,6 +1745,10 @@ class DeterministicEventNormalizer:
             )
         elif source_type == "auth":
             mapped, issue = _map_auth(
+                parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
+            )
+        elif source_type == "windows_event_log":
+            mapped, issue = _map_windows_event_log(
                 parsed, envelope, warnings, naive_fallback_tz=naive_fallback_tz
             )
         else:

@@ -487,7 +487,7 @@ class TestDay25ZeekDnsTsvValidationAndIsolation(unittest.TestCase):
 
     def test_unsupported_zeek_paths_and_path_isolation(self) -> None:
         # Unsupported paths must stay unsupported
-        for unsup_path in ("http", "ssl", "notice", "files", "weird"):
+        for unsup_path in ("x509", "pe", "dhcp", "krb", "smb_files"):
             raw = _build_zeek_dns_tsv(["ts", "uid", "query"], ["1796057400.0", "U1", "example.invalid"], path=unsup_path)
             res = self.normalizer.normalize_envelope(_envelope(raw))
             self.assertEqual(res.normalization_status, NormalizationStatusEnum.UNSUPPORTED)
@@ -566,17 +566,17 @@ class TestDay25RawPreservationAndRegressionCompatibility(unittest.TestCase):
             self.assertEqual(session.rows[1].raw_payload, malformed_dns)
             self.assertEqual(session.rows[1].raw_hash, compute_raw_hash(malformed_dns))
 
-            notice_tsv = _build_zeek_dns_tsv(
-                ["ts", "uid", "note"],
-                ["1796057400.5", "CNotice01", "Scan::Address_Scan"],
-                path="notice",
+            x509_tsv = _build_zeek_dns_tsv(
+                ["ts", "id", "certificate.subject"],
+                ["1796057400.5", "CX509_01", "CN=example.invalid"],
+                path="x509",
             )
-            r_unsup = await ingestion_svc.ingest_envelope(session, _envelope(notice_tsv), normalization_service=norm_svc)
+            r_unsup = await ingestion_svc.ingest_envelope(session, _envelope(x509_tsv), normalization_service=norm_svc)
             self.assertEqual(r_unsup.status, "accepted")
             self.assertEqual(r_unsup.normalization_status, "unsupported")
             self.assertIsNone(r_unsup.event_id)
-            self.assertEqual(session.rows[2].raw_payload, notice_tsv)
-            self.assertEqual(session.rows[2].raw_hash, compute_raw_hash(notice_tsv))
+            self.assertEqual(session.rows[2].raw_payload, x509_tsv)
+            self.assertEqual(session.rows[2].raw_hash, compute_raw_hash(x509_tsv))
 
             # Oversized rejected cleanly without persisting secret
             over_dns = _build_zeek_dns_tsv(
@@ -595,7 +595,10 @@ class TestDay25RawPreservationAndRegressionCompatibility(unittest.TestCase):
     def test_conn_tsv_zeek_json_and_auth_regressions(self) -> None:
         self.assertIsInstance(self.parser, SourceParserProtocol)
         self.assertIsInstance(self.normalizer, EventNormalizerProtocol)
-        self.assertEqual(SUPPORTED_PARSER_SOURCES, frozenset({"suricata", "sysmon", "zeek", "auth"}))
+        self.assertEqual(
+            SUPPORTED_PARSER_SOURCES,
+            frozenset({"suricata", "sysmon", "zeek", "auth", "windows_event_log"}),
+        )
 
         # 1. Existing Zeek conn.log TSV regression
         conn_tsv = _build_zeek_dns_tsv(

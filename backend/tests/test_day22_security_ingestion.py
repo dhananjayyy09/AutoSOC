@@ -57,7 +57,10 @@ class TestDay22SupportedTelemetryAndFocusedFixes(unittest.TestCase):
         self.normalizer = DeterministicEventNormalizer(parser=self.parser)
 
     def test_supported_sources_registry_and_valid_mappings(self) -> None:
-        self.assertEqual(SUPPORTED_PARSER_SOURCES, frozenset({"suricata", "sysmon", "zeek", "auth"}))
+        self.assertEqual(
+            SUPPORTED_PARSER_SOURCES,
+            frozenset({"suricata", "sysmon", "zeek", "auth", "windows_event_log"}),
+        )
 
         zeek_raw = json.dumps(
             {
@@ -204,7 +207,7 @@ class TestDay22ValidationTimestampsAndUnsupportedBoundaries(unittest.TestCase):
         self.assertNotIn(secret, json.dumps(res_nan.model_dump()))
 
     def test_unsupported_source_types_and_filtered_sysmon_event_ids(self) -> None:
-        for unsupported in ("windows_event_log", "auditd", "osquery", "custom", "syslog_unknown"):
+        for unsupported in ("auditd", "osquery", "custom", "syslog_unknown"):
             res = self.normalizer.normalize_envelope(
                 _make_envelope(unsupported, '{"message": "synthetic"}')
             )

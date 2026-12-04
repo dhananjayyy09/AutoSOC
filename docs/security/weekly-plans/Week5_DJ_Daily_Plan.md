@@ -1,0 +1,68 @@
+# AutoSOC — Week 5 Daily Implementation Plan (DJ: Backend Infrastructure)
+
+**Owner:** DJ (Backend Infrastructure, Storage, Orchestration, Reliability)  
+**Phase:** Phase 2 — Security Data Layer  
+**Week:** Week 5 — Parsing, Normalization, Validation & Storage Hardening  
+**Branch / Baseline:** `feature/dj/day34` branched from `develop` (`149818b`, integrating Day 33 commit `a644f30`)  
+**Scope Notice:** Tracks DJ-owned infrastructure tasks only. Pranjal's parsers/normalizers and Shreyash's frontend tasks appear strictly as interface dependencies.
+
+---
+
+## Continuity-Recovery Summary (Days 29–33 Verified from Git History)
+
+No pre-existing `docs/security/weekly-plans/Week5_DJ_Daily_Plan.md` file existed at the Day 34 baseline. Completed prior days below are reconstructed strictly from verified commits on `develop`:
+
+- **Day 29 (`f6d5221`, integrated `aa09ab7`) — `[CARRY-FORWARD]` Completed Baseline:** Detection lifecycle API endpoints (`detections.py`), repository persistence, schema synchronization (`db/session.py`), and detection contracts.
+- **Day 30 (`cca1280`, integrated `32c4a36`) — `[CARRY-FORWARD]` Completed Baseline:** Detection lifecycle concurrency protection and PostgreSQL constraint hardening (`detections`, `detection_lifecycle_history`).
+- **Day 31 (`f308563`, integrated `4e356d3`) — `[CARRY-FORWARD]` Completed Baseline:** Backend API/middleware security hardening (`RequestSizeLimitMiddleware`, `CORS_ALLOW_ORIGINS`, query allowlisting, UUID lookup sanitization, structured validation/redaction).
+- **Day 32 (`17c8909`, integrated `a9d4304` / `599092e`) — `[CARRY-FORWARD]` Completed Baseline:** Backend security & parsing/normalization regression suite (`test_day32_security_regression.py`), ingestion and normalized-event storage baseline.
+- **Day 33 (`34eb86a`, integrated `a644f30` / `149818b`) — `[CARRY-FORWARD]` Completed Baseline:** End-to-end `possible_duplicate` propagation into `NormalizedEvent.event_metadata`, always-on `SemanticEventValidator` wiring (`EVENT_CHECK_STALENESS`, `EVENT_STALE_DAYS`, `EVENT_FUTURE_SKEW_SECONDS`), Migration `008` + ORM index/constraint parity, concurrent `persist_normalized_event` conflict safety, UTF-8-safe 65,536-byte truncation + Day 22 HTTP 422 contract preservation, `tzdata==2026.5`, and live PostgreSQL integration verification.
+
+---
+
+## Day 34 — Redis Level-1 Deduplication & Kafka Runtime Ingestion Bridge (Active)
+
+### Daily Objectives
+1. **`[ORIGINAL]` / `[CARRY-FORWARD]` Redis Level-1 Deduplication Cache (`security-data-contract.md` §7.3, §10.2.2; `phase2-implementation-plan.md` Week 4–5):**
+   - Implement atomic `raw_hash` check-and-mark (`SET ... NX EX <ttl>`) on `autosoc:dedup:raw_hash:<sha256>` using `redis_service.client` with configurable TTL.
+   - Support semantically distinct optional `source_event_id` deduplication (`autosoc:dedup:source_event_id:<source>:<sha256_of_id>`) without conflating it with `raw_hash`.
+   - Wire Redis Level-1 dedup into `IngestionService` / `persist_raw_envelope` so duplicates are marked `possible_duplicate=True` (propagated into `metadata.possible_duplicate`), never silently dropped, with PostgreSQL `raw_event_envelopes` preserved as durable source of truth and automatic fail-open degradation on Redis outages/timeouts.
+2. **`[ORIGINAL]` / `[CARRY-FORWARD]` Kafka Runtime Ingestion & DLQ Bridge (`phase2-implementation-plan.md` Weeks 4–5; `security-data-contract.md` §10.2.3):**
+   - Build lifecycle-safe Kafka producer and manual-offset-commit consumer workers inside `backend/app/services/kafka_client.py` and `backend/app/events/kafka_bridge.py` (using existing `kafka_contract.py` models/helpers).
+   - Consume raw topics (`autosoc.raw.sysmon`, `autosoc.raw.zeek`, `autosoc.raw.suricata`, `autosoc.raw.auth`), dispatch into `IngestionService` / `NormalizationService`, commit offsets **only** after durable PostgreSQL persistence or successful dead-letter delivery (`autosoc.errors.ingestion`, `autosoc.errors.parse`, `autosoc.errors.validation`, `autosoc.unsupported`), bound retries against infinite loops, and prevent raw payload/secret logging.
+   - Integrate worker lifecycle cleanly into `lifespan.py` without blocking HTTP startup, duplicating consumers, leaking background tasks, or degrading synchronous `POST /api/v1/events/ingest` when Kafka is unreachable.
+
+### External Interface Dependencies
+- **Pranjal:** Parser/normalizer behavior invoked strictly via `IngestionService`, `NormalizationService`, and `kafka_contract.resolve_failure_route` contracts (no parser/normalizer implementation edits).
+- **Infrastructure:** Local Docker `redis` (`127.0.0.1:6379`) and `kafka` (`127.0.0.1:9092`, internal-only Docker listener config) plus `autosoc_postgres` (`127.0.0.1:5432`).
+
+### Deliverables
+- Updated Redis settings & Level-1 dedup cache helpers (`backend/app/core/config.py`, `backend/app/services/redis_client.py`, `backend/app/events/repository.py`, `backend/app/events/ingestion_service.py`).
+- Kafka runtime producer/consumer + DLQ bridge and lifespan integration (`backend/app/services/kafka_client.py`, `backend/app/events/kafka_bridge.py`, `backend/app/core/lifespan.py`, `backend/app/core/config.py`).
+- Dedicated Day 34 unit, mocked-failure, concurrency, and conditional live Redis/Kafka tests (`backend/tests/test_day34_redis_kafka_runtime.py`).
+
+### Acceptance Criteria
+- Atomic Redis Level-1 dedup detects repeated `raw_hash` and optional `source_event_id` within configured TTL without race conditions or payload leakage in keys/logs.
+- Redis unavailability, timeouts, and recovery never drop events or corrupt PostgreSQL duplicate flags.
+- Kafka runtime consumer/producer commits offsets only after durable PostgreSQL handling or terminal DLQ routing to the exact `KafkaTopic` matching `kafka_contract.py`, handles transient retry exhaustion safely, keeps HTTP `/ingest` operational during Kafka outages, and cleanly closes on shutdown/reload.
+- All Day 34 unit/mocked tests, available live infrastructure tests, and existing backend regression tests pass without modifying Pranjal/Shreyash modules or Week 6+ scope.
+
+---
+
+## Day 35 — Week 5 Infrastructure Convergence & End-to-End Verification (Planned)
+
+### Daily Objectives
+- **`[PROPOSED]` Live Multi-Container Streaming & Storage Verification:** Execute end-to-end validation across live Kafka (`autosoc.raw.*` + `autosoc.errors.*` + `autosoc.unsupported`), live Redis Level-1 dedup TTL expiry/recovery, and live PostgreSQL `raw_event_envelopes` / `normalized_events` persistence under restart and concurrent load.
+- **`[PROPOSED]` Week 5 Infrastructure Hardening & Observability Check:** Validate health/readiness telemetry (`kafka_bridge` worker diagnostics if exposed via health/system endpoints), verify zero resource leaks across repeated FastAPI lifespan cycles, confirm migration `001`–`008` clean baseline consistency, and coordinate with Pranjal/Shreyash Day 35 Week-5 closure integration.
+
+### Prerequisites
+- Merged Day 34 Redis Level-1 dedup and Kafka runtime ingestion/DLQ bridge on `develop`.
+- Healthy local Docker Compose services (`postgres`, `redis`, `kafka`, `zookeeper`).
+
+### Expected Deliverables
+- Multi-service live integration tests and Week 5 infrastructure readiness verification report.
+- Verified clean handoff baseline for Phase 2 Week 6 feature extraction & detection pipeline.
+
+### Acceptance Criteria
+- End-to-end Kafka-ingested telemetry flows deterministically into PostgreSQL and/or exact DLQ topics under live broker execution without duplicate offsets or silent loss.
+- Full backend test suite, compile/lint checks, and infrastructure health probes pass cleanly for Week 5 closure.

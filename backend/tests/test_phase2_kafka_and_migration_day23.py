@@ -37,7 +37,7 @@ def test_kafka_raw_topic_and_partition_key_contracts():
     assert resolve_raw_topic(SourceTypeEnum.ZEEK) == KafkaTopic.RAW_ZEEK
     assert resolve_raw_topic(SourceTypeEnum.SURICATA) == KafkaTopic.RAW_SURICATA
     assert resolve_raw_topic(SourceTypeEnum.AUTH) == KafkaTopic.RAW_AUTH
-    assert resolve_raw_topic(SourceTypeEnum.WINDOWS_EVENT_LOG) == KafkaTopic.UNSUPPORTED
+    assert resolve_raw_topic(SourceTypeEnum.WINDOWS_EVENT_LOG) == KafkaTopic.RAW_AUTH
     assert resolve_raw_topic(SourceTypeEnum.AUDITD) == KafkaTopic.UNSUPPORTED
     assert resolve_raw_topic(SourceTypeEnum.CUSTOM) == KafkaTopic.UNSUPPORTED
     assert resolve_raw_topic(SourceTypeEnum.OSQUERY) == KafkaTopic.UNSUPPORTED
@@ -137,8 +137,8 @@ def test_kafka_dead_letter_routing_preserves_raw_evidence_and_redacts_secrets():
     )
     assert unsup_dlq.target_topic == KafkaTopic.UNSUPPORTED
 
-    # Auth has an implemented parser -> PARSE failures route to autosoc.errors.parse;
-    # windows_event_log/auditd remain unsupported -> PARSE stage redirects to autosoc.unsupported.
+    # Auth & Windows EventLog have implemented parsers -> PARSE failures route to autosoc.errors.parse;
+    # auditd remains unsupported -> PARSE stage redirects to autosoc.unsupported.
     auth_parse_dlq = resolve_failure_route(
         stage=PipelineFailureStage.PARSE,
         error_category="malformed_payload",
@@ -152,13 +152,24 @@ def test_kafka_dead_letter_routing_preserves_raw_evidence_and_redacts_secrets():
 
     win_parse_dlq = resolve_failure_route(
         stage=PipelineFailureStage.PARSE,
-        error_category="unsupported_source_type",
-        error_summary="Windows Event Log parser not yet implemented",
+        error_category="malformed_payload",
+        error_summary="Malformed Windows EventLog XML",
         raw_payload="<Event/>",
         source_type="windows_event_log",
+        source_topic=KafkaTopic.RAW_AUTH.value,
     )
-    assert win_parse_dlq.target_topic == KafkaTopic.UNSUPPORTED
-    assert win_parse_dlq.failure_stage == PipelineFailureStage.UNSUPPORTED
+    assert win_parse_dlq.target_topic == KafkaTopic.ERRORS_PARSE
+    assert win_parse_dlq.failure_stage == PipelineFailureStage.PARSE
+
+    auditd_parse_dlq = resolve_failure_route(
+        stage=PipelineFailureStage.PARSE,
+        error_category="unsupported_source_type",
+        error_summary="Auditd parser not yet implemented",
+        raw_payload="type=SYSCALL",
+        source_type="auditd",
+    )
+    assert auditd_parse_dlq.target_topic == KafkaTopic.UNSUPPORTED
+    assert auditd_parse_dlq.failure_stage == PipelineFailureStage.UNSUPPORTED
 
 
 def test_fourth_source_auth_contract_and_safe_persistence_before_parser_rollout():
@@ -172,12 +183,11 @@ def test_fourth_source_auth_contract_and_safe_persistence_before_parser_rollout(
         "auth.failure",
     }
     assert AUTH_SOURCE_COORDINATION_CONTRACT["planned_future_sources"] == (
-        "windows_event_log",
         "auditd",
     )
 
-    # Verify IngestionService currently preserves raw windows_event_log XML evidence cleanly
-    # while NormalizationService deterministically marks it 'unsupported' without dropping raw data.
+    # Verify integrated Day 34 pipeline normalizes supported windows_event_log XML
+    # while unsupported auditd preserves raw evidence with normalization_status='unsupported'.
     async def _run():
         service = IngestionService()
         norm_svc = NormalizationService()
@@ -198,9 +208,21 @@ def test_fourth_source_auth_contract_and_safe_persistence_before_parser_rollout(
         resp = await service.ingest_envelope(session, payload, normalization_service=norm_svc)
         assert resp.source_type == SourceTypeEnum.WINDOWS_EVENT_LOG
         assert resp.status == "accepted"
-        assert resp.normalization_status == "unsupported"
-        assert len(session.rows) == 1
+        assert resp.normalization_status in ("normalized", "normalized_with_warnings")
         assert session.rows[0].raw_payload == auth_xml
+
+        auditd_payload = _valid_envelope_payload(
+            ingestion_id="88888888-8888-4888-8888-888888888888",
+            source_type="auditd",
+            sensor_id="linux-audit-01",
+            raw_payload="type=SYSCALL msg=audit(1732530000.0:1): arch=c000003e",
+        )
+        resp_auditd = await service.ingest_envelope(
+            session, auditd_payload, normalization_service=norm_svc
+        )
+        assert resp_auditd.source_type == SourceTypeEnum.AUDITD
+        assert resp_auditd.normalization_status == "unsupported"
+        assert len(session.rows) == 2
 
     asyncio.run(_run())
 

@@ -160,7 +160,10 @@ class TestDay26SupportedFormatsAndContracts(unittest.TestCase):
         self.normalizer = DeterministicEventNormalizer()
 
     def test_all_six_supported_formats_normalize_and_pass_semantic_validator(self) -> None:
-        self.assertEqual(SUPPORTED_PARSER_SOURCES, frozenset({"suricata", "sysmon", "zeek", "auth"}))
+        self.assertEqual(
+            SUPPORTED_PARSER_SOURCES,
+            frozenset({"suricata", "sysmon", "zeek", "auth", "windows_event_log"}),
+        )
         for src_type, raw_payload, exp_cat, exp_type in _valid_supported_samples():
             env = _make_env(src_type, raw_payload)
             val_res = validate_ingestion_envelope(env)
@@ -427,7 +430,7 @@ class TestDay26EndToEndApiAndSemanticValidationPipeline(unittest.TestCase):
                 self.assertEqual(det_json["metadata"]["raw_hash"], env["raw_hash"])
 
             # Unsupported sources persisted raw and classified unsupported
-            for unsup_src in ("windows_event_log", "auditd", "osquery"):
+            for unsup_src in ("auditd", "osquery"):
                 env_u = _make_env(unsup_src, json.dumps({"msg": "deferred"}))
                 r_u = client.post("/api/v1/events/ingest", json=env_u)
                 self.assertEqual(r_u.status_code, 201)
@@ -436,7 +439,7 @@ class TestDay26EndToEndApiAndSemanticValidationPipeline(unittest.TestCase):
                 self.assertEqual(session.rows[-1].raw_payload, env_u["raw_payload"])
 
             # Unsupported Zeek TSV paths stay unsupported without destroying raw evidence
-            for unsup_path in ("http", "ssl", "files", "notice", "weird"):
+            for unsup_path in ("x509", "pe", "dhcp", "smb_files"):
                 raw_u = f"#separator \\x09\n#path\t{unsup_path}\n#fields\tts\tuid\n1796065195.0\tUZ1"
                 env_zu = _make_env("zeek", raw_u)
                 r_zu = client.post("/api/v1/events/ingest", json=env_zu)

@@ -224,32 +224,32 @@ def test_raw_evidence_retained_across_unsupported_and_failed_normalization_and_d
     shared_auth_fail = "2026-11-30T17:00:00Z host-01 sshd[10]: unrecognized log fragment"
 
     with _isolated_client(session) as client:
-        # Unsupported source_type 'windows_event_log' -> accepted 201, normalization_status='unsupported'
-        r_win = client.post(
+        # Unsupported source_type 'auditd' -> accepted 201, normalization_status='unsupported'
+        r_unsup_src = client.post(
             "/api/v1/events/ingest",
             json=_valid_envelope_payload(
                 ingestion_id=str(uuid4()),
-                source_type="windows_event_log",
-                raw_payload="<Event><System><EventID>4624</EventID></System></Event>",
+                source_type="auditd",
+                raw_payload="type=SYSCALL msg=audit(1796061600.0:1): arch=c000003e",
             ),
         )
-        assert r_win.status_code == 201
-        assert r_win.json()["status"] == "accepted"
-        assert r_win.json()["normalization_status"] == "unsupported"
-        assert r_win.json()["event_id"] is None
+        assert r_unsup_src.status_code == 201
+        assert r_unsup_src.json()["status"] == "accepted"
+        assert r_unsup_src.json()["normalization_status"] == "unsupported"
+        assert r_unsup_src.json()["event_id"] is None
 
-        # Unsupported Zeek TSV path (#path http) -> accepted 201, normalization_status='unsupported'
-        http_tsv = "#separator \\x09\n#path\thttp\n#fields\tts\tuid\tmethod\turi\n1796061600.0\tUHttp1\tGET\t/"
-        r_http = client.post(
+        # Unsupported Zeek TSV path (#path x509) -> accepted 201, normalization_status='unsupported'
+        x509_tsv = "#separator \\x09\n#path\tx509\n#fields\tts\tid\tcertificate.subject\n1796061600.0\tFX1\tCN=example"
+        r_x509 = client.post(
             "/api/v1/events/ingest",
             json=_valid_envelope_payload(
                 ingestion_id=str(uuid4()),
                 source_type="zeek",
-                raw_payload=http_tsv,
+                raw_payload=x509_tsv,
             ),
         )
-        assert r_http.status_code == 201
-        assert r_http.json()["normalization_status"] == "unsupported"
+        assert r_x509.status_code == 201
+        assert r_x509.json()["normalization_status"] == "unsupported"
 
         # Parser failure on malformed auth syslog -> accepted 201, normalization_status='failed', raw preserved
         r_fail = client.post(
