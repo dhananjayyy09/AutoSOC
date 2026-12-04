@@ -1,0 +1,24 @@
+title: High-Entropy or Deep Subdomain DNS Query (Potential DNS C2)
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1004
+status: experimental
+description: Detects DNS queries exhibiting high domain Shannon entropy or deep/long subdomain labels indicative of DNS tunneling or C2 beacons.
+author: Pranjal (AutoSOC)
+date: 2026-12-04
+references:
+  - https://attack.mitre.org/techniques/T1071/004/
+logsource:
+  category: dns
+detection:
+  sel_entropy:
+    features.dns.domain_entropy|gte: 3.8
+    features.dns.domain_length|gte: 32
+  sel_deep:
+    features.dns.subdomain_count|gte: 4
+    features.dns.domain_length|gte: 45
+  condition: sel_entropy or sel_deep
+falsepositives:
+  - CDN, telemetry, and multi-label cloud service discovery domains
+level: medium
+tags:
+  - attack.command_and_control
+  - attack.t1071.004
