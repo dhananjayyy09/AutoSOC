@@ -629,11 +629,14 @@ export interface NormalizedEventMetadata extends Record<string, unknown> {
   raw_hash?: string | null;
   sensor_id?: string | null;
   source_event_id?: string | null;
+  correlation_id?: string | null;
   source_severity?: string | number | null;
   raw_truncated?: boolean | null;
   possible_duplicate?: boolean | null;
   timestamp_future?: boolean | null;
   timestamp_stale?: boolean | null;
+  mitre_techniques?: string[] | null;
+  alert_id?: string | null;
   pid?: number | null;
   parent_pid?: number | null;
   parent_process?: string | null;

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useSearchParams } from "next/navigation"
 import { PageContainer } from "@/components/layout/page-container"
 import { useApiRequest } from "@/hooks/use-api-request"
 import {
@@ -24,6 +25,29 @@ import type {
   NormalizedSecurityEvent,
   ThreatIntelProvidersStatusResult,
 } from "@/types"
+
+function ExplorerWithUrlSearch({
+  refreshTrigger,
+  selectedEventKey,
+  onSelectNormalizedEvent,
+}: {
+  refreshTrigger: number
+  selectedEventKey: string | null
+  onSelectNormalizedEvent: (event: NormalizedSecurityEvent) => void
+}) {
+  const searchParams = useSearchParams()
+  const initialSearch = searchParams?.get("search") ?? ""
+
+  return (
+    <NormalizedEventExplorer
+      key={initialSearch || "__default__"}
+      refreshTrigger={refreshTrigger}
+      selectedEventKey={selectedEventKey}
+      initialSearch={initialSearch}
+      onSelectNormalizedEvent={onSelectNormalizedEvent}
+    />
+  )
+}
 
 export default function EventsPage() {
   const [refreshTrigger, setRefreshTrigger] = React.useState(0)
@@ -238,11 +262,21 @@ export default function EventsPage() {
           </div>
         </div>
 
-        <NormalizedEventExplorer
-          refreshTrigger={refreshTrigger}
-          selectedEventKey={normalizedEvent ? getNormalizedEventKey(normalizedEvent) : null}
-          onSelectNormalizedEvent={handleSelectNormalizedFromExplorer}
-        />
+        <React.Suspense
+          fallback={
+            <NormalizedEventExplorer
+              refreshTrigger={refreshTrigger}
+              selectedEventKey={normalizedEvent ? getNormalizedEventKey(normalizedEvent) : null}
+              onSelectNormalizedEvent={handleSelectNormalizedFromExplorer}
+            />
+          }
+        >
+          <ExplorerWithUrlSearch
+            refreshTrigger={refreshTrigger}
+            selectedEventKey={normalizedEvent ? getNormalizedEventKey(normalizedEvent) : null}
+            onSelectNormalizedEvent={handleSelectNormalizedFromExplorer}
+          />
+        </React.Suspense>
 
         <NormalizedEventView
           rawEnvelope={selectedEvent}
