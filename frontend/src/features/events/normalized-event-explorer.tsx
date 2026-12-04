@@ -499,7 +499,7 @@ export function NormalizedEventExplorer({
     filters.offset + filters.limit <= MAX_QUERY_OFFSET
 
   const selectClass =
-    "h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    "h-9 w-full min-w-0 rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 
   return (
     <Card>
@@ -554,7 +554,7 @@ export function NormalizedEventExplorer({
         <div className="space-y-3 rounded-md border bg-muted/20 p-3">
           <form onSubmit={handleSearchSubmit} className="space-y-2">
             <div className="flex flex-col gap-2 sm:flex-row">
-              <div className="relative flex-1">
+              <div className="relative min-w-0 flex-1">
                 <Search
                   className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground"
                   aria-hidden="true"
@@ -633,7 +633,7 @@ export function NormalizedEventExplorer({
                 aria-label="Start time"
                 value={startLocalInput}
                 onChange={(e) => setStartLocalInput(e.target.value)}
-                className={selectClass}
+                className={`${selectClass} sm:w-auto`}
               />
               <label htmlFor="explorer-end-time">To:</label>
               <input
@@ -642,7 +642,7 @@ export function NormalizedEventExplorer({
                 aria-label="End time"
                 value={endLocalInput}
                 onChange={(e) => setEndLocalInput(e.target.value)}
-                className={selectClass}
+                className={`${selectClass} sm:w-auto`}
               />
             </div>
             {filterValidationError && (
