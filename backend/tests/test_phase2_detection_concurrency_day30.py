@@ -943,7 +943,10 @@ def test_live_postgres_migration_007_idempotency_and_dirty_row_safety(
             async with eng.begin() as conn:
                 for block in do_blocks:
                     await conn.execute(text(block))
-            await _init_db_schema()
+            try:
+                await _init_db_schema()
+            finally:
+                await global_db_engine.dispose()
 
             # Verify dirty rows fail explicitly without silent deletion/rewrite on isolated table
             async with eng.begin() as conn:

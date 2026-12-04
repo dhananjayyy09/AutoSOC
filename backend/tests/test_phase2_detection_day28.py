@@ -32,7 +32,7 @@ from sqlalchemy.pool import NullPool
 
 from main import create_app
 from app.core.config import settings
-from app.db.session import _init_db_schema, get_db
+from app.db.session import _init_db_schema, engine as global_db_engine, get_db
 from app.detection.contracts import DetectionQueryParams, DetectionRuleDefinition, DetectionRuleTypeEnum
 from app.detection.engine import DeterministicDetectionEngine
 from app.detection.models import DetectionRecord
@@ -800,7 +800,12 @@ async def _seed_day28_pg() -> List[str]:
 @pytest.fixture()
 def live_postgres_day28():
     async def _prep():
-        await _init_db_schema()
+        # Discard any stale pooled connections left behind by earlier closed event loops
+        global_db_engine.sync_engine.dispose(close=False)
+        try:
+            await _init_db_schema()
+        finally:
+            await global_db_engine.dispose()
         await _cleanup_day28_pg()
         return await _seed_day28_pg()
 
