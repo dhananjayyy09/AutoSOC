@@ -546,6 +546,7 @@ export const MAX_EVENT_TYPE_LENGTH = 64;
 export const MAX_RULE_ID_LENGTH = 64;
 export const DEFAULT_DETECTIONS_EVALUATE_LIMIT = 500;
 export const MAX_DETECTIONS_EVALUATE_LIMIT = 2000;
+export const MAX_DETECTIONS_RULE_IDS = 32;
 export const MAX_DETECTION_STATUS_REASON_LENGTH = 500;
 export const DEFAULT_LIFECYCLE_HISTORY_LIMIT = DEFAULT_RECENT_EVENTS_LIMIT;
 export const MAX_HOST_LENGTH = 255;
@@ -2260,9 +2261,21 @@ export const evaluateDetections = async (
     body.end_time = request.end_time.trim();
   }
   if (Array.isArray(request.rule_ids) && request.rule_ids.length > 0) {
-    body.rule_ids = request.rule_ids
-      .map((id) => (typeof id === "string" ? id.trim() : ""))
-      .filter((id) => id.length > 0);
+    const cleanedRuleIds = Array.from(
+      new Set(
+        request.rule_ids
+          .map((id) => (typeof id === "string" ? id.trim() : ""))
+          .filter((id) => id.length > 0)
+      )
+    );
+    if (cleanedRuleIds.length > MAX_DETECTIONS_RULE_IDS) {
+      throw new Error(
+        `At most ${MAX_DETECTIONS_RULE_IDS} rule IDs may be targeted per evaluation request.`
+      );
+    }
+    if (cleanedRuleIds.length > 0) {
+      body.rule_ids = cleanedRuleIds;
+    }
   }
   if (typeof request.limit === "number" && Number.isFinite(request.limit)) {
     body.limit = Math.max(

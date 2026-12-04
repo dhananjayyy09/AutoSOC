@@ -40,6 +40,7 @@ import type {
 interface NormalizedEventExplorerProps {
   refreshTrigger?: number
   selectedEventKey?: string | null
+  initialSearch?: string
   onSelectNormalizedEvent?: (event: NormalizedSecurityEvent) => void
 }
 
@@ -198,9 +199,16 @@ export function getNormalizedEventKey(evt: NormalizedSecurityEvent): string {
 export function NormalizedEventExplorer({
   refreshTrigger = 0,
   selectedEventKey = null,
+  initialSearch = "",
   onSelectNormalizedEvent,
 }: NormalizedEventExplorerProps) {
-  const [searchInput, setSearchInput] = React.useState("")
+  const sanitizedInitialSearch = React.useMemo(() => {
+    const trimmed = typeof initialSearch === "string" ? initialSearch.trim() : ""
+    if (!trimmed || UNSAFE_CONTROL_CHAR_REGEX.test(trimmed)) return ""
+    return trimmed.slice(0, MAX_SEARCH_LENGTH)
+  }, [initialSearch])
+
+  const [searchInput, setSearchInput] = React.useState(() => sanitizedInitialSearch)
   const [eventTypeInput, setEventTypeInput] = React.useState("")
   const [hostInput, setHostInput] = React.useState("")
   const [domainInput, setDomainInput] = React.useState("")
@@ -210,7 +218,11 @@ export function NormalizedEventExplorer({
   const [startLocalInput, setStartLocalInput] = React.useState("")
   const [endLocalInput, setEndLocalInput] = React.useState("")
   const [filterValidationError, setFilterValidationError] = React.useState<string | null>(null)
-  const [filters, setFilters] = React.useState<FilterState>(DEFAULT_FILTERS)
+  const [filters, setFilters] = React.useState<FilterState>(() =>
+    sanitizedInitialSearch
+      ? { ...DEFAULT_FILTERS, appliedSearch: sanitizedInitialSearch }
+      : DEFAULT_FILTERS
+  )
   const [result, setResult] = React.useState<NormalizedEventListResult | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
