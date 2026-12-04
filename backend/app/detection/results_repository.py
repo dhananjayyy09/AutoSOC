@@ -1,15 +1,21 @@
 """
-AutoSOC - Per-Event Detection Results Persistence Repository (Week 6 Day 36)
+AutoSOC - Per-Event Detection Results Persistence Repository (Week 6 Days 36-37)
 
-Manages PostgreSQL persistence, idempotent deduplication conflict resolution,
-bounded queries, and explicit transaction rollback safety for `detection_results`
-linked to `normalized_events`.
+Manages PostgreSQL persistence, deterministic JSON/payload-size validation,
+idempotent deduplication conflict resolution, bounded queries, and explicit
+transaction rollback safety for `detection_results` linked to `normalized_events`.
 """
 
+from datetime import datetime, timezone
+from enum import Enum
 import inspect
+import json
 import logging
-from typing import Any, List, Optional, Sequence, Tuple
+import math
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from uuid import UUID
 
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,16 +24,280 @@ from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
 from app.detection.models import DetectionResultRecord
 from app.detection.repository import _release_read_transaction, _safe_rollback
-from app.events.validation import _UUID_V4_CANONICAL_RE
+from app.events.validation import (
+    MAX_METADATA_BYTES,
+    MAX_METADATA_KEY_LENGTH,
+    MAX_RAW_PAYLOAD_BYTES,
+    _UUID_V4_CANONICAL_RE,
+)
 
 logger = logging.getLogger("autosoc")
 
 MAX_DETECTION_RESULTS_LIMIT = 200
 DEFAULT_DETECTION_RESULTS_LIMIT = 50
 
+# Explicit JSON/size limits derived from existing project bounds in app.events.validation
+MAX_DETECTION_JSON_DEPTH = 16
+MAX_DETECTION_LIST_ITEMS = 256
+MAX_DETECTION_ARRAY_ITEMS = 512
+MAX_DETECTION_KEY_LENGTH = MAX_METADATA_KEY_LENGTH  # 128
+MAX_DETECTION_STRING_BYTES = MAX_RAW_PAYLOAD_BYTES  # 65,536
+MAX_DETECTION_FEATURE_SNAPSHOT_BYTES = MAX_METADATA_BYTES  # 16,384
+MAX_DETECTION_EXPLANATION_DATA_BYTES = MAX_METADATA_BYTES  # 16,384
+MAX_DETECTION_RULE_METADATA_BYTES = MAX_METADATA_BYTES  # 16,384
+MAX_DETECTION_SOURCE_REF_BYTES = MAX_METADATA_BYTES  # 16,384
+MAX_DETECTION_EVIDENCE_BYTES = MAX_RAW_PAYLOAD_BYTES  # 65,536
+
 
 class DetectionResultPersistenceError(Exception):
     """Raised when persisting or retrieving per-event detection results fails."""
+
+
+class DetectionResultValidationError(ValueError):
+    """Raised when a DetectionResultRecord contains invalid JSON types, non-finite floats, or oversized payloads."""
+
+
+def _sanitize_json_node(
+    value: Any,
+    *,
+    field_name: str,
+    depth: int,
+    max_depth: int,
+) -> Any:
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, Enum):
+        return _sanitize_json_node(
+            value.value, field_name=field_name, depth=depth, max_depth=max_depth
+        )
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise DetectionResultValidationError(
+                f"{field_name} contains non-finite float value"
+            )
+        return value
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise DetectionResultValidationError(
+                f"{field_name} must not contain NUL bytes"
+            )
+        encoded_len = len(value.encode("utf-8"))
+        if encoded_len > MAX_DETECTION_STRING_BYTES:
+            raise DetectionResultValidationError(
+                f"{field_name} string exceeds {MAX_DETECTION_STRING_BYTES} UTF-8 bytes ({encoded_len} bytes)"
+            )
+        return value
+    if isinstance(value, UUID):
+        return str(value).lower()
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            raise DetectionResultValidationError(
+                f"{field_name} contains timezone-naive datetime"
+            )
+        return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    if isinstance(value, BaseModel):
+        return _sanitize_json_node(
+            value.model_dump(),
+            field_name=field_name,
+            depth=depth,
+            max_depth=max_depth,
+        )
+    if isinstance(value, (list, tuple)):
+        if depth >= max_depth:
+            raise DetectionResultValidationError(
+                f"{field_name} exceeds maximum JSON nesting depth ({max_depth})"
+            )
+        if len(value) > MAX_DETECTION_ARRAY_ITEMS:
+            raise DetectionResultValidationError(
+                f"{field_name} array exceeds maximum item count ({MAX_DETECTION_ARRAY_ITEMS})"
+            )
+        return [
+            _sanitize_json_node(
+                item, field_name=field_name, depth=depth + 1, max_depth=max_depth
+            )
+            for item in value
+        ]
+    if isinstance(value, dict):
+        if depth >= max_depth:
+            raise DetectionResultValidationError(
+                f"{field_name} exceeds maximum JSON nesting depth ({max_depth})"
+            )
+        if len(value) > MAX_DETECTION_ARRAY_ITEMS:
+            raise DetectionResultValidationError(
+                f"{field_name} object exceeds maximum key count ({MAX_DETECTION_ARRAY_ITEMS})"
+            )
+        sanitized: Dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise DetectionResultValidationError(
+                    f"{field_name} dict keys must be strings, got {type(k).__name__}"
+                )
+            if "\x00" in k:
+                raise DetectionResultValidationError(
+                    f"{field_name} dict keys must not contain NUL bytes"
+                )
+            if len(k) > MAX_DETECTION_KEY_LENGTH:
+                raise DetectionResultValidationError(
+                    f"{field_name} dict key exceeds maximum length ({MAX_DETECTION_KEY_LENGTH})"
+                )
+            sanitized[k] = _sanitize_json_node(
+                v, field_name=field_name, depth=depth + 1, max_depth=max_depth
+            )
+        return sanitized
+
+    raise DetectionResultValidationError(
+        f"{field_name} contains unsupported Python type '{type(value).__name__}'"
+    )
+
+
+def sanitize_detection_json_field(
+    value: Any,
+    *,
+    field_name: str,
+    max_bytes: int,
+    allow_none: bool = True,
+    expect_type: Optional[type] = None,
+    max_items: Optional[int] = None,
+) -> Any:
+    """
+    Validate JSON compatibility (no non-finite numbers, NUL bytes, or unsupported objects),
+    enforce documented UTF-8 byte limits without silently truncating evidence, and return
+    an isolated deep-copied JSON structure.
+    """
+    if value is None:
+        if allow_none:
+            return None
+        raise DetectionResultValidationError(f"{field_name} must not be null")
+
+    sanitized = _sanitize_json_node(
+        value, field_name=field_name, depth=0, max_depth=MAX_DETECTION_JSON_DEPTH
+    )
+    if expect_type is not None and not isinstance(sanitized, expect_type):
+        raise DetectionResultValidationError(
+            f"{field_name} must be a JSON {expect_type.__name__}"
+        )
+    if max_items is not None and isinstance(sanitized, list) and len(sanitized) > max_items:
+        raise DetectionResultValidationError(
+            f"{field_name} exceeds maximum item count ({max_items})"
+        )
+
+    encoded_bytes = len(
+        json.dumps(sanitized, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    )
+    if encoded_bytes > max_bytes:
+        raise DetectionResultValidationError(
+            f"{field_name} exceeds maximum serialized size of {max_bytes} bytes ({encoded_bytes} bytes)"
+        )
+    return sanitized
+
+
+def validate_detection_result_record_payloads(record: DetectionResultRecord) -> None:
+    """
+    Validate and deep-clone all JSONB/scalar fields on a DetectionResultRecord BEFORE
+    touching an AsyncSession so invalid payloads never poison transactions.
+    """
+    if isinstance(record.severity, bool) or not isinstance(record.severity, int):
+        raise DetectionResultValidationError("severity must be an integer")
+    if (
+        isinstance(record.confidence, bool)
+        or not isinstance(record.confidence, (int, float))
+        or not math.isfinite(float(record.confidence))
+    ):
+        raise DetectionResultValidationError("confidence must be a finite number")
+    if record.raw_score is not None:
+        if (
+            isinstance(record.raw_score, bool)
+            or not isinstance(record.raw_score, (int, float))
+            or not math.isfinite(float(record.raw_score))
+        ):
+            raise DetectionResultValidationError("raw_score must be a finite number or null")
+    if record.explanation is not None:
+        if not isinstance(record.explanation, str) or "\x00" in record.explanation:
+            raise DetectionResultValidationError("explanation must be a string without NUL bytes")
+        if len(record.explanation.encode("utf-8")) > MAX_DETECTION_STRING_BYTES:
+            raise DetectionResultValidationError(
+                f"explanation exceeds maximum size ({MAX_DETECTION_STRING_BYTES} bytes)"
+            )
+
+    clean_source_ref = sanitize_detection_json_field(
+        record.source_event_ref,
+        field_name="source_event_ref",
+        max_bytes=MAX_DETECTION_SOURCE_REF_BYTES,
+        allow_none=False,
+        expect_type=dict,
+    )
+    clean_indicators = sanitize_detection_json_field(
+        record.matched_indicators if record.matched_indicators is not None else [],
+        field_name="matched_indicators",
+        max_bytes=MAX_DETECTION_EVIDENCE_BYTES,
+        allow_none=False,
+        expect_type=list,
+        max_items=MAX_DETECTION_LIST_ITEMS,
+    )
+    if any(not isinstance(item, str) for item in clean_indicators):
+        raise DetectionResultValidationError("matched_indicators items must all be strings")
+
+    clean_evidence = sanitize_detection_json_field(
+        record.evidence if record.evidence is not None else [],
+        field_name="evidence",
+        max_bytes=MAX_DETECTION_EVIDENCE_BYTES,
+        allow_none=False,
+        expect_type=list,
+        max_items=MAX_DETECTION_LIST_ITEMS,
+    )
+    if any(not isinstance(item, dict) for item in clean_evidence):
+        raise DetectionResultValidationError("evidence items must all be JSON objects")
+
+    clean_tactics = sanitize_detection_json_field(
+        record.mitre_tactics if record.mitre_tactics is not None else [],
+        field_name="mitre_tactics",
+        max_bytes=MAX_DETECTION_RULE_METADATA_BYTES,
+        allow_none=False,
+        expect_type=list,
+        max_items=MAX_DETECTION_LIST_ITEMS,
+    )
+    clean_techniques = sanitize_detection_json_field(
+        record.mitre_techniques if record.mitre_techniques is not None else [],
+        field_name="mitre_techniques",
+        max_bytes=MAX_DETECTION_RULE_METADATA_BYTES,
+        allow_none=False,
+        expect_type=list,
+        max_items=MAX_DETECTION_LIST_ITEMS,
+    )
+    clean_explanation_data = sanitize_detection_json_field(
+        record.explanation_data,
+        field_name="explanation_data",
+        max_bytes=MAX_DETECTION_EXPLANATION_DATA_BYTES,
+        allow_none=True,
+        expect_type=dict,
+    )
+    # Reconciled Day 37 contract: `explanation_data` carries match explanation details
+    # and `rule_metadata` carries compact Sigma catalog provenance (defaulting to `{}`).
+    clean_rule_metadata = sanitize_detection_json_field(
+        record.rule_metadata if record.rule_metadata is not None else {},
+        field_name="rule_metadata",
+        max_bytes=MAX_DETECTION_RULE_METADATA_BYTES,
+        allow_none=False,
+        expect_type=dict,
+    )
+    clean_feature_snapshot = sanitize_detection_json_field(
+        record.feature_snapshot,
+        field_name="feature_snapshot",
+        max_bytes=MAX_DETECTION_FEATURE_SNAPSHOT_BYTES,
+        allow_none=True,
+        expect_type=dict,
+    )
+
+    record.source_event_ref = clean_source_ref
+    record.matched_indicators = clean_indicators
+    record.evidence = clean_evidence
+    record.mitre_tactics = clean_tactics
+    record.mitre_techniques = clean_techniques
+    record.explanation_data = clean_explanation_data
+    record.rule_metadata = clean_rule_metadata
+    record.feature_snapshot = clean_feature_snapshot
 
 
 def _normalize_uuid_lookup(value: Optional[str]) -> Optional[str]:
@@ -151,12 +421,14 @@ async def persist_detection_result(
     record: DetectionResultRecord,
 ) -> Tuple[DetectionResultRecord, str]:
     """
-    Persist a DetectionResultRecord in PostgreSQL and commit cleanly.
+    Validate all JSON/scalar boundaries before touching `session`, then persist
+    a DetectionResultRecord in PostgreSQL and commit cleanly.
 
     Returns `(record, disposition)` where `disposition` is `"created"` or
     `"deduplicated"` when a unique conflict on `(source_event_id, detector_type,
     detector_id, detector_version)` or `detection_id` resolves idempotently.
     """
+    validate_detection_result_record_payloads(record)
     try:
         begin_nested = getattr(session, "begin_nested", None)
         if callable(begin_nested):
@@ -216,9 +488,13 @@ async def persist_detection_results_batch(
     records: Sequence[DetectionResultRecord],
 ) -> Tuple[List[DetectionResultRecord], int, int]:
     """
-    Persist a sequence of DetectionResultRecord rows idempotently.
+    Validate every record before any database write, then persist a sequence of
+    DetectionResultRecord rows idempotently.
     Returns `(persisted_records, created_count, deduplicated_count)`.
     """
+    for rec in records:
+        validate_detection_result_record_payloads(rec)
+
     persisted: List[DetectionResultRecord] = []
     created_count = 0
     dedup_count = 0

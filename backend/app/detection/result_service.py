@@ -8,7 +8,9 @@ outputs into `detection_results` without altering existing ingestion, normalizat
 enrichment, Kafka commit, or Day 28-30 detection endpoints.
 """
 
+import copy
 from datetime import datetime, timezone
+from enum import Enum
 import logging
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
@@ -16,7 +18,10 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.detection.models import DetectionResultRecord
-from app.detection.results_repository import persist_detection_results_batch
+from app.detection.results_repository import (
+    persist_detection_results_batch,
+    validate_detection_result_record_payloads,
+)
 from app.detection.schemas import (
     DetectionResult,
     DetectorTypeEnum,
@@ -43,20 +48,34 @@ def _format_utc_iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _unwrap_enum(value: Any) -> Any:
+    return value.value if isinstance(value, Enum) else value
+
+
 def normalized_event_to_pipeline_dict(norm_record: NormalizedEvent) -> Dict[str, Any]:
     """
-    Convert a persisted NormalizedEvent ORM row into the canonical dictionary
-    consumed by FeatureExtractorProtocol and DetectionEngineProtocol without loading
-    raw envelope payloads.
+    Convert a persisted NormalizedEvent ORM row into an isolated canonical
+    dictionary consumed by `FeatureExtractorProtocol` and `DetectionEngineProtocol`
+    without mutating caller/ORM state or loading raw envelope payloads.
     """
+    raw_ts = norm_record.event_timestamp
+    if isinstance(raw_ts, datetime):
+        raw_ts = _format_utc_iso(raw_ts)
+
+    meta = (
+        copy.deepcopy(norm_record.event_metadata)
+        if isinstance(norm_record.event_metadata, dict)
+        else {}
+    )
+
     return {
         "event_id": norm_record.event_id,
         "ingestion_id": norm_record.ingestion_id,
-        "timestamp": norm_record.event_timestamp,
-        "source": norm_record.source_type,
-        "source_type": norm_record.source_type,
+        "timestamp": raw_ts,
+        "source": _unwrap_enum(norm_record.source_type),
+        "source_type": _unwrap_enum(norm_record.source_type),
         "sensor_id": norm_record.sensor_id,
-        "event_category": norm_record.event_category,
+        "event_category": _unwrap_enum(norm_record.event_category),
         "event_type": norm_record.event_type,
         "host": norm_record.host,
         "user": norm_record.user_name,
@@ -64,21 +83,22 @@ def normalized_event_to_pipeline_dict(norm_record: NormalizedEvent) -> Dict[str,
         "destination_ip": norm_record.destination_ip,
         "source_port": norm_record.source_port,
         "destination_port": norm_record.destination_port,
-        "protocol": norm_record.protocol,
+        "protocol": _unwrap_enum(norm_record.protocol),
         "process": norm_record.process,
         "file_hash": norm_record.file_hash,
         "domain": norm_record.domain,
         "command_line": norm_record.command_line,
         "severity": norm_record.severity,
-        "metadata": dict(norm_record.event_metadata or {}),
-        "normalization_status": norm_record.normalization_status,
+        "metadata": meta,
+        "normalization_status": _unwrap_enum(norm_record.normalization_status),
     }
 
 
 def _default_source_event_ref(norm_record: NormalizedEvent) -> Dict[str, Any]:
+    fallback_dt = norm_record.created_at or datetime.now(timezone.utc)
     return {
         "event_id": str(norm_record.event_id),
-        "timestamp": str(norm_record.event_timestamp or _format_utc_iso(norm_record.created_at)),
+        "timestamp": str(norm_record.event_timestamp or _format_utc_iso(fallback_dt)),
         "host": str(norm_record.host or "unknown"),
         "event_type": str(norm_record.event_type or "unknown"),
     }
@@ -90,14 +110,28 @@ def detection_result_to_record(
     norm_record: NormalizedEvent,
     rule_metadata: Optional[Dict[str, Any]] = None,
 ) -> DetectionResultRecord:
-    """Map a validated DetectionResult contract object to a DetectionResultRecord ORM entity."""
-    dumped = result.model_dump()
-    source_ref = dict(dumped.get("source_event_ref") or _default_source_event_ref(norm_record))
-    detector_type_val = dumped["detector_type"]
-    if isinstance(detector_type_val, DetectorTypeEnum):
-        detector_type_val = detector_type_val.value
+    """
+    Map a validated DetectionResult contract object to a validated, isolated
+    DetectionResultRecord ORM entity without mutating caller inputs.
 
-    return DetectionResultRecord(
+    Rule metadata contract (Day 37 reconciled):
+      - `explanation_data` carries per-event match explanation details
+        (`rule_title`, `matched_fields`, `indicator_count` for Sigma; SHAP/attribution for ML).
+      - `rule_metadata` carries compact Sigma rule catalog provenance
+        (`rule_id`, `title`, `rule_version`, `rule_hash`, `status`, `level`, `logsource`),
+        sourced from explicit `rule_metadata` override or `result.rule_metadata`,
+        and defaulting to `{}` for non-Sigma detectors or legacy rows.
+    """
+    dumped = result.model_dump()
+    source_ref = copy.deepcopy(
+        dict(dumped.get("source_event_ref") or _default_source_event_ref(norm_record))
+    )
+    detector_type_val = _unwrap_enum(dumped["detector_type"])
+    effective_rule_meta = (
+        rule_metadata if rule_metadata is not None else dumped.get("rule_metadata")
+    )
+
+    record = DetectionResultRecord(
         detection_id=str(dumped["detection_id"]),
         normalized_event_row_id=norm_record.id,
         source_event_id=str(norm_record.event_id),
@@ -111,24 +145,26 @@ def detection_result_to_record(
         confidence=float(dumped["confidence"]),
         matched_indicators=[str(x) for x in (dumped.get("matched_indicators") or [])],
         evidence=[
-            item if isinstance(item, dict) else EvidenceItem(**item).model_dump()
+            copy.deepcopy(item) if isinstance(item, dict) else EvidenceItem(**item).model_dump()
             for item in (dumped.get("evidence") or [])
         ],
         mitre_tactics=[str(x) for x in (dumped.get("mitre_tactics") or [])],
         mitre_techniques=[str(x) for x in (dumped.get("mitre_techniques") or [])],
         explanation=dumped.get("explanation"),
-        explanation_data=dumped.get("explanation_data"),
-        rule_metadata=dict(rule_metadata or {}),
+        explanation_data=copy.deepcopy(dumped.get("explanation_data")),
+        rule_metadata=copy.deepcopy(dict(effective_rule_meta or {})),
         raw_score=dumped.get("raw_score"),
-        feature_snapshot=dumped.get("feature_snapshot"),
+        feature_snapshot=copy.deepcopy(dumped.get("feature_snapshot")),
     )
+    validate_detection_result_record_payloads(record)
+    return record
 
 
 def to_detection_result_dto(record: DetectionResultRecord) -> DetectionResult:
     """Reconstruct a canonical DetectionResult contract DTO from a DetectionResultRecord."""
     return DetectionResult(
         detection_id=record.detection_id,
-        created_at=_format_utc_iso(record.created_at),
+        created_at=_format_utc_iso(record.created_at or datetime.now(timezone.utc)),
         source_event_id=record.source_event_id,
         source_event_ref=SourceEventRef(**(record.source_event_ref or {})),
         detector_type=DetectorTypeEnum(record.detector_type),
@@ -141,9 +177,10 @@ def to_detection_result_dto(record: DetectionResultRecord) -> DetectionResult:
         mitre_tactics=list(record.mitre_tactics or []),
         mitre_techniques=list(record.mitre_techniques or []),
         explanation=record.explanation,
-        explanation_data=record.explanation_data,
+        explanation_data=copy.deepcopy(record.explanation_data),
+        rule_metadata=copy.deepcopy(record.rule_metadata) if record.rule_metadata else None,
         raw_score=record.raw_score,
-        feature_snapshot=record.feature_snapshot,
+        feature_snapshot=copy.deepcopy(record.feature_snapshot),
     )
 
 
@@ -224,22 +261,20 @@ class DetectionResultPipelineService:
         for item in raw_findings:
             if not isinstance(item, dict):
                 continue
-            payload = dict(item)
-            rule_meta = payload.pop("rule_metadata", None)
+            payload = copy.deepcopy(item)
             payload.setdefault("detection_id", str(uuid4()))
             payload.setdefault("created_at", now_iso)
             payload["source_event_id"] = str(normalized_event.event_id)
             if not payload.get("source_event_ref"):
                 payload["source_event_ref"] = _default_source_event_ref(normalized_event)
             if payload.get("feature_snapshot") is None and features:
-                payload["feature_snapshot"] = features
+                payload["feature_snapshot"] = copy.deepcopy(features)
 
             validated = DetectionResult(**payload)
             records.append(
                 detection_result_to_record(
                     validated,
                     norm_record=normalized_event,
-                    rule_metadata=rule_meta if isinstance(rule_meta, dict) else None,
                 )
             )
 

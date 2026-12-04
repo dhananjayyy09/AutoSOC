@@ -132,6 +132,7 @@ class DetectionResult(BaseModel):
     mitre_techniques: List[str] = Field(default_factory=list, description="ATT&CK technique IDs (e.g. T1059.001)")
     explanation: Optional[str] = Field(default=None, description="Human-readable explanation of why detection fired")
     explanation_data: Optional[Dict[str, Any]] = Field(default=None, description="Structured explanation (SHAP values, rule match tree)")
+    rule_metadata: Optional[Dict[str, Any]] = Field(default=None, description="Compact catalog metadata for the matched detection rule")
     raw_score: Optional[float] = Field(default=None, description="Raw model score prior to thresholding")
     feature_snapshot: Optional[Dict[str, Any]] = Field(default=None, description="Snapshot of features used in detection for auditability")
 

@@ -54,12 +54,13 @@ from app.detection.schemas import (
     EvidenceItem,
     SourceEventRef,
 )
-from app.detection.sigma_pipeline import LoadedSigmaRule
+from app.detection.sigma_pipeline import LoadedSigmaRule, SigmaRuleMetadata
 from app.events.features import (
     DeterministicFeatureExtractor,
     FeatureExtractionError,
     _coerce_event_mapping,
 )
+from app.events.normalizer import redact_sensitive_text
 
 logger = logging.getLogger("autosoc")
 
@@ -71,6 +72,32 @@ _PRODUCT_TO_SOURCES: Dict[str, Tuple[str, ...]] = {
 }
 
 _BASENAME_FALLBACK_FIELDS = frozenset({"process", "metadata.parent_process"})
+_COMMAND_REDACT_FIELDS = frozenset(
+    {
+        "command_line",
+        "metadata.source_fields.command",
+        "metadata.source_fields.CommandLine",
+        "metadata.source_fields.ParentCommandLine",
+        "metadata.source_fields.parent_command_line",
+    }
+)
+_ZEEK_SSL_HINT_FIELDS = frozenset(
+    {
+        "server_name",
+        "cipher",
+        "version",
+        "ssl_history",
+        "validation_status",
+        "next_protocol",
+        "resumed",
+        "established",
+        "cert_chain_fuids",
+        "client_cert_chain_fuids",
+    }
+)
+_ZEEK_NON_CONN_HINT_FIELDS = _ZEEK_SSL_HINT_FIELDS | frozenset(
+    {"query", "method", "uri", "status_code", "fuid", "mime_type", "filename", "note"}
+)
 _COMPARE_OPS = {
     CompareOperators.LT: lambda a, b: a < b,
     CompareOperators.LTE: lambda a, b: a <= b,
@@ -180,7 +207,14 @@ def _match_leaf_value(actual: Any, expected: Any, field_path: str) -> Optional[s
         return "null" if actual is None else None
 
     if isinstance(expected, SigmaExists):
-        present = actual is not None and (not isinstance(actual, str) or bool(actual.strip()))
+        if actual is None:
+            present = False
+        elif isinstance(actual, str):
+            present = bool(actual.strip())
+        elif isinstance(actual, (list, tuple, dict, set, frozenset)):
+            present = len(actual) > 0
+        else:
+            present = True
         return f"exists={expected.exists}" if present == bool(expected.exists) else None
 
     if isinstance(expected, SigmaBool):
@@ -248,6 +282,17 @@ def _collect_keyword_targets(ctx: Dict[str, Any]) -> List[Tuple[str, Any]]:
     return targets
 
 
+def _sanitize_evidence_value(actual: Any, field_path: str) -> str:
+    if actual is None:
+        return "null"
+    if isinstance(actual, str):
+        redacted = redact_sensitive_text(
+            actual, include_short_p_flag=field_path in _COMMAND_REDACT_FIELDS
+        )
+        return sanitize_log_text(redacted, max_length=256)
+    return sanitize_log_text(actual, max_length=256)
+
+
 def _evaluate_ast_node(node: ConditionItem, ctx: Dict[str, Any]) -> _EvalMatch:
     if isinstance(node, ConditionAND):
         ev_items: List[EvidenceItem] = []
@@ -283,8 +328,10 @@ def _evaluate_ast_node(node: ConditionItem, ctx: Dict[str, Any]) -> _EvalMatch:
         indicator = _match_leaf_value(actual, node.value, node.field)
         if indicator is None:
             return _EvalMatch(matched=False)
-        safe_val = sanitize_log_text(actual, max_length=256) if actual is not None else "null"
-        safe_ind = sanitize_log_text(indicator, max_length=128)
+        safe_val = _sanitize_evidence_value(actual, node.field)
+        safe_ind = sanitize_log_text(
+            redact_sensitive_text(indicator, include_short_p_flag=False), max_length=128
+        )
         return _EvalMatch(
             matched=True,
             evidence=(EvidenceItem(field=node.field, value=safe_val, indicator=safe_ind),),
@@ -295,8 +342,11 @@ def _evaluate_ast_node(node: ConditionItem, ctx: Dict[str, Any]) -> _EvalMatch:
         for target_field, target_val in _collect_keyword_targets(ctx):
             indicator = _match_leaf_value(target_val, node.value, target_field)
             if indicator is not None:
-                safe_val = sanitize_log_text(target_val, max_length=256)
-                safe_ind = sanitize_log_text(indicator, max_length=128)
+                safe_val = _sanitize_evidence_value(target_val, target_field)
+                safe_ind = sanitize_log_text(
+                    redact_sensitive_text(indicator, include_short_p_flag=False),
+                    max_length=128,
+                )
                 return _EvalMatch(
                     matched=True,
                     evidence=(EvidenceItem(field=target_field, value=safe_val, indicator=safe_ind),),
@@ -317,17 +367,38 @@ def _rule_matches_logsource(loaded_rule: LoadedSigmaRule, ev: Dict[str, Any]) ->
         return False
 
     service = (meta.logsource.service or "").strip().lower()
+    sf = ev["metadata"].get("source_fields") if isinstance(ev["metadata"].get("source_fields"), dict) else {}
+
     if service == "sysmon" and ev["source"] != "sysmon":
         return False
     if service == "security" and ev["source"] != "windows_event_log":
         return False
+    if service in ("conn", "ssl", "tls", "files", "weird") and ev["source"] != "zeek":
+        return False
+    if service in ("conn", "dns", "http", "ssl", "tls", "files", "weird") and ev["source"] == "zeek":
+        log_type = str(sf.get("log_type") or "").strip().lower()
+        if service in ("ssl", "tls"):
+            if log_type:
+                if log_type not in ("ssl", "tls"):
+                    return False
+            elif not any(k in sf for k in _ZEEK_SSL_HINT_FIELDS):
+                return False
+        elif service == "conn":
+            if log_type:
+                if log_type != "conn":
+                    return False
+            elif any(k in sf for k in _ZEEK_NON_CONN_HINT_FIELDS):
+                return False
+        elif log_type and log_type != service:
+            return False
     if service in ("sshd", "sudo"):
         if ev["source"] != "auth":
             return False
-        sf = ev["metadata"].get("source_fields") if isinstance(ev["metadata"].get("source_fields"), dict) else {}
         prog = str(sf.get("program") or ev.get("process") or "").strip().lower()
-        if prog and prog != service:
-            return False
+        if prog != service:
+            auth_fmt = str(sf.get("auth_format") or "").strip().lower()
+            if not auth_fmt or f"_{service}_" not in auth_fmt:
+                return False
     return True
 
 
@@ -374,9 +445,39 @@ def _dedupe_evidence(
     return clean_ev, clean_ind
 
 
+def build_sigma_rule_metadata(meta: SigmaRuleMetadata) -> Dict[str, Any]:
+    """
+    Build compact, JSON-serializable rule catalog metadata for `DetectionResultRecord.rule_metadata`
+    without duplicating event match explanation fields from `explanation_data`.
+    """
+    logsource_compact = {
+        k: v for k, v in meta.logsource.model_dump().items() if v is not None
+    }
+    payload: Dict[str, Any] = {
+        "title": meta.title,
+        "rule_id": meta.rule_id,
+        "rule_version": meta.rule_version,
+        "rule_hash": meta.rule_hash,
+        "status": meta.status,
+        "level": meta.level,
+        "logsource": logsource_compact,
+    }
+    if meta.author:
+        payload["author"] = meta.author
+    if meta.tags:
+        payload["tags"] = list(meta.tags)
+    if meta.target_event_types:
+        payload["target_event_types"] = list(meta.target_event_types)
+    if meta.source_path:
+        payload["source_path"] = meta.source_path
+    return payload
+
+
 def sigma_result_to_detection_candidate(
     result: DetectionResult,
     normalized_event: Any,
+    *,
+    rule_metadata: Optional[Dict[str, Any]] = None,
 ) -> DetectionCandidate:
     """
     Convert a `DetectionResult` produced by `SigmaDetectionEngine` into a Day 28
@@ -390,11 +491,13 @@ def sigma_result_to_detection_candidate(
         if result.mitre_techniques
         else ""
     )
-    rule_name = (
-        str((result.explanation_data or {}).get("rule_title") or result.detector_id)
-        if result.explanation_data
-        else result.detector_id
+    meta_title = (
+        (rule_metadata or {}).get("title")
+        or (result.rule_metadata or {}).get("title")
+        or (result.explanation_data or {}).get("rule_title")
+        or result.detector_id
     )
+    rule_name = str(meta_title)
     summary = sanitize_log_text(
         f"{result.explanation or rule_name}{tech_suffix}",
         max_length=500,
@@ -475,14 +578,14 @@ class SigmaDetectionEngine:
             feat_snapshot = self._feature_extractor.extract_features(ev)
         return ev, feat_snapshot
 
-    def evaluate_event(
+    def _evaluate_event_pairs(
         self,
         normalized_event: Any,
         *,
         features: Optional[Dict[str, Any]] = None,
         rule_errors: Optional[List[DetectionRuleErrorSummary]] = None,
-    ) -> List[DetectionResult]:
-        """Evaluate one event synchronously across loaded Sigma rules cleanly."""
+    ) -> List[Tuple[LoadedSigmaRule, DetectionResult]]:
+        """Evaluate one event cleanly and pair each `DetectionResult` with its matched rule."""
         prepared = self._prepare_event(normalized_event, features=features)
         if prepared is None:
             return []
@@ -491,7 +594,7 @@ class SigmaDetectionEngine:
         ctx = _build_eval_context(ev, feat_snapshot)
         ev_ts = format_utc_timestamp(ev["_parsed_ts"])
         created_at = format_utc_timestamp(datetime.now(timezone.utc))
-        results: List[DetectionResult] = []
+        paired_results: List[Tuple[LoadedSigmaRule, DetectionResult]] = []
 
         for loaded_rule in self._rules:
             if not _rule_matches_logsource(loaded_rule, ev):
@@ -525,39 +628,54 @@ class SigmaDetectionEngine:
                 f"({ind_preview})",
                 max_length=512,
             )
-            results.append(
-                DetectionResult(
-                    detection_id=str(uuid4()),
-                    created_at=created_at,
-                    source_event_id=ev["event_id"],
-                    source_event_ref=SourceEventRef(
-                        event_id=ev["event_id"],
-                        timestamp=ev_ts,
-                        host=ev["host"],
-                        event_type=ev["event_type"],
-                    ),
-                    detector_type=DetectorTypeEnum.RULE_SIGMA,
-                    detector_id=meta.rule_id,
-                    detector_version=meta.rule_version,
-                    severity=meta.severity,
-                    confidence=1.0,
-                    matched_indicators=clean_ind,
-                    evidence=clean_ev,
-                    mitre_tactics=list(meta.mitre_tactics),
-                    mitre_techniques=list(meta.mitre_techniques),
-                    explanation=explanation,
-                    explanation_data={
-                        "rule_title": meta.title,
-                        "rule_hash": meta.rule_hash,
-                        "rule_status": meta.status,
-                        "logsource": meta.logsource.model_dump(),
-                        "matched_fields": [item.field for item in clean_ev],
-                    },
-                    raw_score=None,
-                    feature_snapshot=feat_snapshot,
-                )
+            det_res = DetectionResult(
+                detection_id=str(uuid4()),
+                created_at=created_at,
+                source_event_id=ev["event_id"],
+                source_event_ref=SourceEventRef(
+                    event_id=ev["event_id"],
+                    timestamp=ev_ts,
+                    host=ev["host"],
+                    event_type=ev["event_type"],
+                ),
+                detector_type=DetectorTypeEnum.RULE_SIGMA,
+                detector_id=meta.rule_id[:128],
+                detector_version=meta.rule_version[:64],
+                severity=meta.severity,
+                confidence=1.0,
+                matched_indicators=clean_ind,
+                evidence=clean_ev,
+                mitre_tactics=list(meta.mitre_tactics),
+                mitre_techniques=list(meta.mitre_techniques),
+                explanation=explanation,
+                explanation_data={
+                    "rule_title": meta.title,
+                    "matched_fields": [item.field for item in clean_ev],
+                    "indicator_count": len(clean_ind),
+                },
+                rule_metadata=build_sigma_rule_metadata(meta),
+                raw_score=None,
+                feature_snapshot=feat_snapshot,
             )
-        return results
+            paired_results.append((loaded_rule, det_res))
+        return paired_results
+
+    def evaluate_event(
+        self,
+        normalized_event: Any,
+        *,
+        features: Optional[Dict[str, Any]] = None,
+        rule_errors: Optional[List[DetectionRuleErrorSummary]] = None,
+    ) -> List[DetectionResult]:
+        """Evaluate one event synchronously across loaded Sigma rules cleanly."""
+        return [
+            res
+            for _, res in self._evaluate_event_pairs(
+                normalized_event,
+                features=features,
+                rule_errors=rule_errors,
+            )
+        ]
 
     def evaluate_batch(self, events: Iterable[Any]) -> SigmaBatchEvaluationOutcome:
         """Evaluate multiple normalized events with per-event dedup and fault isolation."""
@@ -598,8 +716,11 @@ class SigmaDetectionEngine:
     async def evaluate(
         self, normalized_event: Dict[str, Any], features: Dict[str, Any]
     ) -> List[Dict[str, Any]]:
-        """`DetectionEngineProtocol` async entry point returning serialized DetectionResults."""
+        """
+        `DetectionEngineProtocol` async entry point returning serialized `DetectionResult`
+        payloads paired with compact `rule_metadata` for `DetectionResultPipelineService`.
+        """
         return [
             res.model_dump()
-            for res in self.evaluate_event(normalized_event, features=features)
+            for _, res in self._evaluate_event_pairs(normalized_event, features=features)
         ]
