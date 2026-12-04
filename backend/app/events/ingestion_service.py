@@ -29,8 +29,9 @@ from app.events.enrichment_contract import EnrichmentStatusEnum
 from app.events.enrichment_service import EnrichmentService
 from app.events.models import NormalizedEvent, RawEventEnvelope
 from app.events.normalization_service import NormalizationService
+from app.events.protocols import NormalizedEventDetectionHookProtocol
 from app.events.repository import list_recent_envelopes, persist_raw_envelope
-from app.events.schemas import SourceTypeEnum
+from app.events.schemas import NormalizationStatusEnum, SourceTypeEnum
 from app.events.validation import (
     MAX_RAW_PAYLOAD_BYTES,
     IngestionValidationResult,
@@ -158,6 +159,7 @@ class IngestionService:
         *,
         normalization_service: Optional[NormalizationService] = None,
         enrichment_service: Optional[EnrichmentService] = None,
+        detection_hook: Optional[NormalizedEventDetectionHookProtocol] = None,
     ) -> EventIngestionResponse:
         """
         Execute Stage 1 raw receipt & persistence, then run fault-isolated
@@ -202,6 +204,26 @@ class IngestionService:
                 logger.error(
                     "Post-ingest enrichment failed for ingestion_id=%s: %s",
                     record.ingestion_id,
+                    type(exc).__name__,
+                )
+
+        if (
+            detection_hook is not None
+            and event_id is not None
+            and norm_record is not None
+            and norm_status
+            in (
+                NormalizationStatusEnum.NORMALIZED.value,
+                NormalizationStatusEnum.NORMALIZED_WITH_WARNINGS.value,
+            )
+        ):
+            try:
+                await detection_hook.process_normalized_event(session, norm_record)
+            except Exception as exc:
+                logger.error(
+                    "Post-ingest detection hook failed for ingestion_id=%s event_id=%s: %s",
+                    record.ingestion_id,
+                    event_id,
                     type(exc).__name__,
                 )
 
