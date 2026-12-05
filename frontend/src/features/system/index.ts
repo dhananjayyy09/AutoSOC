@@ -6,6 +6,7 @@
  */
 export { HealthCheck } from "@/components/health-check";
 export { AiProviderStatusPanel } from "./ai-provider-status-panel";
+export { PipelineStatsPanel } from "./pipeline-stats-panel";
 export { useHealthCheck } from "@/hooks/use-health-check";
 export { useReadiness } from "@/hooks/use-readiness";
 export { useApiRequest } from "@/hooks/use-api-request";

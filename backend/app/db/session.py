@@ -117,15 +117,55 @@ def _apply_normalized_events_migration_008(sync_conn: Any) -> None:
         )
 
 
+def _apply_week7_migrations_010_012(sync_conn: Any) -> None:
+    """
+    Idempotently ensure Week 7 PostgreSQL foreign keys and GIN full-text search
+    indexes (Migrations 010-012) exist without dropping or altering existing data.
+    """
+    if sync_conn.dialect.name != "postgresql":
+        return
+
+    sync_conn.execute(
+        text(
+            "DO $$ BEGIN "
+            "IF NOT EXISTS ("
+            "SELECT 1 FROM pg_constraint "
+            "WHERE conname = 'fk_alerts_incident_id' AND conrelid = 'alerts'::regclass"
+            ") THEN "
+            "ALTER TABLE alerts ADD CONSTRAINT fk_alerts_incident_id "
+            "FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE RESTRICT; "
+            "END IF; END $$;"
+        )
+    )
+    for fts_sql in (
+        "CREATE INDEX IF NOT EXISTS idx_normalized_events_command_line_fts "
+        "ON normalized_events USING GIN (to_tsvector('simple', COALESCE(command_line, '')))",
+        "CREATE INDEX IF NOT EXISTS idx_normalized_events_domain_fts "
+        "ON normalized_events USING GIN (to_tsvector('simple', COALESCE(domain, '')))",
+        "CREATE INDEX IF NOT EXISTS idx_alerts_search_fts "
+        "ON alerts USING GIN (to_tsvector('simple', "
+        "COALESCE(rule_name, '') || ' ' || COALESCE(title, '') || ' ' "
+        "|| COALESCE(description, '') || ' ' || COALESCE(notes, '')))",
+        "CREATE INDEX IF NOT EXISTS idx_incidents_search_fts "
+        "ON incidents USING GIN (to_tsvector('simple', "
+        "COALESCE(title, '') || ' ' || COALESCE(description, '') || ' ' "
+        "|| COALESCE(summary, '') || ' ' || COALESCE(notes, '')))",
+    ):
+        sync_conn.execute(text(fts_sql))
+
+
 async def _init_db_schema() -> None:
     # Ensure ORM models are imported and registered before metadata sync
     import app.events.models  # noqa: F401
     import app.detection.models  # noqa: F401
+    import app.alerts.models  # noqa: F401
+    import app.incidents.models  # noqa: F401
 
     def _sync_schema_and_indexes(sync_conn: Any) -> None:
         Base.metadata.create_all(sync_conn)
         if sync_conn.dialect.name == "postgresql":
             _apply_normalized_events_migration_008(sync_conn)
+            _apply_week7_migrations_010_012(sync_conn)
             sync_conn.execute(
                 text(
                     "ALTER TABLE detections "

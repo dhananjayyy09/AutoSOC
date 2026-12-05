@@ -439,6 +439,66 @@ class NormalizedEventQueryParams(BaseModel):
             self._apply_and_validate()
 
 
+class Week7EventQueryParams(NormalizedEventQueryParams):
+    """
+    Week 7 event explorer query contract extending `NormalizedEventQueryParams`
+    with `source` (alias for `source_type`) and dedicated FTS `command_line` search
+    for `GET /api/v1/events`.
+    """
+
+    source: Optional[SourceTypeEnum] = Field(
+        default=None, description="Alias filter by telemetry source type"
+    )
+    command_line: Optional[str] = Field(
+        default=None,
+        description="Parameterized PostgreSQL FTS + substring filter on command_line",
+    )
+
+    if PYDANTIC_V2:
+
+        @model_validator(mode="before")
+        @classmethod
+        def _pre_normalize_week7_inputs(cls, data: Any) -> Any:
+            if not isinstance(data, dict):
+                return data
+            cleaned = dict(data)
+            if "source" in cleaned and isinstance(cleaned["source"], str):
+                s = cleaned["source"].strip()
+                cleaned["source"] = s.lower() if s else None
+            if "command_line" in cleaned and isinstance(cleaned["command_line"], str):
+                if not cleaned["command_line"].strip():
+                    cleaned["command_line"] = None
+            return cleaned
+
+        @model_validator(mode="after")
+        def _validate_week7_fields(self) -> "Week7EventQueryParams":
+            self.source = _validate_enum_field(self.source, SourceTypeEnum, "source")
+            if self.source is not None:
+                if (
+                    self.source_type is not None
+                    and self.source_type != self.source
+                ):
+                    raise ValueError(
+                        "Conflicting source and source_type filters must match when both supplied"
+                    )
+                self.source_type = self.source
+
+            cleaned_cmd = _clean_optional_str(self.command_line, "command_line")
+            if cleaned_cmd is not None:
+                if len(cleaned_cmd) > MAX_SEARCH_LENGTH:
+                    raise ValueError(
+                        f"command_line filter must not exceed {MAX_SEARCH_LENGTH} characters"
+                    )
+                if has_unsafe_control_chars(cleaned_cmd):
+                    raise ValueError(
+                        "command_line must not contain unsafe control characters"
+                    )
+                self.command_line = cleaned_cmd
+            else:
+                self.command_line = None
+            return self
+
+
 class QueryValidationResult(BaseModel):
     """Structured query validation outcome with sanitized error reporting."""
 

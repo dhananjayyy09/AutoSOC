@@ -11,7 +11,7 @@ import inspect
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -379,10 +379,15 @@ _SORT_COLUMN_MAP = {
 }
 
 
-def _build_normalized_event_filters(params: NormalizedEventQueryParams) -> List[Any]:
+def _build_normalized_event_filters(
+    params: NormalizedEventQueryParams, *, dialect_name: str = ""
+) -> List[Any]:
     filters: List[Any] = []
-    if params.source_type is not None:
-        filters.append(NormalizedEvent.source_type == params.source_type.value)
+    effective_source = getattr(params, "source_type", None) or getattr(
+        params, "source", None
+    )
+    if effective_source is not None:
+        filters.append(NormalizedEvent.source_type == effective_source.value)
     if params.normalization_status is not None:
         filters.append(
             NormalizedEvent.normalization_status == params.normalization_status.value
@@ -397,6 +402,29 @@ def _build_normalized_event_filters(params: NormalizedEventQueryParams) -> List[
         filters.append(func.lower(NormalizedEvent.host) == params.host.lower())
     if params.domain is not None:
         filters.append(NormalizedEvent.domain == params.domain)
+    cmd_filter = getattr(params, "command_line", None)
+    if cmd_filter is not None:
+        cmd_pattern = f"%{escape_like_pattern(cmd_filter)}%"
+        cmd_like = NormalizedEvent.command_line.ilike(cmd_pattern, escape="\\")
+        tokens = [tok for tok in cmd_filter.split() if tok][:8]
+        cmd_clauses: List[Any] = [cmd_like]
+        if len(tokens) > 1:
+            cmd_clauses.append(
+                and_(
+                    *[
+                        NormalizedEvent.command_line.ilike(
+                            f"%{escape_like_pattern(tok)}%", escape="\\"
+                        )
+                        for tok in tokens
+                    ]
+                )
+            )
+        if dialect_name == "postgresql":
+            cmd_ts = func.to_tsvector(
+                "simple", func.coalesce(NormalizedEvent.command_line, "")
+            ).op("@@")(func.plainto_tsquery("simple", cmd_filter))
+            cmd_clauses.insert(0, cmd_ts)
+        filters.append(or_(*cmd_clauses))
     if params.ip is not None:
         filters.append(
             or_(
@@ -414,9 +442,21 @@ def _build_normalized_event_filters(params: NormalizedEventQueryParams) -> List[
         filters.append(NormalizedEvent.event_timestamp <= params.end_time)
     if params.search is not None:
         pattern = f"%{escape_like_pattern(params.search)}%"
-        filters.append(
-            or_(*(col.ilike(pattern, escape="\\") for col in _SEARCHABLE_NORMALIZED_COLUMNS))
-        )
+        search_clauses = [
+            col.ilike(pattern, escape="\\") for col in _SEARCHABLE_NORMALIZED_COLUMNS
+        ]
+        if dialect_name == "postgresql":
+            search_clauses.append(
+                func.to_tsvector(
+                    "simple", func.coalesce(NormalizedEvent.command_line, "")
+                ).op("@@")(func.plainto_tsquery("simple", params.search))
+            )
+            search_clauses.append(
+                func.to_tsvector(
+                    "simple", func.coalesce(NormalizedEvent.domain, "")
+                ).op("@@")(func.plainto_tsquery("simple", params.search))
+            )
+        filters.append(or_(*search_clauses))
     return filters
 
 
@@ -436,7 +476,12 @@ async def query_normalized_events(
     Query normalized events at the database level with filtering, search,
     deterministic sorting, and offset pagination. Returns `(items, total)`.
     """
-    filters = _build_normalized_event_filters(params)
+    dialect_name = (
+        session.bind.dialect.name
+        if getattr(session, "bind", None) is not None and getattr(session.bind, "dialect", None) is not None
+        else ""
+    )
+    filters = _build_normalized_event_filters(params, dialect_name=dialect_name)
     order_clauses = _resolve_sort_clauses(params.sort_by, params.sort_order)
 
     try:
