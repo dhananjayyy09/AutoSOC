@@ -65,6 +65,7 @@ from app.detection.sigma_factory import (  # noqa: E402
     create_sigma_engine_bundle,
     resolve_safe_runtime_detection_hook,
 )
+from app.detection.sigma_pipeline import load_sigma_rules_from_directory  # noqa: E402
 from app.events.ingestion_service import IngestionService  # noqa: E402
 from app.events.kafka_bridge import KafkaIngestionBridge, kafka_ingestion_bridge  # noqa: E402
 from app.events.kafka_contract import KafkaTopic  # noqa: E402
@@ -227,7 +228,10 @@ def test_day41_pg_concurrent_detection_persistence_and_uq_constraint(
         try:
             bundle = create_sigma_engine_bundle(config=SigmaConfig(enabled=True))
             assert bundle.pipeline_service is not None
-            assert bundle.loaded_rule_count == 31
+            expected_rules = load_sigma_rules_from_directory(DEFAULT_RULES_DIR)
+            assert expected_rules.issue_count == 0
+            assert bundle.loaded_rule_count >= 40
+            assert bundle.loaded_rule_count == expected_rules.loaded_count
             pipeline_svc = bundle.pipeline_service
             norm_svc = NormalizationService()
             ing_svc = IngestionService(dedup_cache=None)
@@ -1209,4 +1213,7 @@ def test_day41_runtime_disabled_by_default_safety_invariant() -> None:
     assert body["status"] == "disabled"
     assert body["http_ingestion_hook_active"] is False
     assert body["kafka_ingestion_hook_active"] is False
-    assert body["loaded_rules_count"] == 31
+    expected_rules = load_sigma_rules_from_directory(DEFAULT_RULES_DIR)
+    assert expected_rules.issue_count == 0
+    assert body["loaded_rules_count"] >= 40
+    assert body["loaded_rules_count"] == expected_rules.loaded_count

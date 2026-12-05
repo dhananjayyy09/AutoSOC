@@ -272,7 +272,7 @@ describe("Day 41 Adversarial API Failures — Results, Detail & Sigma Catalog", 
     expect(await screen.findByText("Unable to Query Detection Results")).toBeInTheDocument()
   })
 
-  it("handles HTTP 404 missing detection result detail, corrupted Sigma 31-rule payloads, and disabled runtime after activation restore", async () => {
+  it("handles HTTP 404 missing detection result detail, corrupted Sigma 40-rule payloads, and disabled runtime after activation restore", async () => {
     const user = userEvent.setup()
     const populatedResult = makeAdversarialResult()
 
@@ -299,7 +299,7 @@ describe("Day 41 Adversarial API Failures — Results, Detail & Sigma Catalog", 
             catalog_available: true,
             runtime_enabled: false,
             status: "disabled",
-            loaded_rules_count: 31,
+            loaded_rules_count: 40,
             invalid_rules_count: 0,
             http_ingestion_hook_active: false,
             kafka_ingestion_hook_active: false,
@@ -315,10 +315,10 @@ describe("Day 41 Adversarial API Failures — Results, Detail & Sigma Catalog", 
             items: [
               {
                 rule_id: page2
-                  ? "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4031"
+                  ? "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5009"
                   : "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
                 title: page2
-                  ? "Batch 2 Rule 31"
+                  ? "Batch 3 Rule 40"
                   : "Encoded PowerShell Command Execution",
                 description: "Validated Sigma rule entry.",
                 author: "Pranjal (AutoSOC)",
@@ -335,7 +335,7 @@ describe("Day 41 Adversarial API Failures — Results, Detail & Sigma Catalog", 
               },
             ],
             count: 1,
-            total: 31,
+            total: 40,
             limit: 20,
             offset: page2 ? 20 : 0,
             has_more: !page2,
@@ -363,16 +363,16 @@ describe("Day 41 Adversarial API Failures — Results, Detail & Sigma Catalog", 
     expect(detailAlert).toHaveTextContent(/Detection result not found \(HTTP 404\)/i)
     expect(detailAlert).toHaveTextContent(/corr-404-detail/i)
 
-    // Switch to Sigma Catalog & Status (31 rules, disabled state after restore)
+    // Switch to Sigma Catalog & Status (40 integrated rules, disabled state after restore)
     await user.click(screen.getByRole("tab", { name: /Sigma Rule Catalog/i }))
     await screen.findByText("Status: DISABLED")
-    expect(screen.getByText("Loaded Rules: 31")).toBeInTheDocument()
-    expect(screen.getByText("Catalog Total: 31")).toBeInTheDocument()
+    expect(screen.getByText("Loaded Rules: 40")).toBeInTheDocument()
+    expect(screen.getByText("Catalog Total: 40")).toBeInTheDocument()
     expect(screen.getByText("HTTP Hook: Inactive")).toBeInTheDocument()
     expect(screen.getByText("Kafka Hook: Inactive")).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "Next Sigma catalog page" }))
-    expect(await screen.findByText("Batch 2 Rule 31")).toBeInTheDocument()
+    expect(await screen.findByText("Batch 3 Rule 40")).toBeInTheDocument()
   })
 })
 
