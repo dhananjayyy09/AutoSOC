@@ -1,0 +1,47 @@
+title: Windows Service Binary Path LOLBIN or WMI Event Subscription Persistence
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4010
+status: experimental
+description: Detects sc.exe service creation or reconfiguration pointing binPath to scripting/LOLBIN interpreters or staging directories, or WMI permanent CommandLineEventConsumer subscription setup.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1543/003/
+  - https://attack.mitre.org/techniques/T1546/003/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_sc_img:
+    Image|endswith: '\sc.exe'
+  sel_sc_verb:
+    CommandLine|contains:
+      - 'create'
+      - 'config'
+  sel_sc_binpath:
+    CommandLine|contains: 'binpath'
+  sel_sc_payload:
+    CommandLine|contains:
+      - 'cmd.exe'
+      - 'cmd /c'
+      - '%comspec%'
+      - 'powershell'
+      - 'pwsh'
+      - 'mshta'
+      - 'rundll32'
+      - 'regsvr32'
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\ProgramData\'
+  sel_wmi_sub:
+    CommandLine|contains:
+      - 'CommandLineEventConsumer'
+      - '__FilterToConsumerBinding'
+  condition: (sel_sc_img and sel_sc_verb and sel_sc_binpath and sel_sc_payload) or sel_wmi_sub
+falsepositives:
+  - Administrative telemetry or monitoring tools provisioning WMI CommandLineEventConsumer hooks cleanly via automation
+level: high
+tags:
+  - attack.persistence
+  - attack.privilege_escalation
+  - attack.t1543.003
+  - attack.t1546.003

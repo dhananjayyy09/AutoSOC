@@ -3,8 +3,8 @@
 **Owner:** Pranjal (Cybersecurity Data Processing, Feature Extraction & Threat-Detection Engineering)  
 **Roadmap Position:** Phase 2 — Security Data Layer | Week 6: Feature Extraction and Detection  
 **Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L203-L303), [security-data-contract.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md#L322-L478), [detection-pipeline.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/detection-pipeline.md#L199-L260), [Week5_Pranjal_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week5_Pranjal_Daily_Plan.md)  
-**Verified Baseline:** `develop` (`e332d62`, integrating `origin/integration/day38` `249e43c`, `PIPELINE_VERSION == "0.2.1"`)
-**Branch:** `feature/pranjal/day39`
+**Verified Baseline:** `develop` (`0cc505b`, promoting `integration/day39` `980fe16`, `PIPELINE_VERSION == "0.2.1"`)
+**Branch:** `feature/pranjal/day40`
 **Scope Notice:** Tracks Pranjal's feature extraction, pySigma pipeline, curated Sigma rules, and `DetectionResult` logic only. DJ's database/API persistence and Shreyash's frontend rendering appear strictly as coordinated interface dependencies.
 
 ---
@@ -156,15 +156,47 @@
 
 ---
 
-## 5. Days 40–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
+## 5. Day 40 — Curated Sigma Rule Batch 2: T1055, T1003 & Windows Persistence *(Implemented)*
 
-### Day 40 (Week 6, Day 5) — Curated Sigma Rule Curation Batch 2: T1055, T1003 & Persistence *(Advisory)*
-- **Objective:** Curate high-confidence rules for Process Injection / Parent-Child anomalies (`T1055.*`, Sysmon EventID 8/10/1), Credential Access (`T1003.*`: LSASS access, SAM/NTDS dumping, Kerberoasting indicators), and Windows Persistence (`EventID 12/13` Run keys, scheduled tasks `schtasks.exe`).
-- **Planned Files:** `backend/app/detection/rules_sigma/*.yml`, `backend/tests/test_day40_sigma_cred_inj_rules.py`.
-- **Dependencies / Coordination:** Ensure Sysmon EventID 10 (`TargetImage`, `GrantedAccess`, `CallTrace`) and EventID 12/13 (`TargetObject`) fields remain stable in `metadata.source_fields`.
-- **Acceptance Criteria:** 100% of curated credential/injection/persistence rules pass positive detection, benign baseline exclusion, and redacted command-line compatibility checks.
-- **Verification Approach:** Normalized Sysmon EventID 1/8/10/12/13 end-to-end replay suite with MITRE ATT&CK assertion matrix.
-- **Out of Scope:** Multi-event correlation (`Week 7+`), automated endpoint response actions.
+- **Project Week / Day:** Week 6, Day 5 (Project Day 40).
+- **Objective:** Expand the curated Sigma catalog with a second high-signal batch targeting `T1055` Process Injection, `T1003` OS Credential Dumping, and Windows Persistence (Sysmon Registry EventIDs 12/13 and scheduled tasks/services), while keeping runtime detection disabled (`SIGMA_DETECTION_ENABLED = False`) and adhering strictly to supported AutoSOC logsources and `AUTOSOC_SIGMA_FIELD_MAP`.
+- **Collection Summary:** Expanded curated YAML rules in [rules_sigma](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma) from `21` to `31` validated `experimental` rules (`+10` new Day 40 rules: `3` `T1055.*`, `3` `T1003.*`, `4` Windows persistence rules), zero loader issues, zero duplicate UUIDs, `DEFAULT_SIGMA_MAX_RULES = 64` preserved, runtime hooks `None`.
+- **Day 40 Curated Rule Calibration Catalog (`rule_id` prefix `6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d`):**
+  1. `4001` — [win_sysmon_remote_thread_injection.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_sysmon_remote_thread_injection.yml) (`high`, `TA0004`, `TA0005` / `T1055`, `T1055.001`):
+     - *Purpose & Telemetry:* Detects Sysmon EventID `8` (`CreateRemoteThread`, `product: windows, service: sysmon`) targeting high-value host/system binaries or originating from interpreters/staging directories while excluding OS system sources (`csrss.exe`, `wininit.exe`, `services.exe`, `svchost.exe`, `MsMpEng.exe`). Uses mapped `EventID`, `SourceImage`, `TargetImage`.
+     - *False Positives & Status:* Accessibility/compatibility shims or EDR helpers injecting remote threads; calibrated (`2` positive, `3` benign-negative/boundary fixtures).
+  2. `4002` — [win_sysmon_process_access_injection.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_sysmon_process_access_injection.yml) (`high`, `TA0004`, `TA0005` / `T1055`, `T1055.002`):
+     - *Purpose & Telemetry:* Detects Sysmon EventID `10` (`category: process_access, product: windows, service: sysmon`) process-injection `GrantedAccess` masks targeting host/browser/system processes or `UNKNOWN(` unbacked `CallTrace` frames while excluding `\lsass.exe` (deferred to baseline `2001`) and trusted OS/security tools.
+     - *False Positives & Status:* Debuggers/IDEs attaching with write/thread flags; calibrated (`2` positive, `3` benign-negative/boundary fixtures).
+  3. `4003` — [win_proc_hollowing_suspended_inject_cli.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_proc_hollowing_suspended_inject_cli.yml) (`high`, `TA0004`, `TA0005` / `T1055`, `T1055.012`):
+     - *Purpose & Telemetry:* Detects explicit Win32 process-hollowing/memory-injection API sequences (`VirtualAllocEx`, `NtUnmapViewOfSection`, `VirtualAlloc` + `WriteProcessMemory`, `CREATE_SUSPENDED` + `SetThreadContext`, `Invoke-ReflectivePEInjection`) in `process_creation` `CommandLine`.
+     - *False Positives & Status:* Red-team drills or low-level P/Invoke debuggers; calibrated (`2` positive, `3` benign-negative/boundary fixtures).
+  4. `4004` — [win_cred_sam_system_security_hive_dump.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_cred_sam_system_security_hive_dump.yml) (`critical`, `TA0006` / `T1003`, `T1003.002`, `T1003.003`):
+     - *Purpose & Telemetry:* Detects `reg.exe save/export` targeting `SYSTEM`/`SECURITY` hives, `vssadmin create shadow`, `esentutl /y /vss`, or `HarddiskVolumeShadowCopy` NTDS/SAM extraction (`category: process_creation, product: windows`, distinct from baseline `1005` `reg save hklm\sam`).
+     - *False Positives & Status:* Bare-metal VSS backup utilities; calibrated (`2` positive, `3` benign-negative fixtures).
+  5. `4005` — [win_cred_lsass_dcsync_dump_tools.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_cred_lsass_dcsync_dump_tools.yml) (`critical`, `TA0006` / `T1003`, `T1003.001`, `T1003.006`):
+     - *Purpose & Telemetry:* Detects Mimikatz/DCSync (`sekurlsa::`, `lsadump::`), `secretsdump`, dedicated dump binaries (`nanodump`, `pypykatz`, `handlekatz`, `safetykatz`, `dumpert`), and `SQLDumper`/`rdrleakdiag`/`createdump` LSASS full-dump flags (`process_creation`).
+     - *False Positives & Status:* Authorized LSASS memory capture drills; calibrated (`2` positive, `3` benign-negative fixtures).
+  6. `4006` — [win_cred_vault_dpapi_lsa_secrets.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_cred_vault_dpapi_lsa_secrets.yml) (`high`, `TA0006` / `T1003.004`, `T1555.004`):
+     - *Purpose & Telemetry:* Detects `vaultcmd /listcreds`, `dpapi::`/`CryptUnprotectData`, and `reg.exe` queries/exports against `HKLM\SECURITY\Policy\Secrets`, `HKLM\SECURITY\Cache`, or `UseLogonCredential` (`process_creation`).
+     - *False Positives & Status:* Security baseline scripts auditing WDigest configuration; calibrated (`2` positive, `3` benign-negative fixtures).
+  7. `4007` — [win_sysmon_registry_ifeo_winlogon_com_persistence.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_sysmon_registry_ifeo_winlogon_com_persistence.yml) (`high`, `TA0003`, `TA0004` / `T1546.012`, `T1546.015`, `T1547.004`):
+     - *Purpose & Telemetry:* Detects Sysmon EventID `13` (`category: registry_set, product: windows, service: sysmon`) modifying IFEO/SilentProcessExit `Debugger`/`MonitorProcess`, suspicious Winlogon `Userinit`/`Shell`, staging COM `InprocServer32` hijacks, or `AppInit_DLLs` (excluding baseline `2002` `Run` keys and standard trailing-comma `userinit.exe,`).
+     - *False Positives & Status:* Developer-registered IFEO debugger hooks; calibrated (`2` positive, `3` benign-negative/boundary fixtures).
+  8. `4008` — [win_sysmon_registry_persistence_key_create.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_sysmon_registry_persistence_key_create.yml) (`medium`, `TA0003` / `T1547.001`, `T1543.003`, `T1546.012`):
+     - *Purpose & Telemetry:* Detects Sysmon EventID `12` (`CreateKey`, `category: registry_add, product: windows, service: sysmon`) creating persistence keys (`Run`/`RunOnce`, `IFEO`, `SilentProcessExit`, `Services`, `UserInitMprLogonScript`) from non-installer processes (`TrustedInstaller`, `msiexec`, `services`, `svchost` excluded).
+     - *False Positives & Status:* Manual administrative `reg.exe`/PowerShell provisioning of services outside MSI installers; calibrated (`2` positive, `3` benign-negative/boundary fixtures).
+  9. `4009` — [win_schtasks_suspicious_persistence_creation.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_schtasks_suspicious_persistence_creation.yml) (`high`, `TA0002`, `TA0003`, `TA0004` / `T1053.005`):
+     - *Purpose & Telemetry:* Detects `schtasks.exe /create|/change` scheduling scripts/LOLBINs, staging paths, URLs, or `SYSTEM` execution (`process_creation`), keeping `/query`, `/delete`, and standard `Program Files` daily tasks clean.
+     - *False Positives & Status:* Enterprise provisioning automation creating `SYSTEM` PowerShell scheduled tasks; calibrated (`2` positive, `3` benign-negative fixtures).
+  10. `4010` — [win_service_or_wmi_persistence_creation.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_service_or_wmi_persistence_creation.yml) (`high`, `TA0003`, `TA0004` / `T1543.003`, `T1546.003`):
+      - *Purpose & Telemetry:* Detects `sc.exe create/config` setting `binPath` to `cmd.exe`/`%comspec%`/LOLBIN/staging executables (avoiding false substring hits on paths containing `cmd` such as `AcmeCmdTools`) and WMI `CommandLineEventConsumer`/`__FilterToConsumerBinding` persistence (`process_creation`).
+      - *False Positives & Status:* Automated telemetry deployments registering WMI event consumers; calibrated (`2` positive, `3` benign-negative fixtures).
+- **Verification & Regression Guards:** Added [test_day40_sigma_batch2_rules.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day40_sigma_batch2_rules.py) (`12` test cases: strict `31`-rule load & `SigmaCatalogService` verification, `20` positive + `30` benign-negative/boundary fixtures across all `10` rules, sync/async parity, `DetectionResult` persistence/API serialization, secret redaction, and runtime-disabled invariants) and updated brittle exact-count assertions in [test_day39_sigma_exec_lolbin_rules.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day39_sigma_exec_lolbin_rules.py) (`== 21` -> `>= 21`) and [test_day39_detection_results_sigma_api.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day39_detection_results_sigma_api.py) (`critical` count `== 1` -> dynamic Windows+critical invariant).
+
+---
+
+## 6. Days 41–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
 
 ### Day 41 (Week 6, Day 6) — Curated DNS/Network Sigma Rules (`T1071.004`) & False-Positive Calibration *(Advisory)*
 - **Objective:** Curate network and DNS Sigma rules (`T1071.004` tunneling/DGA/unusual TXT/NULL queries, suspicious outbound ports, Suricata/Zeek high-signal indicators) utilizing `EventFeatures` (`dns.domain_entropy`, `dns.subdomain_count`, `network.is_external_to_internal`, `network.dst_port_suspicious`) and execute benign telemetry calibration.

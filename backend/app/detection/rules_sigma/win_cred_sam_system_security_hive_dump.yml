@@ -1,0 +1,56 @@
+title: Registry Hive or Shadow Copy Credential Material Extraction
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4004
+status: experimental
+description: Detects command-line attempts to save/export SYSTEM or SECURITY registry hives, create VSS volume shadow copies, or extract NTDS/SAM hive files via esentutl or shadow copy paths.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1003/002/
+  - https://attack.mitre.org/techniques/T1003/003/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_reg_img:
+    Image|endswith: '\reg.exe'
+  sel_reg_op:
+    CommandLine|contains:
+      - ' save '
+      - ' export '
+  sel_reg_hives:
+    CommandLine|contains:
+      - 'hklm\security'
+      - 'hklm\system'
+      - 'hklm\\security'
+      - 'hklm\\system'
+      - 'local_machine\security'
+      - 'local_machine\system'
+  sel_vss_img:
+    Image|endswith: '\vssadmin.exe'
+  sel_vss_create:
+    CommandLine|contains|all:
+      - 'create'
+      - 'shadow'
+  sel_esentutl_img:
+    Image|endswith: '\esentutl.exe'
+  sel_esentutl_vss:
+    CommandLine|contains|all:
+      - '/y'
+      - '/vss'
+  sel_vss_copy_path:
+    CommandLine|contains: 'HarddiskVolumeShadowCopy'
+  sel_vss_copy_target:
+    CommandLine|contains:
+      - '\ntds.dit'
+      - '\config\sam'
+      - '\config\system'
+      - '\config\security'
+  condition: (sel_reg_img and sel_reg_op and sel_reg_hives) or (sel_vss_img and sel_vss_create) or (sel_esentutl_img and sel_esentutl_vss) or (sel_vss_copy_path and sel_vss_copy_target)
+falsepositives:
+  - Authorized bare-metal backup software or system restore scripts invoking vssadmin shadow creation on servers
+level: critical
+tags:
+  - attack.credential_access
+  - attack.t1003
+  - attack.t1003.002
+  - attack.t1003.003

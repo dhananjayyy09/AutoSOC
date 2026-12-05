@@ -1,0 +1,58 @@
+title: Remote Thread Process Injection via Sysmon CreateRemoteThread
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4001
+status: experimental
+description: Detects Sysmon EventID 8 CreateRemoteThread activity targeting high-value Windows system processes or originating from scripting interpreters and staging paths.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1055/001/
+logsource:
+  product: windows
+  service: sysmon
+detection:
+  sel_eid:
+    EventID: 8
+  sel_high_risk_target:
+    TargetImage|endswith:
+      - '\lsass.exe'
+      - '\svchost.exe'
+      - '\explorer.exe'
+      - '\winlogon.exe'
+      - '\services.exe'
+      - '\spoolsv.exe'
+      - '\dllhost.exe'
+      - '\werfault.exe'
+  sel_suspicious_source:
+    SourceImage|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\cmd.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+  sel_staging_source:
+    SourceImage|contains:
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\ProgramData\'
+  filter_system_source:
+    SourceImage|endswith:
+      - '\csrss.exe'
+      - '\wininit.exe'
+      - '\services.exe'
+      - '\smss.exe'
+      - '\lsass.exe'
+      - '\svchost.exe'
+      - '\MsMpEng.exe'
+      - '\WerMgr.exe'
+  condition: sel_eid and (sel_high_risk_target or sel_suspicious_source or sel_staging_source) and not filter_system_source
+falsepositives:
+  - Legitimate application compatibility shims, enterprise security/EDR drivers, or accessibility tools injecting remote threads into explorer.exe or host binaries
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.defense_evasion
+  - attack.t1055
+  - attack.t1055.001

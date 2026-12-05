@@ -1,0 +1,74 @@
+title: Registry Hijacking and Logon Persistence via Sysmon EventID 13
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4007
+status: experimental
+description: Detects Sysmon EventID 13 registry value modifications establishing IFEO/SilentProcessExit debuggers, suspicious Winlogon Shell/Userinit chains, staging-directory COM hijacks, or AppInit_DLLs persistence.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1546/012/
+  - https://attack.mitre.org/techniques/T1546/015/
+  - https://attack.mitre.org/techniques/T1547/004/
+logsource:
+  category: registry_set
+  product: windows
+  service: sysmon
+detection:
+  sel_eid:
+    EventID: 13
+    EventType: 'SetValue'
+  sel_ifeo_obj:
+    TargetObject|contains: '\Image File Execution Options\'
+    TargetObject|endswith:
+      - '\Debugger'
+      - '\MonitorProcess'
+      - '\VerifierDlls'
+  sel_ifeo_details:
+    Details|contains:
+      - '.exe'
+      - '.dll'
+      - 'powershell'
+      - 'cmd.exe'
+      - 'wscript'
+      - 'cscript'
+      - 'mshta'
+  sel_winlogon_obj:
+    TargetObject|contains: '\Microsoft\Windows NT\CurrentVersion\Winlogon\'
+    TargetObject|endswith:
+      - '\Userinit'
+      - '\Shell'
+  sel_winlogon_details:
+    Details|contains:
+      - 'powershell'
+      - 'pwsh'
+      - 'cmd.exe'
+      - 'wscript'
+      - 'cscript'
+      - 'mshta'
+      - 'rundll32'
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\ProgramData\'
+  sel_com_obj:
+    TargetObject|contains|all:
+      - '\Classes\CLSID\'
+      - '\InprocServer32\'
+  sel_com_details:
+    Details|contains:
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\ProgramData\'
+      - 'script:'
+      - 'scrobj.dll'
+  sel_appinit:
+    TargetObject|endswith: '\Windows\AppInit_DLLs'
+    Details|contains: '.dll'
+  condition: sel_eid and ((sel_ifeo_obj and sel_ifeo_details) or (sel_winlogon_obj and sel_winlogon_details) or (sel_com_obj and sel_com_details) or sel_appinit)
+falsepositives:
+  - Authorized application compatibility debugging hooks registered manually in Image File Execution Options by developers
+level: high
+tags:
+  - attack.persistence
+  - attack.privilege_escalation
+  - attack.t1546.012
+  - attack.t1546.015
+  - attack.t1547.004

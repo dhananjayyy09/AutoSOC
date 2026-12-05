@@ -1,0 +1,64 @@
+title: Suspicious ProcessAccess Memory Write or Unbacked CallTrace Injection
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4002
+status: experimental
+description: Detects Sysmon EventID 10 ProcessAccess requests carrying process-injection access masks targeting non-LSASS host processes or accompanied by unbacked UNKNOWN CallTrace frames.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1055/002/
+logsource:
+  category: process_access
+  product: windows
+  service: sysmon
+detection:
+  sel_eid:
+    EventID: 10
+  sel_inject_masks:
+    GrantedAccess:
+      - '0x1438'
+      - '0x143a'
+      - '0x1478'
+      - '0x147a'
+      - '0x1f0fff'
+      - '0x1f1fff'
+      - '0x1f2fff'
+      - '0x1f3fff'
+      - '0x1fffff'
+      - '0x001f0fff'
+      - '0x00000028'
+      - '0x00000038'
+  sel_target:
+    TargetImage|endswith:
+      - '\svchost.exe'
+      - '\explorer.exe'
+      - '\spoolsv.exe'
+      - '\dllhost.exe'
+      - '\werfault.exe'
+      - '\notepad.exe'
+      - '\RuntimeBroker.exe'
+      - '\SearchProtocolHost.exe'
+  sel_unbacked_trace:
+    CallTrace|contains: 'UNKNOWN('
+  filter_lsass_target:
+    TargetImage|endswith: '\lsass.exe'
+  filter_trusted_sources:
+    SourceImage|endswith:
+      - '\csrss.exe'
+      - '\svchost.exe'
+      - '\services.exe'
+      - '\wininit.exe'
+      - '\lsass.exe'
+      - '\MsMpEng.exe'
+      - '\Taskmgr.exe'
+      - '\procmon.exe'
+      - '\procexp64.exe'
+      - '\explorer.exe'
+  condition: sel_eid and sel_inject_masks and (sel_target or sel_unbacked_trace) and not filter_lsass_target and not filter_trusted_sources
+falsepositives:
+  - Debuggers, developer IDEs, or authorized endpoint telemetry agents opening high-privilege handles to host processes
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.defense_evasion
+  - attack.t1055
+  - attack.t1055.002

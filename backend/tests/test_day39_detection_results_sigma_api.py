@@ -767,8 +767,18 @@ def test_day39_sigma_catalog_and_status_default_disabled_and_sanitized() -> None
         params={"product": "windows", "level": "critical"},
     )
     assert r_filt.status_code == 200
-    assert r_filt.json()["total"] == 1
-    assert r_filt.json()["items"][0]["level"] == "critical"
+    expected_critical = sum(
+        1
+        for r in expected_catalog.rules
+        if (r.metadata.logsource.product or "").lower() == "windows"
+        and r.metadata.level.lower() == "critical"
+    )
+    assert expected_critical >= 1
+    assert r_filt.json()["total"] == expected_critical
+    assert all(
+        item["level"] == "critical" and item["logsource"]["product"] == "windows"
+        for item in r_filt.json()["items"]
+    )
 
     # 17 & 20. Sigma status response (runtime remains disabled by default)
     r_status = client.get("/api/v1/detections/rules/sigma/status")

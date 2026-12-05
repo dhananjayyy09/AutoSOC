@@ -1,0 +1,40 @@
+title: Process Hollowing or Memory Injection API Execution via Command Line
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4003
+status: experimental
+description: Detects script or command-line invocations containing explicit Win32 process-hollowing or remote memory-injection API patterns and shellcode loader primitives.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1055/012/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_direct_apis:
+    CommandLine|contains:
+      - 'VirtualAllocEx'
+      - 'NtUnmapViewOfSection'
+      - 'ZwUnmapViewOfSection'
+      - 'Invoke-ReflectivePEInjection'
+      - 'Invoke-Shellcode'
+  sel_write_alloc_combo:
+    CommandLine|contains|all:
+      - 'VirtualAlloc'
+      - 'WriteProcessMemory'
+  sel_thread_write_combo:
+    CommandLine|contains|all:
+      - 'WriteProcessMemory'
+      - 'CreateRemoteThread'
+  sel_suspended_hollow:
+    CommandLine|contains|all:
+      - 'CREATE_SUSPENDED'
+      - 'SetThreadContext'
+  condition: sel_direct_apis or sel_write_alloc_combo or sel_thread_write_combo or sel_suspended_hollow
+falsepositives:
+  - Red-team adversary simulation exercises or low-level P/Invoke debugging utilities invoked directly on endpoints
+level: high
+tags:
+  - attack.privilege_escalation
+  - attack.defense_evasion
+  - attack.t1055
+  - attack.t1055.012

@@ -1,0 +1,43 @@
+title: Registry Persistence Key Creation by Non-Installer Binary via Sysmon EventID 12
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4008
+status: experimental
+description: Detects Sysmon EventID 12 CreateKey registry creation targeting Run/RunOnce, IFEO, SilentProcessExit, Winlogon UserInitMprLogonScript, or Services paths from non-installer processes.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1547/001/
+  - https://attack.mitre.org/techniques/T1543/003/
+  - https://attack.mitre.org/techniques/T1546/012/
+logsource:
+  category: registry_add
+  product: windows
+  service: sysmon
+detection:
+  sel_eid:
+    EventID: 12
+    EventType: 'CreateKey'
+  sel_persistence_keys:
+    TargetObject|contains:
+      - '\CurrentVersion\Run'
+      - '\CurrentVersion\RunOnce'
+      - '\Image File Execution Options\'
+      - '\SilentProcessExit\'
+      - '\CurrentControlSet\Services\'
+      - '\Environment\UserInitMprLogonScript'
+  filter_trusted_installers:
+    Image|endswith:
+      - '\TrustedInstaller.exe'
+      - '\TiWorker.exe'
+      - '\msiexec.exe'
+      - '\services.exe'
+      - '\svchost.exe'
+      - '\setup.exe'
+  condition: sel_eid and sel_persistence_keys and not filter_trusted_installers
+falsepositives:
+  - Administrative PowerShell or reg.exe provisioning creating legitimate service or Run registry subkeys outside standard MSI installers
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1547.001
+  - attack.t1543.003
+  - attack.t1546.012

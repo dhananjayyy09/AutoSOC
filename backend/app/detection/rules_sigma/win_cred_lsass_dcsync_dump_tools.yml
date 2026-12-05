@@ -1,0 +1,50 @@
+title: Explicit Credential Dumping Utility or DCSync Command Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4005
+status: experimental
+description: Detects command lines or known binary names associated with Mimikatz modules, DCSync, secretsdump, Nanodump, SQLDumper LSASS dumps, or createdump/rdrleakdiag LSASS capture.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1003/001/
+  - https://attack.mitre.org/techniques/T1003/006/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_mimikatz_cli:
+    CommandLine|contains:
+      - 'sekurlsa::logonpasswords'
+      - 'sekurlsa::wdigest'
+      - 'sekurlsa::minidump'
+      - 'lsadump::sam'
+      - 'lsadump::dcsync'
+      - 'lsadump::secrets'
+      - 'kerberos::golden'
+      - 'privilege::debug'
+      - 'secretsdump'
+  sel_dump_tools:
+    Image|endswith:
+      - '\nanodump.exe'
+      - '\pypykatz.exe'
+      - '\handlekatz.exe'
+      - '\safetykatz.exe'
+      - '\dumpert.exe'
+  sel_native_dumper_img:
+    Image|endswith:
+      - '\SQLDumper.exe'
+      - '\rdrleakdiag.exe'
+      - '\createdump.exe'
+  sel_native_dumper_flags:
+    CommandLine|contains:
+      - '0x01100'
+      - 'fullmemdmp'
+      - 'lsass'
+  condition: sel_mimikatz_cli or sel_dump_tools or (sel_native_dumper_img and sel_native_dumper_flags)
+falsepositives:
+  - Authorized DFIR memory acquisition using createdump.exe outside LSASS would not match; authorized LSASS capture drills should be allowlisted
+level: critical
+tags:
+  - attack.credential_access
+  - attack.t1003
+  - attack.t1003.001
+  - attack.t1003.006

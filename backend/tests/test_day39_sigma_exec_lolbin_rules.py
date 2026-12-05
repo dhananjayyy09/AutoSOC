@@ -152,8 +152,8 @@ def test_day39_yaml_validity_uuid_uniqueness_and_secure_bounds(tmp_path: Path) -
         trusted_root=DEFAULT_TRUSTED_ROOT,
     )
     assert report.issues == ()
-    assert report.loaded_count == 21
-    assert len(set(report.rule_ids)) == 21
+    assert report.loaded_count >= 21
+    assert len(set(report.rule_ids)) == report.loaded_count
 
     rule_ids = set(report.rule_ids)
     assert _BASELINE_DAY38_RULE_IDS.issubset(rule_ids)
@@ -168,7 +168,7 @@ def test_day39_yaml_validity_uuid_uniqueness_and_secure_bounds(tmp_path: Path) -
         r.metadata.rule_hash for r in report_repeat.rules
     ]
 
-    # Strict bundle initialization succeeds cleanly across all 21 rules
+    # Strict bundle initialization succeeds cleanly across all loaded rules
     enabled_settings = Settings(
         _env_file=None,
         SIGMA_DETECTION_ENABLED=True,
@@ -176,7 +176,7 @@ def test_day39_yaml_validity_uuid_uniqueness_and_secure_bounds(tmp_path: Path) -
     )
     bundle = create_sigma_engine_bundle(enabled_settings)
     assert bundle.enabled is True
-    assert bundle.loaded_rule_count == 21
+    assert bundle.loaded_rule_count == report.loaded_count
     assert bundle.issue_count == 0
 
     for loaded in report.rules:
@@ -545,7 +545,7 @@ def test_day39_t1218_rules_positive_and_benign_negative_matrix(
 def test_day39_sync_async_parity_metadata_and_feature_completeness() -> None:
     extractor = DeterministicFeatureExtractor()
     engine, report = SigmaDetectionEngine.from_directory()
-    assert report.issues == () and len(engine.rules) == 21
+    assert report.issues == () and len(engine.rules) >= 21 and len(engine.rules) == report.loaded_count
     pipeline_svc = DetectionResultPipelineService(
         feature_extractor=extractor,
         detector=engine,
