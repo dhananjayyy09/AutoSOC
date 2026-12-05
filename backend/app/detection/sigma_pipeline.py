@@ -13,7 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 from sigma.conditions import (
@@ -49,6 +49,7 @@ MAX_SIGMA_YAML_BYTES = 65_536
 MAX_SIGMA_YAML_DEPTH = 16
 MAX_SIGMA_YAML_NODES = 4_096
 MAX_SIGMA_REGEX_LENGTH = 512
+DEFAULT_SIGMA_RULES_DIR: Path = Path(__file__).resolve().parent / "rules_sigma"
 
 SIGMA_LEVEL_TO_SEVERITY: Dict[str, int] = {
     "informational": 1,
@@ -743,7 +744,7 @@ def parse_sigma_rule_yaml(
 
 
 def load_sigma_rules_from_directory(
-    directory: Path,
+    directory: Union[Path, str],
     *,
     pipeline: Optional[ProcessingPipeline] = None,
 ) -> SigmaLoadReport:
@@ -752,6 +753,19 @@ def load_sigma_rules_from_directory(
     Enforces containment against path traversal/symlinks escaping `directory` and
     records invalid/unsupported files cleanly without crashing caller execution.
     """
+    if not isinstance(directory, (Path, str)) or (
+        isinstance(directory, str) and not directory.strip()
+    ):
+        return SigmaLoadReport(
+            rules=(),
+            issues=(
+                SigmaLoadIssue(
+                    source_name=str(directory),
+                    error_type="directory_missing",
+                    message="Sigma rule directory path is invalid",
+                ),
+            ),
+        )
     resolved_root = Path(directory).resolve()
     if not resolved_root.exists() or not resolved_root.is_dir():
         return SigmaLoadReport(
