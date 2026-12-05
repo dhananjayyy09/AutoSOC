@@ -55,6 +55,12 @@ import type {
   RecentEventsEnvelope,
   CategoricalFeatures,
   TemporalFeatures,
+  EventFeatureNamespace,
+  SafeExplanationSummary,
+  SafeFeatureSnapshotEntry,
+  SafeFeatureSnapshotGroup,
+  SafeRuleProvenance,
+  SigmaLogsourceSpec,
   SystemInfoResponse,
   ThreatIntelContext,
   ThreatIntelProviderStatus,
@@ -3173,4 +3179,257 @@ export function normalizeDetectionResult(raw: unknown): DetectionResult | null {
     ...(rawScore !== undefined ? { raw_score: rawScore } : {}),
     ...(featureSnapshot !== undefined ? { feature_snapshot: featureSnapshot } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Day 39 Preparatory Domain Presentation Helpers (No HTTP API assumptions)
+// Strictly built atop frozen Day 38 domain contracts (`DetectionResult` & `EventFeatures`).
+// ---------------------------------------------------------------------------
+
+const STRIP_SAFE_CONTROL_AND_BIDI_RE =
+  /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+function sanitizeSafeDisplayText(value: unknown, maxLength = 240): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(STRIP_SAFE_CONTROL_AND_BIDI_RE, " ");
+  return sanitizeOperationalText(cleaned, maxLength);
+}
+
+function sanitizeSafeIdentifierField(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  if (hasUnsafeControlChars(value)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return undefined;
+  return trimmed;
+}
+
+function sanitizeBoundedDisplayStringList(
+  value: unknown,
+  maxItems: number,
+  maxItemLength: number
+): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (result.length >= maxItems) break;
+    const safeItem = sanitizeSafeDisplayText(item, maxItemLength);
+    if (!safeItem || seen.has(safeItem)) continue;
+    seen.add(safeItem);
+    result.push(safeItem);
+  }
+  return result;
+}
+
+function sanitizeSafeLogsource(value: unknown): SigmaLogsourceSpec | undefined {
+  if (!isPlainJsonObject(value)) return undefined;
+  const category = sanitizeSafeIdentifierField(value.category, 80);
+  const product = sanitizeSafeIdentifierField(value.product, 80);
+  const service = sanitizeSafeIdentifierField(value.service, 80);
+  if (category === undefined && product === undefined && service === undefined) {
+    return undefined;
+  }
+  return {
+    ...(category !== undefined ? { category } : {}),
+    ...(product !== undefined ? { product } : {}),
+    ...(service !== undefined ? { service } : {}),
+  };
+}
+
+/**
+ * Formats an unknown `DetectionEvidenceItem.value` or snapshot primitive into a
+ * bounded, secret-redacted string safe for UI rendering (never returns `[object Object]`).
+ */
+export function formatSafeDetectionEvidenceValue(value: unknown, maxLength = 240): string {
+  const effectiveMax = Math.max(16, Math.min(maxLength, 1024));
+  if (value === null || value === undefined) return "-";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : "[invalid number]";
+  }
+  if (typeof value === "string") {
+    const safe = sanitizeSafeDisplayText(value, effectiveMax);
+    return safe ?? "-";
+  }
+  const cleanJson = sanitizeBoundedDetectionJson(value);
+  if (cleanJson === null) {
+    return "[unrenderable structured value]";
+  }
+  try {
+    const serialized = redactSensitiveText(
+      JSON.stringify(cleanJson).replace(STRIP_SAFE_CONTROL_AND_BIDI_RE, " ")
+    );
+    return serialized.length > effectiveMax
+      ? `${serialized.slice(0, effectiveMax - 3)}...`
+      : serialized;
+  } catch {
+    return "[unrenderable structured value]";
+  }
+}
+
+/**
+ * Extracts safe rule catalog provenance strictly from `DetectionResult.rule_metadata`.
+ * Strips internal backend `source_path`, enforces `MAX_RULE_ID_LENGTH` (`rule_id`),
+ * and never reads from `explanation_data`.
+ */
+export function extractSafeRuleProvenance(rawRuleMetadata: unknown): SafeRuleProvenance | null {
+  const clean = sanitizeBoundedDetectionJson(rawRuleMetadata);
+  if (!isPlainJsonObject(clean)) return null;
+
+  const title = sanitizeSafeDisplayText(clean.title, 180);
+  if (!title) return null;
+
+  if (typeof clean.rule_id !== "string" || hasUnsafeControlChars(clean.rule_id)) {
+    return null;
+  }
+  const ruleId = clean.rule_id.trim();
+  if (!isValidRuleId(ruleId)) return null;
+
+  const ruleVersion = sanitizeSafeIdentifierField(clean.rule_version, 64);
+  const ruleHash = sanitizeSafeIdentifierField(clean.rule_hash, 128);
+  const status = sanitizeSafeIdentifierField(clean.status, 32);
+  const level = sanitizeSafeIdentifierField(clean.level, 32);
+  const logsource = sanitizeSafeLogsource(clean.logsource);
+  const author = sanitizeSafeDisplayText(clean.author, 120) ?? undefined;
+  const tags = sanitizeBoundedDisplayStringList(clean.tags, 64, 80);
+  const targetEventTypes = sanitizeBoundedDisplayStringList(clean.target_event_types, 64, 64);
+
+  return {
+    title,
+    rule_id: ruleId,
+    ...(ruleVersion !== undefined ? { rule_version: ruleVersion } : {}),
+    ...(ruleHash !== undefined ? { rule_hash: ruleHash } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(level !== undefined ? { level } : {}),
+    ...(logsource !== undefined ? { logsource } : {}),
+    ...(author !== undefined ? { author } : {}),
+    tags,
+    target_event_types: targetEventTypes,
+  };
+}
+
+/**
+ * Extracts a safe explanation projection strictly from `DetectionResult.explanation`
+ * and `DetectionResult.explanation_data`, keeping catalog provenance separate.
+ */
+export function extractSafeExplanationSummary(
+  detection: Pick<DetectionResult, "explanation" | "explanation_data"> | null | undefined
+): SafeExplanationSummary | null {
+  if (!detection || typeof detection !== "object") return null;
+
+  const summaryText = sanitizeSafeDisplayText(detection.explanation, 500) ?? undefined;
+  const cleanExp = sanitizeBoundedDetectionJson(detection.explanation_data);
+  const expObj = isPlainJsonObject(cleanExp) ? cleanExp : null;
+
+  const ruleTitle = expObj ? sanitizeSafeDisplayText(expObj.rule_title, 180) ?? undefined : undefined;
+  const matchedFields = expObj
+    ? sanitizeBoundedDisplayStringList(
+        expObj.matched_fields,
+        MAX_DETECTION_LIST_ITEMS,
+        MAX_DETECTION_KEY_LENGTH
+      )
+    : [];
+  const indicatorCount =
+    expObj &&
+    typeof expObj.indicator_count === "number" &&
+    Number.isInteger(expObj.indicator_count) &&
+    expObj.indicator_count >= 0
+      ? expObj.indicator_count
+      : undefined;
+
+  if (
+    summaryText === undefined &&
+    ruleTitle === undefined &&
+    matchedFields.length === 0 &&
+    indicatorCount === undefined
+  ) {
+    return null;
+  }
+
+  return {
+    ...(summaryText !== undefined ? { summary_text: summaryText } : {}),
+    ...(ruleTitle !== undefined ? { rule_title: ruleTitle } : {}),
+    matched_fields: matchedFields,
+    ...(indicatorCount !== undefined ? { indicator_count: indicatorCount } : {}),
+  };
+}
+
+const APPROVED_FEATURE_SNAPSHOT_NAMESPACES: ReadonlyArray<{
+  namespace: EventFeatureNamespace;
+  label: string;
+}> = [
+  { namespace: "categorical", label: "Categorical" },
+  { namespace: "network", label: "Network" },
+  { namespace: "process", label: "Process" },
+  { namespace: "file", label: "File" },
+  { namespace: "dns", label: "DNS" },
+  { namespace: "temporal", label: "Temporal" },
+];
+
+const APPROVED_FEATURE_NAMESPACE_KEYS: Record<EventFeatureNamespace, ReadonlyArray<string>> = {
+  categorical: [
+    "event_type",
+    "event_category",
+    "source",
+    "protocol",
+    "severity",
+    "is_internal_src",
+    "is_internal_dst",
+  ],
+  network: [
+    "src_ip_private",
+    "dst_ip_private",
+    "dst_port_well_known",
+    "dst_port_suspicious",
+    "geo_country_src",
+    "geo_country_dst",
+    "is_external_to_internal",
+  ],
+  process: [
+    "process_name",
+    "has_encoded_command",
+    "command_line_length",
+    "parent_child_suspicious",
+    "is_lolbin",
+  ],
+  file: ["has_hash", "hash_known_malware", "file_extension"],
+  dns: ["domain_length", "subdomain_count", "tld", "domain_entropy"],
+  temporal: ["hour_of_day", "day_of_week", "is_business_hours"],
+};
+
+/**
+ * Extracts bounded, redacted key-value presentation groups from a validated
+ * `DetectionResult.feature_snapshot`, restricted to the 6 approved Week 6 namespaces.
+ * Excludes deferred `behavioral.*` / host-interval fields and returns `[]` on invalid data.
+ */
+export function extractSafeFeatureSnapshotGroups(rawSnapshot: unknown): SafeFeatureSnapshotGroup[] {
+  const cleanSnap = sanitizeBoundedDetectionJson(rawSnapshot);
+  if (!isPlainJsonObject(cleanSnap)) return [];
+
+  const normalized = normalizeEventFeatures(cleanSnap);
+  const sourceRecord: Record<string, unknown> = normalized
+    ? (normalized as unknown as Record<string, unknown>)
+    : cleanSnap;
+
+  const groups: SafeFeatureSnapshotGroup[] = [];
+  for (const { namespace, label } of APPROVED_FEATURE_SNAPSHOT_NAMESPACES) {
+    const section = sourceRecord[namespace];
+    if (!isPlainJsonObject(section)) continue;
+
+    const entries: SafeFeatureSnapshotEntry[] = [];
+    for (const fieldKey of APPROVED_FEATURE_NAMESPACE_KEYS[namespace]) {
+      if (!Object.prototype.hasOwnProperty.call(section, fieldKey)) continue;
+      const rawVal = section[fieldKey];
+      if (rawVal === undefined || rawVal === null) continue;
+      entries.push({
+        key: fieldKey,
+        value: formatSafeDetectionEvidenceValue(rawVal, 160),
+      });
+    }
+
+    if (entries.length > 0) {
+      groups.push({ namespace, label, entries });
+    }
+  }
+  return groups;
 }

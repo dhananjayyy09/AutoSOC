@@ -1147,3 +1147,56 @@ export interface SourceNativeEntry {
   key: string;
   value: unknown;
 }
+
+/**
+ * Approved deterministic EventFeatures namespace identifiers aligned with
+ * backend FeatureExtractorProtocol (excludes deferred behavioral namespaces).
+ */
+export type EventFeatureNamespace =
+  | "categorical"
+  | "network"
+  | "process"
+  | "file"
+  | "dns"
+  | "temporal";
+
+/**
+ * Safe presentation projection of `DetectionResult.rule_metadata` (`SigmaRuleCatalogMetadata`).
+ * Explicitly omits internal backend `source_path` and never merges `explanation_data` fields.
+ */
+export interface SafeRuleProvenance {
+  title: string;
+  rule_id: string;
+  rule_version?: string;
+  rule_hash?: string;
+  status?: string;
+  level?: string;
+  logsource?: SigmaLogsourceSpec;
+  author?: string;
+  tags: string[];
+  target_event_types: string[];
+}
+
+/**
+ * Safe presentation projection of `DetectionResult.explanation_data` (`SigmaExplanationData`).
+ * Strictly separated from `rule_metadata` (`rule_hash`, `logsource`, `rule_version`, `source_path`).
+ */
+export interface SafeExplanationSummary {
+  summary_text?: string;
+  rule_title?: string;
+  matched_fields: string[];
+  indicator_count?: number;
+}
+
+/** Bounded key-value entry derived from a validated `EventFeatures` snapshot namespace. */
+export interface SafeFeatureSnapshotEntry {
+  key: string;
+  value: string;
+}
+
+/** Grouped safe display projection of a validated `EventFeatures` snapshot namespace. */
+export interface SafeFeatureSnapshotGroup {
+  namespace: EventFeatureNamespace;
+  label: string;
+  entries: SafeFeatureSnapshotEntry[];
+}
