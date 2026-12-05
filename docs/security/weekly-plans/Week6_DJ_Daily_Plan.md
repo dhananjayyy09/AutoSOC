@@ -170,24 +170,24 @@ Harden concurrent detection persistence, PostgreSQL transaction/foreign-key boun
 
 ---
 
-## Day 42 (Project Week 6, Day 7) — Week 6 Final Verification & Week 7 Alerting Handoff (`[PROPOSED] — Advisory`)
+## Day 42 (Project Week 6, Day 7) — Week 6 Final Verification & Week 7 Alerting Handoff (`VERIFIED — Backend Closeout`)
 
 ### Objective
-Perform full Week 6 cross-service regression, live multi-container verification, migration consistency audit (`001`–`009`), and prepare Redis/PostgreSQL infrastructure readiness for Week 7 alert deduplication and incident creation.
+Perform full Week 6 backend pipeline verification, PostgreSQL Migration `001`–`009` and ORM schema parity validation, live infrastructure verification, and document read-only Week 7 alerting/deduplication interface boundaries without starting Week 7 implementation.
 
 ### Specific DJ Workstream Tasks
-- **`[PROPOSED]`** Execute full backend regression suite (`pytest backend/tests`), `compileall`, `verify.py`, and live Kafka + Redis + PostgreSQL Week 6 convergence tests.
-- **`[PROPOSED]`** Verify clean PostgreSQL schema parity across Migrations `001`–`009` and zero regressions across Day 28–35 detection/lifecycle/ingestion behavior.
-- **`[PROPOSED]`** Draft Week 7 interface readiness notes for `alerts` table, `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))` Redis deduplication keys, and incident linkage.
+- **Verified (`backend/tests/test_day42_week6_verification.py`):** Established end-to-end Week 6 convergence across `NormalizedEvent` -> six-namespace `DeterministicFeatureExtractor` (`categorical`, `network`, `process`, `file`, `dns`, `temporal`) -> curated 40-rule `SigmaDetectionEngine` (`31` baseline/Batch 2 + `9` Batch 3 rules, zero invalid rules under strict mode, deterministic `sha256:` rule hashes, bounded size/count checks, non-fabricated unsupported logsources/fields) -> `DetectionResultPipelineService` -> PostgreSQL `detection_results` -> read-only HTTP APIs (`GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`, `GET /api/v1/detections/rules/sigma/status`).
+- **Verified (`001`–`009` Schema Parity):** Confirmed non-destructive `_init_db_schema()` idempotency (sentinel rows preserved intact), live PostgreSQL column/type/nullability/index parity across all 6 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_lifecycle_history`, `detection_results`), `uq_detection_results_event_detector`, `uq_detection_results_detection_id`, `ON DELETE RESTRICT` foreign keys (`fk_detection_results_norm_row`, `fk_detection_results_source_event`), and live `CHECK` constraint enforcement.
+- **Verified (`SIGMA_DETECTION_ENABLED=False` Default & Controlled E2E):** Verified HTTP and `KafkaIngestionBridge` end-to-end execution under process-scoped opt-in with automatic restore to disabled state (`http_ingestion_hook_active=False`, `kafka_ingestion_hook_active=False`), plus Day 41 concurrency/FK/redaction hardening under the 40-rule catalog and documented Week 7 interface readiness (`sha256(detector_id + host + floor(timestamp / dedup_window_seconds))` inputs available on `DetectionResult` with `alerts`/`incidents` unimplemented).
 
-### Expected Files / Components
-- `backend/tests/test_day42_*.py`, `docs/security/weekly-plans/Week6_DJ_Daily_Plan.md`, Week 7 prep notes (advisory)
+### Verified Files / Components
+- `backend/tests/test_day42_week6_verification.py`, `docs/architecture/system-architecture.md`, `docs/security/weekly-plans/Week6_DJ_Daily_Plan.md`
 
 ### Dependencies & Coordination
-- Sign-off alignment with Pranjal (Sigma coverage + zero false-positive fixtures verified) and Shreyash (API readiness for Week 7 UI).
+- Built strictly on integrated Day 41 baseline (`develop` `96c3e0d` / `origin/integration/day41` `758d256`) alongside Pranjal's 40-rule Sigma catalog and Shreyash's detection catalog/results frontend views; formal Week 6 / Phase 2 acceptance remains the maintainer's decision.
 
 ### Acceptance Criteria & Verification Approach
-- Full backend test suite passes with zero failures/skips, live infrastructure probes pass, and `detection_results` provides clean inputs for Week 7 AlertGenerator.
+- Day 42 verification suite, Day 36–41 suites, full backend test suite, `compileall`, and live `backend/verify.py` infrastructure checks executed sequentially with zero hidden failures/skips and `SIGMA_DETECTION_ENABLED=False` preserved by default.
 
 ### Explicit Out-of-Scope Items
-- Implementing Week 7 `alerts` / `incidents` tables, alert deduplication workers, WebSocket/SSE push, or Phase 3 ML/LLM work.
+- Implementing Week 7 `alerts` / `incidents` tables, alert deduplication workers, WebSocket/SSE push, `behavioral.*` / `temporal.time_since_last_event_from_host`, or Phase 3 ML/LLM work.

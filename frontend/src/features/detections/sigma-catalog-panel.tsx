@@ -289,7 +289,9 @@ export function SigmaCatalogPanel() {
               Sigma Engine Operational Status
             </CardTitle>
             <CardDescription>
-              Read-only diagnostics (`GET /api/v1/detections/rules/sigma/status`). Inspecting status does not activate runtime detection.
+              Read-only diagnostics (
+              <code className="font-mono text-[11px]">GET /api/v1/detections/rules/sigma/status</code>
+              ). Inspecting status does not activate runtime detection.
             </CardDescription>
           </div>
           <Button
@@ -410,7 +412,9 @@ export function SigmaCatalogPanel() {
               Curated Sigma Rule Catalog
             </CardTitle>
             <CardDescription>
-              Read-only sanitized metadata (`GET /api/v1/detections/rules/sigma`) excluding internal filesystem paths and raw YAML.
+              Read-only sanitized metadata (
+              <code className="font-mono text-[11px]">GET /api/v1/detections/rules/sigma</code>)
+              excluding internal filesystem paths and raw YAML.
             </CardDescription>
           </div>
           {catalog && !catalogError && (
