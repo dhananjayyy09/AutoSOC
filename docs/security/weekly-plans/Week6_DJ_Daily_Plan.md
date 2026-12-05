@@ -95,27 +95,27 @@ Deliver typed Sigma configuration (`Settings` + immutable `SigmaConfig`), canoni
 
 ---
 
-## Day 39 (Project Week 6, Day 4) — `detection_results` Read-Only API & Pipeline Observability (`[PROPOSED] — Advisory`)
+## Day 39 (Project Week 6, Day 4) — `detection_results` Read-Only API & Sigma Rule Catalog (`VERIFIED`)
 
 ### Objective
-Coordinate with Shreyash and Pranjal on whether bounded, read-only API endpoints for querying `detection_results` (and/or health/diagnostics counters) should be exposed cleanly behind existing FastAPI v1 conventions.
+Expose persisted `detection_results` and sanitized Sigma rule catalog / engine status via bounded, strictly validated, read-only FastAPI v1 endpoints without activating Day 40 runtime hooks or breaking Day 28–30 `/api/v1/detections/*` routes.
 
 ### Specific DJ Workstream Tasks
-- **`[PROPOSED]`** Define and review DTOs (`DetectionResultListResponse`, query allowlists, strict UUID validation) for `GET /api/v1/detections/results` and `GET /api/v1/detections/results/{detection_id}` without breaking Day 28–30 `/api/v1/detections/*` routes.
-- **`[PROPOSED]`** Ensure sanitized structured logging and optional pipeline telemetry counters for evaluated/matched/error counts per `IngestionService` / `KafkaIngestionBridge`.
-- **`[PROPOSED]`** Verify SQL query pagination stability and query-param allowlisting (`reject_unknown_query_params`).
+- **`[COMPLETED]`** Defined strict DTOs and validators (`DetectionResultQueryParams`, `DetectionResultListResponse`, `SigmaRuleCatalogQueryParams`, `SigmaRuleCatalogItem`, `SigmaRuleCatalogListResponse`, `SigmaEngineStatusResponse`, `SigmaDiagnosticIssueSummary`, `MAX_DETECTOR_ID_LENGTH = 128` vs Day 28 `MAX_RULE_ID_LENGTH = 64`) for `GET /api/v1/detections/results` and `GET /api/v1/detections/results/{detection_id}` without breaking Day 28–30 routes.
+- **`[COMPLETED]`** Implemented read-only Sigma catalog (`GET /api/v1/detections/rules/sigma`) and non-activating operational status (`GET /api/v1/detections/rules/sigma/status`) via `SigmaCatalogService` with path/secret scrubbing and `SIGMA_DETECTION_ENABLED = false` default preservation.
+- **`[COMPLETED]`** Verified SQL query pagination bounds (`1-100`, default `20`; offset `0-10000`), allowlisted deterministic sorting, query-param allowlisting (`reject_unknown_query_params`), `DetectionResultPersistenceError` sanitized `500` handling, and `EventFeatures` embedded-only (`feature_snapshot`) scope decision.
 
-### Expected Files / Components
-- `backend/app/detection/contracts.py`, `backend/app/api/v1/endpoints/detections.py`, `backend/tests/test_day39_*.py`
+### Actual Files / Components
+- `backend/app/detection/contracts.py`, `backend/app/detection/results_repository.py`, `backend/app/detection/result_service.py`, `backend/app/detection/sigma_catalog.py`, `backend/app/api/v1/endpoints/detections.py`, `backend/main.py`, `backend/tests/test_day39_detection_results_sigma_api.py`, `backend/tests/test_day38_central_integration.py`, `docs/architecture/system-architecture.md`
 
 ### Dependencies & Coordination
-- Alignment with Pranjal on response metadata and Shreyash on API contracts (keeping UI consumption deferred until agreed).
+- Frozen Day 39 HTTP contracts handed off to Shreyash in `docs/architecture/system-architecture.md` (§8); Day 40 ingestion activation remains deferred.
 
 ### Acceptance Criteria & Verification Approach
-- Read-only endpoints enforce strict parameter allowlists, zero raw payload leakage, clean 404/422 handling, and zero regression on Day 28–30 detection endpoints.
+- Read-only endpoints enforce strict parameter allowlists, bounded pagination, secret/path redaction, zero raw payload leakage, clean 404/405/422/500 handling, verified `runtime_enabled: false` default state, and zero regression across the full backend suite.
 
 ### Explicit Out-of-Scope Items
-- Frontend dashboard visualizations, alert deduplication mutations, or SOAR/incident write operations.
+- Day 40 runtime activation (`SIGMA_DETECTION_ENABLED`), HTTP/Kafka ingestion hook wiring, standalone `EventFeatures` HTTP endpoints, frontend dashboard visualizations, alert deduplication mutations, or SOAR/incident write operations.
 
 ---
 

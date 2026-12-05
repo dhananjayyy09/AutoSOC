@@ -330,6 +330,8 @@ def test_day38_http_unresolved_week6_endpoints_remain_deferred() -> None:
         for item in rules_resp.json().get("items", [])
     )
 
-    # `/api/v1/detections/results` hits `{detection_id}` 404/422 lookup, proving no dedicated /results route exists yet
-    missing_route = client.get("/api/v1/detections/results")
-    assert missing_route.status_code in (404, 422)
+    # Standalone EventFeatures HTTP routes remain deferred (available via DetectionResult.feature_snapshot)
+    missing_route = client.get("/api/v1/events/features")
+    assert missing_route.status_code == 404
+    missing_det_features = client.get("/api/v1/detections/features")
+    assert missing_det_features.status_code in (404, 422)

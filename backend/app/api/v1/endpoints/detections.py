@@ -3,6 +3,10 @@ AutoSOC API v1 - Deterministic Detection Rules, Evaluation, and Retrieval Endpoi
 
 Exposes endpoints for:
   - Discovering registered deterministic detection rules (`GET /api/v1/detections/rules`)
+  - Discovering sanitized read-only Sigma rule catalog (`GET /api/v1/detections/rules/sigma`)
+  - Inspecting read-only Sigma operational status (`GET /api/v1/detections/rules/sigma/status`)
+  - Querying and paginating persisted detection results (`GET /api/v1/detections/results`)
+  - Retrieving single detection result details by ID (`GET /api/v1/detections/results/{detection_id}`)
   - Evaluating eligible normalized security events (`POST /api/v1/detections/evaluate`)
   - Querying and paginating persisted detections (`GET /api/v1/detections`)
   - Retrieving single detection details by ID (`GET /api/v1/detections/{detection_id}`)
@@ -27,15 +31,30 @@ from app.detection.contracts import (
     DetectionListResponse,
     DetectionQueryParams,
     DetectionResponse,
+    DetectionResultListResponse,
+    DetectionResultQueryParams,
+    DetectionResultSortField,
     DetectionRuleListResponse,
     DetectionSortField,
     DetectionStatusEnum,
     DetectionStatusUpdateRequest,
     DetectionStatusUpdateResponse,
+    MAX_DETECTOR_ID_LENGTH,
     MAX_RULE_ID_LENGTH,
+    MAX_SIGMA_FILTER_TOKEN_LENGTH,
+    SigmaEngineStatusResponse,
+    SigmaRuleCatalogListResponse,
+    SigmaRuleCatalogQueryParams,
+    SigmaRuleLevelEnum,
     parse_detection_uuid,
 )
+from app.detection.result_service import (
+    get_detection_result_detail,
+    list_detection_results_page,
+)
+from app.detection.schemas import DetectionResult, DetectorTypeEnum
 from app.detection.service import DetectionService
+from app.detection.sigma_catalog import SigmaCatalogService
 from app.events.query_contract import (
     DEFAULT_QUERY_LIMIT,
     DEFAULT_QUERY_OFFSET,
@@ -46,7 +65,14 @@ from app.events.query_contract import (
 
 router = APIRouter()
 _default_detection_service = DetectionService()
+_default_sigma_catalog_service = SigmaCatalogService()
 _ALLOWED_RULES_QUERY_KEYS = frozenset({"enabled_only"})
+_ALLOWED_SIGMA_CATALOG_QUERY_KEYS = frozenset(
+    SigmaRuleCatalogQueryParams.__annotations__.keys()
+)
+_ALLOWED_DETECTION_RESULTS_QUERY_KEYS = frozenset(
+    DetectionResultQueryParams.__annotations__.keys()
+)
 _ALLOWED_DETECTION_QUERY_KEYS = frozenset(DetectionQueryParams.__annotations__.keys())
 _ALLOWED_HISTORY_QUERY_KEYS = frozenset(
     DetectionLifecycleHistoryQueryParams.__annotations__.keys()
@@ -74,6 +100,11 @@ def get_detection_service() -> DetectionService:
     return _default_detection_service
 
 
+def get_sigma_catalog_service() -> SigmaCatalogService:
+    """FastAPI dependency provider returning the read-only SigmaCatalogService."""
+    return _default_sigma_catalog_service
+
+
 def _validation_error_response(exc: ValidationError, *, prefix: str) -> JSONResponse:
     return validation_error_response(exc, prefix=prefix)
 
@@ -97,6 +128,214 @@ async def list_detection_rules(
     if rejected is not None:
         return rejected
     return detection_service.list_rules(enabled_only=enabled_only)
+
+
+@router.get(
+    "/rules/sigma",
+    status_code=status.HTTP_200_OK,
+    response_model=SigmaRuleCatalogListResponse,
+    summary="List Sanitized Read-Only Sigma Rule Catalog",
+)
+async def list_sigma_rules(
+    request: Request,
+    level: Optional[SigmaRuleLevelEnum] = Query(
+        default=None,
+        description="Filter by Sigma severity level (informational, low, medium, high, critical)",
+    ),
+    rule_status: Optional[str] = Query(
+        default=None,
+        alias="status",
+        max_length=MAX_SIGMA_FILTER_TOKEN_LENGTH,
+        description="Filter by Sigma rule status (e.g., experimental, stable)",
+    ),
+    product: Optional[str] = Query(
+        default=None,
+        max_length=MAX_SIGMA_FILTER_TOKEN_LENGTH,
+        description="Filter by Sigma logsource product (e.g., windows, linux, zeek, suricata)",
+    ),
+    category: Optional[str] = Query(
+        default=None,
+        max_length=MAX_SIGMA_FILTER_TOKEN_LENGTH,
+        description="Filter by Sigma logsource category (e.g., process_creation, dns)",
+    ),
+    service: Optional[str] = Query(
+        default=None,
+        max_length=MAX_SIGMA_FILTER_TOKEN_LENGTH,
+        description="Filter by Sigma logsource service (e.g., sysmon, http, sudo)",
+    ),
+    limit: int = Query(
+        default=DEFAULT_QUERY_LIMIT,
+        ge=1,
+        le=MAX_QUERY_LIMIT,
+        description="Maximum number of Sigma rule entries to return per page (1-100)",
+    ),
+    offset: int = Query(
+        default=DEFAULT_QUERY_OFFSET,
+        ge=0,
+        le=MAX_QUERY_OFFSET,
+        description="Number of matching Sigma rule entries to skip (0-10000)",
+    ),
+    sigma_catalog_service: SigmaCatalogService = Depends(get_sigma_catalog_service),
+) -> Any:
+    """Return sanitized, read-only metadata for loaded Sigma rules without triggering runtime detection."""
+    rejected = reject_unknown_query_params(request, _ALLOWED_SIGMA_CATALOG_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
+
+    try:
+        query_params = SigmaRuleCatalogQueryParams(
+            level=level,
+            status=rule_status,
+            product=product,
+            category=category,
+            service=service,
+            limit=limit,
+            offset=offset,
+        )
+    except ValidationError as exc:
+        return _validation_error_response(exc, prefix="query")
+
+    return sigma_catalog_service.list_rules(query_params)
+
+
+@router.get(
+    "/rules/sigma/status",
+    status_code=status.HTTP_200_OK,
+    response_model=SigmaEngineStatusResponse,
+    summary="Get Read-Only Sigma Engine Operational Status",
+)
+async def get_sigma_engine_status(
+    request: Request,
+    sigma_catalog_service: SigmaCatalogService = Depends(get_sigma_catalog_service),
+) -> Any:
+    """
+    Return safe operational diagnostics for the Sigma detection subsystem without
+    activating runtime ingestion hooks or exposing paths/secrets.
+    """
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
+    return sigma_catalog_service.get_status()
+
+
+@router.get(
+    "/results",
+    status_code=status.HTTP_200_OK,
+    response_model=DetectionResultListResponse,
+    summary="Query and Paginate Per-Event Detection Results",
+)
+async def list_detection_results(
+    request: Request,
+    limit: int = Query(
+        default=DEFAULT_QUERY_LIMIT,
+        ge=1,
+        le=MAX_QUERY_LIMIT,
+        description="Maximum number of detection results to return per page (1-100)",
+    ),
+    offset: int = Query(
+        default=DEFAULT_QUERY_OFFSET,
+        ge=0,
+        le=MAX_QUERY_OFFSET,
+        description="Number of matching detection results to skip (0-10000)",
+    ),
+    source_event_id: Optional[str] = Query(
+        default=None,
+        max_length=64,
+        description="Filter by source NormalizedSecurityEvent UUID v4",
+    ),
+    detector_id: Optional[str] = Query(
+        default=None,
+        max_length=MAX_DETECTOR_ID_LENGTH,
+        description="Filter by detector_id (up to 128 chars; distinct from legacy rule_id)",
+    ),
+    detector_type: Optional[DetectorTypeEnum] = Query(
+        default=None,
+        description="Filter by detector_type (rule_sigma, ml_classification, ml_anomaly, correlation, threat_intel)",
+    ),
+    severity: Optional[int] = Query(
+        default=None,
+        ge=1,
+        le=5,
+        description="Filter by exact severity level (1-5)",
+    ),
+    min_severity: Optional[int] = Query(
+        default=None,
+        ge=1,
+        le=5,
+        description="Filter by minimum severity level (1-5)",
+    ),
+    start_time: Optional[str] = Query(
+        default=None,
+        description="Filter event_timestamp >= start_time (ISO 8601 with timezone)",
+    ),
+    end_time: Optional[str] = Query(
+        default=None,
+        description="Filter event_timestamp <= end_time (ISO 8601 with timezone)",
+    ),
+    sort_by: DetectionResultSortField = Query(
+        default=DetectionResultSortField.CREATED_AT,
+        description="Allowlisted column to sort detection results by",
+    ),
+    sort_order: SortOrderEnum = Query(
+        default=SortOrderEnum.DESC,
+        description="Sort direction (asc or desc)",
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """
+    Query persisted per-event detection results (`detection_results`) with strict
+    parameter allowlisting, deterministic ordering, bounded pagination, and safe DTO serialization.
+    """
+    rejected = reject_unknown_query_params(
+        request, _ALLOWED_DETECTION_RESULTS_QUERY_KEYS
+    )
+    if rejected is not None:
+        return rejected
+
+    try:
+        query_params = DetectionResultQueryParams(
+            limit=limit,
+            offset=offset,
+            source_event_id=source_event_id,
+            detector_id=detector_id,
+            detector_type=detector_type,
+            severity=severity,
+            min_severity=min_severity,
+            start_time=start_time,
+            end_time=end_time,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+    except ValidationError as exc:
+        return _validation_error_response(exc, prefix="query")
+
+    return await list_detection_results_page(db, query_params)
+
+
+@router.get(
+    "/results/{detection_id}",
+    status_code=status.HTTP_200_OK,
+    response_model=DetectionResult,
+    summary="Get Per-Event Detection Result by Detection ID",
+)
+async def get_detection_result(
+    request: Request,
+    detection_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Retrieve a single persisted per-event detection result by its UUID v4 detection_id."""
+    canonical_id = parse_detection_uuid(detection_id)
+    if canonical_id is None:
+        return _invalid_detection_id_response()
+
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
+
+    found = await get_detection_result_detail(db, canonical_id)
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return found
 
 
 @router.post(

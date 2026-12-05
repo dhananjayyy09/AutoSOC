@@ -66,3 +66,158 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
 - **TSV Format & Directives:** Header-driven field ordering driven by `#fields` and `#types`, honoring `#separator` (default `\x09`), `#set_separator` (`,`), `#empty_field` (`(empty)`), `#unset_field` (`-` -> `null`), `#path`, `#open`, and `#close`. Unsupported Zeek log paths (e.g. `http`, `ssl`, `files`, `weird`, `notice`) remain explicitly rejected as `unsupported`.
 - **Normalized DNS Mapping (`_map_zeek`):** Maps `ts` -> `timestamp` (UTC ISO 8601), `event_category="network"`, `event_type="network.dns"`, `severity=1`, `host=IngestionEnvelope.sensor_id`, `uid` -> `metadata.source_event_id`, `query` -> `domain` (lowercased, trailing `.` removed), `id.orig_h`/`id.orig_p` -> `source_ip`/`source_port`, `id.resp_h`/`id.resp_p` -> `destination_ip`/`destination_port`, and `service` or `proto` -> `protocol`. All DNS query/response attributes (`trans_id`, `rtt`, `qclass`, `qclass_name`, `qtype`, `qtype_name`, `rcode`, `rcode_name`, `AA`, `TC`, `RD`, `RA`, `Z`, `answers`, `TTLs`, `rejected`) and provenance (`log_type="dns"`, `log_format="zeek_tsv"`) persist cleanly in `metadata.source_fields`.
 - **API, Persistence & Enrichment Compatibility:** Uses existing `/api/v1/events/ingest`, `/api/v1/events/ingested`, `/api/v1/events/normalized`, and `/api/v1/events/normalized/{event_id}` endpoints plus `RawEventEnvelope` / `NormalizedEvent` / `EventEnrichment` tables with zero schema or endpoint additions; preserves raw payload verbatim even on malformed or unsupported normalization outcomes.
+
+---
+
+### 8. Day 39 Read-Only Detection Results & Sigma Rule Catalog APIs (Contract Freeze)
+
+- **Scope & Runtime Safety:**
+  - Read-only Phase 2 HTTP exposure built on persisted `detection_results` (`DetectionResultRecord`) and read-only Day 38 Sigma catalog loading (`SigmaCatalogService`).
+  - **Runtime Safety Preserved:** `SIGMA_DETECTION_ENABLED` remains `false` by default, HTTP ingestion (`IngestionService`) and `KafkaIngestionBridge` `detection_hook` remain `None`, and no read-only endpoint initializes a detection engine or activates ingestion detection hooks as a side effect.
+  - **`EventFeatures` Scope Decision:** No standalone HTTP `EventFeatures` endpoint (`/api/v1/events/features` or `/api/v1/detections/features`) is introduced; `EventFeatures` remains exposed exclusively through the bounded, sanitized `DetectionResult.feature_snapshot` embedded field.
+
+- **Legacy Compatibility & Route Precedence (`backend/app/api/v1/endpoints/detections.py`):**
+  - Existing Day 28/29 endpoints remain unchanged and backward compatible: `GET /api/v1/detections/rules`, `POST /api/v1/detections/evaluate`, `GET /api/v1/detections`, `GET /api/v1/detections/{detection_id}`, `PATCH /api/v1/detections/{detection_id}/status`, and `GET /api/v1/detections/{detection_id}/history`.
+  - Day 39 static routes (`/rules/sigma`, `/rules/sigma/status`, `/results`, `/results/{detection_id}`) are registered before `/{detection_id}`. Sigma operational status is mounted at `GET /api/v1/detections/rules/sigma/status` to avoid `PATCH /{detection_id}/status` colliding with `/sigma/status` on non-GET methods (ensuring `405 Method Not Allowed`).
+
+- **Endpoints, Query Contracts & Bounds:**
+  - `GET /api/v1/detections/results`
+    - Query parameters (strict allowlist; unknown params rejected via `reject_unknown_query_params` with HTTP `422` `extra_forbidden`):
+      - `limit`: integer `1..100` (default `20`)
+      - `offset`: integer `0..10000` (default `0`)
+      - `source_event_id`: optional UUID v4 string (max length `64`)
+      - `detector_id`: optional string, max length `128`, pattern `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$` (strictly distinct from legacy Day 28 `rule_id`, max length `64`)
+      - `detector_type`: optional enum `rule_sigma | ml_classification | ml_anomaly | correlation | threat_intel`
+      - `severity`: optional integer `1..5`
+      - `min_severity`: optional integer `1..5`
+      - `start_time`, `end_time`: optional timezone-aware ISO 8601 timestamps (`start_time <= end_time`)
+      - `sort_by`: allowlisted column `created_at | event_timestamp | severity | confidence | detector_id | detector_type` (default `created_at`)
+      - `sort_order`: `asc | desc` (default `desc`, deterministic tie-breaker `detection_id`)
+    - Response DTO (`DetectionResultListResponse`): `{ items: DetectionResult[], count, total, limit, offset, has_more }`.
+  - `GET /api/v1/detections/results/{detection_id}`
+    - Path parameter: strict UUID v4 (`parse_detection_uuid`); invalid format returns HTTP `422` (`uuid_parsing`). Missing record returns HTTP `404` `{"message": "Not found"}`. Unknown query parameters are rejected (`422`).
+    - Response DTO (`DetectionResult`): preserves `rule_metadata` (provenance/catalog metadata with internal paths scrubbed to basenames) separately from `explanation_data` (event-specific match evidence), redacts secret tokens/credentials across nested fields and `matched_indicators`, and embeds bounded `feature_snapshot` with `raw_payload`/`raw_event` and `behavioral` metrics stripped.
+  - `GET /api/v1/detections/rules/sigma`
+    - Query parameters (strict allowlist): `level` (`informational | low | medium | high | critical`), `status`, `product`, `category`, `service` (validated filter tokens, max length `64`), `limit` (`1..100`, default `20`), `offset` (`0..10000`, default `0`).
+    - Response DTO (`SigmaRuleCatalogListResponse`): `{ items: SigmaRuleCatalogItem[], count, total, limit, offset, has_more, runtime_enabled, engine_available, catalog_available }`. `SigmaRuleCatalogItem` contains `rule_id`, `title`, sanitized bounded `description` (max `512` chars), `author`, `status`, `level`, `severity`, `logsource`, `target_event_types`, `mitre_tactics`, `mitre_techniques`, `tags`, `rule_version`, `rule_hash` — excluding filesystem paths (`source_path`, `rules_dir`), raw YAML, and secrets.
+  - `GET /api/v1/detections/rules/sigma/status`
+    - Query parameters: none (unknown params rejected `422`).
+    - Response DTO (`SigmaEngineStatusResponse`): `{ configured, engine_available, catalog_available, runtime_enabled, status: "disabled"|"ready"|"degraded"|"unavailable", loaded_rules_count, invalid_rules_count, http_ingestion_hook_active, kafka_ingestion_hook_active, diagnostics: SigmaDiagnosticIssueSummary[], diagnostic_message, checked_at }` (up to `64` diagnostic items; basename-only `source_name` max `128`, `error_type` max `64`, path/secret-scrubbed `message` max `256`).
+
+- **Authentication, Middleware & Error Responses:**
+  - Dedicated user authentication, RBAC, tenant isolation, and HTTP rate-limiting middleware are not yet implemented in AutoSOC (`backend/app/auth/` contains no active auth enforcement); existing `RequestSizeLimitMiddleware`, `RequestLoggingMiddleware`, and `CORSMiddleware` apply uniformly to all Day 39 endpoints.
+  - `DetectionResultPersistenceError` is registered with `persistence_exception_handler` in `backend/main.py` so database failures return a sanitized HTTP `500` without leaking SQL details, file paths, or credentials.
+  - Error envelopes: HTTP `404` `{"message": "Not found"}`, HTTP `405` `{"detail": "Method Not Allowed"}`, HTTP `422` `{"message": "Validation error", "errors": [{"field": ..., "message": ..., "type": ...}]}`.
+
+- **Verified Examples (Captured Against `create_app()` & Serializer):**
+
+  `GET /api/v1/detections/results?limit=20&offset=0` (`DetectionResultListResponse`):
+  ```json
+  {
+    "items": [
+      {
+        "detection_id": "f7b4c2d1-3e8a-4b90-a123-456789abcdef",
+        "created_at": "2026-03-21T14:30:00Z",
+        "source_event_id": "22222222-2222-4222-8222-222222222222",
+        "source_event_ref": {
+          "event_id": "22222222-2222-4222-8222-222222222222",
+          "timestamp": "2026-03-21T14:29:58Z",
+          "host": "ws-finance-04",
+          "event_type": "process.create"
+        },
+        "detector_type": "rule_sigma",
+        "detector_id": "sigma:6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+        "detector_version": "2026-12-04",
+        "severity": 4,
+        "confidence": 1.0,
+        "matched_indicators": [
+          "command_line=powershell.exe -EncodedCommand"
+        ],
+        "evidence": [
+          {
+            "field": "command_line",
+            "value": "powershell.exe -EncodedCommand SQBFAFgA",
+            "indicator": "encoded_powershell"
+          }
+        ],
+        "mitre_tactics": ["TA0002"],
+        "mitre_techniques": ["T1059.001"],
+        "explanation": "Sigma rule 'Encoded PowerShell Command Execution' matched process creation telemetry on ws-finance-04.",
+        "explanation_data": {
+          "selection_key": "selection",
+          "matched_fields": {
+            "command_line": "powershell.exe -EncodedCommand SQBFAFgA"
+          }
+        },
+        "rule_metadata": {
+          "rule_id": "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+          "title": "Encoded PowerShell Command Execution",
+          "status": "experimental",
+          "level": "high",
+          "logsource": {
+            "category": "process_creation",
+            "product": "windows"
+          },
+          "tags": ["attack.execution", "attack.t1059.001"],
+          "rule_hash": "sha256:fee33d3c278ff71cd859fcdf58b8aec66e7e219daa1a9fa857cf91e2b823d007",
+          "source_path": "proc_creation_win_powershell_encoded.yml"
+        },
+        "raw_score": null,
+        "feature_snapshot": {
+          "schema_version": "1.0",
+          "raw_event_id": "11111111-1111-4111-8111-111111111111",
+          "normalized_event_id": "22222222-2222-4222-8222-222222222222",
+          "event_timestamp": "2026-03-21T14:29:58Z",
+          "source_type": "windows_sysmon",
+          "source_host": "ws-finance-04",
+          "event_type": "process.create",
+          "process_name": "powershell.exe",
+          "command_line": "powershell.exe -EncodedCommand SQBFAFgA"
+        }
+      }
+    ],
+    "count": 1,
+    "total": 1,
+    "limit": 20,
+    "offset": 0,
+    "has_more": false
+  }
+  ```
+
+  `GET /api/v1/detections/rules/sigma/status` (`200 OK`, default runtime disabled):
+  ```json
+  {
+    "configured": true,
+    "engine_available": false,
+    "catalog_available": true,
+    "runtime_enabled": false,
+    "status": "disabled",
+    "loaded_rules_count": 9,
+    "invalid_rules_count": 0,
+    "http_ingestion_hook_active": false,
+    "kafka_ingestion_hook_active": false,
+    "diagnostics": [],
+    "diagnostic_message": "Sigma runtime detection is disabled by default; read-only rule catalog is available.",
+    "checked_at": "2026-12-05T07:51:41.638775Z"
+  }
+  ```
+
+  Validation / Not-Found Error Responses (`422` & `404`):
+  ```json
+  // GET /api/v1/detections/results?foo=bar -> 422
+  {
+    "message": "Validation error",
+    "errors": [
+      {
+        "field": "query -> foo",
+        "message": "Unsupported query parameter 'foo'",
+        "type": "extra_forbidden"
+      }
+    ]
+  }
+
+  // GET /api/v1/detections/results/00000000-0000-4000-8000-000000000000 -> 404
+  {
+    "message": "Not found"
+  }
+  ```
