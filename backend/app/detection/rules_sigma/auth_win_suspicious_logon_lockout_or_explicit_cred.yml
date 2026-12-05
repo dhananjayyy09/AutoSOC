@@ -1,0 +1,49 @@
+title: Windows Security Account Lockout, External RDP/Cleartext Logon, or Suspicious Explicit Credentials
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5008
+status: experimental
+description: Detects Windows Security EventID 4625 account lockouts or offensive attacker workstations, EventID 4624 external RDP/network-cleartext logons, and EventID 4648 explicit credentials launched via script/remote utilities. Single failures do not prove brute force or lateral movement.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1110/
+  - https://attack.mitre.org/techniques/T1021/001/
+logsource:
+  product: windows
+  service: security
+detection:
+  sel_4625_lockout:
+    EventID: 4625
+    SubStatus: '0xc0000234'
+  sel_4625_tool_ws:
+    EventID: 4625
+    WorkstationName|startswith:
+      - 'KALI'
+      - 'PARROT'
+      - 'IMPACKET'
+      - 'HYDRA'
+  sel_4624_ext_rdp_cleartext:
+    EventID: 4624
+    LogonType:
+      - 8
+      - 10
+    features.network.src_ip_private: false
+  sel_4648_tool:
+    EventID: 4648
+    ProcessName|endswith:
+      - '\runas.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\cmd.exe'
+      - '\psexec.exe'
+      - '\wmic.exe'
+  filter_machine_subject:
+    SubjectUserName|endswith: '$'
+  condition: sel_4625_lockout or sel_4625_tool_ws or sel_4624_ext_rdp_cleartext or (sel_4648_tool and not filter_machine_subject)
+falsepositives:
+  - Legitimate administrator account lockouts or authorized runas/PowerShell administrative automation
+level: medium
+tags:
+  - attack.credential_access
+  - attack.lateral_movement
+  - attack.t1110
+  - attack.t1021.001

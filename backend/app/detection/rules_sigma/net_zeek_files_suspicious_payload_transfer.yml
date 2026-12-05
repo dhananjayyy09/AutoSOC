@@ -1,0 +1,50 @@
+title: Zeek Suspicious Executable, Script Payload, or Known-Malware File Transfer
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5006
+status: experimental
+description: Detects Zeek file transfers delivering Windows PE/executable MIME types, high-risk script/HTA attachments over HTTP/FTP/SMB/IRC, or files flagged by threat-intel hash metadata.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1105/
+logsource:
+  product: zeek
+  service: files
+detection:
+  sel_known_ti:
+    features.file.hash_known_malware: true
+  sel_net_source:
+    source:
+      - 'HTTP'
+      - 'FTP_DATA'
+      - 'SMB'
+      - 'IRC'
+  sel_high_risk_mime:
+    mime_type:
+      - 'application/x-dosexec'
+      - 'application/x-msdownload'
+      - 'application/x-executable'
+      - 'application/hta'
+      - 'text/vbscript'
+  sel_high_risk_ext:
+    filename|endswith:
+      - '.hta'
+      - '.vbs'
+      - '.vbe'
+      - '.jse'
+      - '.scr'
+      - '.pif'
+      - '.bat'
+      - '.ps1'
+  sel_total_bytes:
+    total_bytes|gte: 1
+  sel_seen_bytes:
+    seen_bytes|gte: 1
+  filter_msi:
+    mime_type: 'application/x-msi'
+  condition: sel_known_ti or (sel_net_source and (sel_high_risk_mime or sel_high_risk_ext) and (sel_total_bytes or sel_seen_bytes) and not filter_msi)
+falsepositives:
+  - Authorized software updates, administrative PowerShell/batch scripts, or signed executable downloads over HTTP/SMB
+level: high
+tags:
+  - attack.command_and_control
+  - attack.t1105

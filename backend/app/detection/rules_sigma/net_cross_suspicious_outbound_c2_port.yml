@@ -1,0 +1,21 @@
+title: Outbound Connection to Suspicious High-Risk C2 Port (Cross-Source)
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5003
+status: experimental
+description: Detects network connections to external (non-private) IP addresses on configured suspicious destination ports across Zeek, Suricata, and Sysmon connection telemetry.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1571/
+logsource:
+  category: network_connection
+detection:
+  sel_outbound_suspicious:
+    features.network.dst_ip_private: false
+    features.network.dst_port_suspicious: true
+  condition: sel_outbound_suspicious
+falsepositives:
+  - Authorized third-party gaming, IRC, or developer test endpoints operating on non-standard ports
+level: high
+tags:
+  - attack.command_and_control
+  - attack.t1571
