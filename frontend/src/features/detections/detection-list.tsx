@@ -10,7 +10,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
-import { DetectionStatusBadge, mapDetectionSeverityLevel } from "./detection-status-badge"
+import {
+  DetectionStatusBadge,
+  formatDetectionUtcTimestamp,
+  isoToDatetimeLocalInput,
+  mapDetectionSeverityLevel,
+  parseDatetimeLocalToUtcIso,
+} from "./detection-status-badge"
 import {
   ApiError,
   DEFAULT_RECENT_EVENTS_LIMIT,
@@ -72,14 +78,6 @@ export const DEFAULT_DETECTION_LIST_FILTERS: DetectionListFilterState = {
   offset: 0,
 }
 
-function isoToDatetimeLocalValue(iso?: string): string {
-  if (!iso || typeof iso !== "string" || !iso.trim()) return ""
-  const parsed = new Date(iso)
-  if (Number.isNaN(parsed.getTime())) return ""
-  const pad = (n: number) => String(n).padStart(2, "0")
-  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
-}
-
 const SEVERITY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "", label: "All severities" },
   { value: "5", label: "5 — Critical" },
@@ -106,13 +104,6 @@ const SORT_FIELD_OPTIONS: ReadonlyArray<{ value: DetectionSortField; label: stri
   { value: "status", label: "Status" },
 ]
 
-function formatUtcTimestamp(raw?: string | null): string {
-  if (!raw || typeof raw !== "string" || !raw.trim()) return "—"
-  const parsed = new Date(raw)
-  if (Number.isNaN(parsed.getTime())) return raw.trim()
-  return parsed.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC")
-}
-
 function formatDestinationEndpoint(ip?: string | null, port?: number | null): string | null {
   if (!ip && (port === null || port === undefined)) return null
   if (ip && port !== null && port !== undefined) return `${ip}:${port}`
@@ -137,10 +128,10 @@ export function DetectionList({
     () => initialFilters?.appliedRuleId ?? ""
   )
   const [startLocalInput, setStartLocalInput] = React.useState(
-    () => isoToDatetimeLocalValue(initialFilters?.start_time)
+    () => isoToDatetimeLocalInput(initialFilters?.start_time)
   )
   const [endLocalInput, setEndLocalInput] = React.useState(
-    () => isoToDatetimeLocalValue(initialFilters?.end_time)
+    () => isoToDatetimeLocalInput(initialFilters?.end_time)
   )
   const [filterValidationError, setFilterValidationError] = React.useState<string | null>(null)
   const [filters, setFilters] = React.useState<DetectionListFilterState>(
@@ -269,13 +260,6 @@ export function DetectionList({
     }
   }, [filters, refreshTrigger, localRefreshTick, buildApiParams])
 
-  const toUtcIsoOrNull = (raw: string): string | null => {
-    const trimmed = raw.trim()
-    if (!trimmed) return null
-    const parsed = new Date(trimmed)
-    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
-  }
-
   const validatePendingInputs = ():
     | { ok: true; ruleId: string; startIso: string; endIso: string }
     | { ok: false; error: string } => {
@@ -294,11 +278,11 @@ export function DetectionList({
       }
     }
 
-    const startIso = toUtcIsoOrNull(startLocalInput)
+    const startIso = parseDatetimeLocalToUtcIso(startLocalInput)
     if (startLocalInput.trim() && !startIso) {
       return { ok: false, error: "Start time must be a valid date and time." }
     }
-    const endIso = toUtcIsoOrNull(endLocalInput)
+    const endIso = parseDatetimeLocalToUtcIso(endLocalInput)
     if (endLocalInput.trim() && !endIso) {
       return { ok: false, error: "End time must be a valid date and time." }
     }
@@ -742,7 +726,7 @@ export function DetectionList({
                         </TableCell>
                         <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
                           <span title={det.detection_timestamp}>
-                            {formatUtcTimestamp(det.detection_timestamp)}
+                            {formatDetectionUtcTimestamp(det.detection_timestamp)}
                           </span>
                         </TableCell>
                         <TableCell className="font-mono text-xs font-medium">

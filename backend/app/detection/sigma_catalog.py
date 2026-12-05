@@ -208,7 +208,12 @@ def _to_catalog_item(
     )
 
 
-def _runtime_hooks_status() -> tuple[bool, bool]:
+def _runtime_hooks_status(
+    *,
+    app: Optional[Any] = None,
+    settings_is_global: bool = False,
+    engine_available: bool = False,
+) -> tuple[bool, bool]:
     """Read-only inspection confirming whether HTTP or Kafka ingestion hooks are active."""
     try:
         http_default = inspect.signature(IngestionService.ingest_envelope).parameters[
@@ -217,6 +222,16 @@ def _runtime_hooks_status() -> tuple[bool, bool]:
         http_active = http_default is not None
     except (KeyError, ValueError, TypeError):
         http_active = False
+    if not http_active and getattr(global_settings, "SIGMA_DETECTION_ENABLED", False) is True:
+        app_state = getattr(app, "state", None) if app is not None else None
+        if app_state is not None and getattr(app_state, "_sigma_runtime_hook", None) is not None:
+            http_active = True
+        elif (
+            settings_is_global
+            and engine_available
+            and not bool(getattr(app_state, "_sigma_runtime_init_failed", False))
+        ):
+            http_active = True
     kafka_active = getattr(kafka_ingestion_bridge, "_detection_hook", None) is not None
     return http_active, kafka_active
 
@@ -416,7 +431,7 @@ class SigmaCatalogService:
             catalog_available=True,
         )
 
-    def get_status(self) -> SigmaEngineStatusResponse:
+    def get_status(self, *, app: Optional[Any] = None) -> SigmaEngineStatusResponse:
         """Return sanitized read-only Sigma operational status without activating hooks."""
         (
             config,
@@ -429,7 +444,11 @@ class SigmaCatalogService:
             diag_msg,
         ) = self._inspect_catalog_state()
         runtime_enabled = config.enabled if config is not None else self._safe_runtime_enabled()
-        http_active, kafka_active = _runtime_hooks_status()
+        http_active, kafka_active = _runtime_hooks_status(
+            app=app,
+            settings_is_global=(self._settings is global_settings),
+            engine_available=engine_available,
+        )
 
         if report is None:
             loaded_count = 0

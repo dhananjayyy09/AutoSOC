@@ -119,27 +119,28 @@ Expose persisted `detection_results` and sanitized Sigma rule catalog / engine s
 
 ---
 
-## Day 40 (Project Week 6, Day 5) — End-to-End Kafka -> Normalize -> Feature -> Sigma -> PG Integration (`[PROPOSED] — Advisory`)
+## Day 40 (Project Week 6, Day 5) — Guarded Sigma Runtime Activation, HTTP/Kafka DI & Failure Isolation (`VERIFIED`)
 
 ### Objective
-Integrate Pranjal's feature extractor + Sigma evaluator with DJ's `KafkaIngestionBridge` and `IngestionService` post-normalization hook under live multi-container execution.
+Implement explicit, disabled-by-default runtime Sigma activation (`SIGMA_DETECTION_ENABLED`) across HTTP `/ingest` DI and `KafkaIngestionBridge` lifespan wiring with strict failure isolation and configuration-based rollback.
 
-### Specific DJ Workstream Tasks
-- **`[PROPOSED]`** Wire active `DetectionResultPipelineService` into `KafkaIngestionBridge` and HTTP `/ingest` dependency providers cleanly behind explicit settings guards.
-- **`[PROPOSED]`** Verify live Kafka ingestion of Sysmon/Zeek/Suricata/Auth/Windows EventLog fixtures -> PostgreSQL `normalized_events` -> `detection_results` end-to-end persistence and idempotent replay handling.
-- **`[PROPOSED]`** Test transient database errors, malformed rule-match rejection isolation, duplicate event (`possible_duplicate=True`) policy compliance, and manual Kafka offset commit invariants under active Week 6 hooks.
+### Completed Work
+- **`[COMPLETED]`** Added fail-safe runtime hook resolution and per-app config/directory-signature caching (`resolve_safe_runtime_detection_hook`, `resolve_app_runtime_detection_hook`, `clear_app_runtime_detection_hook`) plus fatal directory policy checks in `backend/app/detection/sigma_factory.py`.
+- **`[COMPLETED]`** Wired `Depends(get_detection_hook)` into `POST /api/v1/events/ingest` (`backend/app/api/v1/endpoints/events.py`) and startup/shutdown hook lifecycle into `backend/app/core/lifespan.py` + `KafkaIngestionBridge` (`backend/app/events/kafka_bridge.py`) while keeping signature defaults `None` and `SIGMA_DETECTION_ENABLED = False`.
+- **`[COMPLETED]`** Added defensive post-exception session rollback isolation in `IngestionService.ingest_envelope()` and `KafkaIngestionBridge.process_message()`, updated read-only hook status reporting in `sigma_catalog.py` / `detections.py`, and documented runtime activation & rollback in `docs/architecture/system-architecture.md` (§9).
+- **`[COMPLETED]`** Verified live PostgreSQL + Redis + Kafka end-to-end activation across the 21-rule catalog, fault isolation (invalid config, invalid rules, engine init error, eval error, persistence error), duplicate idempotency, and `SIGMA_DETECTION_ENABLED=False` rollback in `backend/tests/test_day40_sigma_runtime_activation.py`.
 
-### Expected Files / Components
-- `backend/app/api/v1/endpoints/events.py`, `backend/app/events/kafka_bridge.py`, `backend/tests/test_day40_*.py`
+### Actual Files / Components
+- `backend/app/detection/sigma_factory.py`, `backend/app/events/ingestion_service.py`, `backend/app/api/v1/endpoints/events.py`, `backend/app/events/kafka_bridge.py`, `backend/app/core/lifespan.py`, `backend/app/detection/sigma_catalog.py`, `backend/app/api/v1/endpoints/detections.py`, `backend/tests/test_day40_sigma_runtime_activation.py`, `docs/architecture/system-architecture.md`
 
 ### Dependencies & Coordination
-- Requires Pranjal's Days 37–38 feature extractor and Sigma rule evaluator ready and unit-tested.
+- Built on the formally accepted Day 39 integration baseline (`develop` `0cc505b`) containing Pranjal's 21 curated Sigma rules and DJ's Day 39 read-only detection results / Sigma catalog APIs.
 
 ### Acceptance Criteria & Verification Approach
-- Live broker messages matching curated Sigma rules persist deterministic `DetectionResultRecord` rows with accurate `mitre_techniques`, `severity`, `evidence`, and `feature_snapshot`; non-matching benign events yield zero findings; detection failures never lose raw/normalized events or break Kafka commits.
+- `SIGMA_DETECTION_ENABLED=False` default preserves inert behavior; explicit `True` runs matching events through Sigma without dropping HTTP `201` events or mis-acknowledging Kafka offsets on eval/persistence errors; rollback to `False` cleanly disables both paths; full backend test suite passes with zero regressions.
 
 ### Explicit Out-of-Scope Items
-- Cross-event correlation, Redis alert deduplication (Week 7), and ML inference.
+- Default-on Sigma activation, cross-event correlation, ML inference, `behavioral` / `temporal.time_since_last_event_from_host`, Week 7 alert generation, Redis alert deduplication, or standalone `EventFeatures` HTTP endpoints.
 
 ---
 

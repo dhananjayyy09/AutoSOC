@@ -17,6 +17,7 @@ Key guarantees:
 
 import asyncio
 from dataclasses import dataclass
+import inspect
 import json
 import logging
 from typing import Any, Callable, Dict, Optional, Sequence
@@ -186,6 +187,22 @@ class KafkaIngestionBridge:
     @property
     def is_running(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    def set_detection_hook(
+        self, detection_hook: Optional[NormalizedEventDetectionHookProtocol]
+    ) -> None:
+        """Explicitly attach or clear the runtime normalized-event detection hook."""
+        self._detection_hook = detection_hook
+
+    def refresh_runtime_detection_hook(
+        self, settings_obj: Optional[Any] = None
+    ) -> Optional[NormalizedEventDetectionHookProtocol]:
+        """Resolve and apply the configured guarded Sigma detection hook safely."""
+        from app.detection.sigma_factory import resolve_safe_runtime_detection_hook
+
+        hook = resolve_safe_runtime_detection_hook(settings_obj)
+        self._detection_hook = hook
+        return hook
 
     async def _commit_message(self, consumer: Optional[Any], message: Any) -> bool:
         if consumer is None:
@@ -586,9 +603,20 @@ class KafkaIngestionBridge:
         ):
             try:
                 async with self._session_factory() as hook_session:
-                    await self._detection_hook.process_normalized_event(
-                        hook_session, norm_record
-                    )
+                    try:
+                        await self._detection_hook.process_normalized_event(
+                            hook_session, norm_record
+                        )
+                    except Exception:
+                        rollback_fn = getattr(hook_session, "rollback", None)
+                        if callable(rollback_fn):
+                            try:
+                                rb_res = rollback_fn()
+                                if inspect.isawaitable(rb_res):
+                                    await rb_res
+                            except Exception:
+                                pass
+                        raise
             except Exception as exc:
                 logger.warning(
                     "Post-normalization detection hook failed for ingestion_id=%s event_id=%s [type=%s].",

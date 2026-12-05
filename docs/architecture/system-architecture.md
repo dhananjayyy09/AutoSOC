@@ -221,3 +221,27 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
     "message": "Not found"
   }
   ```
+
+---
+
+### 9. Day 40 Guarded Sigma Runtime Activation, Failure Isolation & Rollback
+
+- **Activation Policy & Default Safety (`backend/app/detection/sigma_factory.py`):**
+  - `Settings.SIGMA_DETECTION_ENABLED` remains `false` by default; `IngestionService.ingest_envelope(..., detection_hook=None)` and `KafkaIngestionBridge(..., detection_hook=None)` retain `None` signature defaults so direct calls without injection stay inert.
+  - Explicit opt-in activation flows exclusively through `resolve_safe_runtime_detection_hook()` and `resolve_app_runtime_detection_hook()`, backed by the validated 21-rule curated Sigma catalog (`backend/app/detection/rules_sigma`).
+  - **Fail-Safe Guarding:** Invalid `SigmaConfig`, strict invalid-rule policy failures (`SIGMA_FAIL_ON_INVALID_RULES=true` -> `SigmaStrictLoadError`), fatal directory/path containment issues, zero valid rules loaded alongside loader errors, or unexpected `SigmaDetectionEngine` initialization errors log sanitized diagnostics (`type(exc).__name__` / rule counts only, zero raw paths or secrets) and resolve to `None` so HTTP and Kafka ingestion remain operational.
+
+- **Dependency-Injection & Lifecycle Wiring:**
+  - **HTTP Ingestion (`backend/app/api/v1/endpoints/events.py`):** `POST /api/v1/events/ingest` injects `detection_hook` via `Depends(get_detection_hook)` backed by per-app `app.state` caching (`_sigma_runtime_cache_key` over validated `SigmaConfig` + lightweight rules-directory stat signature), avoiding per-request YAML parsing when enabled while preserving existing request validation and HTTP `201` `EventIngestionResponse` contracts.
+  - **Kafka Ingestion (`backend/app/events/kafka_bridge.py` & `backend/app/core/lifespan.py`):** `lifespan` resolves the runtime hook on startup (if `kafka_ingestion_bridge._detection_hook` is `None`), attaches it via `KafkaIngestionBridge.set_detection_hook()`, pre-warms `app.state`, and restores the prior hook state + clears `app.state` cache on shutdown.
+  - **Read-Only Telemetry (`backend/app/detection/sigma_catalog.py` & `detections.py`):** `GET /api/v1/detections/rules/sigma/status` reports live `http_ingestion_hook_active` and `kafka_ingestion_hook_active` flags read-only without initializing or mutating hooks.
+
+- **Failure Isolation, Idempotency & Limitations:**
+  - **HTTP Fault Isolation (`backend/app/events/ingestion_service.py`):** Stage 1 (`raw_event_envelopes`) and Stage 2 (`normalized_events`) commit prior to Stage 4 detection. Exceptions during Sigma evaluation or detection persistence trigger defensive session rollback (`detection_results` only) and sanitized error logging without turning accepted HTTP `201` responses into failures.
+  - **Kafka Fault Isolation (`backend/app/events/kafka_bridge.py`):** After Stage 3 durable raw + normalized persistence succeeds, `_detection_hook.process_normalized_event()` executes inside a separate isolated `hook_session`. Exceptions roll back `hook_session`, emit a sanitized warning, keep raw/normalized rows intact, and commit the Kafka consumer offset cleanly (while existing Stage 3 retry/DLQ/commit rules and `failed_no_commit` on broker commit failure remain unchanged).
+  - **Duplicate Idempotency:** HTTP duplicate `ingestion_id` (`409 Conflict`), Kafka duplicate `ingestion_id` (`duplicate_idempotent` offset commit before detection), duplicate `raw_hash` flagging (`possible_duplicate=True` skipped by `SigmaDetectionEngine.prepare_event`), and PostgreSQL savepoint conflict resolution (`uq_detection_results_event_detector`) prevent duplicate `detection_results` records for replayed events. Cross-event logical alert deduplication across distinct `raw_hash` payloads remains scoped to Week 7 alerting (`alerts` / Redis window dedup).
+
+- **Configuration-Based Rollback Procedure:**
+  1. Set `SIGMA_DETECTION_ENABLED=false` in configuration / environment (`.env` or deployment env).
+  2. Restart or reload the backend service through the standard application lifecycle (`lifespan` restores `kafka_ingestion_bridge._detection_hook = None` and clears `app.state._sigma_runtime_hook`; `get_detection_hook` also immediately clears `app.state` and returns `None` when settings reflect `SIGMA_DETECTION_ENABLED=False`).
+  3. Confirm `GET /api/v1/detections/rules/sigma/status` returns `"runtime_enabled": false`, `"status": "disabled"`, `"http_ingestion_hook_active": false`, and `"kafka_ingestion_hook_active": false`.

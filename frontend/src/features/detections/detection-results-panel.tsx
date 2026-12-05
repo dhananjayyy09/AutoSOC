@@ -10,7 +10,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
-import { mapDetectionSeverityLevel } from "./detection-status-badge"
+import {
+  formatDetectionUtcTimestamp,
+  isoToDatetimeLocalInput,
+  mapDetectionSeverityLevel,
+  parseDatetimeLocalToUtcIso,
+} from "./detection-status-badge"
 import {
   ApiError,
   DEFAULT_RECENT_EVENTS_LIMIT,
@@ -18,6 +23,7 @@ import {
   MAX_DETECTOR_ID_LENGTH,
   MAX_QUERY_LIMIT,
   MAX_QUERY_OFFSET,
+  formatSafeDetectionEvidenceValue,
   hasUnsafeControlChars,
   isValidUuidV4,
   queryDetectionResults,
@@ -37,6 +43,8 @@ export interface DetectionResultsFilterState {
   source_event_id: string
   severity: string
   min_severity: string
+  start_time: string
+  end_time: string
   sort_by: DetectionResultSortField
   sort_order: "asc" | "desc"
   limit: number
@@ -49,6 +57,8 @@ export const DEFAULT_DETECTION_RESULTS_FILTERS: DetectionResultsFilterState = {
   source_event_id: "",
   severity: "",
   min_severity: "",
+  start_time: "",
+  end_time: "",
   sort_by: "created_at",
   sort_order: "desc",
   limit: DEFAULT_RECENT_EVENTS_LIMIT,
@@ -80,20 +90,34 @@ function formatShortId(value: string, maxLen = 18): string {
 
 interface DetectionResultsPanelProps {
   selectedResultId?: string | null
+  initialFilters?: DetectionResultsFilterState
+  onFiltersChange?: (filters: DetectionResultsFilterState) => void
   onSelectResult: (result: DetectionResult) => void
   onResultsLoaded?: (response: DetectionResultListResponse | null, error: string | null) => void
 }
 
 export function DetectionResultsPanel({
   selectedResultId = null,
+  initialFilters,
+  onFiltersChange,
   onSelectResult,
   onResultsLoaded,
 }: DetectionResultsPanelProps) {
-  const [detectorIdInput, setDetectorIdInput] = React.useState("")
-  const [sourceEventIdInput, setSourceEventIdInput] = React.useState("")
+  const [detectorIdInput, setDetectorIdInput] = React.useState(
+    () => initialFilters?.detector_id ?? ""
+  )
+  const [sourceEventIdInput, setSourceEventIdInput] = React.useState(
+    () => initialFilters?.source_event_id ?? ""
+  )
+  const [startLocalInput, setStartLocalInput] = React.useState(
+    () => isoToDatetimeLocalInput(initialFilters?.start_time)
+  )
+  const [endLocalInput, setEndLocalInput] = React.useState(
+    () => isoToDatetimeLocalInput(initialFilters?.end_time)
+  )
   const [validationError, setValidationError] = React.useState<string | null>(null)
   const [filters, setFilters] = React.useState<DetectionResultsFilterState>(
-    DEFAULT_DETECTION_RESULTS_FILTERS
+    () => initialFilters ?? DEFAULT_DETECTION_RESULTS_FILTERS
   )
   const [response, setResponse] = React.useState<DetectionResultListResponse | null>(null)
   const [isFetching, setIsFetching] = React.useState(true)
@@ -110,6 +134,10 @@ export function DetectionResultsPanel({
       isMountedRef.current = false
     }
   }, [])
+
+  React.useEffect(() => {
+    onFiltersChange?.(filters)
+  }, [filters, onFiltersChange])
 
   React.useEffect(() => {
     onResultsLoaded?.(response, error)
@@ -133,6 +161,8 @@ export function DetectionResultsPanel({
         parsedMinSeverity && parsedMinSeverity >= 1 && parsedMinSeverity <= 5
           ? parsedMinSeverity
           : undefined,
+      start_time: filters.start_time || undefined,
+      end_time: filters.end_time || undefined,
       sort_by: filters.sort_by,
       sort_order: filters.sort_order,
     }
@@ -173,6 +203,13 @@ export function DetectionResultsPanel({
     }
   }, [filters, refreshTick])
 
+  const beginQueryReset = () => {
+    setValidationError(null)
+    setIsFetching(true)
+    setError(null)
+    setErrorCorrelationId(null)
+  }
+
   const handleApplyFilters = (e: React.FormEvent) => {
     e.preventDefault()
     const trimmedDetector = detectorIdInput.trim()
@@ -195,6 +232,21 @@ export function DetectionResultsPanel({
       return
     }
 
+    const startIso = parseDatetimeLocalToUtcIso(startLocalInput)
+    if (startLocalInput.trim() && !startIso) {
+      setValidationError("Start time must be a valid date and time.")
+      return
+    }
+    const endIso = parseDatetimeLocalToUtcIso(endLocalInput)
+    if (endLocalInput.trim() && !endIso) {
+      setValidationError("End time must be a valid date and time.")
+      return
+    }
+    if (startIso && endIso && startIso > endIso) {
+      setValidationError("Start time must be earlier than or equal to End time.")
+      return
+    }
+
     const sevNum = filters.severity ? Number(filters.severity) : null
     const minSevNum = filters.min_severity ? Number(filters.min_severity) : null
     if (sevNum !== null && minSevNum !== null && minSevNum > sevNum) {
@@ -202,12 +254,13 @@ export function DetectionResultsPanel({
       return
     }
 
-    setValidationError(null)
-    setIsFetching(true)
+    beginQueryReset()
     setFilters((prev) => ({
       ...prev,
       detector_id: trimmedDetector,
       source_event_id: trimmedEventId ? trimmedEventId.toLowerCase() : "",
+      start_time: startIso ?? "",
+      end_time: endIso ?? "",
       offset: 0,
     }))
   }
@@ -215,15 +268,14 @@ export function DetectionResultsPanel({
   const handleResetFilters = () => {
     setDetectorIdInput("")
     setSourceEventIdInput("")
-    setValidationError(null)
-    setIsFetching(true)
+    setStartLocalInput("")
+    setEndLocalInput("")
+    beginQueryReset()
     setFilters(DEFAULT_DETECTION_RESULTS_FILTERS)
   }
 
   const handleRefresh = () => {
-    setIsFetching(true)
-    setError(null)
-    setErrorCorrelationId(null)
+    beginQueryReset()
     setRefreshTick((t) => t + 1)
   }
 
@@ -234,8 +286,7 @@ export function DetectionResultsPanel({
       setValidationError("Minimum severity cannot exceed exact severity filter.")
       return
     }
-    setValidationError(null)
-    setIsFetching(true)
+    beginQueryReset()
     setFilters((prev) => ({ ...prev, [key]: value, offset: 0 }))
   }
 
@@ -243,8 +294,13 @@ export function DetectionResultsPanel({
   const total = response?.total ?? 0
   const currentOffset = response?.offset ?? filters.offset
   const currentLimit = response?.limit ?? filters.limit
-  const hasPrevious = currentOffset > 0
-  const hasNext = Boolean(response?.has_more) && currentOffset + currentLimit <= MAX_QUERY_OFFSET
+  const currentPage = Math.floor(currentOffset / currentLimit) + 1
+  const totalPages = Math.max(1, Math.ceil(total / currentLimit))
+  const hasPrevious = !isFetching && currentOffset > 0
+  const hasNext = Boolean(!isFetching && response?.has_more && currentOffset + currentLimit <= MAX_QUERY_OFFSET)
+  const isOutOfRangePage = Boolean(
+    !isFetching && !error && response && items.length === 0 && total > 0 && currentOffset > 0
+  )
 
   const hasActiveFilters = Boolean(
     filters.detector_type ||
@@ -252,6 +308,8 @@ export function DetectionResultsPanel({
       filters.source_event_id ||
       filters.severity ||
       filters.min_severity ||
+      filters.start_time ||
+      filters.end_time ||
       filters.sort_by !== DEFAULT_DETECTION_RESULTS_FILTERS.sort_by ||
       filters.sort_order !== DEFAULT_DETECTION_RESULTS_FILTERS.sort_order ||
       filters.limit !== DEFAULT_DETECTION_RESULTS_FILTERS.limit ||
@@ -308,7 +366,7 @@ export function DetectionResultsPanel({
               aria-label="Filter by detector type"
               value={filters.detector_type}
               onChange={(e) => {
-                setIsFetching(true)
+                beginQueryReset()
                 setFilters((prev) => ({
                   ...prev,
                   detector_type: e.target.value as "" | DetectorType,
@@ -408,7 +466,7 @@ export function DetectionResultsPanel({
                 aria-label="Sort detection results by"
                 value={filters.sort_by}
                 onChange={(e) => {
-                  setIsFetching(true)
+                  beginQueryReset()
                   setFilters((prev) => ({
                     ...prev,
                     sort_by: e.target.value as DetectionResultSortField,
@@ -433,7 +491,7 @@ export function DetectionResultsPanel({
                 aria-label="Detection results sort order"
                 value={filters.sort_order}
                 onChange={(e) => {
-                  setIsFetching(true)
+                  beginQueryReset()
                   setFilters((prev) => ({
                     ...prev,
                     sort_order: e.target.value === "asc" ? "asc" : "desc",
@@ -449,6 +507,34 @@ export function DetectionResultsPanel({
           </div>
 
           <div className="space-y-1">
+            <label htmlFor="dr-start-time" className="text-xs font-medium text-muted-foreground">
+              Start Time (Local -&gt; UTC)
+            </label>
+            <input
+              id="dr-start-time"
+              aria-label="Filter results from start time"
+              type="datetime-local"
+              value={startLocalInput}
+              onChange={(e) => setStartLocalInput(e.target.value)}
+              className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="dr-end-time" className="text-xs font-medium text-muted-foreground">
+              End Time (Local -&gt; UTC)
+            </label>
+            <input
+              id="dr-end-time"
+              aria-label="Filter results up to end time"
+              type="datetime-local"
+              value={endLocalInput}
+              onChange={(e) => setEndLocalInput(e.target.value)}
+              className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
             <label htmlFor="dr-limit" className="text-xs font-medium text-muted-foreground">
               Page Size (max {MAX_QUERY_LIMIT})
             </label>
@@ -458,7 +544,7 @@ export function DetectionResultsPanel({
               value={String(filters.limit)}
               onChange={(e) => {
                 const nextLimit = Math.min(Math.max(Number(e.target.value) || 20, 1), MAX_QUERY_LIMIT)
-                setIsFetching(true)
+                beginQueryReset()
                 setFilters((prev) => ({ ...prev, limit: nextLimit, offset: 0 }))
               }}
               className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
@@ -471,8 +557,8 @@ export function DetectionResultsPanel({
             </select>
           </div>
 
-          <div className="flex items-end gap-2">
-            <Button type="submit" size="sm" variant="default" className="h-8">
+          <div className="flex flex-wrap items-end gap-2">
+            <Button type="submit" size="sm" variant="default" className="h-8" disabled={isFetching}>
               <Search className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
               Apply Filters
             </Button>
@@ -482,6 +568,7 @@ export function DetectionResultsPanel({
                 size="sm"
                 variant="outline"
                 onClick={handleResetFilters}
+                disabled={isFetching}
                 className="h-8"
               >
                 <FilterX className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
@@ -507,21 +594,56 @@ export function DetectionResultsPanel({
             description={error}
             correlationId={errorCorrelationId}
             onRetry={handleRefresh}
+            isRetrying={isFetching}
             className="h-[220px]"
           />
         )}
 
-        {!isFetching && !error && items.length === 0 && (
+        {isOutOfRangePage && (
           <EmptyState
-            title="No per-event detection results yet"
-            description="No persisted detection_results records matched your query filters. Sigma runtime detection remains disabled by default until controlled activation."
+            title="No detection results on this page"
+            description={`Page ${currentPage} exceeds the ${total} matching detection results. Return to Page 1 to inspect available results.`}
+            actionLabel="Return to Page 1"
+            onAction={() => {
+              beginQueryReset()
+              setFilters((prev) => ({ ...prev, offset: 0 }))
+            }}
+            className="h-[220px]"
+          />
+        )}
+
+        {!isFetching && !error && !isOutOfRangePage && items.length === 0 && (
+          <EmptyState
+            title={
+              hasActiveFilters
+                ? "No matching per-event detection results"
+                : "No per-event detection results yet"
+            }
+            description={
+              hasActiveFilters
+                ? "No persisted detection_results records matched your active filters."
+                : "No persisted detection_results records have been generated yet. Sigma runtime detection remains disabled by default until controlled activation."
+            }
+            actionLabel={hasActiveFilters ? "Reset Filters" : undefined}
+            onAction={hasActiveFilters ? handleResetFilters : undefined}
             className="h-[220px]"
           />
         )}
 
         {!error && items.length > 0 && (
-          <div className="space-y-3">
-            <div className="overflow-auto rounded-md border">
+          <div className="space-y-3" aria-busy={isFetching}>
+            {isFetching && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <span>Updating per-event detection results...</span>
+              </div>
+            )}
+
+            <div className="overflow-x-auto rounded-md border">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -530,53 +652,76 @@ export function DetectionResultsPanel({
                     <TableHead>Type</TableHead>
                     <TableHead>Severity</TableHead>
                     <TableHead>Confidence</TableHead>
+                    <TableHead>Timestamp</TableHead>
                     <TableHead>Host / Event</TableHead>
                     <TableHead>ATT&amp;CK</TableHead>
-                    <TableHead>Action</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {items.map((item) => {
                     const sevLevel = mapDetectionSeverityLevel(item.severity)
                     const isSelected = selectedResultId === item.detection_id
+                    const displayTs = item.source_event_ref.timestamp || item.created_at
+                    const safeHost = formatSafeDetectionEvidenceValue(
+                      item.source_event_ref.host || "—",
+                      80
+                    )
+                    const safeEventType = formatSafeDetectionEvidenceValue(
+                      item.source_event_ref.event_type || "—",
+                      64
+                    )
                     return (
                       <TableRow
                         key={item.detection_id}
                         className={isSelected ? "bg-primary/10" : undefined}
                       >
-                        <TableCell className="font-mono text-xs">
+                        <TableCell className="whitespace-nowrap font-mono text-xs" title={item.detection_id}>
                           {formatShortId(item.detection_id, 16)}
                         </TableCell>
-                        <TableCell className="font-mono text-xs" title={item.detector_id}>
+                        <TableCell className="max-w-[180px] truncate font-mono text-xs" title={item.detector_id}>
                           {formatShortId(item.detector_id, 28)}
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="whitespace-nowrap">
                           <Badge variant="outline" className="font-mono text-[11px]">
                             {item.detector_type}
                           </Badge>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="whitespace-nowrap">
                           {sevLevel ? (
                             <SeverityBadge level={sevLevel} />
                           ) : (
                             <Badge variant="outline">Severity {item.severity}</Badge>
                           )}
                         </TableCell>
-                        <TableCell className="font-mono text-xs">
+                        <TableCell className="whitespace-nowrap font-mono text-xs">
                           {item.confidence.toFixed(2)}
                         </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          <div>{item.source_event_ref.host || "—"}</div>
-                          <div className="text-[11px] text-muted-foreground">
-                            {item.source_event_ref.event_type || "—"}
+                        <TableCell
+                          className="whitespace-nowrap font-mono text-xs text-muted-foreground"
+                          title={displayTs}
+                        >
+                          {formatDetectionUtcTimestamp(displayTs)}
+                        </TableCell>
+                        <TableCell className="min-w-[140px] max-w-[180px] font-mono text-xs">
+                          <div className="truncate" title={safeHost}>
+                            {safeHost}
+                          </div>
+                          <div className="truncate text-[11px] text-muted-foreground" title={safeEventType}>
+                            {safeEventType}
                           </div>
                         </TableCell>
-                        <TableCell className="font-mono text-[11px]">
-                          {item.mitre_techniques.length > 0
-                            ? item.mitre_techniques.slice(0, 3).join(", ")
-                            : "—"}
+                        <TableCell className="max-w-[160px] font-mono text-[11px]">
+                          <span className="line-clamp-2 break-words">
+                            {item.mitre_techniques.length > 0
+                              ? item.mitre_techniques
+                                  .slice(0, 3)
+                                  .map((t) => formatSafeDetectionEvidenceValue(t, 32))
+                                  .join(", ")
+                              : "—"}
+                          </span>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="whitespace-nowrap text-right">
                           <Button
                             type="button"
                             size="sm"
@@ -597,16 +742,17 @@ export function DetectionResultsPanel({
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
-                Showing {currentOffset + 1}–{currentOffset + items.length} of {total} results
+                Showing {currentOffset + 1}–{currentOffset + items.length} of {total} results (Page{" "}
+                {currentPage} of {totalPages})
               </span>
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!hasPrevious || isFetching}
+                  disabled={!hasPrevious}
                   onClick={() => {
-                    setIsFetching(true)
+                    beginQueryReset()
                     setFilters((prev) => ({
                       ...prev,
                       offset: Math.max(0, currentOffset - currentLimit),
@@ -621,9 +767,9 @@ export function DetectionResultsPanel({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!hasNext || isFetching}
+                  disabled={!hasNext}
                   onClick={() => {
-                    setIsFetching(true)
+                    beginQueryReset()
                     setFilters((prev) => ({
                       ...prev,
                       offset: Math.min(MAX_QUERY_OFFSET, currentOffset + currentLimit),
