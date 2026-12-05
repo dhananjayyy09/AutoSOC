@@ -1,8 +1,8 @@
-# AutoSOC — Security Data Contract
+# AutoSOC â€” Security Data Contract
 
-**Version:** 0.2.0  
-**Owner:** Pranjal (Cybersecurity Pipeline)  
-**Status:** Active — Day 4 (Phase 1 Architecture Preparation)  
+**Version:** 0.2.0
+**Owner:** Pranjal (Cybersecurity Pipeline)
+**Status:** Active â€” Day 4 (Phase 1 Architecture Preparation)
 **Last Updated:** 2026-11-21
 
 > **Purpose of this document:** This is the authoritative reference for the contracts governing security data as it flows through AutoSOC. It consolidates the event lifecycle, source adapter contracts, detection result contract, validation requirements, duplicate-event strategy, and architectural boundaries in one place. It is the primary input document for Phase 2 implementation.
@@ -16,13 +16,13 @@
 AutoSOC defines five distinct data objects. These are **not** interchangeable terms. Each has a precise definition and a clear owner.
 
 ```
-Raw Event              — Source payload as received; never modified
-  └─ Parsed Event      — Source-native fields extracted into a dict
-      └─ Normalized Security Event  — Common AutoSOC schema
-          ├─ Feature Set            — Derived from normalized event for detection
-          └─ Detection Result       — Output of a detection rule or model
-              └─ Alert              — Deduplicated, enriched detection notification
-                  └─ Incident       — Correlated group of related alerts
+Raw Event              â€” Source payload as received; never modified
+  â””â”€ Parsed Event      â€” Source-native fields extracted into a dict
+      â””â”€ Normalized Security Event  â€” Common AutoSOC schema
+          â”œâ”€ Feature Set            â€” Derived from normalized event for detection
+          â””â”€ Detection Result       â€” Output of a detection rule or model
+              â””â”€ Alert              â€” Deduplicated, enriched detection notification
+                  â””â”€ Incident       â€” Correlated group of related alerts
 ```
 
 | Object | Owner stage | Storage | Schema reference |
@@ -32,8 +32,8 @@ Raw Event              — Source payload as received; never modified
 | Normalized Security Event | Normalization | PostgreSQL `events` table | `security-event-model.md` + Section 2 of this document |
 | Feature Set | Feature Extraction | Transient or PostgreSQL `event_features` table | Section 4 of this document |
 | Detection Result | Detection | PostgreSQL `detection_results` table | Section 5 of this document |
-| Alert | Alert Generation | PostgreSQL `alerts` table | `detection-pipeline.md` §3.6 |
-| Incident | Triage | PostgreSQL `incidents` table | `detection-pipeline.md` §3.7 |
+| Alert | Alert Generation | PostgreSQL `alerts` table | `detection-pipeline.md` Â§3.6 |
+| Incident | Triage | PostgreSQL `incidents` table | `detection-pipeline.md` Â§3.7 |
 
 ---
 
@@ -58,10 +58,10 @@ This section refines and consolidates the event schema defined in `security-even
 | `ingestion_id` | `string (UUID v4)` | **Required** | Ingestion layer | Valid UUID v4; identifies this delivery attempt; distinct from `event_id` |
 | `timestamp` | `string (ISO 8601 UTC)` | **Required** | Normalization layer | Parseable ISO 8601; must be UTC; must not be in future; must not be before 2000-01-01 |
 | `source` | `string (enum)` | **Required** | Normalization layer | One of: `sysmon`, `zeek`, `suricata`, `windows_event_log`, `auditd`, `osquery`, `custom` |
-| `event_category` | `string (enum)` | **Required** | Normalization layer | High-level category; see taxonomy §2.3 |
-| `event_type` | `string (enum)` | **Required** | Normalization layer | Detailed type within category; see taxonomy in `security-event-model.md` §4.4 |
+| `event_category` | `string (enum)` | **Required** | Normalization layer | High-level category; see taxonomy Â§2.3 |
+| `event_type` | `string (enum)` | **Required** | Normalization layer | Detailed type within category; see taxonomy in `security-event-model.md` Â§4.4 |
 | `host` | `string` | **Required** | Normalization layer | Non-empty; hostname or FQDN |
-| `severity` | `integer [1–5]` | **Required** | Normalization layer | Integer in [1, 5]; assigned by source-specific mapping, not from source directly |
+| `severity` | `integer [1â€“5]` | **Required** | Normalization layer | Integer in [1, 5]; assigned by source-specific mapping, not from source directly |
 | `raw_event` | `string` | **Required** | Ingestion layer | Non-empty; original source payload preserved verbatim |
 | `metadata` | `object` | **Required** | Normalization layer | JSON object (may be empty `{}`); never null |
 | `user` | `string \| null` | **Optional** | Normalization layer | Lowercase; domain prefix removed to `metadata.user_domain`; null for network-only events |
@@ -73,7 +73,7 @@ This section refines and consolidates the event schema defined in `security-even
 | `process` | `string \| null` | **Optional** | Normalization layer | Basename only; endpoint sources only; null for network-only events |
 | `file_hash` | `string \| null` | **Optional** | Normalization layer | Prefixed: `sha256:hex`; prefer SHA-256; null when no file involved |
 | `domain` | `string \| null` | **Optional** | Normalization layer | Lowercase FQDN without trailing dot; null when no domain relevant |
-| `command_line` | `string \| null` | **Optional** | Normalization layer | Full command string; endpoint sources only; whitespace-only → null; sensitive args redacted before storage |
+| `command_line` | `string \| null` | **Optional** | Normalization layer | Full command string; endpoint sources only; whitespace-only â†’ null; sensitive args redacted before storage |
 | `metadata.ingest_time` | `string (ISO 8601 UTC)` | **Derived** | Ingestion layer | Time event was received by AutoSOC; always set |
 | `metadata.pipeline_version` | `string` | **Derived** | Normalization layer | Version string of normalization pipeline; always set |
 | `metadata.source_event_id` | `string \| null` | **Derived** | Normalization layer | Source-assigned event identifier where available (e.g., Sysmon EventRecordID, Zeek UID) |
@@ -120,7 +120,7 @@ This distinction is critical for deduplication, forensic traceability, and multi
 | `ingestion_id` | Ingestion layer, per message received from transport | Identifies this specific delivery of a raw payload from the transport (Kafka message, file line, API call) | Unique per delivery attempt; replayed deliveries have a different `ingestion_id` |
 | `event_id` | Normalization layer, once per successfully normalized event | Primary key of the normalized event in AutoSOC | Globally unique; generated once at normalization; never reused |
 | `metadata.source_event_id` | Source (extracted by normalization) | The source's own identifier for the event (e.g., Zeek UID, Sysmon EventRecordID) | Unique within a source; not guaranteed globally unique |
-| `metadata.raw_hash` | Ingestion layer, from raw payload bytes | Exact payload fingerprint for byte-level duplicate detection | Same payload → same hash |
+| `metadata.raw_hash` | Ingestion layer, from raw payload bytes | Exact payload fingerprint for byte-level duplicate detection | Same payload â†’ same hash |
 | `metadata.correlation_id` | Pipeline / Analyst / Agent (derived or assigned) | Logical session, transaction, or attack-chain identifier grouping related events | Non-unique; shared across all events in a correlated activity cluster |
 
 ---
@@ -130,8 +130,8 @@ This distinction is critical for deduplication, forensic traceability, and multi
 This section is the authoritative lifecycle reference. Every stage's input, transformation, output, failure behavior, and downstream consumer are defined here.
 
 > **Status label:** Every stage below is marked with its implementation status:
-> - `[CONCEPTUAL]` — Architecture agreed; no implementation exists
-> - `[PLANNED Phase 2]` — Scheduled for specific Phase 2 week
+> - `[CONCEPTUAL]` â€” Architecture agreed; no implementation exists
+> - `[PLANNED Phase 2]` â€” Scheduled for specific Phase 2 week
 
 ### Stage 0: Telemetry Source `[CONCEPTUAL]`
 
@@ -141,13 +141,13 @@ This section is the authoritative lifecycle reference. Every stage's input, tran
 |-----------|--------|
 | **Components** | Sysmon on Windows endpoints, Zeek on network sensors, Suricata on IDS sensors, authentication log agents |
 | **Output** | Raw event data in source-native format: Windows XML EVTX, Zeek TSV/JSON, Suricata EVE JSON, syslog |
-| **Transport** | Beats (Winlogbeat, Filebeat) → Kafka; direct file tail → Kafka; future cloud/API sources |
+| **Transport** | Beats (Winlogbeat, Filebeat) â†’ Kafka; direct file tail â†’ Kafka; future cloud/API sources |
 | **Failure behavior** | Beats agents buffer locally; Kafka provides durability; source outages are non-fatal |
 | **Downstream** | Ingestion Layer |
 
 ---
 
-### Stage 1: Ingestion Layer `[PLANNED Phase 2 — Week 4]`
+### Stage 1: Ingestion Layer `[PLANNED Phase 2 â€” Week 4]`
 
 **Responsibility:** Accept raw event payloads from transport, attach envelope metadata, assign `ingestion_id`, route to parsing.
 
@@ -163,22 +163,22 @@ This section is the authoritative lifecycle reference. Every stage's input, tran
 
 ---
 
-### Stage 2: Parsing Stage `[PLANNED Phase 2 — Week 5]`
+### Stage 2: Parsing Stage `[PLANNED Phase 2 â€” Week 5]`
 
 **Responsibility:** Transform raw payload strings into source-native structured dictionaries.
 
 | Attribute | Detail |
 |-----------|--------|
 | **Input** | Ingestion envelope (Stage 1 output) |
-| **Transformation** | Dispatch to source-specific parser based on `source_type`: Sysmon → XML parser, Zeek → TSV/JSON parser (per log type), Suricata → EVE JSON parser, auth → syslog/structured parser. Parser extracts source-native field names as a flat dict. |
+| **Transformation** | Dispatch to source-specific parser based on `source_type`: Sysmon â†’ XML parser, Zeek â†’ TSV/JSON parser (per log type), Suricata â†’ EVE JSON parser, auth â†’ syslog/structured parser. Parser extracts source-native field names as a flat dict. |
 | **Output** | `ParsedEvent`: `{ingestion_id, source_type, ingest_time, raw_hash, source_fields: dict}` |
-| **Parser contract** | Each parser is a **stateless pure function**: `(raw_string, source_type) → ParsedEvent | ParseError`. No side effects. No external calls. |
+| **Parser contract** | Each parser is a **stateless pure function**: `(raw_string, source_type) â†’ ParsedEvent | ParseError`. No side effects. No external calls. |
 | **Failure behavior** | Malformed payloads produce `ParseError{ingestion_id, error_type, raw_payload_ref}`; routed to `autosoc.errors.parse` topic; original payload preserved; never silently discarded |
 | **Downstream** | Normalization Stage |
 
 ---
 
-### Stage 3: Normalization Stage `[PLANNED Phase 2 — Week 5]`
+### Stage 3: Normalization Stage `[PLANNED Phase 2 â€” Week 5]`
 
 **Responsibility:** Map `ParsedEvent` source-native fields to the AutoSOC Normalized Security Event schema.
 
@@ -193,7 +193,7 @@ This section is the authoritative lifecycle reference. Every stage's input, tran
 
 ---
 
-### Stage 4: Validation Stage `[PLANNED Phase 2 — Week 5]`
+### Stage 4: Validation Stage `[PLANNED Phase 2 â€” Week 5]`
 
 **Responsibility:** Enforce schema and semantic validity on the Normalized Security Event before it enters storage and detection.
 
@@ -240,7 +240,7 @@ This section is the authoritative lifecycle reference. Every stage's input, tran
 
 ---
 
-### Stage 5: Feature Extraction `[PLANNED Phase 2 — Week 6]`
+### Stage 5: Feature Extraction `[PLANNED Phase 2 â€” Week 6]`
 
 **Responsibility:** Derive structured features from validated Normalized Security Events for detection and future ML.
 
@@ -254,21 +254,21 @@ This section is the authoritative lifecycle reference. Every stage's input, tran
 
 ---
 
-### Stage 6: Detection Layer `[PLANNED Phase 2 — Week 6]`
+### Stage 6: Detection Layer `[PLANNED Phase 2 â€” Week 6]`
 
 **Responsibility:** Evaluate normalized, validated, feature-enriched events against detection mechanisms and produce Detection Results.
 
 | Attribute | Detail |
 |-----------|--------|
 | **Input** | Validated `NormalizedSecurityEvent` + `FeatureSet` |
-| **Mechanisms** | 1. Rule-based (Sigma) — deterministic 2. ML-based (future) 3. Threat Intelligence enrichment (future) 4. Correlation Engine (future) |
+| **Mechanisms** | 1. Rule-based (Sigma) â€” deterministic 2. ML-based (future) 3. Threat Intelligence enrichment (future) 4. Correlation Engine (future) |
 | **Output** | `DetectionResult` (see Section 5 of this document) |
 | **Failure behavior** | Detection engine failure for one mechanism does not block others; partial results are still forwarded to Alert Generation; engine failures logged with event reference |
 | **Downstream** | Alert Generation |
 
 ---
 
-### Stage 7: Alert Generation `[PLANNED Phase 2 — Week 7]`
+### Stage 7: Alert Generation `[PLANNED Phase 2 â€” Week 7]`
 
 **Responsibility:** Convert Detection Results into deduplicated, enriched Alert objects.
 
@@ -276,14 +276,14 @@ This section is the authoritative lifecycle reference. Every stage's input, tran
 |-----------|--------|
 | **Input** | `DetectionResult` from Stage 6 |
 | **Transformation** | 1. Apply deduplication window (see Section 7) 2. Enrich with MITRE ATT&CK metadata 3. Assign `alert_id` 4. Set `created_at` 5. Set initial `status = "open"` |
-| **Output** | `Alert` object (schema in `detection-pipeline.md` §3.6) |
+| **Output** | `Alert` object (schema in `detection-pipeline.md` Â§3.6) |
 | **Infrastructure dependency** | Redis (deduplication state storage); PostgreSQL (alert persistence) |
 | **Failure behavior** | Alert storage failure retried with exponential backoff; detection result preserved until alert successfully written |
 | **Downstream** | Triage and Incident Creation |
 
 ---
 
-### Stage 8: Triage and Incident Creation `[PLANNED Phase 2 — Week 7]`
+### Stage 8: Triage and Incident Creation `[PLANNED Phase 2 â€” Week 7]`
 
 **Responsibility:** Group related alerts into Incidents; drive triage with AI assistance (future) and human review.
 
@@ -291,7 +291,7 @@ This section is the authoritative lifecycle reference. Every stage's input, tran
 |-----------|--------|
 | **Input** | `Alert` objects from Stage 7 |
 | **Transformation** | 1. Correlate alerts by host, time window, rule family 2. Group into `Incident` 3. Future: LLM triage agent produces `llm_triage_summary` and `llm_recommended_actions` 4. Queue for analyst review |
-| **Output** | `Incident` object (schema in `detection-pipeline.md` §3.7) |
+| **Output** | `Incident` object (schema in `detection-pipeline.md` Â§3.7) |
 | **Infrastructure dependency** | PostgreSQL (incident persistence); Redis (triage queue); future Qdrant (RAG for playbooks) |
 | **Downstream** | SOC Dashboard (Shreyash frontend); Analyst workflow |
 
@@ -323,7 +323,7 @@ The following table is an exhaustive reference for how the pipeline handles impe
 
 Feature extraction produces a `features` object attached to the event. This section defines the feature schema that detection rules and future ML models will consume.
 
-> **Status:** `[CONCEPTUAL]` — Feature schema defined here; implementation in Phase 2 Week 6.
+> **Status:** `[CONCEPTUAL]` â€” Feature schema defined here; implementation in Phase 2 Week 6.
 
 ### 4.1 Feature Categories
 
@@ -394,7 +394,7 @@ Feature extraction produces a `features` object attached to the event. This sect
 
 This section defines the formal contract between the Detection Layer and the Alert Generation stage.
 
-> **Status:** `[CONCEPTUAL]` — Contract defined; no detection engine exists.
+> **Status:** `[CONCEPTUAL]` â€” Contract defined; no detection engine exists.
 
 ### 5.1 Detection Result Schema
 
@@ -412,8 +412,8 @@ This section defines the formal contract between the Detection Layer and the Ale
   "detector_type":      "<string: enum>",
   "detector_id":        "<string>",
   "detector_version":   "<string>",
-  "severity":           "<integer: 1–5>",
-  "confidence":         "<float: 0.0–1.0>",
+  "severity":           "<integer: 1â€“5>",
+  "confidence":         "<float: 0.0â€“1.0>",
   "matched_indicators": ["<string>"],
   "evidence":           [
     {
@@ -442,8 +442,8 @@ This section defines the formal contract between the Detection Layer and the Ale
 | `detector_type` | enum | Yes | One of: `rule_sigma`, `ml_classification`, `ml_anomaly`, `correlation`, `threat_intel` |
 | `detector_id` | string | Yes | Identifier of the specific rule (Sigma rule ID) or model ID |
 | `detector_version` | string | Yes | Version of the rule or model that produced this result |
-| `severity` | integer [1–5] | Yes | Severity assigned by the detector (may differ from event severity) |
-| `confidence` | float [0.0–1.0] | Yes | Confidence score: 1.0 = deterministic rule match; < 1.0 = statistical/ML output |
+| `severity` | integer [1â€“5] | Yes | Severity assigned by the detector (may differ from event severity) |
+| `confidence` | float [0.0â€“1.0] | Yes | Confidence score: 1.0 = deterministic rule match; < 1.0 = statistical/ML output |
 | `matched_indicators` | array of string | Yes | List of specific field values or patterns that triggered the detection |
 | `evidence` | array of object | Yes | Structured evidence: field + value + matched indicator |
 | `mitre_tactics` | array of string | No | MITRE ATT&CK tactic IDs (e.g., `"TA0002"`) |
@@ -460,10 +460,10 @@ This section defines the formal contract between the Detection Layer and the Ale
 | `rule_sigma` | Sigma rule exact match | 1.0 always |
 | `ml_classification` | Supervised ML classification | Model probability score |
 | `ml_anomaly` | Unsupervised anomaly detection | Normalized anomaly score |
-| `correlation` | Multi-event correlation pattern | Rule-defined (0.0–1.0) |
+| `correlation` | Multi-event correlation pattern | Rule-defined (0.0â€“1.0) |
 | `threat_intel` | IOC match from TI feed | Match confidence from TI source |
 
-### 5.4 Terminology: Security Event ≠ Detection Result ≠ Alert ≠ Incident
+### 5.4 Terminology: Security Event â‰  Detection Result â‰  Alert â‰  Incident
 
 These terms are **not** interchangeable in AutoSOC:
 
@@ -480,7 +480,7 @@ These terms are **not** interchangeable in AutoSOC:
 
 This section defines the conceptual adapter contract for each telemetry source. The source adapter is the boundary between the source-specific world and the AutoSOC parsing stage.
 
-> **Status:** `[CONCEPTUAL]` — Contracts defined; no adapters implemented.
+> **Status:** `[CONCEPTUAL]` â€” Contracts defined; no adapters implemented.
 
 ### 6.1 Adapter Responsibility
 
@@ -503,10 +503,10 @@ A source adapter is **NOT** responsible for:
 | **Purpose** | Windows endpoint telemetry: process activity, network connections, file operations, registry changes, DNS queries |
 | **Kafka topic** | `autosoc.raw.sysmon` |
 | **Input format** | Windows XML Event Log (`<Event xmlns='...'><System>...</System><EventData>...</EventData></Event>`) |
-| **Delivery mechanism** | Winlogbeat agent on Windows endpoint → Kafka |
+| **Delivery mechanism** | Winlogbeat agent on Windows endpoint â†’ Kafka |
 | **Critical source fields** | `System.EventID`, `System.TimeCreated`, `System.Computer`, `EventData.Image`, `EventData.CommandLine`, `EventData.DestinationIp`, `EventData.SourceIp`, `EventData.QueryName`, `EventData.Hashes` |
-| **Supported EventIDs** | 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 22, 23, 25 (see `security-event-model.md` §5.1) |
-| **EventIDs explicitly filtered** | 4 (service state), 16 (config change) — not normalized; optionally logged separately |
+| **Supported EventIDs** | 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 22, 23, 25 (see `security-event-model.md` Â§5.1) |
+| **EventIDs explicitly filtered** | 4 (service state), 16 (config change) â€” not normalized; optionally logged separately |
 | **Normalization complexity** | High: multi-hash string parsing (`Hashes` field), XML namespace handling, EventID-conditional field presence |
 | **Sensor host injection** | `host` = `System.Computer` (available in Sysmon directly) |
 | **Known limitations** | Windows-only; no process memory inspection; filterable by attacker; EventID 3 volume requires tuning |
@@ -519,7 +519,7 @@ A source adapter is **NOT** responsible for:
 | **Purpose** | Network protocol analysis: connection logs, DNS, HTTP, TLS, file downloads |
 | **Kafka topic** | `autosoc.raw.zeek` (one topic; `log_type` field distinguishes conn/dns/http/etc.) |
 | **Input format** | Tab-separated values (TSV) with Zeek header comments, or JSON (via `@load tuning/json-logs`) |
-| **Delivery mechanism** | Filebeat agent reading Zeek log directory → Kafka |
+| **Delivery mechanism** | Filebeat agent reading Zeek log directory â†’ Kafka |
 | **Log types handled** | `conn.log`, `dns.log`, `http.log`, `ssl.log`, `files.log`, `weird.log`, `notice.log` |
 | **Critical source fields** | `ts`, `id.orig_h`, `id.orig_p`, `id.resp_h`, `id.resp_p`, `proto`, `service`, `query` (dns), `host` (http), `server_name` (ssl) |
 | **Sensor host injection** | Zeek does NOT include its own hostname; `host` must be injected from deployment configuration (sensor label) |
@@ -534,10 +534,10 @@ A source adapter is **NOT** responsible for:
 | **Purpose** | Network IDS/IPS: signature-based alert generation, flow data, DNS, HTTP, TLS, file info |
 | **Kafka topic** | `autosoc.raw.suricata` |
 | **Input format** | EVE JSON: newline-delimited JSON records with `event_type` field (`alert`, `flow`, `dns`, `http`, `tls`, `fileinfo`, `anomaly`) |
-| **Delivery mechanism** | Filebeat agent reading `/var/log/suricata/eve.json` → Kafka |
+| **Delivery mechanism** | Filebeat agent reading `/var/log/suricata/eve.json` â†’ Kafka |
 | **Critical source fields** | `timestamp`, `src_ip`, `dest_ip`, `src_port`, `dest_port`, `proto`, `event_type`, `alert.signature_id`, `alert.severity`, `alert.signature`, `host` |
 | **Sensor host injection** | Suricata provides `host` field in EVE JSON (sensor hostname); must be validated non-empty |
-| **Normalization complexity** | Low-medium: JSON already structured; severity mapping (Suricata 1–4 → AutoSOC 2–5); `event_type` field disambiguation |
+| **Normalization complexity** | Low-medium: JSON already structured; severity mapping (Suricata 1â€“4 â†’ AutoSOC 2â€“5); `event_type` field disambiguation |
 | **Alert events** | `event_type: "alert"` events are the primary detection-relevant events; others are telemetry |
 | **Known limitations** | Rule-based only (without ML); false positives require tuning; shared Kafka topic requires `event_type` routing in parser |
 | **Expected output** | `ParsedEvent` with source_type = `"suricata"` |
@@ -549,7 +549,7 @@ A source adapter is **NOT** responsible for:
 | **Purpose** | Authentication events: login success/failure, privilege escalation, session management |
 | **Kafka topic** | `autosoc.raw.auth` |
 | **Input format** | Windows Event Log XML (EventID 4624/4625/4648/4769 etc.); Linux PAM syslog; auditd log format |
-| **Delivery mechanism** | Winlogbeat (Windows) or Filebeat (Linux) → Kafka |
+| **Delivery mechanism** | Winlogbeat (Windows) or Filebeat (Linux) â†’ Kafka |
 | **Windows EventIDs handled** | 4624 (Logon), 4625 (Failed Logon), 4634 (Logoff), 4648 (Explicit Credential Use), 4768/4769 (Kerberos), 4776 (NTLM) |
 | **Linux auth sources** | `/var/log/auth.log` (PAM), `/var/log/secure`, auditd `type=USER_AUTH` records |
 | **Critical source fields** | `EventID` / `type`, `TimeCreated`, `Computer` / `hostname`, `TargetUserName` / `user`, `IpAddress`, `LogonType` |
@@ -583,22 +583,22 @@ Duplicates can arise from multiple sources:
 | `event_id` | This AutoSOC normalized event | Assigned once at normalization; stable for a given `ParsedEvent` content |
 | `metadata.source_event_id` | Source's own identifier | Useful for detecting source-level duplicates when sources assign stable IDs |
 | `metadata.raw_hash` | SHA-256 of raw payload | Exact byte-level duplicate; highest fidelity |
-| Correlation ID | Links events in the same transaction | Does NOT imply duplicate; correlation ≠ duplicate |
+| Correlation ID | Links events in the same transaction | Does NOT imply duplicate; correlation â‰  duplicate |
 
 ### 7.3 Deduplication Levels
 
 | Level | Mechanism | When applied | Implementation |
 |-------|-----------|-------------|---------------|
-| **Level 1 — Exact payload** | `raw_hash` match within configurable window | Validation Stage | Redis cache of recent `raw_hash` values; flag `metadata.possible_duplicate: true`; do NOT reject |
-| **Level 2 — Source ID** | `metadata.source_event_id` + `source` match | Validation Stage | Redis cache; flag only |
-| **Level 3 — Alert dedup** | `(detector_id, host, time_bucket)` hash | Alert Generation Stage | Redis; increment alert `count` rather than creating new alert |
+| **Level 1 â€” Exact payload** | `raw_hash` match within configurable window | Validation Stage | Redis cache of recent `raw_hash` values; flag `metadata.possible_duplicate: true`; do NOT reject |
+| **Level 2 â€” Source ID** | `metadata.source_event_id` + `source` match | Validation Stage | Redis cache; flag only |
+| **Level 3 â€” Alert dedup** | `(detector_id, host, time_bucket)` hash | Alert Generation Stage | Redis; increment alert `count` rather than creating new alert |
 
 ### 7.4 Policy Decisions
 
-**Decision: Events are flagged, never silently discarded.**  
+**Decision: Events are flagged, never silently discarded.**
 Duplicate events are marked with `metadata.possible_duplicate: true` and stored. The final deduplication policy (threshold, window size, rejection vs. flagging) is deferred to Phase 2 Week 5. See `Decisions.md` DECISION-005.
 
-**Decision: `event_id` is NOT a deduplication mechanism.**  
+**Decision: `event_id` is NOT a deduplication mechanism.**
 `event_id` is a primary key for the AutoSOC event record. If the same raw event is processed twice (e.g., due to pipeline replay), two different `event_id` values will be generated. Deduplication relies on `raw_hash` and `source_event_id`, not on `event_id`.
 
 ---
@@ -655,15 +655,15 @@ AutoSOC is a research platform. Future evaluation will require the following evi
 | F1-score | Precision + recall data above |
 | False positive rate | Alert corpus with analyst disposition (true positive / false positive / false negative) |
 | Investigation quality | `llm_triage_summary` vs. ground truth incident classification |
-| Investigation time | Timestamps: alert creation → analyst acknowledge → incident close |
+| Investigation time | Timestamps: alert creation â†’ analyst acknowledge â†’ incident close |
 | Agent performance | LLM tool call logs, `explanation_data`, output validation results |
 | Explainability | `explanation` and `explanation_data` on Detection Results; SHAP values for ML |
-| Provenance | `event_id` → `detection_id` → `alert_id` → `incident_id` chain; `raw_event` preserved |
-| Latency | `ingest_time` → `timestamp` delta; normalization time; detection time |
+| Provenance | `event_id` â†’ `detection_id` â†’ `alert_id` â†’ `incident_id` chain; `raw_event` preserved |
+| Latency | `ingest_time` â†’ `timestamp` delta; normalization time; detection time |
 | Throughput | Events/second through each pipeline stage |
 | Reliability | Error rates per stage from `autosoc.errors.*` topics |
 
-The event data model is designed to preserve provenance at every step. `raw_event` is never modified. `ingestion_id` and `event_id` are distinct. The full detection chain (`event_id` → `detection_id` → `alert_id` → `incident_id`) must be persisted for research traceability.
+The event data model is designed to preserve provenance at every step. `raw_event` is never modified. `ingestion_id` and `event_id` are distinct. The full detection chain (`event_id` â†’ `detection_id` â†’ `alert_id` â†’ `incident_id`) must be persisted for research traceability.
 
 ---
 
@@ -696,11 +696,11 @@ The security pipeline components map into the existing backend module hierarchy 
 Future security pipeline components must communicate with backend infrastructure services exclusively through standardized service contracts:
 
 ```
-┌────────────────────────────────────────────────────────────────────────────────────────┐
-│                              Security Pipeline Component                               │
-└────────────┬─────────────────────────────┬───────────────────────────────┬─────────────┘
-             │                             │                               │
-             ▼                             ▼                               ▼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚                              Security Pipeline Component                               â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+             â”‚                             â”‚                               â”‚
+             â–¼                             â–¼                               â–¼
     PostgreSQL Service               Redis Service                   Kafka Service
    (`app.db.session`)           (`app.services.redis_client`)    (`app.services.kafka_client`)
   - AsyncSessionLocal           - redis_service.client           - Consumer polling
@@ -796,4 +796,4 @@ class AlertGeneratorProtocol(Protocol):
 
 ---
 
-*Document created by Pranjal — Day 2. Updated Day 4 (Phase 1 Architecture Preparation) to establish concrete backend service integration boundaries.*
+*Document created by Pranjal â€” Day 2. Updated Day 4 (Phase 1 Architecture Preparation) to establish concrete backend service integration boundaries.*
