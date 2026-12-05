@@ -264,3 +264,17 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
 
 - **Docker Compose & Multi-Container Readiness:**
   - `docker-compose.yml` runs stateful infrastructure (`postgres`, `redis`, `qdrant`, `zookeeper`, `kafka`) with `restart: unless-stopped`, healthchecks, and `kafka.depends_on.zookeeper: service_healthy` matching `app/core/config.py`. Loss of a single dependency degrades `GET /ready` to HTTP `503` while preserving fail-open ingestion behavior (e.g., Redis unavailable falls back cleanly to PostgreSQL) and recovers cleanly once connectivity is restored. Note: `.env.example` omits optional `SIGMA_*` overrides because `Settings.SIGMA_DETECTION_ENABLED` defaults to `false`.
+
+---
+
+### 11. Day 42 Week 6 Backend Convergence & Week 7 Interface Readiness (Advisory)
+
+- **Week 6 Pipeline Convergence (`backend/tests/test_day42_week6_verification.py`):**
+  - End-to-end backend path verified from `RawEventEnvelope` -> `NormalizationService` -> `NormalizedEvent` -> six-namespace `DeterministicFeatureExtractor` (`categorical`, `network`, `process`, `file`, `dns`, `temporal`; `behavioral` and `temporal.time_since_last_event_from_host` remain intentionally excluded) -> curated 40-rule `SigmaDetectionEngine` (`issue_count=0` under strict validation, deterministic `sha256:` rule hashes, bounded rule count/byte limits) -> `DetectionResultPipelineService` -> PostgreSQL `detection_results` -> read-only HTTP APIs (`GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`, `GET /api/v1/detections/rules/sigma/status`).
+  - Schema parity confirmed across SQL Migrations `001`–`009` and SQLAlchemy `Base.metadata` tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_lifecycle_history`, `detection_results`) with repeatable non-destructive `_init_db_schema()` execution, `ON DELETE RESTRICT` foreign keys, and live `CHECK`/`UNIQUE` constraint enforcement.
+  - Controlled HTTP + `KafkaIngestionBridge` verification runs only under temporary process-scoped test overrides and preserves `SIGMA_DETECTION_ENABLED=false` by default (`http_ingestion_hook_active=false`, `kafka_ingestion_hook_active=false`).
+
+- **Week 7 Readiness Boundary & Contract Notes (Not Implemented in Week 6):**
+  - `DetectionResultRecord` / `DetectionResult` supplies `detector_id`, `detector_type`, `detector_version`, `severity`, `confidence`, `source_event_id`, `source_event_ref.host`, and UTC ISO 8601 `event_timestamp` / `source_event_ref.timestamp`, which are sufficient inputs for computing future alert deduplication keys of the form `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))`.
+  - **Explicit Remaining Week 7 Dependencies:** Dedicated `alerts` / `incidents` tables and migrations, Redis alert deduplication workflows/TTLs, alert lifecycle endpoints, and incident linkage remain unimplemented and excluded from Week 6.
+  - **Advisory Field Note:** Because `event_timestamp` is nullable on `DetectionResultRecord` (`String(64)`), future Week 7 alert generation should fall back cleanly from `source_event_ref.timestamp` / `event_timestamp` to `created_at` when bucketing timestamps.

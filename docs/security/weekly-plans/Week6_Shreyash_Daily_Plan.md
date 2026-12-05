@@ -104,13 +104,17 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 ---
 
-## 7. Advisory Week 6 Plan (Day 42 — Planned, Not Implemented)
+## 7. Day 42 (Week 6, Day 7) — Final Week 6 Frontend Verification & Closeout *(Completed on `feature/shreyash/day42`)*
 
-### Day 42 (Week 6, Day 7) — Final Week 6 Frontend Verification & Closeout `[PLANNED]`
-- **Objective:** Perform end-to-end Week 6 verification across `/`, `/dashboard`, `/events`, `/detections`, `/alerts` against the integrated Week 6 backend stack (`PostgreSQL`, `Redis`, `Qdrant`, `Kafka`, `FastAPI`).
-- **Tasks:** Verify all live ingestion -> normalization -> Sigma detection evaluation -> lifecycle triage -> evidence deep-link -> `/events` inspection flows end-to-end; capture desktop/tablet/mobile screenshots; update `Week6_Shreyash_Daily_Plan.md` closeout status ahead of Week 7 (Alert Generation).
-- **Expected Targets:** `docs/security/weekly-plans/Week6_Shreyash_Daily_Plan.md`, verified feature branch for central Week 6 integration.
-- **Dependencies:** Integrated DJ & Pranjal Week 6 backend branches.
-- **Acceptance Criteria:** `tsc --noEmit`, `eslint`, serial & parallel Jest, `npm run build`, SSR HTTP `200`, and live browser E2E pass with documented limitations (if any).
-- **Verification:** Full verification matrix & Week 6 closure report.
-- **Out of Scope:** Week 7 Alert Generation / Alert Deduplication implementation.
+- **Verified Baseline:** `develop` / `origin/develop` at `96c3e0d` (`merge: integrate AutoSOC Day 41`, promoting `integration/day41` `758d256` / `393b6b8`, `40` curated Sigma rules); active branch `feature/shreyash/day42`.
+- **Day 42 Fixes & Verification:**
+  - Fixed desktop (`1440×900`) `Action` (`Inspect`) button horizontal clipping inside [detection-results-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-results-panel.tsx) by tightening column padding (`px-2.5`) and identifier display bounds, and replaced literal markdown backticks with `<code>` spans in [detection-results-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-results-panel.tsx) and [sigma-catalog-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/sigma-catalog-panel.tsx).
+  - Verified live Chromium (`Edg/158.0.4370.45`) CDP E2E in an isolated temporary profile across `/`, `/dashboard`, `/detections`, `/events`, and `/events?search=<event_id>` (including browser Back/Forward/Refresh, `ArrowRight` keyboard tab navigation, desktop `1440×900` / tablet `768×1024` / mobile `390×844` layout measurements, offline `ERR_CONNECTION_REFUSED` error recovery, `40`-rule catalog pagination `1–20` & `21–40`, and controlled opt-in synthetic ingestion -> redacted detail -> event deep-link), then restored `SIGMA_DETECTION_ENABLED=False` and confirmed both hooks inactive.
+  - Note: Google Chrome (`chrome.exe`) itself is not installed on the host (`%LocalAppData%\Google\Chrome` / `DevToolsActivePort` absent), so Google Chrome-specific `chrome_devtools` MCP remains unavailable.
+
+---
+
+## 8. Advisory Week 7 Frontend Dependencies *(Not Started)*
+
+- Week 7 introduces Alert Generation and Redis-backed alert deduplication atop persisted Week 6 detection outputs.
+- Keep `/alerts` empty/deferred until backend Week 7 Alert APIs, Alert lifecycle DTOs, and deduplication fields are implemented and frozen.

@@ -3,8 +3,8 @@
 **Owner:** Pranjal (Cybersecurity Data Processing, Feature Extraction & Threat-Detection Engineering)  
 **Roadmap Position:** Phase 2 — Security Data Layer | Week 6: Feature Extraction and Detection  
 **Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L203-L303), [security-data-contract.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md#L322-L478), [detection-pipeline.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/detection-pipeline.md#L199-L260), [Week5_Pranjal_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week5_Pranjal_Daily_Plan.md)  
-**Verified Baseline:** `develop` (`1957973`, promoting `integration/day40` `a04cb62` & ancestor `0cc505b`, `PIPELINE_VERSION == "0.2.1"`)
-**Branch:** `feature/pranjal/day41`
+**Verified Baseline:** `develop` (`96c3e0d`, matching `integration/day41` `758d256`, ancestors `393b6b8` & `1957973`)
+**Branch:** `feature/pranjal/day42`
 **Scope Notice:** Tracks Pranjal's feature extraction, pySigma pipeline, curated Sigma rules, and `DetectionResult` logic only. DJ's database/API persistence and Shreyash's frontend rendering appear strictly as coordinated interface dependencies.
 
 ---
@@ -219,10 +219,22 @@
 
 ---
 
-## 7. Day 42 — Advisory Week 6 Sign-Off Roadmap *(Planned — Not Implemented)*
-- **Objective:** Execute full Week 6 verification (feature extraction unit tests, full per-rule Sigma positive/negative matrix, `DetectionResult` contract tests, live PostgreSQL end-to-end ingestion -> normalization -> feature extraction -> Sigma evaluation -> detection persistence verification, plus Week 7 Alert handoff readiness assessment).
-- **Planned Files:** `backend/tests/test_day42_week6_verification.py`, verification closeout updates in `Week6_Pranjal_Daily_Plan.md`.
-- **Dependencies / Coordination:** Coordinate full-stack verification with DJ's PostgreSQL detection persistence & `/api/v1/detections` and Shreyash's detection dashboard rendering.
-- **Acceptance Criteria:** Full backend test suite, `compileall`, `git diff --check`, and live PostgreSQL detection round trips pass with zero failures or weakened security controls; `DetectionResult` outputs ready for Week 7 Alert deduplication (`sha256(detector_id + host + floor(timestamp / dedup_window_seconds))`).
-- **Verification Approach:** Isolated + full pytest suites against live Docker Compose services (`postgres`, `redis`, `kafka`).
-- **Out of Scope:** Week 7 alert deduplication implementation, incident grouping, ML models, LLM agent triage.
+## 7. Day 42 — Week 6 Security Pipeline Verification, Calibration Closeout & Week 7 Interface Readiness *(Implemented)*
+
+- **Project Week / Day:** Week 6, Day 7 (Project Day 42 — Security Pipeline Verification Closeout).
+- **Objective:** Perform final security-pipeline verification, complete rule-by-rule calibration validation across all `40` curated Sigma rules (`1001`–`5009`), re-verify deterministic feature extraction (`6` namespaces) and benign replay resistance, test isolated HTTP and Kafka end-to-end flows while keeping `SIGMA_DETECTION_ENABLED = False` by default, and assess Week 7 Alert deduplication interface readiness (`sha256(detector_id + host + floor(timestamp / dedup_window_seconds))`) without beginning Week 7 implementation or modifying DJ/Shreyash files.
+- **Verification Suite Added:** [test_day42_week6_verification.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day42_week6_verification.py) (`44` test cases) covering:
+  1. **Formal 40-Rule Catalog Closeout:** Verified `40` curated `.yml` files (`1001`–`5009`), RFC 4122 UUID uniqueness, YAML size bounds (`<= 65536` bytes), MITRE ATT&CK tactic/technique tags, SHA-256 rule hashes, `SigmaConfig(max_rules=64)` limit preservation, and `SigmaCatalogService` read-only pagination/path-sanitization.
+  2. **Rule-by-Rule 40-Rule Matrix:** Verified every rule (`5` Group 1 Day 36 baseline + `4` Group 2 Day 37 sources + `12` Group 3 Day 39 Batch 1 + `10` Group 4 Day 40 Batch 2 + `9` Group 5 Day 41 Batch 3) across positive match, case/value variation positive, benign negative, missing/null boundary, and wrong-type / unmapped telemetry isolation fixtures (`0` accidental hits or unhandled errors).
+  3. **Multi-Source Benign Replay Reproduction:** Re-ran all `32` multi-source corporate benign fixtures against all `40` rules (`1,280` rule evaluations, `0` unexpected false positives).
+  4. **Deterministic Feature Extraction & Sync/Async Parity:** Confirmed all `6` canonical namespaces (`categorical`, `network`, `process`, `file`, `dns`, `temporal`), exclusion of `behavioral.*` / `temporal.time_since_last_event_from_host`, RFC 5737/3849 external classification, strict `FeatureExtractionError` on unnormalized inputs, identical sync vs async `SigmaDetectionEngine` outputs, and explicit rejection of unsupported dependencies (Zeek `notice`, Linux `su`).
+  5. **HTTP & Kafka End-to-End Verification:** Confirmed default disabled state (`SIGMA_DETECTION_ENABLED = False`, `resolve_safe_runtime_detection_hook` `None`, HTTP `POST /api/v1/events/ingest` emits `0` detections by default), tested scoped opt-in HTTP (`201` + `409` duplicate + secret redaction + `1001` detection) and Kafka (`KafkaIngestionBridge` + `RawKafkaMessageContract` + `5001` detection + fail-open broken-hook isolation), and confirmed default disabled state remains intact.
+- **Read-Only Week 7 Interface Readiness Findings (`Alert` Dedup Key Contract):**
+  - `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))` is computable from Week 6 `DetectionResult` / `DetectionResultRecord` without schema changes:
+    - `detector_id`: required non-null `String(128)` / `str`.
+    - `host`: located at `DetectionResult.source_event_ref.host` and `DetectionResultRecord.source_event_ref["host"]` (plus `NormalizedEvent.host` via `normalized_event_row_id` FK; no standalone `host` column exists on `detection_results`).
+    - `timestamp`: located at `DetectionResult.source_event_ref.timestamp` and nullable `DetectionResultRecord.event_timestamp` (ISO 8601 UTC string; Week 7 should parse UTC ISO strings to epoch seconds and fall back to `source_event_ref["timestamp"]` / `created_at` when `event_timestamp` is null).
+  - Enriched `Alert` metadata (`user`, `source_ip`, `destination_ip`, `destination_port`) remains normalized on `normalized_events` and is reachable via `normalized_event_row_id` FK.
+  - Preserved note for Week 7 / catalog expansion: [test_day39_detection_results_sigma_api.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day39_detection_results_sigma_api.py#L733-L739) asserts `count == max(0, expected_total - 20)` and `has_more is False` at `limit=20, offset=20`, which assumes `total <= 40` (coordinated with DJ before adding rules beyond `40`).
+- **Explicit Out of Scope Preserved (Advisory Week 7 Handoff Next):**
+  - No Week 7 `Alert` / `Incident` tables, Redis deduplication state, ML models, rolling-window `behavioral.*` features, or edits to DJ/Shreyash modules or `ChangeLog.md`/`Decisions.md`/`Flow.md` were made. Formal cross-workstream Week 6 acceptance rests with the integration lead review across DJ, Pranjal, and Shreyash deliverables.

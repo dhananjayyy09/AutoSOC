@@ -325,7 +325,8 @@ export function DetectionResultsPanel({
             Per-Event Detection Results
           </CardTitle>
           <CardDescription>
-            Paginated findings stored in the Week 6 detection results table (`GET /api/v1/detections/results`).
+            Paginated findings stored in the Week 6 detection results table (
+            <code className="font-mono text-[11px]">GET /api/v1/detections/results</code>).
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
@@ -647,15 +648,15 @@ export function DetectionResultsPanel({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Detection ID</TableHead>
-                    <TableHead>Detector</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Severity</TableHead>
-                    <TableHead>Confidence</TableHead>
-                    <TableHead>Timestamp</TableHead>
-                    <TableHead>Host / Event</TableHead>
-                    <TableHead>ATT&amp;CK</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
+                    <TableHead className="px-2.5">Detection ID</TableHead>
+                    <TableHead className="px-2.5">Detector</TableHead>
+                    <TableHead className="px-2.5">Type</TableHead>
+                    <TableHead className="px-2.5">Severity</TableHead>
+                    <TableHead className="px-2.5">Conf</TableHead>
+                    <TableHead className="px-2.5">Timestamp</TableHead>
+                    <TableHead className="px-2.5">Host / Event</TableHead>
+                    <TableHead className="px-2.5">ATT&amp;CK</TableHead>
+                    <TableHead className="px-2.5 text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -676,34 +677,40 @@ export function DetectionResultsPanel({
                         key={item.detection_id}
                         className={isSelected ? "bg-primary/10" : undefined}
                       >
-                        <TableCell className="whitespace-nowrap font-mono text-xs" title={item.detection_id}>
-                          {formatShortId(item.detection_id, 16)}
+                        <TableCell
+                          className="whitespace-nowrap px-2.5 py-2.5 font-mono text-xs"
+                          title={item.detection_id}
+                        >
+                          {formatShortId(item.detection_id, 12)}
                         </TableCell>
-                        <TableCell className="max-w-[180px] truncate font-mono text-xs" title={item.detector_id}>
-                          {formatShortId(item.detector_id, 28)}
+                        <TableCell
+                          className="max-w-[140px] truncate px-2.5 py-2.5 font-mono text-xs"
+                          title={item.detector_id}
+                        >
+                          {formatShortId(item.detector_id, 18)}
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
+                        <TableCell className="whitespace-nowrap px-2.5 py-2.5">
                           <Badge variant="outline" className="font-mono text-[11px]">
                             {item.detector_type}
                           </Badge>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap">
+                        <TableCell className="whitespace-nowrap px-2.5 py-2.5">
                           {sevLevel ? (
                             <SeverityBadge level={sevLevel} />
                           ) : (
                             <Badge variant="outline">Severity {item.severity}</Badge>
                           )}
                         </TableCell>
-                        <TableCell className="whitespace-nowrap font-mono text-xs">
+                        <TableCell className="whitespace-nowrap px-2.5 py-2.5 font-mono text-xs">
                           {item.confidence.toFixed(2)}
                         </TableCell>
                         <TableCell
-                          className="whitespace-nowrap font-mono text-xs text-muted-foreground"
+                          className="whitespace-nowrap px-2.5 py-2.5 font-mono text-xs text-muted-foreground"
                           title={displayTs}
                         >
                           {formatDetectionUtcTimestamp(displayTs)}
                         </TableCell>
-                        <TableCell className="min-w-[140px] max-w-[180px] font-mono text-xs">
+                        <TableCell className="max-w-[140px] px-2.5 py-2.5 font-mono text-xs">
                           <div className="truncate" title={safeHost}>
                             {safeHost}
                           </div>
@@ -711,7 +718,7 @@ export function DetectionResultsPanel({
                             {safeEventType}
                           </div>
                         </TableCell>
-                        <TableCell className="max-w-[160px] font-mono text-[11px]">
+                        <TableCell className="max-w-[110px] px-2.5 py-2.5 font-mono text-[11px]">
                           <span className="line-clamp-2 break-words">
                             {item.mitre_techniques.length > 0
                               ? item.mitre_techniques
@@ -721,7 +728,7 @@ export function DetectionResultsPanel({
                               : "—"}
                           </span>
                         </TableCell>
-                        <TableCell className="whitespace-nowrap text-right">
+                        <TableCell className="whitespace-nowrap px-2.5 py-2.5 text-right">
                           <Button
                             type="button"
                             size="sm"
