@@ -1056,9 +1056,45 @@ export interface DetectionEvidenceItem {
   indicator?: string | null;
 }
 
+/** Structured logsource scope for a Sigma detection rule (backend SigmaLogsourceSpec). */
+export interface SigmaLogsourceSpec {
+  category?: string | null;
+  product?: string | null;
+  service?: string | null;
+}
+
+/**
+ * Per-event Sigma match explanation emitted in `DetectionResult.explanation_data`.
+ * Kept strictly separate from rule catalog provenance (`rule_metadata`) per Day 37 contract.
+ */
+export interface SigmaExplanationData {
+  rule_title: string;
+  matched_fields: string[];
+  indicator_count: number;
+}
+
+/**
+ * Compact rule catalog provenance emitted by `build_sigma_rule_metadata()` into
+ * `DetectionResult.rule_metadata` without duplicating `explanation_data`.
+ */
+export interface SigmaRuleCatalogMetadata {
+  title: string;
+  rule_id: string;
+  rule_version: string;
+  rule_hash: string;
+  status: string;
+  level: string;
+  logsource: SigmaLogsourceSpec;
+  author?: string;
+  tags?: string[];
+  target_event_types?: string[];
+  source_path?: string;
+}
+
 /**
  * Canonical per-event detection result emitted by Week 6 Sigma evaluation and
- * reconstructed by backend DetectionResultPipelineService.to_detection_result_dto().
+ * reconstructed by backend `to_detection_result_dto()`.
+ * Note: DB `detection_results.detector_id` allows up to 128 chars (unlike Day 28 `rule_id` 64-char limit).
  */
 export interface DetectionResult {
   detection_id: string;
@@ -1075,8 +1111,8 @@ export interface DetectionResult {
   mitre_tactics: string[];
   mitre_techniques: string[];
   explanation?: string | null;
-  explanation_data?: Record<string, unknown> | null;
-  rule_metadata?: Record<string, unknown> | null;
+  explanation_data?: SigmaExplanationData | Record<string, unknown> | null;
+  rule_metadata?: SigmaRuleCatalogMetadata | Record<string, unknown> | null;
   raw_score?: number | null;
   feature_snapshot?: EventFeatures | Record<string, unknown> | null;
 }

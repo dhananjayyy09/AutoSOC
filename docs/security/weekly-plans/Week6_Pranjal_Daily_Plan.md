@@ -3,8 +3,8 @@
 **Owner:** Pranjal (Cybersecurity Data Processing, Feature Extraction & Threat-Detection Engineering)  
 **Roadmap Position:** Phase 2 — Security Data Layer | Week 6: Feature Extraction and Detection  
 **Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L203-L303), [security-data-contract.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md#L322-L478), [detection-pipeline.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/detection-pipeline.md#L199-L260), [Week5_Pranjal_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week5_Pranjal_Daily_Plan.md)  
-**Verified Baseline:** `develop` (`3f6fffa`, integrating `origin/integration/day36` `a6a482a`, `PIPELINE_VERSION == "0.2.1"`)
-**Branch:** `feature/pranjal/day37`
+**Verified Baseline:** `develop` (`03f6d64`, integrating `origin/integration/day37` `697c95d`, `PIPELINE_VERSION == "0.2.1"`)
+**Branch:** `feature/pranjal/day38`
 **Scope Notice:** Tracks Pranjal's feature extraction, pySigma pipeline, curated Sigma rules, and `DetectionResult` logic only. DJ's database/API persistence and Shreyash's frontend rendering appear strictly as coordinated interface dependencies.
 
 ---
@@ -64,15 +64,28 @@
 
 ---
 
-## 3. Days 38–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
+## 3. Day 38 — Unified Sigma Evaluation, Sync/Async Parity & Runtime Readiness *(Implemented)*
 
-### Day 38 (Week 6, Day 3) — Detection Engine Convergence & Read-Only Rule Registry Integration *(Advisory)*
-- **Objective:** Coordinate unifying `SigmaDetectionEngine` execution alongside DJ's `DetectionService` / `RuleRegistry` workflow so stored normalized events can be evaluated by both deterministic Day 28 threshold rules and Week 6 Sigma YAML rules cleanly.
-- **Planned Files:** `backend/app/detection/sigma_engine.py`, `backend/app/detection/rules.py` / `engine.py` coordination, `backend/tests/test_day38_detection_integration.py`.
-- **Dependencies / Coordination:** Requires DJ's backend detection persistence alignment (`DetectionResult` / `detection_results` or extended `detections` storage) and read-only rule directory configuration in `config.py`.
-- **Acceptance Criteria:** Deterministic rule execution cleanly produces `DetectionResult` + persisted findings with zero cross-rule crashes, strict duplicate suppression, and full evidence provenance.
-- **Verification Approach:** Service-level + DB integration tests verifying `DetectionEvaluationResponse` and `DetectionResult` contract parity.
-- **Out of Scope:** Alert deduplication / Redis alerting (`Week 7`), UI components (`Shreyash`).
+- **Project Week / Day:** Week 6, Day 3 (Project Day 38).
+- **Objective:** Eliminate duplicate/inconsistent Sigma evaluation paths behind one unified deterministic evaluation contract with complete sync/async parity, cleanly separated feature resolution, hardened fault/error normalization, and controlled read-only runtime readiness preserving disabled-by-default HTTP and Kafka ingestion behavior.
+- **Pranjal Workstream Tasks Implemented:**
+  1. **Unified Evaluation Contract & Eliminated Duplication ([sigma_engine.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/sigma_engine.py)):**
+     - Added `SigmaEventEvaluationOutcome` (`eligible`, `ineligible_reason`, `features_resolved`, `rules_executed`, `results`, `rule_errors`) as the canonical structured single-event result alongside `SigmaBatchEvaluationOutcome`.
+     - Separated Stage 1 event validation, duplicate checks, and feature resolution (`prepare_event`, validating/deep-copying precomputed 6-namespace features cleanly without re-extracting or admitting non-finite floats/`behavioral.*` keys, with safe fallback to `_feature_extractor`) from Stage 2 pure deterministic rule evaluation (`_evaluate_prepared`).
+     - Eliminated double `_prepare_event` invocation inside `evaluate_batch()` and routed `evaluate_event_outcome`, `evaluate_event_outcome_async`, `evaluate_event`, `evaluate_batch`, `evaluate_batch_async`, and `DetectionEngineProtocol.evaluate()` through the exact same internal preparation and per-rule evaluation path.
+  2. **Fault Isolation, Type/AST Safety & Metadata Consistency:**
+     - Fixed single-field leaf rule validation in `_rule_entries` to accept `ConditionFieldEqualsValueExpression` and `ConditionValueExpression` alongside `ConditionItem`; isolated malformed/invalid rule entries (`_InvalidRuleEntry` / `invalid_rule_errors`) and per-rule evaluation/assembly exceptions inside normalized `DetectionRuleErrorSummary` outputs without leaking raw exception strings or sensitive secrets.
+     - Rejected non-finite floats (`NaN`/`Inf`) in numeric matching and precomputed features, extended nested keyword traversal in `_collect_keyword_targets` for structured `source_fields`, and scrubbed non-string/list values in `_sanitize_evidence_value()`.
+     - Added aware UTC `datetime` parity in [features.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/features.py) (`_parse_strict_utc_timestamp`) while preserving naive timestamp rejection and all 6 canonical feature namespaces (`categorical`, `network`, `process`, `file`, `dns`, `temporal`).
+     - Verified complete sync/async parity across all 5 sources preserving non-duplicative `rule_metadata` vs `explanation_data`, evidence redaction, and `sigma_result_to_detection_candidate` conversion.
+  3. **Controlled Read-Only Runtime Readiness ([sigma_pipeline.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/sigma_pipeline.py) & [sigma_engine.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/sigma_engine.py)):**
+     - Exported canonical `DEFAULT_SIGMA_RULES_DIR` (`= DEFAULT_RULES_DIR` from `sigma_config.py`) and added hardened `SigmaDetectionEngine.from_directory()` returning `(SigmaDetectionEngine, SigmaLoadReport)` with blank-path/containment/bounds forwarding (`integration/day38`) without auto-activating HTTP `/ingest` (`IngestionService.ingest_envelope(..., detection_hook=None)`) or Kafka (`KafkaIngestionBridge(..., detection_hook=None)`) runtime hooks.
+  4. **Verification Suite ([test_day38_sigma_unified_evaluation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day38_sigma_unified_evaluation.py) & `test_day38_central_integration.py`):** Verified unified outcomes, sync/async parity, feature extraction separation/fault tolerance, invalid rule & secret-safe exception isolation, cross-source isolation across all 5 sources and 9 curated rules, `rule_metadata` vs `explanation_data` preservation, disabled-by-default runtime boundaries, and opt-in HTTP/Kafka fault-isolated hook readiness.
+- **Explicit Out of Scope Preserved:** Auto-activating Sigma detection in HTTP/Kafka ingestion, competing config/Settings classes, ML scoring, behavioral rolling-window features, `temporal.time_since_last_event_from_host`, Week 7 alerting/incidents, OpenAI integration, and `ChangeLog.md`/`Decisions.md`/`Flow.md`.
+
+---
+
+## 4. Days 39–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
 
 ### Day 39 (Week 6, Day 4) — High-Confidence Windows Sigma Rule Curation Batch 1: T1059 & T1218 *(Advisory)*
 - **Objective:** Expand high-confidence curated Sigma YAML rules toward the Week 6 target (20–50 rules), focusing on Execution (`T1059.*`: PowerShell download cradles, obfuscation, `cmd.exe`, `wscript`/`cscript`) and Defense Evasion / LOLBIN abuse (`T1218.*`: `mshta`, `certutil`, `regsvr32`, `rundll32`, `bitsadmin`, `msbuild`, `installutil`).

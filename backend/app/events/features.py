@@ -206,6 +206,10 @@ def _enum_str(value: Any) -> Optional[str]:
 
 
 def _parse_strict_utc_timestamp(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return None
+        return value.astimezone(timezone.utc)
     if not isinstance(value, str) or not value.strip():
         return None
     raw = value.strip()
