@@ -356,10 +356,10 @@ def test_day38_load_actual_nine_rule_baseline_and_single_file() -> None:
         DEFAULT_RULES_DIR,
         trusted_root=DEFAULT_TRUSTED_ROOT,
     )
-    assert report.loaded_count == 9
+    assert report.loaded_count >= 9
     assert report.issue_count == 0
     assert report.has_issues is False
-    assert len(set(report.rule_ids)) == 9
+    assert len(set(report.rule_ids)) == report.loaded_count
 
     single = load_sigma_rule_file(
         DEFAULT_RULES_DIR / "win_powershell_encoded_command.yml",
@@ -495,7 +495,7 @@ def test_day38_factory_strict_policy_and_enabled_bundle(tmp_path: Path) -> None:
     assert exc_info.value.report.loaded_count == 1
     assert exc_info.value.report.issue_count == 1
 
-    # Strict load on clean baseline succeeds with all 9 rules
+    # Strict load on clean baseline succeeds with all curated rules
     enabled_settings = Settings(
         _env_file=None,
         SIGMA_DETECTION_ENABLED=True,
@@ -503,7 +503,7 @@ def test_day38_factory_strict_policy_and_enabled_bundle(tmp_path: Path) -> None:
     )
     bundle = create_sigma_engine_bundle(enabled_settings)
     assert bundle.enabled is True
-    assert bundle.loaded_rule_count == 9
+    assert bundle.loaded_rule_count >= 9
     assert bundle.issue_count == 0
     assert bundle.engine is not None
     assert isinstance(bundle.pipeline_service, DetectionResultPipelineService)

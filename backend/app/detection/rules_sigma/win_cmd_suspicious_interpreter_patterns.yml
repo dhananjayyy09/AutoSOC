@@ -1,0 +1,50 @@
+title: Suspicious Windows Cmd.exe Staging or Obfuscated Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3004
+status: experimental
+description: Detects Windows cmd.exe command lines chaining secondary LOLBINs/staging paths or employing delayed environment-variable obfuscation (/v:on).
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1059/003/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith: '\cmd.exe'
+  sel_shell_flag:
+    CommandLine|re: '(?i)(?:^|\s)[-/][ckr](?:\s|$)'
+  sel_staging:
+    CommandLine|contains:
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\ProgramData\'
+      - 'C:\Temp\'
+      - 'http://'
+      - 'https://'
+  sel_sub_exec:
+    CommandLine|contains:
+      - 'powershell'
+      - 'pwsh'
+      - 'certutil'
+      - 'bitsadmin'
+      - 'mshta'
+      - 'wscript'
+      - 'cscript'
+      - 'rundll32'
+      - 'regsvr32'
+      - '&'
+      - '>'
+  sel_delayed_env_obf:
+    CommandLine|contains|all:
+      - '/v:on'
+      - '/c'
+      - 'set '
+      - '!'
+  condition: sel_image and ((sel_shell_flag and sel_staging and sel_sub_exec) or sel_delayed_env_obf)
+falsepositives:
+  - Complex developer or CI batch scripts invoking cmd.exe delayed expansion or temp redirections
+level: medium
+tags:
+  - attack.execution
+  - attack.t1059.003

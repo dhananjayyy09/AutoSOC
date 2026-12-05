@@ -107,17 +107,17 @@ def test_day38_sigma_config_factory_and_engine_containment_alignment(tmp_path: P
     )
     assert kafka_ingestion_bridge._detection_hook is None
 
-    # 2. Factory bundle and SigmaDetectionEngine.from_directory() load identical 9 rules
+    # 2. Factory bundle and SigmaDetectionEngine.from_directory() load identical curated rule set
     enabled_cfg = SigmaConfig(enabled=True)
     bundle = create_sigma_engine_bundle(config=enabled_cfg)
     assert bundle.enabled is True
-    assert bundle.loaded_rule_count == 9
+    assert bundle.loaded_rule_count >= 9
     assert bundle.issue_count == 0
     assert bundle.engine is not None
 
     dir_engine, dir_report = SigmaDetectionEngine.from_directory()
     assert dir_report.issue_count == 0
-    assert dir_report.loaded_count == 9
+    assert dir_report.loaded_count == bundle.loaded_rule_count
     assert [r.metadata.rule_id for r in dir_engine.rules] == [
         r.metadata.rule_id for r in bundle.engine.rules
     ]

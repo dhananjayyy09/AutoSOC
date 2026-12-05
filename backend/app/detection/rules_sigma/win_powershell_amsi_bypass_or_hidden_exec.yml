@@ -1,0 +1,45 @@
+title: PowerShell AMSI Tampering or Stealth Policy-Bypass Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3002
+status: experimental
+description: Detects PowerShell command lines referencing AMSI/Defender bypass primitives or combining hidden window, execution-policy bypass, and remote/staging payload indicators.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1059/001/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  sel_amsi:
+    CommandLine|contains:
+      - 'AmsiUtils'
+      - 'amsiInitFailed'
+      - 'AmsiScanBuffer'
+      - 'DisableRealtimeMonitoring'
+      - '[Ref].Assembly.GetType'
+  sel_hidden:
+    CommandLine|re: '(?i)(?:^|\s)[-/]w(?:indowstyle)?\s+hidden(?:\s|$)'
+  sel_bypass:
+    CommandLine|re: '(?i)(?:^|\s)[-/](?:ep|exec(?:utionpolicy)?)\s+(?:bypass|unrestricted)(?:\s|$)'
+  sel_staging:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+      - 'Invoke-'
+      - 'Download'
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\ProgramData\'
+  condition: sel_image and (sel_amsi or (sel_hidden and sel_bypass and sel_staging))
+falsepositives:
+  - Authorized security validation tools or legacy deployment wrappers running hidden from ProgramData
+level: high
+tags:
+  - attack.execution
+  - attack.defense_evasion
+  - attack.t1059.001
+  - attack.t1562.001

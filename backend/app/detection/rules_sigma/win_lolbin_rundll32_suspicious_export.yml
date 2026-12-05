@@ -1,0 +1,47 @@
+title: Rundll32 Proxy Export Handlers or Staging DLL Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3012
+status: experimental
+description: Detects rundll32.exe invoking known proxy-execution DLL exports (url.dll, advpack.dll, ieadvpack.dll, pcwutl.dll, zipfldr.dll) or loading DLLs from user-writable staging directories.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1218/011/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith: '\rundll32.exe'
+  sel_proxy_export:
+    CommandLine|contains:
+      - 'url.dll,FileProtocolHandler'
+      - 'url.dll,OpenURL'
+      - 'pcwutl.dll,LaunchApplication'
+      - 'advpack.dll,LaunchINFSection'
+      - 'ieadvpack.dll,LaunchINFSection'
+      - 'shdocvw.dll,OpenURL'
+      - 'zipfldr.dll,RouteTheCall'
+  sel_staging_dll:
+    CommandLine|contains:
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\AppData\Roaming\'
+      - '\ProgramData\'
+      - 'C:\Temp\'
+      - '\Downloads\'
+    CommandLine|contains|all:
+      - '.dll'
+  filter_existing_or_benign:
+    CommandLine|contains:
+      - 'comsvcs'
+      - 'MiniDump'
+      - 'javascript:'
+      - 'mshtml,RunHTMLApplication'
+      - 'Control_RunDLL'
+  condition: sel_image and (sel_proxy_export or sel_staging_dll) and not filter_existing_or_benign
+falsepositives:
+  - Legacy Windows shell protocol handlers invoked from Explorer file associations
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1218.011

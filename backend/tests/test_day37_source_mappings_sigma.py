@@ -104,7 +104,7 @@ def _winsec_xml(event_id: int, event_data_items: Dict[str, str], computer: str =
 def test_curated_rules_dir_day37_expansion_and_incompatible_logsources() -> None:
     report = load_sigma_rules_from_directory(_RULES_SIGMA_DIR)
     assert report.issues == ()
-    assert len(report.rules) == 9
+    assert len(report.rules) >= 9
     rule_ids = {r.metadata.rule_id for r in report.rules}
     assert {
         # Day 36 baseline rules
@@ -118,7 +118,7 @@ def test_curated_rules_dir_day37_expansion_and_incompatible_logsources() -> None
         "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d2002",
         "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d2003",
         "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d2004",
-    } == rule_ids
+    }.issubset(rule_ids)
 
     # Incompatible product/service combinations must fail explicitly at load time
     for bad_yaml in (
