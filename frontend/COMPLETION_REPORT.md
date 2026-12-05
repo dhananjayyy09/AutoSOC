@@ -1,4 +1,4 @@
-# AutoSOC Day 2 — Shreyash Completion Report
+# AutoSOC Day 2 â€” Shreyash Completion Report
 
 ## 1. Summary
 

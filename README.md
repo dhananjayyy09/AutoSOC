@@ -1,4 +1,4 @@
-# AutoSOC — Explainable Multi-Agent AI Platform for Autonomous Security Operations and Threat Hunting
+# AutoSOC â€” Explainable Multi-Agent AI Platform for Autonomous Security Operations and Threat Hunting
 
 AutoSOC is a research and engineering platform that combines large language models (LLMs), multi-agent orchestration, and classical detection engineering to build an explainable, autonomous Security Operations Center (SOC).
 
@@ -28,32 +28,32 @@ AutoSOC is a research and engineering platform that combines large language mode
 
 ```
 AutoSOC/
-├── README.md
-├── docs/
-│   ├── ChangeLog.md                         # WHAT changed (mandatory Day 2+)
-│   ├── Decisions.md                         # WHY architecture decisions were made (mandatory Day 2+)
-│   ├── Flow.md                              # HOW security data flows (mandatory Day 2+)
-│   ├── security/
-│   │   ├── security-event-model.md          # Normalized event schema (v0.2.0)
-│   │   ├── security-data-contract.md        # Master security data contract (Day 2)
-│   │   ├── detection-pipeline.md            # Full pipeline architecture (v0.1.2)
-│   │   ├── security-tools.md                # Tool integration research
-│   │   ├── security-baseline.md             # Security requirements baseline
-│   │   └── phase2-implementation-plan.md   # Phase 2 Weeks 4–7 implementation plan
-│   └── research/
-│       ├── dataset-plan.md                  # Dataset evaluation and selection
-│       └── literature-tracker.csv           # Research paper tracker
-├── backend/                                 # DJ — API, orchestration, infrastructure
-├── agents/                                  # DJ — AI agent definitions
-├── frontend/                                # Shreyash — dashboard and UI
-└── data/                                    # Pranjal — sample data, schemas, loaders
+â”œâ”€â”€ README.md
+â”œâ”€â”€ docs/
+â”‚   â”œâ”€â”€ ChangeLog.md                         # WHAT changed (mandatory Day 2+)
+â”‚   â”œâ”€â”€ Decisions.md                         # WHY architecture decisions were made (mandatory Day 2+)
+â”‚   â”œâ”€â”€ Flow.md                              # HOW security data flows (mandatory Day 2+)
+â”‚   â”œâ”€â”€ security/
+â”‚   â”‚   â”œâ”€â”€ security-event-model.md          # Normalized event schema (v0.2.0)
+â”‚   â”‚   â”œâ”€â”€ security-data-contract.md        # Master security data contract (Day 2)
+â”‚   â”‚   â”œâ”€â”€ detection-pipeline.md            # Full pipeline architecture (v0.1.2)
+â”‚   â”‚   â”œâ”€â”€ security-tools.md                # Tool integration research
+â”‚   â”‚   â”œâ”€â”€ security-baseline.md             # Security requirements baseline
+â”‚   â”‚   â””â”€â”€ phase2-implementation-plan.md   # Phase 2 Weeks 4â€“7 implementation plan
+â”‚   â””â”€â”€ research/
+â”‚       â”œâ”€â”€ dataset-plan.md                  # Dataset evaluation and selection
+â”‚       â””â”€â”€ literature-tracker.csv           # Research paper tracker
+â”œâ”€â”€ backend/                                 # DJ â€” API, orchestration, infrastructure
+â”œâ”€â”€ agents/                                  # DJ â€” AI agent definitions
+â”œâ”€â”€ frontend/                                # Shreyash â€” dashboard and UI
+â””â”€â”€ data/                                    # Pranjal â€” sample data, schemas, loaders
 ```
 
 ---
 
 ## Day 1 Status
 
-- [x] Repository initialized — branch `feature/pranjal/day1-security-foundation`
+- [x] Repository initialized â€” branch `feature/pranjal/day1-security-foundation`
 - [x] Security event model documented
 - [x] Detection pipeline documented
 - [x] Security tools researched
@@ -63,9 +63,9 @@ AutoSOC/
 
 ---
 
-## Day 2 Status — Integrated Baseline
+## Day 2 Status â€” Integrated Baseline
 
-### DJ — Backend and Infrastructure
+### DJ â€” Backend and Infrastructure
 - [x] FastAPI application foundation with centralized lifespan context management (`backend/main.py`, `backend/app/core/lifespan.py`)
 - [x] Centralized configuration via `pydantic-settings` with type-safe environment variable parsing (`backend/app/core/config.py`)
 - [x] Centralized logging and global exception handler preventing stack trace leakage (`backend/app/core/exceptions.py`, `backend/app/core/logging.py`)
@@ -77,7 +77,7 @@ AutoSOC/
 - [x] Active PostgreSQL `SELECT 1` validation within readiness probe
 - [x] Deterministic backend test suite with mocking for dependency state transitions (5/5 tests passing in `backend/tests/`)
 
-### Pranjal — Security Data Architecture
+### Pranjal â€” Security Data Architecture
 - [x] Security data contract formalized (`docs/security/security-data-contract.md`)
 - [x] Event lifecycle documented with all 8 stages, inputs, outputs, failure paths
 - [x] Source adapter contracts defined (Sysmon, Zeek, Suricata, Auth logs)
@@ -86,12 +86,12 @@ AutoSOC/
 - [x] Validation stage established as explicit pipeline stage (separate from Normalization)
 - [x] Duplicate event strategy documented (flag, never discard)
 - [x] Architectural boundaries documented (9 interface rules)
-- [x] Phase 2 Weeks 4–7 implementation plan created (`docs/security/phase2-implementation-plan.md`)
+- [x] Phase 2 Weeks 4â€“7 implementation plan created (`docs/security/phase2-implementation-plan.md`)
 - [x] Centralized traceability maintained in `docs/ChangeLog.md`, `docs/Decisions.md` (DECISION-001 through DECISION-009), `docs/Flow.md`
 - [x] Security Event Model updated to v0.2.0 (`ingestion_id`, `event_category`, `metadata.raw_hash`)
 - [x] Detection Pipeline updated to v0.1.2 (Validation stage in diagram and definitions)
 
-### Shreyash — Frontend Foundation
+### Shreyash â€” Frontend Foundation
 - [x] Frontend API integration client with timeout and abort handling (`frontend/src/lib/api.ts`)
 - [x] Custom `ApiError` preserving HTTP 503 structured degraded detail payloads
 - [x] Reusable React hooks for liveness (`useHealthCheck`) and infrastructure readiness (`useReadiness`)

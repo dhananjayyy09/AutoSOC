@@ -1,18 +1,18 @@
-# AutoSOC Day 42 — Central Integration, Verification & Week 6 Closeout Report
+# AutoSOC Day 42 â€” Central Integration, Verification & Week 6 Closeout Report
 
-**Role:** Central Integration Engineer & Technical Reviewer  
-**Project Position:** Phase 2 — Security Data Layer | Week 6, Day 7 (Project Day 42)  
-**Target Integration Branch:** `integration/day42` (uncommitted merge state on `fefa483`, `MERGE_HEAD = feb0be4`)  
+**Role:** Central Integration Engineer & Technical Reviewer
+**Project Position:** Phase 2 â€” Security Data Layer | Week 6, Day 7 (Project Day 42)
+**Target Integration Branch:** `integration/day42` (uncommitted merge state on `fefa483`, `MERGE_HEAD = feb0be4`)
 **Verified Baseline:** `develop` / `origin/develop` (`96c3e0d`, matching `origin/integration/day41` `758d256`, ancestor `393b6b8`)
 
 ---
 
 ## 1. Executive Summary
 
-Day 42 central integration on workspace `C:/Users/ASUS Vivobook/Desktop/AutoSoc` successfully reconciled Pranjal's security-pipeline closeout (`c221c45`, merged at `fefa483`) with DJ and Shreyash's shared Day 42 deliverable (`origin/feature/shreyash/day42` at `feb0be4`). The single conflicting artifact — `backend/tests/test_day42_week6_verification.py`, independently authored by both Pranjal (`788` lines, `44` test items) and DJ (`1,319` lines, `5` test items) — was reconciled conservatively into one deduplicated suite preserving all **`49`** Day 42 tests without dropping assertions or altering production code.
+Day 42 central integration on workspace `C:/Users/ASUS Vivobook/Desktop/AutoSoc` successfully reconciled Pranjal's security-pipeline closeout (`c221c45`, merged at `fefa483`) with DJ and Shreyash's shared Day 42 deliverable (`origin/feature/shreyash/day42` at `feb0be4`). The single conflicting artifact â€” `backend/tests/test_day42_week6_verification.py`, independently authored by both Pranjal (`788` lines, `44` test items) and DJ (`1,319` lines, `5` test items) â€” was reconciled conservatively into one deduplicated suite preserving all **`49`** Day 42 tests without dropping assertions or altering production code.
 
 On the integrated workspace:
-- **Backend Verification:** `compileall` exited `0`, unified `test_day42_week6_verification.py` passed **`49/49`**, and the complete backend pytest suite passed **`903/903`** (`0` failed, `0` skipped) with all `40` curated Sigma rules (`1001`–`5009`), PostgreSQL migrations `001`–`009`, `ON DELETE RESTRICT` FKs, secret redaction, and `SIGMA_DETECTION_ENABLED = False` defaults verified.
+- **Backend Verification:** `compileall` exited `0`, unified `test_day42_week6_verification.py` passed **`49/49`**, and the complete backend pytest suite passed **`903/903`** (`0` failed, `0` skipped) with all `40` curated Sigma rules (`1001`â€“`5009`), PostgreSQL migrations `001`â€“`009`, `ON DELETE RESTRICT` FKs, secret redaction, and `SIGMA_DETECTION_ENABLED = False` defaults verified.
 - **Infrastructure:** PostgreSQL (`125.12ms`), Redis (`1.21ms`), Qdrant (`8.13ms`), and Kafka (`1.83ms`) all reported healthy via [verify.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/verify.py).
 - **Frontend Static, Unit & Build Verification:** `tsc --noEmit` (`0` errors), `eslint` (`0` errors/warnings), full Jest (`38/38` suites, `432/432` tests), focused detection Jest suites (`6/6` suites, `50/50` tests), and `next build` (`17/17` static pages) all passed.
 - **Interactive Browser Verification Status:** Live Chrome DevTools verification on this integration host was **BLOCKED** because `DevToolsActivePort` was unavailable (`C:\Users\ASUS Vivobook\AppData\Local\Google\Chrome\User Data\DevToolsActivePort` absent; remote debugging not enabled in Chrome). Shreyash separately reported Edge Chromium (`158.0.4370.45`) CDP E2E passes on `C:\Users\ACER\Downloads\AutoSOC`, which is recorded distinctly and **not** conflated with Chrome verification.
@@ -83,16 +83,16 @@ Across `96c3e0d..HEAD` + current staged/untracked working tree (`git diff --stat
 ## 6. Backend Test Results
 
 ### Individual Reports vs Integrated Verification (Not Combined)
-- **DJ Reported (separate `ACER` workspace run):** Day 42 `5 passed`, Day 35 `16 passed`, Day 36–41 `135 passed`, full suite **`859 passed`** (`854` baseline Days 1–41 + `5` DJ Day 42 tests).
-- **Pranjal Reported (`feature/pranjal/day42` run):** Day 42 `44 passed`, Day 36–42 regression `130 passed`, full suite **`898 passed`** (`854` baseline Days 1–41 + `44` Pranjal Day 42 tests).
-- **Discrepancy Explained:** Both developers ran against identical Days 1–41 baseline (`854` items) plus their respective Day 42 test files (`5` vs `44` parameterized items; `898 - 859 = 39` items = `44 - 5`).
+- **DJ Reported (separate `ACER` workspace run):** Day 42 `5 passed`, Day 35 `16 passed`, Day 36â€“41 `135 passed`, full suite **`859 passed`** (`854` baseline Days 1â€“41 + `5` DJ Day 42 tests).
+- **Pranjal Reported (`feature/pranjal/day42` run):** Day 42 `44 passed`, Day 36â€“42 regression `130 passed`, full suite **`898 passed`** (`854` baseline Days 1â€“41 + `44` Pranjal Day 42 tests).
+- **Discrepancy Explained:** Both developers ran against identical Days 1â€“41 baseline (`854` items) plus their respective Day 42 test files (`5` vs `44` parameterized items; `898 - 859 = 39` items = `44 - 5`).
 
 ### Final Integrated Verification Runs (`integration/day42`)
 1. **Bytecode Compilation:**
    `cd backend; .\.venv\Scripts\python.exe -m compileall -q app tests` -> Exit `0`.
 2. **Unified Day 42 Suite (`Part A + Part B`):**
    `cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_day42_week6_verification.py -v --tb=short`
-   - Result: **`49 passed in 208.96s (0:03:28)`** (`0` failed, `0` skipped) — confirms all `44` Pranjal tests and all `5` DJ tests (6-namespace extraction, sync/async parity, 40-rule API parity, live PostgreSQL Migrations `001`–`009` parity, `ON DELETE RESTRICT`, concurrency/unique constraints, redaction, HTTP & `KafkaIngestionBridge` E2E, default disabled safety) pass together in one process.
+   - Result: **`49 passed in 208.96s (0:03:28)`** (`0` failed, `0` skipped) â€” confirms all `44` Pranjal tests and all `5` DJ tests (6-namespace extraction, sync/async parity, 40-rule API parity, live PostgreSQL Migrations `001`â€“`009` parity, `ON DELETE RESTRICT`, concurrency/unique constraints, redaction, HTTP & `KafkaIngestionBridge` E2E, default disabled safety) pass together in one process.
 3. **Complete Integrated Backend Suite:**
    `cd backend; .\.venv\Scripts\python.exe -m pytest tests -rs --tb=short -q`
    - Result: **`903 passed in 589.06s (0:09:49)`** (`0` failed, `0` skipped; `854 + 49 = 903`).
@@ -121,8 +121,8 @@ Executed under `frontend/` after reconciling all changes:
   - Both temporary server daemons (`task-7039`, `task-7040`) were terminated cleanly afterwards so zero stray ports/Kafka consumers remained bound.
 - **UI Code Verification on Integrated Workspace:**
   - Verified [detection-results-panel.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/detections/detection-results-panel.tsx#L647-L742): table wrapped inside `<div className="overflow-x-auto rounded-md border">`, header/cell padding tightened to `px-2.5` / `px-2.5 py-2.5`, bounded `max-w-[140px]` / `max-w-[110px]`, compact IDs (`formatShortId(..., 12)` and `formatShortId(..., 18)`), and `<code className="font-mono text-[11px]">GET /api/v1/detections/results</code>`.
-  - Verified [sigma-catalog-panel.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/detections/sigma-catalog-panel.tsx#L408-L431): `Catalog Total: {total}` renders inside a `flex-wrap` badge group without `whitespace-nowrap`/`shrink-0`, matching Shreyash's reported `768×1024` badge wrapping behavior, and descriptions use semantic `<code>` tags instead of raw Markdown backticks.
-- **Separate Developer Report (Not Claimed as Chrome):** Shreyash reported passing live E2E & responsive verification (`1440×900`, `768×1024`, `390×844`) on `C:\Users\ACER\Downloads\AutoSOC` using **Microsoft Edge Chromium (`158.0.4370.45`) CDP** in an isolated temporary profile because Google Chrome was unavailable there too. Chrome-specific verification was **not** completed on either machine.
+  - Verified [sigma-catalog-panel.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/detections/sigma-catalog-panel.tsx#L408-L431): `Catalog Total: {total}` renders inside a `flex-wrap` badge group without `whitespace-nowrap`/`shrink-0`, matching Shreyash's reported `768Ã—1024` badge wrapping behavior, and descriptions use semantic `<code>` tags instead of raw Markdown backticks.
+- **Separate Developer Report (Not Claimed as Chrome):** Shreyash reported passing live E2E & responsive verification (`1440Ã—900`, `768Ã—1024`, `390Ã—844`) on `C:\Users\ACER\Downloads\AutoSOC` using **Microsoft Edge Chromium (`158.0.4370.45`) CDP** in an isolated temporary profile because Google Chrome was unavailable there too. Chrome-specific verification was **not** completed on either machine.
 
 ---
 
@@ -142,9 +142,9 @@ Executed under `frontend/` after reconciling all changes:
 
 ## 10. Sigma Catalog & Calibration Summary
 
-- **Catalog Inventory:** `40` `experimental` YAML rules under [rules_sigma](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma) (`1001`–`1005` baseline, `2001`–`2004` Day 37 sources, `3001`–`3012` Day 39 Batch 1, `4001`–`4010` Day 40 Batch 2, `5001`–`5009` Day 41 Batch 3), `0` loader issues, `0` duplicate UUIDs, `MAX_RULES = 64`, `<= 65,536` YAML bytes per file, deterministic SHA-256 hashes verified.
+- **Catalog Inventory:** `40` `experimental` YAML rules under [rules_sigma](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma) (`1001`â€“`1005` baseline, `2001`â€“`2004` Day 37 sources, `3001`â€“`3012` Day 39 Batch 1, `4001`â€“`4010` Day 40 Batch 2, `5001`â€“`5009` Day 41 Batch 3), `0` loader issues, `0` duplicate UUIDs, `MAX_RULES = 64`, `<= 65,536` YAML bytes per file, deterministic SHA-256 hashes verified.
 - **Calibration Matrix (`test_day42_rule_by_rule_40_rule_calibration_matrix`):** **`40/40`** rules passed positive, case/variation positive, benign negative, missing/null boundary, and corrupted-type / unmapped-telemetry isolation fixtures (`0` unexpected hits or unhandled rule errors).
-- **Benign Replay (`test_day42_multi_source_benign_corporate_replay_reproduction`):** `32` multi-source corporate benign fixtures × `40` rules = **`1,280`** evaluations with **`0`** false positives.
+- **Benign Replay (`test_day42_multi_source_benign_corporate_replay_reproduction`):** `32` multi-source corporate benign fixtures Ã— `40` rules = **`1,280`** evaluations with **`0`** false positives.
 
 ---
 
@@ -161,7 +161,7 @@ Executed under `frontend/` after reconciling all changes:
 | **Pranjal** | Sysmon Event ID 8 (`StartAddress`, `StartModule`, `StartFunction`) unsupported | Inspected [win_sysmon_remote_thread_injection.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_sysmon_remote_thread_injection.yml); **Technical nuance verified:** `EventID: 8` (`SourceImage`/`TargetImage`) **is** supported and rule `4001` passes (`group4_day40_batch2_4001`), whereas EventID 8 thread-address fields (`StartAddress`, `StartModule`, `StartFunction`) remain unmapped in `AUTOSOC_SIGMA_FIELD_MAP` | `test_day42_week6_verification.py#L585-L586`, `group4_day40_batch2_4001` | **Open / Confirmed (partial nuance verified)** | Map `StartAddress`/`StartModule`/`StartFunction` if deeper EventID 8 filtering is needed later |
 | **Pranjal** | DNS response-size metrics unavailable (`answers`/`TTLs` size metrics) | Verified `DnsFeatures` (`domain_length`, `subdomain_count`, `tld`, `domain_entropy` only) and absence of size metrics in extractor & Sigma pipeline map | `test_day42_feature_extraction_six_namespaces_mappings_and_parity`, `test_day42_feature_extraction_six_namespaces_contracts_and_boundaries` | **Open / Confirmed** | Future data-layer / feature enhancement |
 | **Shreyash** | Chrome-specific browser verification unavailable; Edge Chromium `158.0.4370.45` CDP used on ACER | Attempted live Chrome DevTools verification on `ASUS Vivobook`; `chrome_devtools` failed with `DevToolsActivePort` `ENOENT` even though `chrome.exe` and `msedge.exe` exist on disk | `d92c3f0d` browser subagent error + `Shreyash Day 42 Edge CDP` report (not conflated) | **Blocked (on host) / Partially verified (Edge reported by Shreyash)** | Enable `chrome://inspect/#remote-debugging` in Chrome and re-run live Chrome E2E verification |
-| **Shreyash** | `Catalog Total: 40` badge wraps on tablet (`768×1024`) | Verified badge flex container lacks `whitespace-nowrap`/`shrink-0` in [sigma-catalog-panel.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/detections/sigma-catalog-panel.tsx#L421-L430); live host tablet capture blocked by `DevToolsActivePort` absence | Code inspection + Shreyash `768×1024` report | **Open / Accepted UI limitation** | Add `shrink-0 whitespace-nowrap` in future UI polish pass |
+| **Shreyash** | `Catalog Total: 40` badge wraps on tablet (`768Ã—1024`) | Verified badge flex container lacks `whitespace-nowrap`/`shrink-0` in [sigma-catalog-panel.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/detections/sigma-catalog-panel.tsx#L421-L430); live host tablet capture blocked by `DevToolsActivePort` absence | Code inspection + Shreyash `768Ã—1024` report | **Open / Accepted UI limitation** | Add `shrink-0 whitespace-nowrap` in future UI polish pass |
 | **Shreyash** | Wide tables require internal horizontal scrolling on tablet/mobile without page-level overflow | Verified `<div className="overflow-x-auto rounded-md border">` in [detection-results-panel.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/detections/detection-results-panel.tsx#L647) + Jest DOM/layout suites (`432/432`); live browser scroll widths unverified here due to Chrome CDP block | Code inspection + Jest (`day35`, `day40`, `day41`) + Shreyash Edge measurements | **Verified (code/Jest) / Blocked (host browser)** | Retain internal `overflow-x-auto` design; verify scroll rect when Chrome DevTools is active |
 | **Shreyash** | Two synthetic Day 41/42 test events/results (`b786c317-90d7-4c7a-8538-f2d801e17ca3`, `538a49c4-4dcd-48de-b6ee-7f7ea75d781e`) remain in local PG | Queried `ASUS Vivobook` local PG via `check_db_and_env.py`: `ACER_ev_count: 0`, `ACER_det_count: 0` (Shreyash's rows reside only on `ACER` DB; `ASUS Vivobook` DB holds `20` `raw_event_envelopes`/`normalized_events` + `4` `detections` rows untouched) | Read-only SQL count inspection (`check_db_and_env.py`) | **Open / Known residual test data** | Keep both hosts' synthetic test rows untouched unless explicitly authorized to purge |
 
@@ -193,8 +193,8 @@ Executed under `frontend/` after reconciling all changes:
 | 2 | Six canonical feature namespaces | **PASS** | `categorical`, `network`, `process`, `file`, `dns`, `temporal` verified; `behavioral.*` & `time_since_last_event_from_host` excluded |
 | 3 | Deterministic extraction & sync/async parity | **PASS** | Reproducible SHA-256 & identical sync/async `SigmaDetectionEngine` results verified in Part A & Part B (`49/49`) |
 | 4 | Sigma catalog integrity & 40-rule validation | **PASS** | `40` `experimental` rules loaded, `0` issues, unique UUIDs, bounded `<= 65536` bytes & `<= 64` rules |
-| 5 | Positive, negative & benign calibration | **PASS** | `40/40` 5-case calibration matrix + `32 × 40 = 1,280` benign replay evaluations (`0` FPs) |
-| 6 | Detection persistence & database integrity | **PASS** | Live PostgreSQL Migrations `001`–`009` == ORM metadata, repeatable `_init_db_schema()`, `ON DELETE RESTRICT`, `CHECK`/`UNIQUE` & concurrency verified |
+| 5 | Positive, negative & benign calibration | **PASS** | `40/40` 5-case calibration matrix + `32 Ã— 40 = 1,280` benign replay evaluations (`0` FPs) |
+| 6 | Detection persistence & database integrity | **PASS** | Live PostgreSQL Migrations `001`â€“`009` == ORM metadata, repeatable `_init_db_schema()`, `ON DELETE RESTRICT`, `CHECK`/`UNIQUE` & concurrency verified |
 | 7 | HTTP & Kafka pipeline verification | **PASS WITH LIMITATIONS** | Both HTTP (`201`/`409`) and `KafkaIngestionBridge` E2E + broken-hook fail-open verified sequentially; shared `autosoc-ingestion-workers` contention noted if Uvicorn runs concurrently |
 | 8 | Runtime safety & disabled-by-default behaviour | **PASS** | `Settings(_env_file=None).SIGMA_DETECTION_ENABLED is False`, hooks `None`, scoped opt-in restores cleanly |
 | 9 | Backend regression | **PASS** | `compileall` clean; `49/49` Day 42 tests; **`903/903`** full backend pytest suite (`0` failed, `0` skipped) |
@@ -209,8 +209,8 @@ Executed under `frontend/` after reconciling all changes:
 ## 15. Final Week 6 Recommendation
 
 - **Integration Completed:** Yes (uncommitted cleanly reconciled state on `integration/day42`).
-- **Ready for Formal Acceptance?** **Conditionally Ready (Pending Chrome E2E Unblock / Maintainer Browser Sign-Off + Merge Commit)** — Backend architecture, security pipeline, 40-rule Sigma calibration, live database persistence, runtime safety, and frontend TypeScript/ESLint/Jest/Next.js build are **verified green**. Formal Week 6 sign-off should either (a) run interactive Chrome verification once `chrome://inspect/#remote-debugging` is enabled on Chrome, or (b) explicitly accept Shreyash's `Edge/158.0.4370.45` CDP E2E evidence alongside committing the reconciled `integration/day42` state.
-- **Formally Accepted?** **No** — Week 6 is **not** declared formally accepted in this integration review.
+- **Ready for Formal Acceptance?** **Conditionally Ready (Pending Chrome E2E Unblock / Maintainer Browser Sign-Off + Merge Commit)** â€” Backend architecture, security pipeline, 40-rule Sigma calibration, live database persistence, runtime safety, and frontend TypeScript/ESLint/Jest/Next.js build are **verified green**. Formal Week 6 sign-off should either (a) run interactive Chrome verification once `chrome://inspect/#remote-debugging` is enabled on Chrome, or (b) explicitly accept Shreyash's `Edge/158.0.4370.45` CDP E2E evidence alongside committing the reconciled `integration/day42` state.
+- **Formally Accepted?** **No** â€” Week 6 is **not** declared formally accepted in this integration review.
 
 ---
 
@@ -233,7 +233,7 @@ Executed under `frontend/` after reconciling all changes:
 
 ---
 
-## 17. Week 7 Readiness — Advisory Only *(Not Implemented)*
+## 17. Week 7 Readiness â€” Advisory Only *(Not Implemented)*
 
 Verified directly against [schemas.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/schemas.py#L92-L160), [models.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/models.py#L150-L256), and [detections.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/api/v1/endpoints/detections.py#L113-L541):
 

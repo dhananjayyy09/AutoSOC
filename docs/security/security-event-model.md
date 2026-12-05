@@ -1,17 +1,17 @@
-# AutoSOC — Normalized Security Event Model
+# AutoSOC â€” Normalized Security Event Model
 
-**Version:** 0.2.0  
-**Owner:** Pranjal (Cybersecurity Pipeline)  
-**Status:** Active — Day 2  
+**Version:** 0.2.0
+**Owner:** Pranjal (Cybersecurity Pipeline)
+**Status:** Active â€” Day 2
 **Last Updated:** 2026-11-20
 
-> **Day 2 changes (v0.2.0):** Added `ingestion_id` (Required — ingestion layer, UUID v4, identifies delivery attempt), `event_category` (Required — high-level event grouping above `event_type`), and `metadata.raw_hash` (Derived — SHA-256 of raw payload for exact-duplicate detection). See `Decisions.md` DECISION-001, DECISION-002, DECISION-007 for rationale. The consolidated Security Data Contract (`docs/security/security-data-contract.md`) is the Day 2 authoritative reference for lifecycle, source adapters, detection contract, validation, and deduplication strategy.
+> **Day 2 changes (v0.2.0):** Added `ingestion_id` (Required â€” ingestion layer, UUID v4, identifies delivery attempt), `event_category` (Required â€” high-level event grouping above `event_type`), and `metadata.raw_hash` (Derived â€” SHA-256 of raw payload for exact-duplicate detection). See `Decisions.md` DECISION-001, DECISION-002, DECISION-007 for rationale. The consolidated Security Data Contract (`docs/security/security-data-contract.md`) is the Day 2 authoritative reference for lifecycle, source adapters, detection contract, validation, and deduplication strategy.
 
 ---
 
 ## 1. Purpose
 
-AutoSOC ingests telemetry from diverse sources — endpoint detection, network traffic analysis, and intrusion detection systems. Each source uses its own schema, naming conventions, and field semantics.
+AutoSOC ingests telemetry from diverse sources â€” endpoint detection, network traffic analysis, and intrusion detection systems. Each source uses its own schema, naming conventions, and field semantics.
 
 The **Normalized Security Event Model** defines a common, source-agnostic schema that all incoming events are mapped into before entering the detection pipeline. This enables:
 
@@ -21,7 +21,7 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
 - Source-agnostic alert generation and triage
 - Reproducible evaluation across datasets
 
-> **Design principle:** Not every field will be present in every event. Fields are classified as *required*, *optional*, *derived*, or *source-specific*. The pipeline must handle missing fields gracefully — absent optional fields are stored as `null`, never as empty strings or default values.
+> **Design principle:** Not every field will be present in every event. Fields are classified as *required*, *optional*, *derived*, or *source-specific*. The pipeline must handle missing fields gracefully â€” absent optional fields are stored as `null`, never as empty strings or default values.
 
 ---
 
@@ -50,20 +50,20 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
   "user":               "<string | null>",
   "source_ip":          "<IPv4 | IPv6 | null>",
   "destination_ip":     "<IPv4 | IPv6 | null>",
-  "source_port":        "<integer 0–65535 | null>",
-  "destination_port":   "<integer 0–65535 | null>",
+  "source_port":        "<integer 0â€“65535 | null>",
+  "destination_port":   "<integer 0â€“65535 | null>",
   "protocol":           "<string | null>",
   "process":            "<string | null>",
   "file_hash":          "<string | null>",
   "domain":             "<string | null>",
   "command_line":       "<string | null>",
-  "severity":           "<integer 1–5>",
+  "severity":           "<integer 1â€“5>",
   "raw_event":          "<string>",
   "metadata":           "<object>"
 }
 ```
 
-> **Day 2 additions:** `ingestion_id` (identifies the delivery attempt, distinct from `event_id`), `event_category` (high-level category above `event_type` — see taxonomy in Section 4.4a below). See `Decisions.md` DECISION-001 and DECISION-002.
+> **Day 2 additions:** `ingestion_id` (identifies the delivery attempt, distinct from `event_id`), `event_category` (high-level category above `event_type` â€” see taxonomy in Section 4.4a below). See `Decisions.md` DECISION-001 and DECISION-002.
 
 ---
 
@@ -122,7 +122,7 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
 |----------|-------|
 | **Type** | `string` |
 | **Classification** | Required |
-| **Format** | ISO 8601 with UTC timezone — `YYYY-MM-DDTHH:MM:SS.sssZ` |
+| **Format** | ISO 8601 with UTC timezone â€” `YYYY-MM-DDTHH:MM:SS.sssZ` |
 | **Description** | UTC time the event occurred (not the time it was ingested). Sources that provide local time must have timezone offsets applied during normalization. When sub-second precision is available it must be preserved. Ingestion time is stored separately in `metadata.ingest_time`. |
 | **Example** | `"2026-09-21T06:42:17.334Z"` |
 | **Notes** | Clock skew between sources is a known issue; future versions will implement NTP-aware correction. |
@@ -230,7 +230,7 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
 |----------|-------|
 | **Type** | `integer \| null` |
 | **Classification** | Optional |
-| **Range** | 0–65535 |
+| **Range** | 0â€“65535 |
 | **Description** | TCP/UDP source port. Null for non-network events. |
 | **Example** | `54321` |
 
@@ -242,7 +242,7 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
 |----------|-------|
 | **Type** | `integer \| null` |
 | **Classification** | Optional |
-| **Range** | 0–65535 |
+| **Range** | 0â€“65535 |
 | **Description** | TCP/UDP destination port. |
 | **Example** | `443` |
 
@@ -356,12 +356,12 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
 | `metadata.correlation_id` | string | Logical session, transaction, or attack-chain correlation grouping ID |
 | `metadata.source_severity` | string/int | Raw severity from source before normalization |
 | `metadata.raw_truncated` | boolean | True if `raw_event` was truncated |
-| `metadata.raw_hash` | string | SHA-256 of the raw payload bytes: `sha256:<hex>` — used for exact-duplicate detection *(Day 2 addition)* |
+| `metadata.raw_hash` | string | SHA-256 of the raw payload bytes: `sha256:<hex>` â€” used for exact-duplicate detection *(Day 2 addition)* |
 | `metadata.possible_duplicate` | boolean | Flag set to True if payload hash or source ID matched existing record in deduplication window |
 | `metadata.is_internal_src` | boolean | True if `source_ip` is RFC 1918 private address |
 | `metadata.is_internal_dst` | boolean | True if `destination_ip` is RFC 1918 private address |
 | `metadata.alert_id` | string | UUID v4 of downstream Alert generated from this event |
-| `metadata.hashes` | object | Map of algorithm → hex digest (e.g., `{"md5": "...", "sha256": "..."}`) |
+| `metadata.hashes` | object | Map of algorithm â†’ hex digest (e.g., `{"md5": "...", "sha256": "..."}`) |
 | `metadata.process_path` | string | Full filesystem path of the process executable |
 | `metadata.parent_process` | string | Parent process name |
 | `metadata.parent_pid` | integer | Parent process ID |
@@ -384,8 +384,8 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
 
 **What Sysmon provides:** Sysmon (System Monitor) is a Windows service that logs detailed process creation, network connections, file hashing, registry changes, and other endpoint telemetry into the Windows Event Log.
 
-**Event Log channel:** `Microsoft-Windows-Sysmon/Operational`  
-**Format:** Windows XML Event Log (EVTX), typically forwarded via WEF or Winlogbeat → Elasticsearch.
+**Event Log channel:** `Microsoft-Windows-Sysmon/Operational`
+**Format:** Windows XML Event Log (EVTX), typically forwarded via WEF or Winlogbeat â†’ Elasticsearch.
 
 #### Sysmon EventID Coverage
 
@@ -409,16 +409,16 @@ The **Normalized Security Event Model** defines a common, source-agnostic schema
 | 23 | FileDelete | `file.delete` |
 | 25 | ProcessTampering | `process.inject` |
 
-#### Sysmon → AutoSOC Field Mapping
+#### Sysmon â†’ AutoSOC Field Mapping
 
 | Sysmon Field | AutoSOC Field | Notes |
 |-------------|---------------|-------|
 | `System.TimeCreated[@SystemTime]` | `timestamp` | Convert to UTC ISO 8601 |
 | `System.Computer` | `host` | |
 | `EventData.User` | `user` | Strip domain prefix to `metadata.user_domain` |
-| `EventData.Image` | `process` | Basename only; full path → `metadata.process_path` |
+| `EventData.Image` | `process` | Basename only; full path â†’ `metadata.process_path` |
 | `EventData.CommandLine` | `command_line` | EventID 1 only |
-| `EventData.Hashes` | `file_hash` | Parse `SHA256=...` from multi-hash string; full set → `metadata.hashes` |
+| `EventData.Hashes` | `file_hash` | Parse `SHA256=...` from multi-hash string; full set â†’ `metadata.hashes` |
 | `EventData.DestinationIp` | `destination_ip` | EventID 3 only |
 | `EventData.DestinationPort` | `destination_port` | EventID 3 only |
 | `EventData.SourceIp` | `source_ip` | EventID 3 only |
@@ -451,11 +451,11 @@ Sysmon does not emit severity levels. AutoSOC assigns severity during normalizat
 
 ### 5.2 Zeek (Network Traffic Analysis)
 
-**What Zeek provides:** Zeek (formerly Bro) is a network analysis framework that produces structured logs for protocol activity — `conn.log`, `dns.log`, `http.log`, `ssl.log`, `files.log`, `weird.log`, etc.
+**What Zeek provides:** Zeek (formerly Bro) is a network analysis framework that produces structured logs for protocol activity â€” `conn.log`, `dns.log`, `http.log`, `ssl.log`, `files.log`, `weird.log`, etc.
 
 **Format:** Tab-separated values (TSV) or JSON, depending on configuration. Each log type has distinct fields.
 
-#### Zeek Log Types → AutoSOC `event_type`
+#### Zeek Log Types â†’ AutoSOC `event_type`
 
 | Zeek Log | AutoSOC `event_type` |
 |----------|----------------------|
@@ -467,7 +467,7 @@ Sysmon does not emit severity levels. AutoSOC assigns severity during normalizat
 | `weird.log` | `network.alert` |
 | `notice.log` | `alert.ids` |
 
-#### Zeek → AutoSOC Field Mapping
+#### Zeek â†’ AutoSOC Field Mapping
 
 | Zeek Field | AutoSOC Field | Applies To | Notes |
 |-----------|---------------|------------|-------|
@@ -486,13 +486,13 @@ Sysmon does not emit severity levels. AutoSOC assigns severity during normalizat
 **Fields stored in `metadata.source_fields` for Zeek:**
 `uid` (Zeek connection UID), `conn_state`, `history`, `orig_bytes`, `resp_bytes`, `orig_pkts`, `resp_pkts`, `local_orig`, `local_resp`, `tunnel_parents`, `query_type`, `answers`, `rcode`, `method` (HTTP), `uri` (HTTP), `status_code` (HTTP), `user_agent`, `resp_mime_types`, `version` (SSL/TLS), `cipher`, `curve`, `subject`, `issuer`, `validation_status`
 
-**`host` field for Zeek:**  
+**`host` field for Zeek:**
 Zeek does not inherently know its own hostname; the sensor hostname must be injected at ingest time from configuration (e.g., the hostname of the machine running Zeek or the span port label).
 
 **Severity mapping (Zeek):**
-- `conn.log`, `dns.log`, `http.log`, `ssl.log` → severity `1` (telemetry)
-- `weird.log` → severity `2`
-- `notice.log` → severity mapped from Zeek notice `severity` field: `Notice` → 2, `Warning` → 3, `Critical` → 4
+- `conn.log`, `dns.log`, `http.log`, `ssl.log` â†’ severity `1` (telemetry)
+- `weird.log` â†’ severity `2`
+- `notice.log` â†’ severity mapped from Zeek notice `severity` field: `Notice` â†’ 2, `Warning` â†’ 3, `Critical` â†’ 4
 
 ---
 
@@ -502,7 +502,7 @@ Zeek does not inherently know its own hostname; the sensor hostname must be inje
 
 **Format:** EVE JSON (`/var/log/suricata/eve.json`), newline-delimited JSON.
 
-#### Suricata Event Types → AutoSOC `event_type`
+#### Suricata Event Types â†’ AutoSOC `event_type`
 
 | Suricata `event_type` | AutoSOC `event_type` |
 |----------------------|----------------------|
@@ -515,7 +515,7 @@ Zeek does not inherently know its own hostname; the sensor hostname must be inje
 | `anomaly` | `alert.anomaly` |
 | `netflow` | `network.connection` |
 
-#### Suricata → AutoSOC Field Mapping
+#### Suricata â†’ AutoSOC Field Mapping
 
 | Suricata Field | AutoSOC Field | Notes |
 |---------------|---------------|-------|
@@ -566,7 +566,7 @@ These fields are not taken from any raw event but are computed during or after n
 
 ## 7. Canonical Example Events
 
-### 7.1 Sysmon — Process Create (event_type: process.create)
+### 7.1 Sysmon â€” Process Create (event_type: process.create)
 
 ```json
 {
@@ -609,7 +609,7 @@ These fields are not taken from any raw event but are computed during or after n
 }
 ```
 
-### 7.2 Suricata — IDS Alert (event_type: alert.ids)
+### 7.2 Suricata â€” IDS Alert (event_type: alert.ids)
 
 ```json
 {
@@ -654,7 +654,7 @@ These fields are not taken from any raw event but are computed during or after n
 }
 ```
 
-### 7.3 Zeek — DNS Query (event_type: network.dns)
+### 7.3 Zeek â€” DNS Query (event_type: network.dns)
 
 ```json
 {
@@ -700,19 +700,19 @@ These fields are not taken from any raw event but are computed during or after n
 
 The normalization and validation layers enforce these constraints before any event is stored or routed to detection:
 
-1. `event_id` must be a valid UUID v4 — reject otherwise
-2. `ingestion_id` must be a valid UUID v4 — reject otherwise
-3. `timestamp` must parse as ISO 8601 UTC — reject otherwise
-4. `source` must be one of the allowed `SourceTypeEnum` values — reject otherwise
-5. `event_category` must be one of the allowed `EventCategoryEnum` values — reject otherwise
-6. `event_type` must be in the taxonomy table — store as `alert.unknown` with original type in metadata if unrecognized
-7. `host` must be non-empty — reject if empty
-8. `severity` must be an integer in [1, 5] — clamp if out of range, log warning
-9. `source_ip` and `destination_ip` must be valid IPv4 or IPv6 addresses when non-null — set to null if invalid, log warning
-10. `source_port` and `destination_port` must be 0–65535 when non-null — set to null if out of range
-11. `protocol` must be one of the allowed `ProtocolEnum` values or null — map unrecognized to `other`, log warning
-12. `raw_event` must be non-empty — reject if empty
-13. `metadata` must be a JSON object — reject if not an object
+1. `event_id` must be a valid UUID v4 â€” reject otherwise
+2. `ingestion_id` must be a valid UUID v4 â€” reject otherwise
+3. `timestamp` must parse as ISO 8601 UTC â€” reject otherwise
+4. `source` must be one of the allowed `SourceTypeEnum` values â€” reject otherwise
+5. `event_category` must be one of the allowed `EventCategoryEnum` values â€” reject otherwise
+6. `event_type` must be in the taxonomy table â€” store as `alert.unknown` with original type in metadata if unrecognized
+7. `host` must be non-empty â€” reject if empty
+8. `severity` must be an integer in [1, 5] â€” clamp if out of range, log warning
+9. `source_ip` and `destination_ip` must be valid IPv4 or IPv6 addresses when non-null â€” set to null if invalid, log warning
+10. `source_port` and `destination_port` must be 0â€“65535 when non-null â€” set to null if out of range
+11. `protocol` must be one of the allowed `ProtocolEnum` values or null â€” map unrecognized to `other`, log warning
+12. `raw_event` must be non-empty â€” reject if empty
+13. `metadata` must be a JSON object â€” reject if not an object
 
 ---
 

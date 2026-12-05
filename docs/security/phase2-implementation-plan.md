@@ -1,11 +1,11 @@
-# AutoSOC — Phase 2 Implementation Plan: Security Data Layer
+# AutoSOC â€” Phase 2 Implementation Plan: Security Data Layer
 
-**Version:** 0.2.0  
-**Owner:** Pranjal (Cybersecurity Pipeline)  
-**Status:** Active — Day 4 (Phase 1 Architecture Preparation)  
+**Version:** 0.2.0
+**Owner:** Pranjal (Cybersecurity Pipeline)
+**Status:** Active â€” Day 4 (Phase 1 Architecture Preparation)
 **Last Updated:** 2026-11-21
 
-> **Scope of this document:** This is a planning document for Weeks 4–7 of AutoSOC development (Phase 2 — Security Data Layer). No implementation exists. This plan is intended to make future implementation work unambiguous and to coordinate across DJ (infrastructure), Pranjal (cybersecurity), and Shreyash (frontend).
+> **Scope of this document:** This is a planning document for Weeks 4â€“7 of AutoSOC development (Phase 2 â€” Security Data Layer). No implementation exists. This plan is intended to make future implementation work unambiguous and to coordinate across DJ (infrastructure), Pranjal (cybersecurity), and Shreyash (frontend).
 
 ---
 
@@ -30,10 +30,10 @@ Establish controlled ingestion of security events from simulated/dataset sources
 
 | Source | Format | Transport |
 |--------|--------|-----------|
-| Sysmon XML events (from lab Windows VM or dataset replay) | XML EVTX | Winlogbeat → Kafka |
-| Zeek logs (from dataset PCAP processing) | TSV / JSON | Filebeat → Kafka |
-| Suricata EVE JSON (from dataset PCAP processing) | EVE JSON | Filebeat → Kafka |
-| Authentication logs (Windows EventLog or Linux auth.log) | XML / syslog | Winlogbeat/Filebeat → Kafka |
+| Sysmon XML events (from lab Windows VM or dataset replay) | XML EVTX | Winlogbeat â†’ Kafka |
+| Zeek logs (from dataset PCAP processing) | TSV / JSON | Filebeat â†’ Kafka |
+| Suricata EVE JSON (from dataset PCAP processing) | EVE JSON | Filebeat â†’ Kafka |
+| Authentication logs (Windows EventLog or Linux auth.log) | XML / syslog | Winlogbeat/Filebeat â†’ Kafka |
 
 ### Kafka Topic Architecture
 
@@ -112,7 +112,7 @@ Ingestion envelopes from Kafka source topics (Week 4 output).
 | `SuricataParser` | Suricata EVE JSON string | `ParsedEvent` with Suricata-native field dict |
 | `AuthParser` | Windows EventLog XML or Linux auth syslog line | `ParsedEvent` with auth-native field dict + `auth_format` |
 
-Each parser is a **pure function** with no external dependencies: `(raw_string, source_type) → ParsedEvent | ParseError`.
+Each parser is a **pure function** with no external dependencies: `(raw_string, source_type) â†’ ParsedEvent | ParseError`.
 
 ### Normalization Stage
 
@@ -125,15 +125,15 @@ Apply source-specific field mapping (documented in `security-data-contract.md` S
 Apply all schema and semantic checks from `security-data-contract.md` Section 3 / Stage 4.
 
 Disposition routing:
-- Accepted events → PostgreSQL `events` table
-- Rejected events → `autosoc.errors.validation` Kafka topic
+- Accepted events â†’ PostgreSQL `events` table
+- Rejected events â†’ `autosoc.errors.validation` Kafka topic
 
 ### Storage Schema (Draft)
 
 PostgreSQL `events` table (design; exact DDL to be finalized by DJ):
 
 ```sql
--- Conceptual schema only — not implemented
+-- Conceptual schema only â€” not implemented
 CREATE TABLE events (
   event_id          UUID PRIMARY KEY,
   ingestion_id      UUID NOT NULL,
@@ -185,7 +185,7 @@ Events with unknown or unmappable source types are routed to `autosoc.unsupporte
 |------|-------------|
 | **Parse unit tests** | One test per supported EventID/log_type with a sample payload fixture; assert expected `ParsedEvent` output |
 | **Normalization unit tests** | One test per source with a `ParsedEvent` fixture; assert expected `NormalizedSecurityEvent` output including all required fields |
-| **Validation unit tests** | One test per validation rule (see `security-data-contract.md` §4A and §4B); test both passing and failing cases |
+| **Validation unit tests** | One test per validation rule (see `security-data-contract.md` Â§4A and Â§4B); test both passing and failing cases |
 | **Rejection routing test** | Confirm that events failing required field checks do NOT appear in the `events` table |
 | **Round-trip test** | Ingest a known sample event; retrieve from PostgreSQL; confirm all fields match expected values |
 | **Duplicate detection test** | Ingest identical payload twice; confirm second event has `metadata.possible_duplicate: true` |
@@ -193,7 +193,7 @@ Events with unknown or unmappable source types are routed to `autosoc.unsupporte
 ### Security Requirements
 
 - Parameterized queries or ORM for all PostgreSQL writes (`REQ-INPUT-011`)
-- `command_line` field: sensitive argument redaction must be applied before storage (redaction rules TBD — see `security-event-model.md` §9)
+- `command_line` field: sensitive argument redaction must be applied before storage (redaction rules TBD â€” see `security-event-model.md` Â§9)
 - `raw_event` truncation enforced at 65,536 bytes before storage
 - Parser must use `safe_load` equivalent for YAML; XML parser must disable entity expansion (XXE prevention)
 - Database connection string must not appear in logs (`REQ-SECRET-008`)
@@ -215,22 +215,22 @@ Validated `NormalizedSecurityEvent` objects from PostgreSQL (Week 5 output) or d
 Implement the feature derivation rules from `security-data-contract.md` Section 4.
 
 **Feature sets that can be implemented in Week 6:**
-- `categorical.*` — All derivable from normalized event fields
-- `network.*` — Derivable from `source_ip`, `destination_ip`, configured subnet list
-- `process.*` — Derivable from `process`, `command_line`, `metadata.parent_process`, configured LOLBIN list
-- `dns.*` — Derivable from `domain` field (entropy, length, subdomain count, TLD)
-- `temporal.*` — Derivable from `timestamp`
+- `categorical.*` â€” All derivable from normalized event fields
+- `network.*` â€” Derivable from `source_ip`, `destination_ip`, configured subnet list
+- `process.*` â€” Derivable from `process`, `command_line`, `metadata.parent_process`, configured LOLBIN list
+- `dns.*` â€” Derivable from `domain` field (entropy, length, subdomain count, TLD)
+- `temporal.*` â€” Derivable from `timestamp`
 
 **Feature sets requiring behavioral baseline (defer to later phase):**
-- `temporal.time_since_last_event_from_host` — Requires event history queries
-- `behavioral.*` — Requires rolling-window aggregation infrastructure
+- `temporal.time_since_last_event_from_host` â€” Requires event history queries
+- `behavioral.*` â€” Requires rolling-window aggregation infrastructure
 
 ### Rule-Based Detection (Sigma)
 
 **Implementation approach for Week 6:**
 
 1. Set up pySigma pipeline targeting in-process evaluation against Python dicts
-2. Curate initial Sigma rule set: 20–50 high-confidence Windows rules covering:
+2. Curate initial Sigma rule set: 20â€“50 high-confidence Windows rules covering:
    - Encoded PowerShell execution (T1059.001)
    - LOLBIN abuse (T1218)
    - Suspicious parent-child process relationships (T1055)
@@ -246,7 +246,7 @@ Implement the feature derivation rules from `security-data-contract.md` Section 
 PostgreSQL `detection_results` table (conceptual DDL):
 
 ```sql
--- Conceptual schema only — not implemented
+-- Conceptual schema only â€” not implemented
 CREATE TABLE detection_results (
   detection_id      UUID PRIMARY KEY,
   created_at        TIMESTAMPTZ NOT NULL,
@@ -277,12 +277,12 @@ Event correlation (linking related events across time and sources) is a **future
 
 | Correlation anchor | Field | Preserved |
 |-------------------|-------|---------|
-| Same host | `host` | Yes — required field |
-| Same user | `user` | Yes — optional field |
-| Same IP pair | `source_ip` + `destination_ip` | Yes — optional fields |
-| Same process chain | `metadata.pid` + `metadata.parent_pid` | Yes — source-specific metadata |
-| Same Zeek connection | `metadata.source_fields.uid` | Yes — source_fields preserved |
-| Time window | `timestamp` | Yes — required field |
+| Same host | `host` | Yes â€” required field |
+| Same user | `user` | Yes â€” optional field |
+| Same IP pair | `source_ip` + `destination_ip` | Yes â€” optional fields |
+| Same process chain | `metadata.pid` + `metadata.parent_pid` | Yes â€” source-specific metadata |
+| Same Zeek connection | `metadata.source_fields.uid` | Yes â€” source_fields preserved |
+| Time window | `timestamp` | Yes â€” required field |
 
 ### Testing Requirements
 
@@ -314,13 +314,13 @@ Detection Results from PostgreSQL `detection_results` table (Week 6 output).
 
 ### Alert Creation
 
-Implement alert deduplication and Alert object creation per `detection-pipeline.md` §3.6.
+Implement alert deduplication and Alert object creation per `detection-pipeline.md` Â§3.6.
 
 **Deduplication hash key:** `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))`
 
 **Deduplication implementation:**
-- Redis stores `{dedup_hash → alert_id}` with TTL = `dedup_window_seconds`
-- On Detection Result: compute hash → check Redis
+- Redis stores `{dedup_hash â†’ alert_id}` with TTL = `dedup_window_seconds`
+- On Detection Result: compute hash â†’ check Redis
   - Cache hit: increment `alert.count` in PostgreSQL; do not create new alert
   - Cache miss: create new alert; write to Redis
 
@@ -334,8 +334,8 @@ Implement basic alert-to-incident grouping:
 
 **Incident status transitions:**
 ```
-new → investigating → contained → closed
-         ↓
+new â†’ investigating â†’ contained â†’ closed
+         â†“
     false_positive
 ```
 
@@ -358,7 +358,7 @@ The following REST endpoints are required for Shreyash's frontend. Exact API con
 
 **Decision to be confirmed by DJ:** WebSocket push vs. polling REST.
 
-**If WebSocket:** Server sends alert notification on alert creation; frontend subscribes to `/ws/alerts`.  
+**If WebSocket:** Server sends alert notification on alert creation; frontend subscribes to `/ws/alerts`.
 **If polling:** Frontend polls `/api/v1/alerts?since=<timestamp>` on a configurable interval.
 
 The choice affects Redis usage (WebSocket connection state) and backend architecture. DJ must confirm this by Week 7 start.
@@ -419,7 +419,7 @@ For event and alert search to be useful:
 
 ## Phase 2 Out of Scope
 
-The following capabilities are explicitly excluded from Phase 2 (Weeks 4–7):
+The following capabilities are explicitly excluded from Phase 2 (Weeks 4â€“7):
 
 | Capability | Reason |
 |------------|--------|
@@ -433,4 +433,4 @@ The following capabilities are explicitly excluded from Phase 2 (Weeks 4–7):
 
 ---
 
-*Document created by Pranjal — Day 2. Week-level plans require DJ sign-off on infrastructure timeline before work begins.*
+*Document created by Pranjal â€” Day 2. Week-level plans require DJ sign-off on infrastructure timeline before work begins.*
