@@ -228,7 +228,7 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
 
 - **Activation Policy & Default Safety (`backend/app/detection/sigma_factory.py`):**
   - `Settings.SIGMA_DETECTION_ENABLED` remains `false` by default; `IngestionService.ingest_envelope(..., detection_hook=None)` and `KafkaIngestionBridge(..., detection_hook=None)` retain `None` signature defaults so direct calls without injection stay inert.
-  - Explicit opt-in activation flows exclusively through `resolve_safe_runtime_detection_hook()` and `resolve_app_runtime_detection_hook()`, backed by the validated 21-rule curated Sigma catalog (`backend/app/detection/rules_sigma`).
+  - Explicit opt-in activation flows exclusively through `resolve_safe_runtime_detection_hook()` and `resolve_app_runtime_detection_hook()`, backed by the validated 31-rule curated Sigma catalog (`21` baseline/Day 39 rules + `10` Day 40 Batch 2 rules in `backend/app/detection/rules_sigma`).
   - **Fail-Safe Guarding:** Invalid `SigmaConfig`, strict invalid-rule policy failures (`SIGMA_FAIL_ON_INVALID_RULES=true` -> `SigmaStrictLoadError`), fatal directory/path containment issues, zero valid rules loaded alongside loader errors, or unexpected `SigmaDetectionEngine` initialization errors log sanitized diagnostics (`type(exc).__name__` / rule counts only, zero raw paths or secrets) and resolve to `None` so HTTP and Kafka ingestion remain operational.
 
 - **Dependency-Injection & Lifecycle Wiring:**

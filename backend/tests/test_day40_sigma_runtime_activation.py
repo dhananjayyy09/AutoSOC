@@ -182,9 +182,9 @@ def test_day40_sigma_disabled_by_default_and_no_runtime_hook_injected() -> None:
     assert default_settings.SIGMA_DETECTION_ENABLED is False
     assert settings.SIGMA_DETECTION_ENABLED is False
 
-    # Confirm 21-rule catalog loads cleanly via read-only config while runtime remains inert
+    # Confirm combined 31-rule catalog loads cleanly via read-only config while runtime remains inert
     report = load_sigma_rules_from_config(default_settings.build_sigma_config())
-    assert report.loaded_count == 21
+    assert report.loaded_count >= 31
     assert report.issue_count == 0
 
     assert resolve_runtime_detection_hook(default_settings) is None
@@ -214,7 +214,7 @@ def test_day40_sigma_disabled_by_default_and_no_runtime_hook_injected() -> None:
             st_body = st.json()
             assert st_body["runtime_enabled"] is False
             assert st_body["status"] == "disabled"
-            assert st_body["loaded_rules_count"] == 21
+            assert st_body["loaded_rules_count"] == report.loaded_count
             assert st_body["http_ingestion_hook_active"] is False
             assert st_body["kafka_ingestion_hook_active"] is False
 
@@ -279,7 +279,11 @@ def test_day40_enabled_with_valid_rules_initializes_and_detects_via_http_and_kaf
             assert st["runtime_enabled"] is True
             assert st["engine_available"] is True
             assert st["status"] == "ready"
-            assert st["loaded_rules_count"] == 21
+            assert st["loaded_rules_count"] >= 31
+            assert (
+                client.get("/api/v1/detections/rules/sigma").json()["total"]
+                == st["loaded_rules_count"]
+            )
             assert st["http_ingestion_hook_active"] is True
             assert st["kafka_ingestion_hook_active"] is True
 
@@ -289,6 +293,25 @@ def test_day40_enabled_with_valid_rules_initializes_and_detects_via_http_and_kaf
             assert r1.json()["normalization_status"] == "normalized"
             assert len(session.detection_result_rows) >= 1
             assert load_calls == init_loads  # Not reparsed per request
+
+            # Integrated Day 40 Batch 2 rule (T1053.005 schtasks) evaluates cleanly under runtime hook
+            r_batch2 = client.post(
+                "/api/v1/events/ingest",
+                json=_make_sysmon_ps_envelope(
+                    "day40-http-batch2",
+                    image=r"C:\Windows\System32\schtasks.exe",
+                    command_line='schtasks.exe /create /tn "Day40Batch2" /tr "powershell.exe -NoP -File C:\\Users\\Public\\p.ps1" /sc onlogon',
+                ),
+            )
+            assert r_batch2.status_code == 201
+            batch2_ev_id = r_batch2.json()["event_id"]
+            assert any(
+                row.source_event_id == batch2_ev_id
+                and row.detector_id == "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d4009"
+                and "T1053.005" in row.mitre_techniques
+                for row in session.detection_result_rows
+            )
+            assert load_calls == init_loads
 
             # Second request with benign payload still reuses cached hook and emits zero matches
             before_count = len(session.detection_result_rows)
