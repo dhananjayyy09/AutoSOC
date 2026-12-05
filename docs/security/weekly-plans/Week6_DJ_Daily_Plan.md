@@ -79,8 +79,10 @@ Deliver typed Sigma configuration (`Settings` + immutable `SigmaConfig`), canoni
 - **`VERIFIED`** Extended `backend/app/detection/sigma_pipeline.py` with `load_sigma_rule_file`, `max_rules` / `max_rule_bytes` / `trusted_root` / `allowed_extensions` enforcement, symlink detection before file reads, duplicate-ID/extension/directory diagnostics (`SigmaLoadReport` / `SigmaLoadIssue`), and verified all 9 curated rules under `backend/app/detection/rules_sigma/`.
 - **`VERIFIED`** Implemented `backend/app/detection/sigma_factory.py` (`SigmaEngineBundle`, `build_sigma_config`, `load_sigma_rules_from_config`, `create_sigma_engine_bundle`, `resolve_runtime_detection_hook`) validating configuration upfront, skipping rule loads and engine instantiation when disabled, enforcing `fail_on_invalid_rules`, and leaving HTTP `/api/v1/events/ingest` and `KafkaIngestionBridge` disabled by default (`detection_hook=None`).
 
+- **`VERIFIED`** Consolidated `DEFAULT_SIGMA_RULES_DIR = DEFAULT_RULES_DIR` (`sigma_pipeline.py`) and hardened `SigmaDetectionEngine.from_directory()` (`sigma_engine.py`) during Central Integration (`integration/day38`) so alternate engine loading enforces `DEFAULT_TRUSTED_ROOT`/`DEFAULT_SIGMA_MAX_RULES` defaults, rejects blank strings without `Path(".")` fallback, and forwards containment/bounds cleanly (`test_day38_central_integration.py`).
+
 ### Expected Files / Components
-- `backend/app/core/config.py`, `backend/app/detection/sigma_config.py`, `backend/app/detection/sigma_pipeline.py`, `backend/app/detection/sigma_factory.py`, `backend/tests/test_day38_sigma_config_loader_factory.py`
+- `backend/app/core/config.py`, `backend/app/detection/sigma_config.py`, `backend/app/detection/sigma_pipeline.py`, `backend/app/detection/sigma_factory.py`, `backend/app/detection/sigma_engine.py`, `backend/tests/test_day38_sigma_config_loader_factory.py`, `backend/tests/test_day38_central_integration.py`
 
 ### Dependencies & Coordination
 - Consumes Pranjal's curated 9-rule Sigma catalog (`backend/app/detection/rules_sigma/`), `SigmaDetectionEngine`, and reconciled Day 37 `explanation_data` / `rule_metadata` contract (`697c95d`); preserves DJ/Shreyash HTTP & Kafka boundaries untouched until explicit activation days.

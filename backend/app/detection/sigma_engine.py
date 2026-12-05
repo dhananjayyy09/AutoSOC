@@ -57,9 +57,15 @@ from app.detection.schemas import (
     EvidenceItem,
     SourceEventRef,
 )
+from app.detection.sigma_config import (
+    DEFAULT_SIGMA_MAX_RULES,
+    DEFAULT_SIGMA_RULE_EXTENSIONS,
+    DEFAULT_TRUSTED_ROOT,
+)
 from app.detection.sigma_pipeline import (
     DEFAULT_SIGMA_RULES_DIR,
     LoadedSigmaRule,
+    MAX_SIGMA_YAML_BYTES,
     SigmaLoadReport,
     SigmaRuleMetadata,
     load_sigma_rules_from_directory,
@@ -719,13 +725,36 @@ class SigmaDetectionEngine:
         directory: Optional[Union[Path, str]] = None,
         *,
         feature_extractor: Optional[FeatureExtractorProtocol] = None,
+        trusted_root: Optional[Path] = None,
+        allowed_extensions: Sequence[str] = DEFAULT_SIGMA_RULE_EXTENSIONS,
+        max_rules: Optional[int] = None,
+        max_rule_bytes: int = MAX_SIGMA_YAML_BYTES,
     ) -> Tuple["SigmaDetectionEngine", SigmaLoadReport]:
         """
         Controlled read-only factory loading rules from `directory` (or `DEFAULT_SIGMA_RULES_DIR`)
-        without mutating global settings or activating runtime ingestion hooks automatically.
+        via `load_sigma_rules_from_directory` containment/bounds checks without mutating global
+        settings or activating runtime ingestion hooks automatically.
         """
-        target_dir = Path(directory) if directory is not None else DEFAULT_SIGMA_RULES_DIR
-        report = load_sigma_rules_from_directory(target_dir)
+        target_dir: Union[Path, str] = (
+            directory if directory is not None else DEFAULT_SIGMA_RULES_DIR
+        )
+        effective_trusted = (
+            trusted_root
+            if trusted_root is not None
+            else (DEFAULT_TRUSTED_ROOT if directory is None else None)
+        )
+        effective_max_rules = (
+            max_rules
+            if max_rules is not None
+            else (DEFAULT_SIGMA_MAX_RULES if directory is None else None)
+        )
+        report = load_sigma_rules_from_directory(
+            target_dir,
+            trusted_root=effective_trusted,
+            allowed_extensions=allowed_extensions,
+            max_rules=effective_max_rules,
+            max_rule_bytes=max_rule_bytes,
+        )
         engine = cls(report.rules, feature_extractor=feature_extractor)
         return engine, report
 
