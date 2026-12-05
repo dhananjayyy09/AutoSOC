@@ -13,6 +13,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.detection.schemas import DetectionResult, DetectorTypeEnum
+from app.detection.sigma_pipeline import SigmaLogsourceSpec
 from app.events.query_contract import (
     DEFAULT_QUERY_LIMIT,
     DEFAULT_QUERY_OFFSET,
@@ -27,6 +29,11 @@ from app.events.query_contract import (
 from app.events.validation import has_unsafe_control_chars
 
 MAX_RULE_ID_LENGTH = 64
+MAX_DETECTOR_ID_LENGTH = 128
+MAX_SIGMA_FILTER_TOKEN_LENGTH = 64
+MAX_SIGMA_DESCRIPTION_LENGTH = 512
+MAX_SIGMA_DIAGNOSTICS_ITEMS = 64
+MAX_SIGMA_DIAGNOSTIC_MESSAGE_LENGTH = 256
 MAX_SUMMARY_LENGTH = 512
 MAX_LIFECYCLE_REASON_LENGTH = 500
 DEFAULT_EVALUATION_EVENT_LIMIT = 500
@@ -34,6 +41,8 @@ MAX_EVALUATION_EVENT_LIMIT = 2000
 MAX_EVALUATION_RULE_IDS = 32
 
 _RULE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_DETECTOR_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_SIGMA_FILTER_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 class DetectionStatusEnum(str, Enum):
@@ -527,3 +536,297 @@ class DetectionLifecycleHistoryListResponse(BaseModel):
     limit: int
     offset: int = Field(default=0, ge=0)
     has_more: bool = False
+
+
+class DetectionResultSortField(str, Enum):
+    """Allowlisted sortable columns on persisted `detection_results`."""
+
+    CREATED_AT = "created_at"
+    EVENT_TIMESTAMP = "event_timestamp"
+    SEVERITY = "severity"
+    CONFIDENCE = "confidence"
+    DETECTOR_ID = "detector_id"
+    DETECTOR_TYPE = "detector_type"
+
+
+DETECTION_RESULT_SORT_TO_COLUMN_NAME: Dict[DetectionResultSortField, str] = {
+    DetectionResultSortField.CREATED_AT: "created_at",
+    DetectionResultSortField.EVENT_TIMESTAMP: "event_timestamp",
+    DetectionResultSortField.SEVERITY: "severity",
+    DetectionResultSortField.CONFIDENCE: "confidence",
+    DetectionResultSortField.DETECTOR_ID: "detector_id",
+    DetectionResultSortField.DETECTOR_TYPE: "detector_type",
+}
+
+
+class DetectionResultQueryParams(BaseModel):
+    """
+    Validated query contract for `GET /api/v1/detections/results`.
+
+    Supports `detector_id` (max 128 chars) strictly separate from legacy Day 28
+    `rule_id` (max 64 chars) and rejects unknown query parameters.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_event_id: Optional[str] = None
+    detector_id: Optional[str] = None
+    detector_type: Optional[DetectorTypeEnum] = None
+    severity: Optional[int] = Field(default=None, ge=1, le=5)
+    min_severity: Optional[int] = Field(default=None, ge=1, le=5)
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    sort_by: DetectionResultSortField = DetectionResultSortField.CREATED_AT
+    sort_order: SortOrderEnum = SortOrderEnum.DESC
+    limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
+    offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre_normalize_inputs(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        for int_field in ("severity", "min_severity", "limit", "offset"):
+            if int_field in cleaned and isinstance(cleaned[int_field], bool):
+                raise ValueError(f"{int_field} must be an integer")
+        for opt_field in (
+            "source_event_id",
+            "detector_id",
+            "detector_type",
+            "start_time",
+            "end_time",
+        ):
+            val = cleaned.get(opt_field)
+            if isinstance(val, str) and not val.strip():
+                cleaned[opt_field] = None
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_all(self) -> "DetectionResultQueryParams":
+        cleaned_event_id = _clean_optional_str(self.source_event_id, "source_event_id")
+        if cleaned_event_id is not None:
+            canonical_event_id = parse_detection_uuid(cleaned_event_id)
+            if canonical_event_id is None:
+                raise ValueError("source_event_id must be a valid UUID v4")
+            self.source_event_id = canonical_event_id
+        else:
+            self.source_event_id = None
+
+        cleaned_detector_id = _clean_optional_str(self.detector_id, "detector_id")
+        if cleaned_detector_id is not None:
+            if (
+                len(cleaned_detector_id) > MAX_DETECTOR_ID_LENGTH
+                or has_unsafe_control_chars(cleaned_detector_id)
+                or not _DETECTOR_ID_PATTERN.match(cleaned_detector_id)
+            ):
+                raise ValueError(
+                    "detector_id must be 1-128 chars starting with alphanumeric and containing only alphanumeric, '.', '_', ':', or '-' characters"
+                )
+            self.detector_id = cleaned_detector_id
+        else:
+            self.detector_id = None
+
+        self.detector_type = _validate_enum_field(
+            self.detector_type, DetectorTypeEnum, "detector_type"
+        )
+        if self.severity is not None:
+            self.severity = _validate_int_bound(
+                self.severity, "severity", min_val=1, max_val=5
+            )
+        if self.min_severity is not None:
+            self.min_severity = _validate_int_bound(
+                self.min_severity, "min_severity", min_val=1, max_val=5
+            )
+        if (
+            self.severity is not None
+            and self.min_severity is not None
+            and self.min_severity > self.severity
+        ):
+            raise ValueError("min_severity must be less than or equal to severity")
+
+        self.start_time = _parse_utc_query_timestamp(self.start_time, "start_time")
+        self.end_time = _parse_utc_query_timestamp(self.end_time, "end_time")
+        if self.start_time is not None and self.end_time is not None:
+            if self.start_time > self.end_time:
+                raise ValueError("start_time must be less than or equal to end_time")
+
+        sort_by_val = _validate_enum_field(
+            self.sort_by, DetectionResultSortField, "sort_by"
+        )
+        self.sort_by = (
+            sort_by_val
+            if sort_by_val is not None
+            else DetectionResultSortField.CREATED_AT
+        )
+        sort_order_raw = (
+            self.sort_order.lower()
+            if isinstance(self.sort_order, str)
+            else self.sort_order
+        )
+        sort_order_val = _validate_enum_field(
+            sort_order_raw, SortOrderEnum, "sort_order"
+        )
+        self.sort_order = (
+            sort_order_val if sort_order_val is not None else SortOrderEnum.DESC
+        )
+
+        self.limit = _validate_int_bound(
+            self.limit, "limit", min_val=1, max_val=MAX_QUERY_LIMIT
+        )
+        self.offset = _validate_int_bound(
+            self.offset, "offset", min_val=0, max_val=MAX_QUERY_OFFSET
+        )
+        return self
+
+
+class DetectionResultListResponse(BaseModel):
+    """Bounded, paginated list of persisted per-event DetectionResult items."""
+
+    items: List[DetectionResult]
+    count: int = Field(ge=0)
+    total: int = Field(default=0, ge=0)
+    limit: int = Field(ge=1, le=MAX_QUERY_LIMIT)
+    offset: int = Field(default=0, ge=0, le=MAX_QUERY_OFFSET)
+    has_more: bool = False
+
+
+class SigmaRuleLevelEnum(str, Enum):
+    """Canonical Sigma rule severity levels."""
+
+    INFORMATIONAL = "informational"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class SigmaRuleCatalogQueryParams(BaseModel):
+    """Validated query parameters for `GET /api/v1/detections/rules/sigma`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level: Optional[SigmaRuleLevelEnum] = None
+    status: Optional[str] = None
+    product: Optional[str] = None
+    category: Optional[str] = None
+    service: Optional[str] = None
+    limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
+    offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre_normalize_inputs(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        for int_field in ("limit", "offset"):
+            if int_field in cleaned and isinstance(cleaned[int_field], bool):
+                raise ValueError(f"{int_field} must be an integer")
+        for opt_field in ("level", "status", "product", "category", "service"):
+            val = cleaned.get(opt_field)
+            if isinstance(val, str) and not val.strip():
+                cleaned[opt_field] = None
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_all(self) -> "SigmaRuleCatalogQueryParams":
+        self.level = _validate_enum_field(
+            self.level, SigmaRuleLevelEnum, "level"
+        )
+        for field_name in ("status", "product", "category", "service"):
+            raw_val = getattr(self, field_name)
+            cleaned_val = _clean_optional_str(raw_val, field_name)
+            if cleaned_val is not None:
+                if (
+                    len(cleaned_val) > MAX_SIGMA_FILTER_TOKEN_LENGTH
+                    or has_unsafe_control_chars(cleaned_val)
+                    or not _SIGMA_FILTER_TOKEN_PATTERN.match(cleaned_val)
+                ):
+                    raise ValueError(
+                        f"{field_name} must be 1-{MAX_SIGMA_FILTER_TOKEN_LENGTH} alphanumeric/'.'/'_'/'-' characters"
+                    )
+                setattr(self, field_name, cleaned_val.lower())
+            else:
+                setattr(self, field_name, None)
+
+        self.limit = _validate_int_bound(
+            self.limit, "limit", min_val=1, max_val=MAX_QUERY_LIMIT
+        )
+        self.offset = _validate_int_bound(
+            self.offset, "offset", min_val=0, max_val=MAX_QUERY_OFFSET
+        )
+        return self
+
+
+class SigmaRuleCatalogItem(BaseModel):
+    """
+    Sanitized, read-only Sigma rule catalog entry exposed via API.
+    Intentionally excludes filesystem paths (`source_path`, `rules_dir`),
+    raw YAML content, secrets, and internal exceptions.
+    """
+
+    rule_id: str
+    title: str
+    description: str = Field(max_length=MAX_SIGMA_DESCRIPTION_LENGTH)
+    author: Optional[str] = None
+    status: str
+    level: str
+    severity: int = Field(ge=1, le=5)
+    logsource: SigmaLogsourceSpec
+    target_event_types: List[str] = Field(default_factory=list)
+    mitre_tactics: List[str] = Field(default_factory=list)
+    mitre_techniques: List[str] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+    rule_version: str
+    rule_hash: str
+
+
+class SigmaRuleCatalogListResponse(BaseModel):
+    """Bounded, paginated read-only Sigma rule catalog response."""
+
+    items: List[SigmaRuleCatalogItem]
+    count: int = Field(ge=0)
+    total: int = Field(default=0, ge=0)
+    limit: int = Field(ge=1, le=MAX_QUERY_LIMIT)
+    offset: int = Field(default=0, ge=0, le=MAX_QUERY_OFFSET)
+    has_more: bool = False
+    runtime_enabled: bool = False
+    engine_available: bool = False
+    catalog_available: bool = False
+
+
+class SigmaEngineStatusEnum(str, Enum):
+    """Sanitized operational status for Sigma detection subsystem."""
+
+    DISABLED = "disabled"
+    READY = "ready"
+    DEGRADED = "degraded"
+    UNAVAILABLE = "unavailable"
+
+
+class SigmaDiagnosticIssueSummary(BaseModel):
+    """Sanitized Sigma rule loading or configuration diagnostic without paths or secrets."""
+
+    source_name: str = Field(max_length=128)
+    error_type: str = Field(max_length=64)
+    message: str = Field(max_length=MAX_SIGMA_DIAGNOSTIC_MESSAGE_LENGTH)
+
+
+class SigmaEngineStatusResponse(BaseModel):
+    """Read-only operational status snapshot for Sigma detection (never activates hooks)."""
+
+    configured: bool
+    engine_available: bool
+    catalog_available: bool
+    runtime_enabled: bool
+    status: SigmaEngineStatusEnum
+    loaded_rules_count: int = Field(ge=0)
+    invalid_rules_count: int = Field(ge=0)
+    http_ingestion_hook_active: bool = False
+    kafka_ingestion_hook_active: bool = False
+    diagnostics: List[SigmaDiagnosticIssueSummary] = Field(default_factory=list)
+    diagnostic_message: Optional[str] = Field(
+        default=None, max_length=MAX_SIGMA_DIAGNOSTIC_MESSAGE_LENGTH
+    )
+    checked_at: str

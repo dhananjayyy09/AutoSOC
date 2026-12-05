@@ -22,8 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
+from app.detection.contracts import (
+    DETECTION_RESULT_SORT_TO_COLUMN_NAME,
+    DetectionResultSortField,
+)
 from app.detection.models import DetectionResultRecord
 from app.detection.repository import _release_read_transaction, _safe_rollback
+from app.events.query_contract import SortOrderEnum
 from app.events.validation import (
     MAX_METADATA_BYTES,
     MAX_METADATA_KEY_LENGTH,
@@ -545,19 +550,42 @@ async def list_detection_results_for_event(
         raise DetectionResultPersistenceError("Failed to list detection results for event") from exc
 
 
+_RESULT_SORT_COLUMN_MAP = {
+    sort_field: getattr(DetectionResultRecord, col_name)
+    for sort_field, col_name in DETECTION_RESULT_SORT_TO_COLUMN_NAME.items()
+}
+
+
+def _resolve_detection_result_sort(
+    sort_by: DetectionResultSortField, sort_order: SortOrderEnum
+) -> Tuple[Any, ...]:
+    sort_field = DetectionResultSortField(sort_by)
+    order_dir = SortOrderEnum(sort_order)
+    primary_col = _RESULT_SORT_COLUMN_MAP[sort_field]
+    if order_dir == SortOrderEnum.ASC:
+        return (primary_col.asc().nulls_last(), DetectionResultRecord.id.asc())
+    return (primary_col.desc().nulls_last(), DetectionResultRecord.id.desc())
+
+
 async def query_detection_results(
     session: AsyncSession,
     *,
     source_event_id: Optional[str] = None,
     detector_id: Optional[str] = None,
     detector_type: Optional[str] = None,
+    severity: Optional[int] = None,
     min_severity: Optional[int] = None,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    sort_by: DetectionResultSortField = DetectionResultSortField.CREATED_AT,
+    sort_order: SortOrderEnum = SortOrderEnum.DESC,
     limit: int = DEFAULT_DETECTION_RESULTS_LIMIT,
     offset: int = 0,
 ) -> Tuple[List[DetectionResultRecord], int]:
     """Query persisted detection results with bounded pagination and deterministic ordering."""
     safe_limit = max(1, min(int(limit), MAX_DETECTION_RESULTS_LIMIT))
     safe_offset = max(0, int(offset))
+    order_clauses = _resolve_detection_result_sort(sort_by, sort_order)
 
     filters = []
     if source_event_id is not None:
@@ -569,24 +597,38 @@ async def query_detection_results(
         filters.append(DetectionResultRecord.detector_id == detector_id.strip())
     if isinstance(detector_type, str) and detector_type.strip():
         filters.append(DetectionResultRecord.detector_type == detector_type.strip())
+    if severity is not None:
+        filters.append(DetectionResultRecord.severity == int(severity))
     if min_severity is not None:
         filters.append(DetectionResultRecord.severity >= int(min_severity))
+    if isinstance(start_time, str) and start_time.strip():
+        filters.append(DetectionResultRecord.event_timestamp >= start_time.strip())
+    if isinstance(end_time, str) and end_time.strip():
+        filters.append(DetectionResultRecord.event_timestamp <= end_time.strip())
 
     try:
         count_stmt = select(func.count(DetectionResultRecord.id))
         if filters:
             count_stmt = count_stmt.where(*filters)
-        total = int((await session.scalar(count_stmt)) or 0)
+        total_raw = await session.scalar(count_stmt)
+        if total_raw is not None:
+            total = int(total_raw)
+            if total == 0 or safe_offset >= total:
+                return [], total
+        else:
+            total = 0
 
         rows_stmt = (
             select(DetectionResultRecord)
-            .order_by(DetectionResultRecord.created_at.desc(), DetectionResultRecord.id.desc())
+            .order_by(*order_clauses)
             .offset(safe_offset)
             .limit(safe_limit)
         )
         if filters:
             rows_stmt = rows_stmt.where(*filters)
         rows = list((await session.scalars(rows_stmt)).all())
+        if total_raw is None:
+            total = len(rows)
         return rows, total
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
