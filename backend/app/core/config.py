@@ -474,6 +474,57 @@ class Settings(BaseSettings):
     def validate_ti_generic_base_url(cls, value: Optional[str]) -> Optional[str]:
         return _validate_http_base_url(value, "TI_GENERIC_BASE_URL")
 
+    # Sigma Rule-Based Detection (Day 38 - disabled by default until activation week)
+    SIGMA_DETECTION_ENABLED: bool = False
+    SIGMA_RULES_DIR: Optional[str] = None
+    SIGMA_TRUSTED_ROOT: Optional[str] = None
+    SIGMA_RULE_EXTENSIONS: str = ".yml,.yaml"
+    SIGMA_MAX_RULES: int = Field(default=64, ge=1, le=512)
+    SIGMA_MAX_RULE_BYTES: int = Field(default=65_536, ge=1, le=1_048_576)
+    SIGMA_FAIL_ON_INVALID_RULES: bool = False
+
+    @field_validator("SIGMA_DETECTION_ENABLED", "SIGMA_FAIL_ON_INVALID_RULES", mode="before")
+    @classmethod
+    def _validate_sigma_bool_settings(cls, value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered == "true":
+                return True
+            if lowered == "false":
+                return False
+        raise ValueError("Sigma boolean setting must be true or false")
+
+    @field_validator("SIGMA_MAX_RULES", "SIGMA_MAX_RULE_BYTES", mode="before")
+    @classmethod
+    def _reject_bool_float_sigma_limits(cls, value: object) -> object:
+        if isinstance(value, (bool, float)):
+            raise ValueError("Sigma numeric limit must be an integer")
+        return value
+
+    @field_validator("SIGMA_RULE_EXTENSIONS", mode="before")
+    @classmethod
+    def _validate_sigma_rule_extensions(cls, value: object) -> str:
+        from app.detection.sigma_config import normalize_sigma_rule_extensions
+
+        return ",".join(normalize_sigma_rule_extensions(value))  # type: ignore[arg-type]
+
+    @field_validator("SIGMA_TRUSTED_ROOT", "SIGMA_RULES_DIR", mode="before")
+    @classmethod
+    def _validate_sigma_optional_path(cls, value: object) -> Optional[str]:
+        if value is None:
+            return None
+        from app.detection.sigma_config import _coerce_safe_raw_path
+
+        return _coerce_safe_raw_path(value, "Sigma directory path")  # type: ignore[arg-type]
+
+    def build_sigma_config(self):
+        """Construct the validated immutable SigmaConfig bound to this Settings instance."""
+        from app.detection.sigma_config import SigmaConfig
+
+        return SigmaConfig.from_settings(self)
+
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
         extra="ignore",
@@ -508,6 +559,9 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"LOG_LEVEL must be one of {valid_levels}, got: {self.LOG_LEVEL!r}"
             )
+        from app.detection.sigma_config import SigmaConfig
+
+        SigmaConfig.from_settings(self)
         return self
 
 

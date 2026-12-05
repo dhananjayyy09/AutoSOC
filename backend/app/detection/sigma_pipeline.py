@@ -43,6 +43,18 @@ from sigma.types import (
 )
 import yaml
 
+from app.detection.sigma_config import (
+    DEFAULT_RULES_DIR,
+    DEFAULT_SIGMA_RULE_EXTENSIONS,
+    DEFAULT_TRUSTED_ROOT,
+    MAX_SIGMA_MAX_RULE_BYTES,
+    MAX_SIGMA_MAX_RULES,
+    SigmaConfigurationError,
+    SigmaPathSecurityError,
+    normalize_sigma_rule_extensions,
+    resolve_safe_rule_directory,
+    resolve_safe_rule_file,
+)
 from app.events.validation import has_unsafe_control_chars
 
 MAX_SIGMA_YAML_BYTES = 65_536
@@ -445,6 +457,22 @@ class SigmaLoadReport:
     rules: Tuple[LoadedSigmaRule, ...]
     issues: Tuple[SigmaLoadIssue, ...]
 
+    @property
+    def loaded_count(self) -> int:
+        return len(self.rules)
+
+    @property
+    def issue_count(self) -> int:
+        return len(self.issues)
+
+    @property
+    def has_issues(self) -> bool:
+        return bool(self.issues)
+
+    @property
+    def rule_ids(self) -> Tuple[str, ...]:
+        return tuple(rule.metadata.rule_id for rule in self.rules)
+
 
 def build_autosoc_sigma_pipeline() -> ProcessingPipeline:
     """Construct the canonical pySigma ProcessingPipeline targeting AutoSOC normalized/feature dicts."""
@@ -742,25 +770,118 @@ def parse_sigma_rule_yaml(
     )
 
 
+def _validate_rule_size_limit(max_rule_bytes: int) -> int:
+    if isinstance(max_rule_bytes, bool) or not isinstance(max_rule_bytes, int):
+        raise SigmaConfigurationError("max_rule_bytes must be an integer")
+    if max_rule_bytes < 1 or max_rule_bytes > MAX_SIGMA_MAX_RULE_BYTES:
+        raise SigmaConfigurationError(
+            f"max_rule_bytes must be within [1, {MAX_SIGMA_MAX_RULE_BYTES}], got {max_rule_bytes}"
+        )
+    return max_rule_bytes
+
+
+def _load_validated_rule_file(
+    resolved_file: Path,
+    *,
+    max_rule_bytes: int,
+    pipeline: ProcessingPipeline,
+) -> LoadedSigmaRule:
+    raw_size = resolved_file.stat().st_size
+    if raw_size > max_rule_bytes:
+        raise SigmaParseError(f"Rule file exceeds max size ({max_rule_bytes} bytes)")
+    raw_bytes = resolved_file.read_bytes()
+    if len(raw_bytes) > max_rule_bytes:
+        raise SigmaParseError(f"Rule file exceeds max size ({max_rule_bytes} bytes)")
+    content = raw_bytes.decode("utf-8")
+    return parse_sigma_rule_yaml(
+        content,
+        pipeline=pipeline,
+        source_name=resolved_file.name,
+    )
+
+
+def load_sigma_rule_file(
+    file_path: Path,
+    *,
+    rules_dir: Optional[Path] = None,
+    trusted_root: Optional[Path] = None,
+    allowed_extensions: Sequence[str] = DEFAULT_SIGMA_RULE_EXTENSIONS,
+    max_rule_bytes: int = MAX_SIGMA_YAML_BYTES,
+    pipeline: Optional[ProcessingPipeline] = None,
+) -> LoadedSigmaRule:
+    """
+    Safely load and validate a single Sigma rule file within a contained directory.
+    Enforces canonical path containment, extension checks, symlink rejection, and byte ceiling.
+    """
+    effective_max_bytes = _validate_rule_size_limit(max_rule_bytes)
+    effective_rules_dir = rules_dir if rules_dir is not None else DEFAULT_RULES_DIR
+    effective_trusted_root = (
+        trusted_root
+        if trusted_root is not None
+        else (rules_dir if rules_dir is not None else DEFAULT_TRUSTED_ROOT)
+    )
+    resolved_file = resolve_safe_rule_file(
+        file_path,
+        rules_dir=effective_rules_dir,
+        trusted_root=effective_trusted_root,
+        allowed_extensions=allowed_extensions,
+    )
+    active_pipeline = pipeline or build_autosoc_sigma_pipeline()
+    return _load_validated_rule_file(
+        resolved_file,
+        max_rule_bytes=effective_max_bytes,
+        pipeline=active_pipeline,
+    )
+
+
 def load_sigma_rules_from_directory(
     directory: Path,
     *,
     pipeline: Optional[ProcessingPipeline] = None,
+    trusted_root: Optional[Path] = None,
+    allowed_extensions: Sequence[str] = DEFAULT_SIGMA_RULE_EXTENSIONS,
+    max_rules: Optional[int] = None,
+    max_rule_bytes: int = MAX_SIGMA_YAML_BYTES,
 ) -> SigmaLoadReport:
     """
     Read-only deterministic loader for Sigma `.yml`/`.yaml` files within `directory`.
-    Enforces containment against path traversal/symlinks escaping `directory` and
-    records invalid/unsupported files cleanly without crashing caller execution.
+    Enforces containment against path traversal, UNC/drive escapes, and symlinks,
+    bounds loaded rule count and byte size, and exposes structured load diagnostics.
     """
-    resolved_root = Path(directory).resolve()
-    if not resolved_root.exists() or not resolved_root.is_dir():
+    try:
+        allowed_exts = normalize_sigma_rule_extensions(allowed_extensions)
+        effective_max_bytes = _validate_rule_size_limit(max_rule_bytes)
+        if max_rules is not None:
+            if isinstance(max_rules, bool) or not isinstance(max_rules, int):
+                raise SigmaConfigurationError("max_rules must be an integer")
+            if max_rules < 1 or max_rules > MAX_SIGMA_MAX_RULES:
+                raise SigmaConfigurationError(
+                    f"max_rules must be within [1, {MAX_SIGMA_MAX_RULES}], got {max_rules}"
+                )
+    except SigmaConfigurationError as exc:
         return SigmaLoadReport(
             rules=(),
             issues=(
                 SigmaLoadIssue(
                     source_name=str(directory),
-                    error_type="directory_missing",
-                    message="Sigma rule directory does not exist",
+                    error_type="invalid_config",
+                    message=str(exc),
+                ),
+            ),
+        )
+
+    effective_root = trusted_root if trusted_root is not None else directory
+    try:
+        resolved_root = resolve_safe_rule_directory(directory, trusted_root=effective_root)
+    except SigmaPathSecurityError as exc:
+        err_type = "directory_missing" if "does not exist" in str(exc) else "path_security_error"
+        return SigmaLoadReport(
+            rules=(),
+            issues=(
+                SigmaLoadIssue(
+                    source_name=str(directory),
+                    error_type=err_type,
+                    message=str(exc),
                 ),
             ),
         )
@@ -770,34 +891,80 @@ def load_sigma_rules_from_directory(
     issues: List[SigmaLoadIssue] = []
     seen_ids: set[str] = set()
 
-    yaml_files = sorted(
-        p
-        for p in resolved_root.iterdir()
-        if p.is_file() and p.suffix.lower() in (".yml", ".yaml")
-    )
-    for file_path in yaml_files:
-        resolved_file = file_path.resolve()
-        if os.path.commonpath([str(resolved_root), str(resolved_file)]) != str(resolved_root):
+    entries = sorted(resolved_root.iterdir(), key=lambda p: p.name)
+    for entry in entries:
+        if entry.is_symlink():
             issues.append(
                 SigmaLoadIssue(
-                    source_name=file_path.name,
-                    error_type="path_traversal",
-                    message="Rule file resolves outside read-only rules directory",
+                    source_name=entry.name,
+                    error_type="symlink_disallowed",
+                    message="Symbolic links are not permitted inside Sigma rule directory",
+                )
+            )
+            continue
+
+        if entry.is_dir():
+            issues.append(
+                SigmaLoadIssue(
+                    source_name=entry.name,
+                    error_type="unexpected_directory",
+                    message="Subdirectories are not loaded as Sigma rule files",
+                )
+            )
+            continue
+
+        if not entry.is_file():
+            issues.append(
+                SigmaLoadIssue(
+                    source_name=entry.name,
+                    error_type="unsupported_entry",
+                    message="Non-regular entry ignored inside Sigma rule directory",
+                )
+            )
+            continue
+
+        if entry.suffix.lower() not in allowed_exts:
+            issues.append(
+                SigmaLoadIssue(
+                    source_name=entry.name,
+                    error_type="unsupported_extension",
+                    message=f"Unsupported Sigma rule file extension {entry.suffix!r}",
                 )
             )
             continue
 
         try:
-            raw_size = resolved_file.stat().st_size
-            if raw_size > MAX_SIGMA_YAML_BYTES:
-                raise SigmaParseError(
-                    f"Rule file exceeds max size ({MAX_SIGMA_YAML_BYTES} bytes)"
+            resolved_file = resolve_safe_rule_file(
+                entry,
+                rules_dir=resolved_root,
+                trusted_root=effective_root,
+                allowed_extensions=allowed_exts,
+            )
+        except SigmaPathSecurityError as exc:
+            issues.append(
+                SigmaLoadIssue(
+                    source_name=entry.name,
+                    error_type="path_traversal",
+                    message=str(exc),
                 )
-            content = resolved_file.read_text(encoding="utf-8")
-            loaded_rule = parse_sigma_rule_yaml(
-                content,
+            )
+            continue
+
+        if max_rules is not None and len(loaded_rules) >= max_rules:
+            issues.append(
+                SigmaLoadIssue(
+                    source_name=entry.name,
+                    error_type="rule_limit_exceeded",
+                    message=f"Maximum Sigma rule limit ({max_rules}) exceeded",
+                )
+            )
+            continue
+
+        try:
+            loaded_rule = _load_validated_rule_file(
+                resolved_file,
+                max_rule_bytes=effective_max_bytes,
                 pipeline=active_pipeline,
-                source_name=file_path.name,
             )
             if loaded_rule.metadata.rule_id in seen_ids:
                 raise SigmaParseError(
@@ -808,7 +975,7 @@ def load_sigma_rules_from_directory(
         except SigmaUnsupportedRuleError as exc:
             issues.append(
                 SigmaLoadIssue(
-                    source_name=file_path.name,
+                    source_name=entry.name,
                     error_type="unsupported_rule",
                     message=str(exc),
                 )
@@ -816,7 +983,7 @@ def load_sigma_rules_from_directory(
         except (SigmaParseError, UnicodeDecodeError, OSError) as exc:
             issues.append(
                 SigmaLoadIssue(
-                    source_name=file_path.name,
+                    source_name=entry.name,
                     error_type="parse_error",
                     message=str(exc),
                 )
