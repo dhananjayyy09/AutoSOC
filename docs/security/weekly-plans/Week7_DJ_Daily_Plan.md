@@ -152,3 +152,122 @@ Per [Week7_Implementation_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/
 
 ### Acceptance Criteria
 - Zero failing/skipped backend or frontend checks; clean Git history; live full-stack & browser E2E evidence recorded accurately; maintainer sign-off checklist prepared for Day 50 Phase 3 kickoff.
+
+---
+
+## Day 44 — Read-Only Gate Verification & Audit Report *(Hard Gate Triggered)*
+
+> **Execution Result:** **`BLOCKED_PENDING_WEEK6_ACCEPTANCE`** (plus unresolved Day 43 cross-developer ADRs).
+>
+> **Implementation Authorized?** **No** — Read-only inspection and verification only; zero branches created and zero application code, migrations (`010+`), APIs, tests, or runtime settings modified.
+
+### 1. Acceptance Gate Result & Evidence
+- **Gate Verdict:** **`BLOCKED_PENDING_WEEK6_ACCEPTANCE`** + unresolved Day 43 frozen contracts.
+- **Verified Missing Gate Conditions:**
+  1. **Formal Week 6 Maintainer Acceptance Absent:** [day42_integration_report.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day42_integration_report.md#L211-L213) Section 15 continues to state **`Formally Accepted? No`** (`Ready for Formal Acceptance?: Conditionally Ready`, Chrome DevTools host E2E `BLOCKED`, `DevToolsActivePort` missing). No maintainer acceptance sign-off record exists atop `a4edfb5` (`develop` Day 42) or `fb35941` (`develop` Day 43).
+  2. **All Week 7 Plans Remain Blocked Drafts:** [Week7_Implementation_Plan.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week7_Implementation_Plan.md), [Week7_DJ_Daily_Plan.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week7_DJ_Daily_Plan.md), [Week7_Pranjal_Daily_Plan.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week7_Pranjal_Daily_Plan.md), and [Week7_Shreyash_Daily_Plan.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week7_Shreyash_Daily_Plan.md) all explicitly retain **`BLOCKED_PENDING_WEEK6_ACCEPTANCE`**. Pranjal and Shreyash both halted at Day 43 read-only audits without signing off implementation branches.
+  3. **Unresolved Day 43 ADRs / Contract Freezes:** No committed or signed-off Day 43 ADR exists yet for:
+     - `AlertStatus` / `IncidentStatus` and snake_case DTO alignment between `schemas.py` (`open|acknowledged|closed|false_positive`) and [frontend/src/types/index.ts](file:///c:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts#L724-L751) (`open|investigating|resolved|false_positive`).
+     - `derive_rule_family()` resolution for curated Sigma UUID `detector_id`s sharing `6d4a8e21-8f2c-*`.
+     - Host sentinel (`"unknown"`) vs rejection policy and nullable `event_timestamp` precedence (`event_timestamp -> source_event_ref["timestamp"] -> created_at`) + `MIN_SEVERITY_TO_ALERT`.
+     - Real-time protocol confirmation (`GET /api/v1/alerts?since=` baseline vs pre-accept ticketed `WS /api/v1/ws/alerts` + Redis Pub/Sub).
+     - Auth/RBAC (`backend/app/auth/` & `backend/app/audit/` empty stubs, zero JWT/hash dependencies in [backend/requirements.txt](file:///c:/Users/ACER/Downloads/AutoSOC/backend/requirements.txt)), CSRF model, Redis rate limiting, and `903`-test legacy compatibility policy.
+
+### 2. Repository Root, Branch, HEAD & Baseline
+- **Repository Root:** `C:/Users/ACER/Downloads/AutoSOC`
+- **Current Branch & `HEAD`:** `develop` tracking `origin/develop` at `fb35941` (`merge: integrate AutoSOC Day 43`), merging `4d421ab` (`origin/integration/day43`; Pranjal `eeb0d77 -> 7d042ca` and Shreyash `fe52069`) atop `a4edfb5` (`merge: integrate AutoSOC Day 42` / `509ba25`).
+- **Working Tree & Stashes Before Edit:** Clean working tree (`git diff --stat`, `git diff --cached --stat`, `git diff --name-only --diff-filter=U` all empty; `.git/MERGE_HEAD = False`, `.git/REBASE_HEAD = False`, `.git/CHERRY_PICK_HEAD = False`). Preserved `stash@{0}` and `stash@{1}` plus historical refs (`feature/dj/day42`, `feature/shreyash/day42`, `feature/shreyash/day43`).
+
+### 3. Files Changed
+- **Only modified file:** [Week7_DJ_Daily_Plan.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week7_DJ_Daily_Plan.md) (this Day 44 gate audit entry).
+- **Zero other modifications:** `backend/`, `frontend/`, migrations, tests, runtime configs, `Week7_Implementation_Plan.md`, `Week7_Pranjal_Daily_Plan.md`, `Week7_Shreyash_Daily_Plan.md`, `ChangeLog.md`, `Decisions.md`, `Flow.md`, and `phase2-implementation-plan.md` remain completely untouched.
+
+### 4. Migration & Schema Inspection Details *(Read-Only — No Migrations Created)*
+- Existing SQL migration directory contains only `001` through `009` ([migrations](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/db/migrations)); Migrations `010`, `011`, and `012` were **not** created.
+- Live PostgreSQL schema query returned strictly the `6` Week 4–6 tables: `['detection_lifecycle_history', 'detection_results', 'detections', 'event_enrichments', 'normalized_events', 'raw_event_envelopes']`.
+- `Settings(_env_file=None).SIGMA_DETECTION_ENABLED` remains `False`.
+
+### 5. Commands & Verification Results *(Read-Only Baseline Checks)*
+- `docker compose ps` -> Exit `0`; all 5 containers (`autosoc_kafka`, `autosoc_postgres`, `autosoc_qdrant`, `autosoc_redis`, `autosoc_zookeeper`) running and `(healthy)`.
+- `backend\.venv\Scripts\python.exe backend\verify.py` -> Exit `0`; `Postgres: True (186.28ms)`, `Redis: True (1.49ms)`, `Qdrant: True (61.64ms)`, `Kafka: True (6.98ms)`.
+- `backend\.venv\Scripts\python.exe -m compileall -q backend\app backend\main.py backend\tests` -> Exit `0`.
+- Default flag + PG schema inline Python check -> Exit `0`; `DEFAULT_SIGMA_ENABLED= False`, `PG_TABLES= ['detection_lifecycle_history', 'detection_results', 'detections', 'event_enrichments', 'normalized_events', 'raw_event_envelopes']`.
+- `backend\.venv\Scripts\python.exe -m pytest backend\tests\test_day42_week6_verification.py -q -rs --tb=short` -> Exit `0`, **`49 passed in 73.36s (0:01:13)`**, `0` failed, `0` skipped.
+
+### 6. Limitations & Unresolved Dependencies
+- Maintainer formal Week 6 closeout sign-off (`day42_integration_report.md` §15 `Formally Accepted? Yes` and Chrome vs Edge CDP acceptance) has not yet been recorded.
+- Day 43 cross-developer contract freezes (DTOs/enums, `rule_family`, host/timestamp resolution, real-time protocol, and Auth/RBAC/rate-limit ADR) remain unresolved and must precede any Migration `010`–`012` implementation.
+
+### 7. Git Safety Confirmation
+- Zero commits (`git commit`), zero pushes (`git push`), zero new branches (`feature/dj/day44` was **not** created), zero branch promotions, zero resets/cleanups, and zero stash modifications occurred.
+
+### 8. Day 45 Advisory Recommendation *(Advisory Only — Do Not Execute Until Unblocked)*
+1. **Unblock Week 6 Gate:** Maintainer records formal Week 6 acceptance against `develop` (clearing browser CDP acceptance), updating the `DRAFT — BLOCKED_PENDING_WEEK6_ACCEPTANCE` status across Week 7 planning docs.
+2. **Execute Deferred Day 43 ADR & Contract Freeze First:** Cut clean Day 43/44 branches off verified `develop` (`fb35941` / post-gate HEAD) and ratify the frozen contracts across DJ, Pranjal, and Shreyash (`AlertStatus`, `IncidentStatus`, `derive_rule_family()`, host/timestamp precedence, `?since=` vs `/ws/alerts`, and Auth/RBAC backward-compatibility policy).
+3. **Then Proceed to Deferred Day 44 Database Foundation Before Day 45 Runtime:** Implement `Migration 010` (`alerts`), `Migration 011` (`incidents` + FTS indexes), and `Migration 012` (`users`/`audit_logs` + GIN FTS on `command_line`/`domain`) with ORM/schema parity tests prior to building Day 45 `AlertGenerator` / Redis deduplication runtime logic.
+
+---
+
+## Day 43 — Week 7 Safe Backend & Database Foundation *(Executed Post-Week 6 Acceptance)*
+
+> **Execution Baseline:** Branched cleanly as `feature/dj/day43` from `develop` (`fb35941`), which carries zero backend/frontend code diff atop formally accepted Week 6 baseline `a4edfb5` (`merge: integrate AutoSOC Day 42`). The earlier Day 44 read-only gate section above is preserved untouched as historical evidence.
+>
+> **Scope Guardrails Enforced:** Implemented only safe, pure Day 43 DTO contracts, FSM transition helpers, canonical normalization/dedup hash utilities, unit tests, and the SQL migration blueprint below. Zero speculative `.sql` migrations, runtime dedup/grouping loops, FastAPI Week 7 routes, WebSocket/polling handlers, or non-DJ doc edits were introduced.
+
+### 1. Proposed Canonical Backend Contracts Implemented *(Pending Cross-Developer Sign-Off)*
+- **Shared Validation Primitives ([`_contract_utils.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/alerts/_contract_utils.py)):** Extracted bounded string checks (`clean_bounded_text`), boolean-for-int guards (`reject_boolean_int_fields`), query normalization (`pre_normalize_query_dict`), strict canonical lowercase status payload enforcement (`validate_strict_canonical_status_payload`), UUID v4 filter canonicalization (`validate_optional_uuid_v4`), UTC ISO 8601 range checks (`validate_utc_time_range`), and generic FSM lookup (`is_valid_fsm_transition`).
+- **Alert Contracts ([`app/alerts/schemas.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/alerts/schemas.py), [`app/alerts/__init__.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/alerts/__init__.py)):**
+  - Status tag: `ALERT_CONTRACT_STATUS = "PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF"`.
+  - Re-exports Week 6 `AlertStatusEnum` (`open`, `acknowledged`, `closed`, `false_positive`) and legacy `Alert` from [`app/detection/schemas.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/detection/schemas.py), and derives `ALERT_ALLOWED_TRANSITIONS`, `is_valid_alert_transition`, and `get_allowed_alert_next_statuses` directly from [`app/detection/contracts.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/detection/contracts.py) `ALLOWED_STATUS_TRANSITIONS`.
+  - Defines strict `ConfigDict(extra="forbid")` DTOs: `AlertDedupInput`, `AlertResponse`, `AlertDetailResponse`, `AlertListResponse`, `AlertQueryParams`, `AlertSortFieldEnum`, `AlertStatusUpdateRequest`, `AlertStatusUpdateResponse`, and `PipelineStatsResponse`.
+- **Pure Normalization & Dedup Contract ([`app/alerts/dedup_contract.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/alerts/dedup_contract.py)):**
+  - `normalize_alert_host(value, *, allow_unknown_sentinel=False)`: trims whitespace, lowercases, strips trailing FQDN dot, rejects >255 chars, control chars, internal whitespace, `|`, and placeholder sentinels (`-`, `(empty)`, `null`, `none`, `n/a`, `na`, `unset`, `unknown`) by default (`allow_unknown_sentinel=True` opts in strictly for `"unknown"` only).
+  - `normalize_canonical_detector_id(value)`: lowercases 36-char Sigma UUIDs while preserving exact uppercase rule codes such as `DET-AUTH-001` within `_DETECTOR_ID_PATTERN`.
+  - `parse_utc_epoch_seconds(value)` & `resolve_detection_timestamp_strict(candidate_timestamps)`: rejects missing, naive, bool, numeric, or pre-epoch inputs and obeys explicit caller-supplied precedence without hardcoding an unapproved fallback order internally.
+  - `compute_alert_dedup_bucket` (`floor(utc_epoch_seconds / dedup_window_seconds)`, default `300s`), `compute_alert_dedup_hash` (`sha256(f"{canonical_detector_id}|{canonical_host}|{bucket}")`), and `build_alert_dedup_redis_key` (`autosoc:dedup:alert:<sha256>`).
+- **Incident Contracts & FSM Helpers ([`app/incidents/schemas.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/incidents/schemas.py), [`app/incidents/__init__.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/incidents/__init__.py)):**
+  - Status tag: `INCIDENT_CONTRACT_STATUS = "PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF"`, `INCIDENT_GROUPING_WINDOW_SECONDS = 900`.
+  - Defines `IncidentStatusEnum` (`new`, `investigating`, `contained`, `closed`, `false_positive`), `INCIDENT_ALLOWED_TRANSITIONS` (`new -> investigating`, `investigating -> contained | false_positive`, `contained -> closed`, terminal `closed` / `false_positive`), `is_valid_incident_transition`, `get_allowed_incident_next_statuses`, `IncidentResponse`, `IncidentDetailResponse`, `IncidentListResponse`, `IncidentQueryParams`, `IncidentSortFieldEnum`, `IncidentStatusUpdateRequest`, and `IncidentStatusUpdateResponse`.
+
+### 2. Concrete Database Migration & Index Blueprint *(Blueprint Only — Not Applied Yet)*
+Pending ADR sign-off, Week 7 migrations will extend [`backend/app/db/migrations`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/db/migrations) after `009_create_detection_results.sql` cleanly using `SERIAL PRIMARY KEY`, UUID v4 `VARCHAR(36)` identifiers, `TIMESTAMPTZ` UTC timestamps, and `ON DELETE RESTRICT` provenance retention:
+1. **`010_create_alerts.sql` (`alerts` + detection-to-alert audit mapping):**
+   - Core columns: `id SERIAL PRIMARY KEY`, `alert_id VARCHAR(36) UNIQUE NOT NULL`, `detector_id VARCHAR(128) NOT NULL`, `detector_type VARCHAR(32) NOT NULL`, `rule_name VARCHAR(255) NOT NULL`, `rule_family VARCHAR(128)`, `severity INTEGER NOT NULL CHECK (severity BETWEEN 1 AND 5)`, `status VARCHAR(32) NOT NULL` (frozen enum CHECK constraint), `host VARCHAR(255) NOT NULL`, `source_ip VARCHAR(45)`, `destination_ip VARCHAR(45)`, `user_name TEXT`, `dedup_hash CHAR(64) NOT NULL`, `dedup_window_seconds INTEGER NOT NULL DEFAULT 300 CHECK (dedup_window_seconds BETWEEN 1 AND 86400)`, `detection_count INTEGER NOT NULL DEFAULT 1 CHECK (detection_count >= 1)`, `first_seen TIMESTAMPTZ NOT NULL`, `last_seen TIMESTAMPTZ NOT NULL`, `incident_id VARCHAR(36)`, `assigned_to VARCHAR(128)`, `notes TEXT`, `latest_detection_result_id VARCHAR(36) REFERENCES detection_results(detection_id) ON DELETE RESTRICT`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`, `updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
+   - Dedup concurrency invariant: `UNIQUE (dedup_hash)` backing atomic PostgreSQL `INSERT ... ON CONFLICT (dedup_hash) DO UPDATE SET detection_count = alerts.detection_count + 1, last_seen = GREATEST(alerts.last_seen, EXCLUDED.last_seen), severity = GREATEST(alerts.severity, EXCLUDED.severity), latest_detection_result_id = EXCLUDED.latest_detection_result_id, updated_at = NOW()`.
+   - Query indexes: `(status, severity DESC, created_at DESC, id DESC)`, `(host, last_seen DESC)`, `(detector_id)`, `(incident_id)`, `(assigned_to)`.
+2. **`011_create_incidents.sql` (`incidents` + FK attachment to `alerts`):**
+   - Core columns: `id SERIAL PRIMARY KEY`, `incident_id VARCHAR(36) UNIQUE NOT NULL`, `title VARCHAR(255) NOT NULL`, `description TEXT`, `rule_family VARCHAR(128) NOT NULL`, `primary_host VARCHAR(255) NOT NULL`, `affected_hosts JSONB NOT NULL DEFAULT '[]'::jsonb`, `severity INTEGER NOT NULL CHECK (severity BETWEEN 1 AND 5)`, `status VARCHAR(32) NOT NULL CHECK (status IN ('new', 'investigating', 'contained', 'closed', 'false_positive'))`, `alert_count INTEGER NOT NULL DEFAULT 1 CHECK (alert_count >= 1)`, `first_seen TIMESTAMPTZ NOT NULL`, `last_seen TIMESTAMPTZ NOT NULL`, `grouping_window_seconds INTEGER NOT NULL DEFAULT 900 CHECK (grouping_window_seconds >= 1)`, `grouping_key CHAR(64) NOT NULL`, `assigned_to VARCHAR(128)`, `notes TEXT`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`, `updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
+   - Foreign-key binding (applied after `incidents` table creation to avoid dependency ordering errors): `ALTER TABLE alerts ADD CONSTRAINT fk_alerts_incident FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE SET NULL`.
+   - Query indexes: `UNIQUE (grouping_key)` for bounded 900s grouping buckets, `(status, severity DESC, last_seen DESC, id DESC)`, `(primary_host)`, `(rule_family)`.
+3. **`012_add_week7_fts_and_auth_audit.sql` (Full-Text Search GIN & Conditional Auth/Audit):**
+   - GIN indexes using `'simple'` text-search configuration (avoids stemming corruption on hostnames, FQDNs, domains, paths, and CLI flags) over verified [`002_create_normalized_events.sql`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/app/db/migrations/002_create_normalized_events.sql) text columns (`to_tsvector('simple', COALESCE(command_line, ''))`, `domain`, `process`, `host`, `user_name`) plus `alerts (rule_name, notes)` and `incidents (title, description, notes)`.
+   - Conditional `users` & `audit_logs` tables gated behind Auth/RBAC ADR resolution.
+4. **Redis + PostgreSQL Consistency Guarantee:**
+   - Redis key `autosoc:dedup:alert:<sha256>` (TTL `dedup_window_seconds`) serves purely as a non-authoritative fast-path cache hint. PostgreSQL `UNIQUE (dedup_hash)` transactional upserts remain authoritative across Redis eviction, flush, network faults, and concurrent workers.
+
+### 3. Unresolved Decisions & Alternatives Pending Team Sign-Off
+1. **`AlertStatusEnum` & `IncidentStatusEnum` Reconciliation *(Owners: DJ + Shreyash)*:**
+   - *Option A (Recommended):* Keep backend `open | acknowledged | closed | false_positive` for Alerts (preserving Week 5/6 `detections` DB `CHECK` constraints) and `new | investigating | contained | closed | false_positive` for Incidents; update `frontend/src/types/index.ts`.
+   - *Option B:* Unify Alerts under `new | investigating | ...` via DB constraint migration (high schema churn).
+2. **`rule_family` Derivation for Sigma UUIDs vs Deterministic IDs *(Owners: Pranjal + DJ)*:**
+   - *Option A (Recommended):* Derive `rule_family` explicitly from curated Sigma `rule_metadata` tags/category or explicit family table before falling back safely for `DET-*` codes; reject ambiguous prefix splitting across shared `6d4a8e21-8f2c-*` UUIDs.
+   - *Option B:* Require explicit `family` metadata key on every Sigma rule file and default unmapped rules to `detector_id`.
+3. **Host Sentinel `"unknown"` & Nullable `event_timestamp` Precedence *(Owners: Pranjal + DJ)*:**
+   - *Option A (Recommended):* Reject `"unknown"` hosts for dedup hashing (or key each detection uniquely per `detection_id` instead of coalescing across unknown hosts) and ratify strict order `detection_results.event_timestamp -> normalized_events.event_timestamp -> created_at`.
+   - *Option B:* Opt-in `allow_unknown_sentinel=True` (risks cross-asset false merging).
+4. **Realtime Transport Selection *(Owners: DJ + Shreyash)*:**
+   - *Option A:* Ship incremental `GET /api/v1/alerts?since=` polling first, then add ticketed `WS /api/v1/ws/alerts` + Redis Pub/Sub.
+   - *Option B:* Require WebSocket on initial Week 7 API release alongside REST fallback.
+5. **Auth/RBAC & Rate-Limiting Scope *(Owners: DJ + Maintainer + Shreyash)*:**
+   - Decide whether JWT auth (`python-jose` / `passlib` or stdlib/PyJWT) ships with opt-out legacy compatibility on existing ingestion/events/detection routes or hard enforcement.
+
+### 4. Verification Status & Artifacts
+- New contract test module: [`test_day43_week7_contracts.py`](file:///c:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day43_week7_contracts.py) — `55 passed, 0 failed, 0 skipped`.
+- Combined Week 6 + Day 43 regression (`test_day36_detection_results_foundation.py`, `test_day39_detection_results_sigma_api.py`, `test_day42_week6_verification.py`, `test_day43_week7_contracts.py`) — `118 passed, 0 failed, 0 skipped`.
+- Bytecode compilation (`python -m compileall -q backend\app backend\main.py backend\tests`) & live infra check (`backend\verify.py`: Postgres, Redis, Qdrant, Kafka all `True`) exited `0`; `git diff --check` exited `0`.
+- Existing Week 6 baseline behavior preserved (`Settings(_env_file=None).SIGMA_DETECTION_ENABLED is False`; no speculative `/api/v1/alerts`, `/api/v1/incidents`, `/api/v1/stats/pipeline`, or `/api/v1/auth` routes mounted).
+
+### 5. Day 44 Recommended Next Steps *(Advisory Only)*
+1. Hold joint contract freeze review across DJ, Pranjal, and Shreyash to sign off the 5 open ADRs above.
+2. Implement and verify SQL migrations `010`, `011`, and GIN FTS indexes (`012`) along with SQLAlchemy ORM models and schema parity tests.
+3. Implement failure-isolated `AlertGenerator` (calling `dedup_contract.py` + PostgreSQL atomic upsert + non-blocking Redis hint) without risking Week 6 ingestion/detection commits.
