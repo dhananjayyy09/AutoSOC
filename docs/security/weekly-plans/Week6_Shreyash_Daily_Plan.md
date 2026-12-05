@@ -53,18 +53,23 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 ---
 
-## 3. Advisory Week 6 Plan (Days 38–42 — Planned, Not Implemented)
+## 3. Day 38 (Week 6, Day 3) — Contract Audit, Domain Adapters & API Boundary Validation *(Completed — Unresolved HTTP Envelopes Still Deferred)*
 
-> **Advisory Notice:** Tasks for Days 38–42 below depend on Pranjal and DJ freezing backend HTTP API routes/DTOs for `EventFeatures`, `DetectionResult`, and Sigma rule summaries (`DetectionRuleSummary` vs `SigmaRuleMetadata`). Do not implement speculative fields or endpoints prior to backend agreement.
+- **Verified Baseline:** `develop` (`03f6d64`, promoting `integration/day37` `697c95d`); active branch `feature/shreyash/day38`.
+- **Backend Endpoint & Contract Audit:**
+  - Verified all live v1 HTTP routes ([events.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/api/v1/endpoints/events.py), [detections.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/api/v1/endpoints/detections.py)) and confirmed all 4 Day 37 unresolved backend API gaps remain unchanged: (1) no HTTP route/envelope for `EventFeatures`, (2) no HTTP route or `DetectionResultListResponse` for `detection_results`, (3) DB `detection_results.detector_id` (`VARCHAR(128)`) vs Day 28 HTTP `rule_id` (`MAX_RULE_ID_LENGTH = 64` / `_RULE_ID_PATTERN`), and (4) `SigmaRuleMetadata` not yet unified into `DetectionRuleSummary` / `DetectionRuleTypeEnum`.
+- **Shreyash Workstream Tasks Completed:**
+  - Refined [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts#L1059-L1120) with `SigmaLogsourceSpec`, `SigmaExplanationData`, and `SigmaRuleCatalogMetadata` matching backend `sigma_pipeline.py` / `sigma_engine.py`, strictly preserving non-duplicative separation between `explanation_data` (per-event explanation) and `rule_metadata` (catalog provenance).
+  - Hardened [api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) on existing endpoints (`buildDetectionsQueryString` control-char guards, `evaluateDetections` `isValidRuleId` pre-check + constant reuse), added explicit `MAX_DETECTOR_ID_LENGTH = 128` / `isValidDetectorId()` distinct from 64-char `isValidRuleId()`, and prepared pure reusable Week 6 domain adapters (`sanitizeBoundedDetectionJson` with `depth=16` parity, `normalizeEventFeatures`, `normalizeDetectionEvidenceItem`, `normalizeDetectionResult`) without exposing speculative HTTP endpoints.
+  - Deduplicated rule ID filter regex/control-char checks in [detection-list.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-list.tsx) via shared `@/lib/api` helpers while keeping Day 28–36 UI behavior, empty `/alerts` state, and responsive layouts intact.
+  - Added [day38-week6-alignment.test.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day38-week6-alignment.test.ts) covering contract validation, `64` vs `128` identifier boundaries, nesting depth (`16` vs `17`) & cycle/non-finite rejection, existing endpoint error handling, and shared UI filter validation.
+- **Explicit Out of Scope:** Speculative HTTP wrappers (`fetchDetectionResults`, `fetchEventFeatures`), unbacked Sigma UI screens, fabricated alerts/data, ML/behavioral fields, and changing `MAX_RULE_ID_LENGTH` from `64`.
 
-### Day 38 (Week 6, Day 3) — Detection & Rule Wire Validation (`api.ts`) `[PLANNED]`
-- **Objective:** Implement defensive runtime validation and sanitization in `api.ts` for stabilized Week 6 detection and Sigma rule responses.
-- **Tasks:** Extend `normalizeDetectionRecord`, `normalizeDetectionRuleSummary`, and query builders (`detector_type`, `confidence` bounds `[0, 1]`, MITRE arrays, structured `evidence[]`, optional bounded `feature_snapshot` / `explanation`); add host/MITRE/detector query filters only if backed by `query_contract.py` / `contracts.py`.
-- **Expected Targets:** `frontend/src/lib/api.ts`, `frontend/src/__tests__/day38-*.test.tsx`.
-- **Dependencies:** DJ finalized FastAPI routes (`/api/v1/detections*` or updated `DetectionResponse`).
-- **Acceptance Criteria:** Malformed confidence/MITRE/evidence fields rejected or sanitized cleanly; Day 28–30 compatibility preserved.
-- **Verification:** Jest wire validation + adversarial malformed response tests.
-- **Out of Scope:** Speculative client-side rule matching or ML probability calibration.
+---
+
+## 4. Advisory Week 6 Plan (Days 39–42 — Planned, Not Implemented)
+
+> **Advisory Notice:** Tasks for Days 39–42 below remain gated on Pranjal and DJ freezing backend HTTP API routes/DTOs for `EventFeatures`, `DetectionResult`, `detector_id` (`128`-char) vs `rule_id` (`64`-char) filter rules, and Sigma rule summaries (`DetectionRuleSummary` vs `SigmaRuleMetadata`). Do not implement speculative fields or endpoints prior to backend agreement.
 
 ### Day 39 (Week 6, Day 4) — Sigma Rule Registry & Detection Result UI `[PLANNED]`
 - **Objective:** Surface verified Sigma rule metadata (`detector_type`, MITRE ATT&CK badges, `confidence`, structured `evidence[]`, read-only `explanation` & collapsible bounded `feature_snapshot`) inside `/detections` without cluttering Day 29 lifecycle controls.

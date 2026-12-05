@@ -17,6 +17,8 @@ import {
   MAX_QUERY_LIMIT,
   MAX_QUERY_OFFSET,
   MAX_RULE_ID_LENGTH,
+  hasUnsafeControlChars,
+  isValidRuleId,
   queryDetections,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
@@ -57,10 +59,6 @@ interface DetectionListProps {
   onSelectDetection?: (detection: DetectionResponse) => void
   onListStateChange?: (snapshot: DetectionListSnapshot) => void
 }
-
-const RULE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
-const UNSAFE_CONTROL_CHAR_REGEX =
-  /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/
 
 export const DEFAULT_DETECTION_LIST_FILTERS: DetectionListFilterState = {
   appliedRuleId: "",
@@ -288,10 +286,7 @@ export function DetectionList({
         error: `Rule ID must not exceed ${MAX_RULE_ID_LENGTH} characters.`,
       }
     }
-    if (
-      trimmedRuleId &&
-      (UNSAFE_CONTROL_CHAR_REGEX.test(trimmedRuleId) || !RULE_ID_REGEX.test(trimmedRuleId))
-    ) {
+    if (trimmedRuleId && (hasUnsafeControlChars(trimmedRuleId) || !isValidRuleId(trimmedRuleId))) {
       return {
         ok: false,
         error:

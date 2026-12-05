@@ -20,21 +20,28 @@ import type {
   DetectionListResponse,
   DetectionQueryParams,
   DetectionResponse,
+  DetectionResult,
   DetectionRuleErrorSummary,
   DetectionRuleListResponse,
   DetectionRuleSummary,
   DetectionStatusUpdateRequest,
   DetectionStatusUpdateResponse,
+  DetectionEvidenceItem,
+  DetectorType,
+  DnsFeatures,
   EventEnrichmentContext,
   EventEnrichmentContextSections,
   EventEnrichmentProvenance,
+  EventFeatures,
   EventIngestionRequest,
   EventIngestionResponse,
   EventObservableEnrichment,
+  FileFeatures,
   HealthCheckResponse,
   IndicatorEnrichmentContext,
   IngestedEventRecord,
   NetworkEnrichmentContext,
+  NetworkFeatures,
   NormalizedEventListResult,
   NormalizedEventMetadata,
   NormalizedEventResponse,
@@ -42,9 +49,12 @@ import type {
   NormalizedEventsQueryParams,
   NormalizedSecurityEvent,
   ObservableProvenance,
+  ProcessFeatures,
   ReadinessResponse,
   ReadinessResult,
   RecentEventsEnvelope,
+  CategoricalFeatures,
+  TemporalFeatures,
   SystemInfoResponse,
   ThreatIntelContext,
   ThreatIntelProviderStatus,
@@ -556,6 +566,13 @@ export const MAX_IP_LENGTH = 45;
 
 export const MAX_RAW_PAYLOAD_BYTES = 65_536;
 export const MAX_RESOURCE_ID_LENGTH = 128;
+/** Week 6 detection_results.detector_id / detector_version DB column & JSON bounds. */
+export const MAX_DETECTOR_ID_LENGTH = 128;
+export const MAX_DETECTOR_VERSION_LENGTH = 64;
+export const MAX_DETECTION_JSON_DEPTH = 16;
+export const MAX_DETECTION_LIST_ITEMS = 256;
+export const MAX_DETECTION_ARRAY_ITEMS = 512;
+export const MAX_DETECTION_KEY_LENGTH = 128;
 
 export const UUID_V4_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -564,11 +581,27 @@ export function isValidUuidV4(value: unknown): boolean {
   return typeof value === "string" && UUID_V4_RE.test(value.trim());
 }
 
-/** Validates detection rule IDs against backend contracts._RULE_ID_PATTERN (<= 64 chars). */
+/** Validates Day 28 rule IDs against backend contracts._RULE_ID_PATTERN (<= 64 chars). */
 export function isValidRuleId(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   return trimmed.length > 0 && trimmed.length <= MAX_RULE_ID_LENGTH && RULE_ID_PATTERN.test(trimmed);
+}
+
+/**
+ * Validates Week 6 detector_id strings against detection_results.detector_id (<= 128 chars,
+ * non-empty, no whitespace or unsafe control characters). Distinct from Day 28 64-char `isValidRuleId`.
+ */
+export function isValidDetectorId(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_DETECTOR_ID_LENGTH) return false;
+  return !UNSAFE_CONTROL_CHAR_RE.test(value) && !/\s/.test(trimmed);
+}
+
+/** Returns true when a string contains C0/C1 control or bidirectional override characters. */
+export function hasUnsafeControlChars(value: unknown): boolean {
+  return typeof value === "string" && UNSAFE_CONTROL_CHAR_RE.test(value);
 }
 
 const VALID_EVENT_SOURCE_TYPES: ReadonlySet<string> = new Set([
@@ -2114,7 +2147,7 @@ export function buildDetectionsQueryString(params: DetectionQueryParams = {}): s
   }
 
   const trimmedRuleId = params.rule_id?.trim();
-  if (trimmedRuleId) {
+  if (trimmedRuleId && !UNSAFE_CONTROL_CHAR_RE.test(trimmedRuleId)) {
     searchParams.set("rule_id", trimmedRuleId.slice(0, MAX_RULE_ID_LENGTH));
   }
 
@@ -2128,17 +2161,17 @@ export function buildDetectionsQueryString(params: DetectionQueryParams = {}): s
   }
 
   const trimmedStatus = params.status?.trim().toLowerCase();
-  if (trimmedStatus) {
+  if (trimmedStatus && !UNSAFE_CONTROL_CHAR_RE.test(trimmedStatus)) {
     searchParams.set("status", trimmedStatus);
   }
 
   const trimmedStart = params.start_time?.trim();
-  if (trimmedStart) {
+  if (trimmedStart && !UNSAFE_CONTROL_CHAR_RE.test(trimmedStart)) {
     searchParams.set("start_time", trimmedStart);
   }
 
   const trimmedEnd = params.end_time?.trim();
-  if (trimmedEnd) {
+  if (trimmedEnd && !UNSAFE_CONTROL_CHAR_RE.test(trimmedEnd)) {
     searchParams.set("end_time", trimmedEnd);
   }
 
@@ -2281,6 +2314,12 @@ export const evaluateDetections = async (
         `At most ${MAX_DETECTIONS_RULE_IDS} rule IDs may be targeted per evaluation request.`
       );
     }
+    const invalidRuleId = cleanedRuleIds.find((id) => !isValidRuleId(id));
+    if (invalidRuleId) {
+      throw new Error(
+        `Invalid rule_id in evaluation request (must match ${MAX_RULE_ID_LENGTH}-char backend identifier rules).`
+      );
+    }
     if (cleanedRuleIds.length > 0) {
       body.rule_ids = cleanedRuleIds;
     }
@@ -2309,7 +2348,7 @@ export const evaluateDetections = async (
     ? res.rule_errors
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
         .map((item) => ({
-          rule_id: sanitizeOperationalText(item.rule_id, 64) ?? "unknown_rule",
+          rule_id: sanitizeOperationalText(item.rule_id, MAX_RULE_ID_LENGTH) ?? "unknown_rule",
           error: sanitizeOperationalText(item.error, 180) ?? "Rule evaluation error",
         }))
     : [];
@@ -2675,3 +2714,463 @@ export const updateDetectionStatus = async (
   const envelope = await updateDetectionStatusEnvelope(detectionId, payload);
   return envelope.detection;
 };
+
+// ---------------------------------------------------------------------------
+// Week 6 Reusable Domain Contract Adapters (Day 38 Preparation)
+// Pure domain validators/normalizers aligned with app/events/schemas.py,
+// app/detection/schemas.py, and app/detection/results_repository.py.
+// NOT wired to HTTP endpoints until Week 6 detection-results routes freeze.
+// ---------------------------------------------------------------------------
+
+const VALID_DETECTOR_TYPES: ReadonlySet<DetectorType> = new Set([
+  "rule_sigma",
+  "ml_classification",
+  "ml_anomaly",
+  "correlation",
+  "threat_intel",
+]);
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function sanitizeJsonNodeStrict(
+  value: unknown,
+  depth: number,
+  maxDepth: number,
+  seen: WeakSet<object>
+): { ok: true; value: unknown } | { ok: false } {
+  if (value === null || typeof value === "boolean") {
+    return { ok: true, value };
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? { ok: true, value } : { ok: false };
+  }
+  if (typeof value === "string") {
+    return value.includes("\x00") ? { ok: false } : { ok: true, value };
+  }
+  if (Array.isArray(value)) {
+    if (depth >= maxDepth || value.length > MAX_DETECTION_ARRAY_ITEMS || seen.has(value)) {
+      return { ok: false };
+    }
+    seen.add(value);
+    const out: unknown[] = [];
+    for (const item of value) {
+      const child = sanitizeJsonNodeStrict(item, depth + 1, maxDepth, seen);
+      if (!child.ok) return { ok: false };
+      out.push(child.value);
+    }
+    seen.delete(value);
+    return { ok: true, value: out };
+  }
+  if (isPlainJsonObject(value)) {
+    const keys = Object.keys(value);
+    if (depth >= maxDepth || keys.length > MAX_DETECTION_ARRAY_ITEMS || seen.has(value)) {
+      return { ok: false };
+    }
+    seen.add(value);
+    const out: Record<string, unknown> = {};
+    for (const key of keys) {
+      if (
+        FORBIDDEN_OBJECT_KEYS.has(key) ||
+        key.includes("\x00") ||
+        key.length > MAX_DETECTION_KEY_LENGTH
+      ) {
+        return { ok: false };
+      }
+      const child = sanitizeJsonNodeStrict(value[key], depth + 1, maxDepth, seen);
+      if (!child.ok) return { ok: false };
+      out[key] = child.value;
+    }
+    seen.delete(value);
+    return { ok: true, value: out };
+  }
+  return { ok: false };
+}
+
+/**
+ * Validates and clones a bounded JSON object matching backend `results_repository.py`
+ * guards (depth <= 16, no NaN/Infinity, no NUL bytes, no oversized keys, no cycles).
+ * Returns `null` when invalid rather than silently truncating deep trees.
+ */
+export function sanitizeBoundedDetectionJson(
+  raw: unknown,
+  maxDepth = MAX_DETECTION_JSON_DEPTH
+): Record<string, unknown> | null {
+  if (!isPlainJsonObject(raw)) return null;
+  const boundedDepth =
+    typeof maxDepth === "number" && Number.isInteger(maxDepth) && maxDepth >= 1
+      ? Math.min(maxDepth, MAX_DETECTION_JSON_DEPTH)
+      : MAX_DETECTION_JSON_DEPTH;
+  const res = sanitizeJsonNodeStrict(raw, 0, boundedDepth, new WeakSet());
+  if (!res.ok || !isPlainJsonObject(res.value)) return null;
+  return res.value;
+}
+
+function asOptionalBooleanOrNull(value: unknown): boolean | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value === "boolean") return value;
+  return null;
+}
+
+function asOptionalIntInRange(
+  value: unknown,
+  minVal: number,
+  maxVal?: number
+): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value)) return null;
+  if (value < minVal) return null;
+  if (maxVal !== undefined && value > maxVal) return null;
+  return value;
+}
+
+function asOptionalFiniteNonNeg(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return value;
+}
+
+function asOptionalSafeStringOrNull(value: unknown, maxLen = 256): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "string" || value.includes("\x00")) return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : null;
+}
+
+/**
+ * Normalizes and validates an `EventFeatures` domain object strictly against the
+ * 6 verified Week 6 namespaces (`categorical`, `network`, `process`, `file`, `dns`, `temporal`).
+ * Excludes deferred `behavioral.*` or `time_since_last_event_from_host` keys.
+ */
+export function normalizeEventFeatures(raw: unknown): EventFeatures | null {
+  if (!isPlainJsonObject(raw)) return null;
+  const { categorical, network, process, file, dns, temporal } = raw;
+  if (
+    !isPlainJsonObject(categorical) ||
+    !isPlainJsonObject(network) ||
+    !isPlainJsonObject(process) ||
+    !isPlainJsonObject(file) ||
+    !isPlainJsonObject(dns) ||
+    !isPlainJsonObject(temporal)
+  ) {
+    return null;
+  }
+
+  const eventType =
+    typeof categorical.event_type === "string" ? categorical.event_type.trim() : "";
+  const eventCategory =
+    typeof categorical.event_category === "string" ? categorical.event_category.trim() : "";
+  const source = typeof categorical.source === "string" ? categorical.source.trim() : "";
+  const severity = asValidSeverityRating(categorical.severity);
+  if (!eventType || !eventCategory || !source || severity === null) {
+    return null;
+  }
+
+  const normalizedCategorical: CategoricalFeatures = {
+    event_type: eventType,
+    event_category: eventCategory,
+    source,
+    severity,
+    ...(categorical.protocol !== undefined
+      ? { protocol: asOptionalSafeStringOrNull(categorical.protocol, 32) }
+      : {}),
+    ...(categorical.is_internal_src !== undefined
+      ? { is_internal_src: asOptionalBooleanOrNull(categorical.is_internal_src) }
+      : {}),
+    ...(categorical.is_internal_dst !== undefined
+      ? { is_internal_dst: asOptionalBooleanOrNull(categorical.is_internal_dst) }
+      : {}),
+  };
+
+  const normalizedNetwork: NetworkFeatures = {
+    ...(network.src_ip_private !== undefined
+      ? { src_ip_private: asOptionalBooleanOrNull(network.src_ip_private) }
+      : {}),
+    ...(network.dst_ip_private !== undefined
+      ? { dst_ip_private: asOptionalBooleanOrNull(network.dst_ip_private) }
+      : {}),
+    ...(network.dst_port_well_known !== undefined
+      ? { dst_port_well_known: asOptionalBooleanOrNull(network.dst_port_well_known) }
+      : {}),
+    ...(network.dst_port_suspicious !== undefined
+      ? { dst_port_suspicious: asOptionalBooleanOrNull(network.dst_port_suspicious) }
+      : {}),
+    ...(network.geo_country_src !== undefined
+      ? { geo_country_src: asOptionalSafeStringOrNull(network.geo_country_src, 64) }
+      : {}),
+    ...(network.geo_country_dst !== undefined
+      ? { geo_country_dst: asOptionalSafeStringOrNull(network.geo_country_dst, 64) }
+      : {}),
+    ...(network.is_external_to_internal !== undefined
+      ? { is_external_to_internal: asOptionalBooleanOrNull(network.is_external_to_internal) }
+      : {}),
+  };
+
+  const normalizedProcess: ProcessFeatures = {
+    ...(process.process_name !== undefined
+      ? { process_name: asOptionalSafeStringOrNull(process.process_name, 256) }
+      : {}),
+    ...(process.has_encoded_command !== undefined
+      ? { has_encoded_command: asOptionalBooleanOrNull(process.has_encoded_command) }
+      : {}),
+    ...(process.command_line_length !== undefined
+      ? { command_line_length: asOptionalIntInRange(process.command_line_length, 0) }
+      : {}),
+    ...(process.parent_child_suspicious !== undefined
+      ? { parent_child_suspicious: asOptionalBooleanOrNull(process.parent_child_suspicious) }
+      : {}),
+    ...(process.is_lolbin !== undefined
+      ? { is_lolbin: asOptionalBooleanOrNull(process.is_lolbin) }
+      : {}),
+  };
+
+  const normalizedFile: FileFeatures = {
+    ...(file.has_hash !== undefined
+      ? { has_hash: asOptionalBooleanOrNull(file.has_hash) }
+      : {}),
+    ...(file.hash_known_malware !== undefined
+      ? { hash_known_malware: asOptionalBooleanOrNull(file.hash_known_malware) }
+      : {}),
+    ...(file.file_extension !== undefined
+      ? { file_extension: asOptionalSafeStringOrNull(file.file_extension, 32) }
+      : {}),
+  };
+
+  const normalizedDns: DnsFeatures = {
+    ...(dns.domain_length !== undefined
+      ? { domain_length: asOptionalIntInRange(dns.domain_length, 0) }
+      : {}),
+    ...(dns.subdomain_count !== undefined
+      ? { subdomain_count: asOptionalIntInRange(dns.subdomain_count, 0) }
+      : {}),
+    ...(dns.tld !== undefined ? { tld: asOptionalSafeStringOrNull(dns.tld, 64) } : {}),
+    ...(dns.domain_entropy !== undefined
+      ? { domain_entropy: asOptionalFiniteNonNeg(dns.domain_entropy) }
+      : {}),
+  };
+
+  const normalizedTemporal: TemporalFeatures = {
+    ...(temporal.hour_of_day !== undefined
+      ? { hour_of_day: asOptionalIntInRange(temporal.hour_of_day, 0, 23) }
+      : {}),
+    ...(temporal.day_of_week !== undefined
+      ? { day_of_week: asOptionalIntInRange(temporal.day_of_week, 0, 6) }
+      : {}),
+    ...(temporal.is_business_hours !== undefined
+      ? { is_business_hours: asOptionalBooleanOrNull(temporal.is_business_hours) }
+      : {}),
+  };
+
+  return {
+    categorical: normalizedCategorical,
+    network: normalizedNetwork,
+    process: normalizedProcess,
+    file: normalizedFile,
+    dns: normalizedDns,
+    temporal: normalizedTemporal,
+  };
+}
+
+/**
+ * Validates and normalizes a single `DetectionResult.evidence` entry (`EvidenceItem`).
+ */
+export function normalizeDetectionEvidenceItem(raw: unknown): DetectionEvidenceItem | null {
+  if (!isPlainJsonObject(raw)) return null;
+  const field = typeof raw.field === "string" ? raw.field.trim() : "";
+  if (
+    !field ||
+    field.length > MAX_DETECTION_KEY_LENGTH ||
+    UNSAFE_CONTROL_CHAR_RE.test(field) ||
+    !("value" in raw)
+  ) {
+    return null;
+  }
+  const sanitizedVal = sanitizeJsonNodeStrict(
+    raw.value,
+    0,
+    MAX_DETECTION_JSON_DEPTH,
+    new WeakSet()
+  );
+  if (!sanitizedVal.ok) return null;
+
+  if (
+    raw.indicator !== undefined &&
+    raw.indicator !== null &&
+    (typeof raw.indicator !== "string" || raw.indicator.includes("\x00"))
+  ) {
+    return null;
+  }
+
+  return {
+    field,
+    value: sanitizedVal.value,
+    ...(raw.indicator !== undefined ? { indicator: raw.indicator } : {}),
+  };
+}
+
+/**
+ * Validates and normalizes a Week 6 `DetectionResult` domain DTO aligned with
+ * `backend/app/detection/schemas.py` and `results_repository.py`.
+ * Preserves strict Day 37 separation between `explanation_data` and `rule_metadata`.
+ */
+export function normalizeDetectionResult(raw: unknown): DetectionResult | null {
+  if (!isPlainJsonObject(raw)) return null;
+
+  const detectionId = typeof raw.detection_id === "string" ? raw.detection_id.trim() : "";
+  const createdAt = asSafeTimestampString(raw.created_at);
+  const sourceEventId = typeof raw.source_event_id === "string" ? raw.source_event_id.trim() : "";
+  const detectorType =
+    typeof raw.detector_type === "string" ? raw.detector_type.trim() : "";
+  const detectorId = typeof raw.detector_id === "string" ? raw.detector_id.trim() : "";
+  const detectorVersion =
+    typeof raw.detector_version === "string" ? raw.detector_version.trim() : "";
+  const sourceEventRef = normalizeDetectionEvidenceRef(raw.source_event_ref);
+
+  if (
+    !isValidEventIdentifierString(detectionId) ||
+    !createdAt ||
+    !isValidEventIdentifierString(sourceEventId) ||
+    !sourceEventRef ||
+    !sourceEventRef.timestamp ||
+    !sourceEventRef.host ||
+    !sourceEventRef.event_type ||
+    !VALID_DETECTOR_TYPES.has(detectorType as DetectorType) ||
+    !isValidDetectorId(detectorId) ||
+    !detectorVersion ||
+    detectorVersion.length > MAX_DETECTOR_VERSION_LENGTH ||
+    UNSAFE_CONTROL_CHAR_RE.test(detectorVersion)
+  ) {
+    return null;
+  }
+
+  const severity = asValidSeverityRating(raw.severity);
+  const confidence =
+    typeof raw.confidence === "number" &&
+    Number.isFinite(raw.confidence) &&
+    raw.confidence >= 0 &&
+    raw.confidence <= 1
+      ? raw.confidence
+      : null;
+  if (severity === null || confidence === null) {
+    return null;
+  }
+
+  if (raw.matched_indicators !== undefined && !Array.isArray(raw.matched_indicators)) return null;
+  const rawIndicators = Array.isArray(raw.matched_indicators) ? raw.matched_indicators : [];
+  if (rawIndicators.length > MAX_DETECTION_LIST_ITEMS) return null;
+  const matchedIndicators: string[] = [];
+  for (const ind of rawIndicators) {
+    if (typeof ind !== "string" || ind.includes("\x00")) return null;
+    matchedIndicators.push(ind);
+  }
+
+  if (raw.evidence !== undefined && !Array.isArray(raw.evidence)) return null;
+  const rawEvidence = Array.isArray(raw.evidence) ? raw.evidence : [];
+  if (rawEvidence.length > MAX_DETECTION_LIST_ITEMS) return null;
+  const evidence: DetectionEvidenceItem[] = [];
+  for (const item of rawEvidence) {
+    const mapped = normalizeDetectionEvidenceItem(item);
+    if (!mapped) return null;
+    evidence.push(mapped);
+  }
+
+  if (raw.mitre_tactics !== undefined && !Array.isArray(raw.mitre_tactics)) return null;
+  const rawTactics = Array.isArray(raw.mitre_tactics) ? raw.mitre_tactics : [];
+  if (rawTactics.length > MAX_DETECTION_LIST_ITEMS) return null;
+  const mitreTactics: string[] = [];
+  for (const t of rawTactics) {
+    if (typeof t !== "string" || t.includes("\x00")) return null;
+    mitreTactics.push(t);
+  }
+
+  if (raw.mitre_techniques !== undefined && !Array.isArray(raw.mitre_techniques)) return null;
+  const rawTechniques = Array.isArray(raw.mitre_techniques) ? raw.mitre_techniques : [];
+  if (rawTechniques.length > MAX_DETECTION_LIST_ITEMS) return null;
+  const mitreTechniques: string[] = [];
+  for (const t of rawTechniques) {
+    if (typeof t !== "string" || t.includes("\x00")) return null;
+    mitreTechniques.push(t);
+  }
+
+  let explanation: string | null | undefined = undefined;
+  if (raw.explanation !== undefined) {
+    if (raw.explanation === null) {
+      explanation = null;
+    } else if (typeof raw.explanation === "string" && !raw.explanation.includes("\x00")) {
+      explanation = raw.explanation;
+    } else {
+      return null;
+    }
+  }
+
+  let explanationData: DetectionResult["explanation_data"] = undefined;
+  if (raw.explanation_data !== undefined) {
+    if (raw.explanation_data === null) {
+      explanationData = null;
+    } else {
+      const cleanExp = sanitizeBoundedDetectionJson(raw.explanation_data);
+      if (!cleanExp) return null;
+      explanationData = cleanExp;
+    }
+  }
+
+  let ruleMetadata: DetectionResult["rule_metadata"] = undefined;
+  if (raw.rule_metadata !== undefined) {
+    if (raw.rule_metadata === null) {
+      ruleMetadata = null;
+    } else {
+      const cleanRuleMeta = sanitizeBoundedDetectionJson(raw.rule_metadata);
+      if (!cleanRuleMeta) return null;
+      ruleMetadata = cleanRuleMeta;
+    }
+  }
+
+  let rawScore: number | null | undefined = undefined;
+  if (raw.raw_score !== undefined) {
+    if (raw.raw_score === null) {
+      rawScore = null;
+    } else if (typeof raw.raw_score === "number" && Number.isFinite(raw.raw_score)) {
+      rawScore = raw.raw_score;
+    } else {
+      return null;
+    }
+  }
+
+  let featureSnapshot: DetectionResult["feature_snapshot"] = undefined;
+  if (raw.feature_snapshot !== undefined) {
+    if (raw.feature_snapshot === null) {
+      featureSnapshot = null;
+    } else {
+      const cleanSnap = sanitizeBoundedDetectionJson(raw.feature_snapshot);
+      if (!cleanSnap) return null;
+      featureSnapshot = normalizeEventFeatures(cleanSnap) ?? cleanSnap;
+    }
+  }
+
+  return {
+    detection_id: detectionId,
+    created_at: createdAt,
+    source_event_id: sourceEventId,
+    source_event_ref: sourceEventRef,
+    detector_type: detectorType as DetectorType,
+    detector_id: detectorId,
+    detector_version: detectorVersion,
+    severity,
+    confidence,
+    matched_indicators: matchedIndicators,
+    evidence,
+    mitre_tactics: mitreTactics,
+    mitre_techniques: mitreTechniques,
+    ...(explanation !== undefined ? { explanation } : {}),
+    ...(explanationData !== undefined ? { explanation_data: explanationData } : {}),
+    ...(ruleMetadata !== undefined ? { rule_metadata: ruleMetadata } : {}),
+    ...(rawScore !== undefined ? { raw_score: rawScore } : {}),
+    ...(featureSnapshot !== undefined ? { feature_snapshot: featureSnapshot } : {}),
+  };
+}
