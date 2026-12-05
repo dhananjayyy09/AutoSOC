@@ -5,6 +5,23 @@ Exports the single canonical Incident DTOs and FSM helpers without executing
 clustering runtime, database writes, or API route registration.
 """
 
+from app.incidents.grouping import (
+    ACTIVE_MERGEABLE_INCIDENT_STATUSES,
+    DEFAULT_INCIDENT_ANCHOR_MODE,
+    MAX_ALERTS_PER_INCIDENT,
+    MAX_INCIDENT_TIMELINE_ITEMS,
+    TERMINAL_OR_FROZEN_INCIDENT_STATUSES,
+    IncidentGroupingCoordinator,
+    IncidentGroupingOutcome,
+    IncidentGroupingValidationError,
+    IncidentPersistenceStoreProtocol,
+    IncidentWindowAnchorMode,
+    InMemoryDurableIncidentStore,
+    aggregate_incident_severity,
+    build_new_incident_from_alert,
+    evaluate_alert_matches_incident,
+    merge_alert_into_incident,
+)
 from app.incidents.schemas import (
     ALLOWED_INCIDENT_STATUS_TRANSITIONS,
     INCIDENT_ALLOWED_TRANSITIONS,
@@ -27,22 +44,37 @@ from app.incidents.schemas import (
 )
 
 __all__ = [
+    "ACTIVE_MERGEABLE_INCIDENT_STATUSES",
     "ALLOWED_INCIDENT_STATUS_TRANSITIONS",
+    "DEFAULT_INCIDENT_ANCHOR_MODE",
     "INCIDENT_ALLOWED_TRANSITIONS",
     "INCIDENT_CONTRACT_STATUS",
     "INCIDENT_GROUPING_WINDOW_SECONDS",
     "INCIDENT_SORT_TO_COLUMN_NAME",
     "IncidentDetailResponse",
+    "IncidentGroupingCoordinator",
+    "IncidentGroupingOutcome",
+    "IncidentGroupingValidationError",
     "IncidentLifecycleHistoryEntry",
     "IncidentListResponse",
+    "IncidentPersistenceStoreProtocol",
     "IncidentQueryParams",
     "IncidentResponse",
     "IncidentSortFieldEnum",
     "IncidentStatusEnum",
     "IncidentStatusUpdateRequest",
     "IncidentStatusUpdateResponse",
+    "IncidentWindowAnchorMode",
+    "InMemoryDurableIncidentStore",
+    "MAX_ALERTS_PER_INCIDENT",
+    "MAX_INCIDENT_TIMELINE_ITEMS",
+    "TERMINAL_OR_FROZEN_INCIDENT_STATUSES",
+    "aggregate_incident_severity",
+    "build_new_incident_from_alert",
+    "evaluate_alert_matches_incident",
     "get_allowed_incident_next_statuses",
     "get_allowed_next_incident_statuses",
     "is_valid_incident_transition",
     "is_within_incident_grouping_window",
+    "merge_alert_into_incident",
 ]
