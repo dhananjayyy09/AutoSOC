@@ -1,0 +1,47 @@
+title: External Privileged Account Authentication or Brute-Force Spray Indicator (Cross-Source)
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5009
+status: experimental
+description: Cross-source authentication rule detecting successful external network authentication as built-in privileged accounts and external authentication failures targeting invalid usernames or high-risk/default accounts across Windows EventLog and Linux SSHD telemetry. Single failure events alone do not confirm brute force or lateral movement.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1110/001/
+  - https://attack.mitre.org/techniques/T1078/
+logsource:
+  category: authentication
+detection:
+  sel_ext_priv_success:
+    event_type: 'auth.logon'
+    features.network.src_ip_private: false
+    user:
+      - 'root'
+      - 'administrator'
+      - 'domainadmin'
+      - 'krbtgt'
+  sel_ext_fail_base:
+    event_type: 'auth.failure'
+    features.network.src_ip_private: false
+  sel_invalid_user:
+    invalid_user: true
+  sel_target_priv_or_default:
+    user:
+      - 'root'
+      - 'admin'
+      - 'administrator'
+      - 'oracle'
+      - 'postgres'
+      - 'ubuntu'
+      - 'test'
+      - 'guest'
+      - 'pi'
+      - 'krbtgt'
+      - 'sa'
+  condition: sel_ext_priv_success or (sel_ext_fail_base and (sel_invalid_user or sel_target_priv_or_default))
+falsepositives:
+  - Internet-facing SSH bastions seeing opportunistic scanner noise or authorized emergency out-of-band external root/admin logins
+level: high
+tags:
+  - attack.credential_access
+  - attack.initial_access
+  - attack.t1110.001
+  - attack.t1078

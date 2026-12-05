@@ -235,9 +235,9 @@ def test_day40_yaml_validity_uuid_uniqueness_bounds_and_catalog_compat(
         trusted_root=DEFAULT_TRUSTED_ROOT,
     )
     assert report.issues == ()
-    assert report.loaded_count == 31
+    assert report.loaded_count >= 31
     assert report.loaded_count <= DEFAULT_SIGMA_MAX_RULES
-    assert len(set(report.rule_ids)) == 31
+    assert len(set(report.rule_ids)) == report.loaded_count
 
     rule_ids = set(report.rule_ids)
     assert _PRIOR_DAY39_RULE_IDS.issubset(rule_ids)
@@ -260,7 +260,7 @@ def test_day40_yaml_validity_uuid_uniqueness_bounds_and_catalog_compat(
     )
     bundle = create_sigma_engine_bundle(strict_settings)
     assert bundle.enabled is True
-    assert bundle.loaded_rule_count == 31
+    assert bundle.loaded_rule_count == report.loaded_count
     assert bundle.issue_count == 0
 
     for loaded in report.rules:
@@ -315,19 +315,19 @@ def test_day40_yaml_validity_uuid_uniqueness_bounds_and_catalog_compat(
             )
         )
 
-    # DJ's read-only SigmaCatalogService returns all 31 sanitized rules while runtime remains disabled
+    # DJ's read-only SigmaCatalogService returns all sanitized rules while runtime remains disabled
     catalog_svc = SigmaCatalogService(settings_obj=Settings(_env_file=None))
     st = catalog_svc.get_status()
     assert st.status.value == "disabled"
     assert st.runtime_enabled is False
-    assert st.loaded_rules_count == 31
+    assert st.loaded_rules_count == report.loaded_count
     assert st.invalid_rules_count == 0
     assert st.http_ingestion_hook_active is False
     assert st.kafka_ingestion_hook_active is False
 
     cat = catalog_svc.list_rules(SigmaRuleCatalogQueryParams(limit=100))
-    assert cat.total == 31
-    assert cat.count == 31
+    assert cat.total == report.loaded_count
+    assert cat.count == report.loaded_count
     assert cat.has_more is False
     assert cat.runtime_enabled is False
     assert set(_DAY40_RULE_EXPECTED.keys()).issubset({item.rule_id for item in cat.items})
@@ -830,7 +830,7 @@ def test_day40_batch2_rules_positive_benign_negative_and_boundary_matrix(
     negatives: List[Tuple[int, Dict[str, str]]],
 ) -> None:
     engine, report = SigmaDetectionEngine.from_directory()
-    assert report.issues == () and len(engine.rules) == 31
+    assert report.issues == () and len(engine.rules) >= 31 and len(engine.rules) == report.loaded_count
 
     _, expected_sev, _, _, _, _ = _DAY40_RULE_EXPECTED[rule_id]
 
@@ -868,7 +868,7 @@ def test_day40_batch2_rules_positive_benign_negative_and_boundary_matrix(
 def test_day40_sync_async_parity_metadata_separation_redaction_and_runtime_disabled() -> None:
     extractor = DeterministicFeatureExtractor()
     engine, report = SigmaDetectionEngine.from_directory()
-    assert report.issues == () and len(engine.rules) == 31
+    assert report.issues == () and len(engine.rules) >= 31 and len(engine.rules) == report.loaded_count
     pipeline_svc = DetectionResultPipelineService(
         feature_extractor=extractor,
         detector=engine,

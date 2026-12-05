@@ -1,0 +1,54 @@
+title: Suspicious DNS Tunneling Query Type or Hex-Encoded Subdomain
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5001
+status: experimental
+description: Detects Zeek DNS tunneling indicators omitted by global entropy thresholds (rare NULL/PRIVATE record types or shorter/low-entropy hex-encoded TXT/CNAME multi-label queries below the baseline 32-char and 3.8-entropy floor) while excluding standard domain-verification prefixes.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1071/004/
+  - https://attack.mitre.org/techniques/T1048/003/
+logsource:
+  product: zeek
+  service: dns
+detection:
+  sel_rare_qtype:
+    qtype_name:
+      - 'NULL'
+      - 'PRIVATE'
+    features.dns.domain_length|gte: 16
+  sel_txt_short_or_hex:
+    qtype_name:
+      - 'TXT'
+      - 'CNAME'
+    features.dns.subdomain_count|gte: 3
+    features.dns.domain_length|gte: 22
+    query|re: '(?:^|\.)(?:[0-9a-f]{12,}|[a-z0-9]{12,}[0-9][a-z0-9]*)\.'
+  filter_covered_by_1004_a:
+    features.dns.domain_entropy|gte: 3.8
+    features.dns.domain_length|gte: 32
+  filter_covered_by_1004_b:
+    features.dns.subdomain_count|gte: 4
+    features.dns.domain_length|gte: 45
+  filter_benign_infra:
+    query|startswith:
+      - '_dmarc.'
+      - '_acme-challenge.'
+      - '_spf.'
+      - '_autodiscover.'
+      - '_ldap.'
+      - '_kerberos.'
+      - '_sip.'
+      - '_msdcs.'
+  filter_benign_dkim_arpa:
+    query|contains:
+      - '._domainkey.'
+      - '.in-addr.arpa'
+      - '.ip6.arpa'
+  condition: (sel_rare_qtype or sel_txt_short_or_hex) and not filter_covered_by_1004_a and not filter_covered_by_1004_b and not filter_benign_infra and not filter_benign_dkim_arpa
+falsepositives:
+  - Custom security or monitoring appliances encoding short hex/alphanumeric tokens in multi-label TXT queries
+level: high
+tags:
+  - attack.command_and_control
+  - attack.exfiltration
+  - attack.t1071.004

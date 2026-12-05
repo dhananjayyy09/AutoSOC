@@ -1,0 +1,44 @@
+title: Zeek External TLS Using Weak Protocol, Weak Cipher, or Untrusted Cert on Non-Standard/SNI-Less Session
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5005
+status: experimental
+description: Detects established external TLS connections in Zeek ssl logs negotiating deprecated protocols/ciphers or untrusted/self-signed certificates lacking SNI or using non-443 ports.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1573/002/
+logsource:
+  product: zeek
+  service: ssl
+detection:
+  sel_external_established:
+    features.network.dst_ip_private: false
+    established: true
+  sel_weak_protocol:
+    version:
+      - 'SSLv2'
+      - 'SSLv3'
+      - 'TLSv10'
+      - 'TLSv1'
+  sel_weak_cipher:
+    cipher|contains:
+      - 'RC4'
+      - 'EXPORT'
+      - 'NULL'
+      - '_DES_'
+      - '3DES'
+  sel_untrusted_cert:
+    validation_status|contains:
+      - 'self signed'
+      - 'unable to get local issuer certificate'
+      - 'certificate has expired'
+  filter_has_sni:
+    features.dns.domain_length|gte: 1
+  filter_port_443:
+    DestinationPort: 443
+  condition: sel_external_established and (sel_weak_protocol or sel_weak_cipher or (sel_untrusted_cert and (not filter_has_sni or not filter_port_443)))
+falsepositives:
+  - Legacy partner TLS endpoints, security scanners inspecting external targets, or unproxied external IoT appliances
+level: medium
+tags:
+  - attack.command_and_control
+  - attack.t1573.002

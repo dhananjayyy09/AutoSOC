@@ -1,0 +1,35 @@
+title: Zeek External-to-Internal Remote Administration or Database Connection
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5004
+status: experimental
+description: Detects Zeek conn records showing external (non-private) sources connecting directly to internal private hosts on remote management, file-sharing, or database ports. Cannot filter on unmapped conn_state/byte-volume fields.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1133/
+  - https://attack.mitre.org/techniques/T1021/
+logsource:
+  product: zeek
+  service: conn
+detection:
+  sel_ext_admin:
+    features.network.is_external_to_internal: true
+    DestinationPort:
+      - 22
+      - 23
+      - 135
+      - 139
+      - 445
+      - 1433
+      - 3389
+      - 5900
+      - 5985
+      - 5986
+  condition: sel_ext_admin
+falsepositives:
+  - Internet-facing SSH jump hosts, external vendor maintenance gateways, or misclassified NAT/VPN address ranges
+level: high
+tags:
+  - attack.initial_access
+  - attack.lateral_movement
+  - attack.t1133
+  - attack.t1021
