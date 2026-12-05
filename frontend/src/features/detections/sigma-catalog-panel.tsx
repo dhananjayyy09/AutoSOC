@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { BookMarked, ChevronLeft, ChevronRight, FilterX, RefreshCw, Search, Shield } from "lucide-react"
+import { BookMarked, ChevronLeft, ChevronRight, FilterX, Info, RefreshCw, Search, Shield } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -9,9 +9,10 @@ import { SeverityBadge } from "@/components/ui/severity-badge"
 import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
-import { mapDetectionSeverityLevel } from "./detection-status-badge"
+import { formatDetectionUtcTimestamp, mapDetectionSeverityLevel } from "./detection-status-badge"
 import {
   DEFAULT_RECENT_EVENTS_LIMIT,
+  MAX_QUERY_LIMIT,
   MAX_QUERY_OFFSET,
   MAX_SIGMA_FILTER_TOKEN_LENGTH,
   SIGMA_FILTER_TOKEN_PATTERN,
@@ -181,6 +182,13 @@ export function SigmaCatalogPanel() {
     }
   }, [filters, catalogRefreshTick])
 
+  const beginCatalogQueryReset = () => {
+    setValidationError(null)
+    setIsLoadingCatalog(true)
+    setCatalogError(null)
+    setCatalogErrorCorrelationId(null)
+  }
+
   const handleApplyFilters = (e: React.FormEvent) => {
     e.preventDefault()
     const tokenFields = [
@@ -205,8 +213,7 @@ export function SigmaCatalogPanel() {
       }
     }
 
-    setValidationError(null)
-    setIsLoadingCatalog(true)
+    beginCatalogQueryReset()
     setFilters((prev) => ({
       ...prev,
       status: statusInput.trim().toLowerCase(),
@@ -222,16 +229,15 @@ export function SigmaCatalogPanel() {
     setProductInput("")
     setCategoryInput("")
     setServiceInput("")
-    setValidationError(null)
-    setIsLoadingCatalog(true)
+    beginCatalogQueryReset()
     setFilters(DEFAULT_SIGMA_CATALOG_FILTERS)
   }
 
   const handleRefreshAll = () => {
     setIsLoadingStatus(true)
-    setIsLoadingCatalog(true)
     setStatusError(null)
-    setCatalogError(null)
+    setStatusErrorCorrelationId(null)
+    beginCatalogQueryReset()
     setStatusRefreshTick((t) => t + 1)
     setCatalogRefreshTick((t) => t + 1)
   }
@@ -240,8 +246,20 @@ export function SigmaCatalogPanel() {
   const total = catalog?.total ?? 0
   const currentOffset = catalog?.offset ?? filters.offset
   const currentLimit = catalog?.limit ?? filters.limit
-  const hasPrevious = currentOffset > 0
-  const hasNext = Boolean(catalog?.has_more) && currentOffset + currentLimit <= MAX_QUERY_OFFSET
+  const currentPage = Math.floor(currentOffset / currentLimit) + 1
+  const totalPages = Math.max(1, Math.ceil(total / currentLimit))
+  const hasPrevious = !isLoadingCatalog && currentOffset > 0
+  const hasNext = Boolean(
+    !isLoadingCatalog && catalog?.has_more && currentOffset + currentLimit <= MAX_QUERY_OFFSET
+  )
+  const isOutOfRangePage = Boolean(
+    !isLoadingCatalog && !catalogError && catalog && items.length === 0 && total > 0 && currentOffset > 0
+  )
+
+  const runtimeDisabled = Boolean(
+    (engineStatus && !engineStatus.runtime_enabled) ||
+      (!engineStatus && catalog && !catalog.runtime_enabled)
+  )
 
   const hasActiveFilters = Boolean(
     filters.level ||
@@ -249,8 +267,16 @@ export function SigmaCatalogPanel() {
       filters.product ||
       filters.category ||
       filters.service ||
+      filters.limit !== DEFAULT_SIGMA_CATALOG_FILTERS.limit ||
       filters.offset > 0
   )
+
+  const formatHookStatus = (active: boolean, runtimeEnabled: boolean): string => {
+    if (!runtimeEnabled) {
+      return active ? "Standby (Runtime Disabled)" : "Inactive"
+    }
+    return active ? "Active" : "Inactive"
+  }
 
   return (
     <div className="space-y-6">
@@ -283,7 +309,7 @@ export function SigmaCatalogPanel() {
             Refresh
           </Button>
         </CardHeader>
-        <CardContent>
+        <CardContent aria-busy={isLoadingStatus}>
           {isLoadingStatus && !engineStatus && (
             <LoadingState text="Checking read-only Sigma operational status..." className="h-[140px]" />
           )}
@@ -294,12 +320,29 @@ export function SigmaCatalogPanel() {
               description={statusError}
               correlationId={statusErrorCorrelationId}
               onRetry={handleRefreshAll}
+              isRetrying={isLoadingStatus}
               className="h-[160px]"
             />
           )}
 
           {!statusError && engineStatus && (
             <div className="space-y-3 text-xs">
+              {!engineStatus.runtime_enabled && (
+                <div
+                  role="note"
+                  aria-label="Sigma runtime detection disabled notice"
+                  className="flex items-start gap-2 rounded-md border border-slate-500/30 bg-slate-500/10 px-3 py-2 text-xs text-muted-foreground"
+                >
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-300" aria-hidden="true" />
+                  <p>
+                    <span className="font-medium text-foreground">
+                      Runtime detection is disabled ({engineStatus.status.toUpperCase()}):
+                    </span>{" "}
+                    An available rule catalog or hook check does not activate event-time Sigma scanning.
+                  </p>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" className={statusBadgeStyle(engineStatus.status)}>
                   Status: {engineStatus.status.toUpperCase()}
@@ -308,25 +351,46 @@ export function SigmaCatalogPanel() {
                   Runtime Detection: {engineStatus.runtime_enabled ? "Enabled" : "Disabled (Default)"}
                 </Badge>
                 <Badge variant="outline">
+                  Catalog: {engineStatus.catalog_available ? "Available" : "Unavailable"}
+                </Badge>
+                <Badge variant="outline">
+                  Engine: {engineStatus.engine_available ? "Available" : "Inactive"}
+                </Badge>
+                <Badge variant="outline">
                   Loaded Rules: {engineStatus.loaded_rules_count}
                 </Badge>
                 <Badge variant="outline">
                   Invalid Rules: {engineStatus.invalid_rules_count}
                 </Badge>
                 <Badge variant="outline">
-                  HTTP Hook: {engineStatus.http_ingestion_hook_active ? "Active" : "Inactive"}
+                  HTTP Hook:{" "}
+                  {formatHookStatus(
+                    engineStatus.http_ingestion_hook_active,
+                    engineStatus.runtime_enabled
+                  )}
                 </Badge>
                 <Badge variant="outline">
-                  Kafka Hook: {engineStatus.kafka_ingestion_hook_active ? "Active" : "Inactive"}
+                  Kafka Hook:{" "}
+                  {formatHookStatus(
+                    engineStatus.kafka_ingestion_hook_active,
+                    engineStatus.runtime_enabled
+                  )}
                 </Badge>
               </div>
-              {engineStatus.diagnostic_message && (
-                <p className="text-muted-foreground">{engineStatus.diagnostic_message}</p>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                {engineStatus.diagnostic_message ? (
+                  <p className="break-words">{engineStatus.diagnostic_message}</p>
+                ) : (
+                  <span />
+                )}
+                <span className="font-mono" title={engineStatus.checked_at}>
+                  Checked: {formatDetectionUtcTimestamp(engineStatus.checked_at)}
+                </span>
+              </div>
               {engineStatus.diagnostics.length > 0 && (
                 <ul className="space-y-1 rounded border bg-muted/20 p-2">
                   {engineStatus.diagnostics.map((diag, idx) => (
-                    <li key={`${diag.source_name}-${idx}`} className="font-mono text-[11px]">
+                    <li key={`${diag.source_name}-${idx}`} className="break-words font-mono text-[11px]">
                       [{diag.error_type}] {diag.source_name}: {diag.message}
                     </li>
                   ))}
@@ -350,9 +414,16 @@ export function SigmaCatalogPanel() {
             </CardDescription>
           </div>
           {catalog && !catalogError && (
-            <Badge variant="outline" className="font-mono text-xs">
-              Catalog Total: {total}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              {runtimeDisabled && (
+                <Badge variant="outline" className="border-slate-500/40 bg-slate-500/10 font-mono text-xs text-slate-300">
+                  Runtime: Disabled
+                </Badge>
+              )}
+              <Badge variant="outline" className="font-mono text-xs">
+                Catalog Total: {total}
+              </Badge>
+            </div>
           )}
         </CardHeader>
 
@@ -360,7 +431,7 @@ export function SigmaCatalogPanel() {
           <form
             onSubmit={handleApplyFilters}
             aria-label="Filter Sigma rule catalog"
-            className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-6"
+            className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-7"
           >
             <div className="space-y-1">
               <label htmlFor="sigma-level" className="text-xs font-medium text-muted-foreground">
@@ -371,7 +442,7 @@ export function SigmaCatalogPanel() {
                 aria-label="Filter Sigma rules by level"
                 value={filters.level}
                 onChange={(e) => {
-                  setIsLoadingCatalog(true)
+                  beginCatalogQueryReset()
                   setFilters((prev) => ({
                     ...prev,
                     level: e.target.value as "" | SigmaRuleLevel,
@@ -452,8 +523,34 @@ export function SigmaCatalogPanel() {
               />
             </div>
 
-            <div className="flex items-end gap-2">
-              <Button type="submit" size="sm" variant="default" className="h-8">
+            <div className="space-y-1">
+              <label htmlFor="sigma-limit" className="text-xs font-medium text-muted-foreground">
+                Page Size
+              </label>
+              <select
+                id="sigma-limit"
+                aria-label="Sigma catalog page size"
+                value={String(filters.limit)}
+                onChange={(e) => {
+                  const nextLimit = Math.min(
+                    Math.max(Number(e.target.value) || 20, 1),
+                    MAX_QUERY_LIMIT
+                  )
+                  beginCatalogQueryReset()
+                  setFilters((prev) => ({ ...prev, limit: nextLimit, offset: 0 }))
+                }}
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+              >
+                {[10, 20, 50, 100].map((size) => (
+                  <option key={size} value={String(size)}>
+                    {size} per page
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2">
+              <Button type="submit" size="sm" variant="default" className="h-8" disabled={isLoadingCatalog}>
                 <Search className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
                 Apply
               </Button>
@@ -463,6 +560,7 @@ export function SigmaCatalogPanel() {
                   size="sm"
                   variant="outline"
                   onClick={handleResetFilters}
+                  disabled={isLoadingCatalog}
                   className="h-8"
                 >
                   <FilterX className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
@@ -488,11 +586,25 @@ export function SigmaCatalogPanel() {
               description={catalogError}
               correlationId={catalogErrorCorrelationId}
               onRetry={handleRefreshAll}
+              isRetrying={isLoadingCatalog}
               className="h-[220px]"
             />
           )}
 
-          {!isLoadingCatalog && !catalogError && items.length === 0 && (
+          {isOutOfRangePage && (
+            <EmptyState
+              title="No Sigma rules on this page"
+              description={`Page ${currentPage} exceeds the ${total} matching Sigma rules. Return to Page 1 to inspect the catalog.`}
+              actionLabel="Return to Page 1"
+              onAction={() => {
+                beginCatalogQueryReset()
+                setFilters((prev) => ({ ...prev, offset: 0 }))
+              }}
+              className="h-[220px]"
+            />
+          )}
+
+          {!isLoadingCatalog && !catalogError && !isOutOfRangePage && items.length === 0 && (
             <EmptyState
               title="No matching Sigma rules"
               description={
@@ -500,12 +612,25 @@ export function SigmaCatalogPanel() {
                   ? "Sigma rule catalog is currently unavailable."
                   : "No curated Sigma rules matched the active catalog filters."
               }
+              actionLabel={hasActiveFilters ? "Reset Filters" : undefined}
+              onAction={hasActiveFilters ? handleResetFilters : undefined}
               className="h-[220px]"
             />
           )}
 
           {!catalogError && items.length > 0 && (
-            <div className="space-y-3">
+            <div className="space-y-3" aria-busy={isLoadingCatalog}>
+              {isLoadingCatalog && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>Updating Sigma rule catalog...</span>
+                </div>
+              )}
+
               <ul aria-label="Curated Sigma rules" className="grid gap-3 md:grid-cols-2">
                 {items.map((rule) => {
                   const sevLevel = mapDetectionSeverityLevel(rule.severity)
@@ -520,14 +645,18 @@ export function SigmaCatalogPanel() {
                   return (
                     <li
                       key={rule.rule_id}
-                      className="space-y-2 rounded-md border bg-muted/20 p-3 text-xs"
+                      className="min-w-0 space-y-2 overflow-hidden rounded-md border bg-muted/20 p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="space-y-0.5">
-                          <p className="text-sm font-semibold text-foreground">{rule.title}</p>
-                          <p className="font-mono text-[11px] text-muted-foreground">{rule.rule_id}</p>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="break-words text-sm font-semibold text-foreground">
+                            {rule.title}
+                          </p>
+                          <p className="break-all font-mono text-[11px] text-muted-foreground">
+                            {rule.rule_id}
+                          </p>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           {sevLevel ? (
                             <SeverityBadge level={sevLevel} />
                           ) : (
@@ -539,7 +668,7 @@ export function SigmaCatalogPanel() {
                         </div>
                       </div>
 
-                      <p className="text-muted-foreground">{rule.description}</p>
+                      <p className="break-words text-muted-foreground">{rule.description}</p>
 
                       <div className="space-y-1 border-t pt-2 text-[11px] text-muted-foreground">
                         <div className="flex flex-wrap gap-3">
@@ -569,16 +698,17 @@ export function SigmaCatalogPanel() {
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>
-                  Showing {currentOffset + 1}–{currentOffset + items.length} of {total} rules
+                  Showing {currentOffset + 1}–{currentOffset + items.length} of {total} rules (Page{" "}
+                  {currentPage} of {totalPages})
                 </span>
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={!hasPrevious || isLoadingCatalog}
+                    disabled={!hasPrevious}
                     onClick={() => {
-                      setIsLoadingCatalog(true)
+                      beginCatalogQueryReset()
                       setFilters((prev) => ({
                         ...prev,
                         offset: Math.max(0, currentOffset - currentLimit),
@@ -593,9 +723,9 @@ export function SigmaCatalogPanel() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={!hasNext || isLoadingCatalog}
+                    disabled={!hasNext}
                     onClick={() => {
-                      setIsLoadingCatalog(true)
+                      beginCatalogQueryReset()
                       setFilters((prev) => ({
                         ...prev,
                         offset: Math.min(MAX_QUERY_OFFSET, currentOffset + currentLimit),

@@ -14,6 +14,7 @@ Exposes endpoints for:
   - Retrieving lifecycle transition history (`GET /api/v1/detections/{detection_id}/history`)
 """
 
+import inspect
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
@@ -215,6 +216,8 @@ async def get_sigma_engine_status(
     rejected = reject_unknown_query_params(request, frozenset())
     if rejected is not None:
         return rejected
+    if "app" in inspect.signature(sigma_catalog_service.get_status).parameters:
+        return sigma_catalog_service.get_status(app=request.app)
     return sigma_catalog_service.get_status()
 
 

@@ -14,6 +14,7 @@ Establishes a clean application-service boundary between FastAPI HTTP controller
 """
 
 from datetime import datetime, timezone
+import inspect
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -232,6 +233,14 @@ class IngestionService:
             try:
                 await detection_hook.process_normalized_event(session, norm_record)
             except Exception as exc:
+                rollback_fn = getattr(session, "rollback", None)
+                if callable(rollback_fn):
+                    try:
+                        rb_res = rollback_fn()
+                        if inspect.isawaitable(rb_res):
+                            await rb_res
+                    except Exception:
+                        pass
                 logger.error(
                     "Post-ingest detection hook failed for ingestion_id=%s event_id=%s: %s",
                     raw_ingestion_id,
