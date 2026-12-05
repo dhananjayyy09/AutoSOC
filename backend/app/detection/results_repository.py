@@ -317,9 +317,29 @@ def _normalize_uuid_lookup(value: Optional[str]) -> Optional[str]:
 
 
 def _is_detection_result_unique_conflict(exc: IntegrityError) -> bool:
-    detail = str(getattr(exc, "orig", None) or exc or "").lower()
+    orig = getattr(exc, "orig", None)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate is not None and str(sqlstate) != "23505":
+        return False
+
+    combined = " ".join(
+        part for part in (str(orig or ""), str(exc or "")) if part
+    ).lower()
+    if any(
+        non_dup in combined
+        for non_dup in (
+            "foreign key",
+            "fk_",
+            "check constraint",
+            "ck_",
+            "not null",
+            "not-null",
+        )
+    ):
+        return False
+
     return any(
-        marker in detail
+        marker in combined
         for marker in (
             "uq_detection_results_detection_id",
             "uq_detection_results_event_detector",
@@ -511,13 +531,13 @@ async def persist_detection_results_batch(
         else:
             dedup_count += 1
 
-    # A rollback during a later duplicate conflict expires earlier ORM instances
-    # attached to the same AsyncSession; re-hydrate prior rows so synchronous DTO
-    # serialization never triggers lazy IO outside a greenlet.
-    if dedup_count > 0 and len(persisted) > 1:
+    # A commit or duplicate-conflict rollback during a multi-rule batch expires earlier
+    # (and potentially the final resolved) ORM instances when expire_on_commit=True;
+    # re-hydrate all returned rows so synchronous DTO serialization never triggers lazy IO.
+    if persisted and (dedup_count > 0 or len(persisted) > 1):
         refresh_fn = getattr(session, "refresh", None)
         if callable(refresh_fn):
-            for stored in persisted[:-1]:
+            for stored in persisted:
                 res = refresh_fn(stored)
                 if inspect.isawaitable(res):
                     await res

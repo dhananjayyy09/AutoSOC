@@ -245,3 +245,22 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
   1. Set `SIGMA_DETECTION_ENABLED=false` in configuration / environment (`.env` or deployment env).
   2. Restart or reload the backend service through the standard application lifecycle (`lifespan` restores `kafka_ingestion_bridge._detection_hook = None` and clears `app.state._sigma_runtime_hook`; `get_detection_hook` also immediately clears `app.state` and returns `None` when settings reflect `SIGMA_DETECTION_ENABLED=False`).
   3. Confirm `GET /api/v1/detections/rules/sigma/status` returns `"runtime_enabled": false`, `"status": "disabled"`, `"http_ingestion_hook_active": false`, and `"kafka_ingestion_hook_active": false`.
+
+---
+
+### 10. Day 41 Concurrency Hardening, FK Integrity & Compose Audit
+
+- **Concurrent Detection Persistence (`backend/app/detection/results_repository.py` & `sigma_factory.py`):**
+  - `_is_detection_result_unique_conflict()` explicitly restricts idempotent duplicate recovery to PostgreSQL SQLSTATE `23505` (or explicit unique-constraint markers), rejecting FK (`23503`), CHECK (`23514`), and NOT-NULL (`23502`) constraint errors so referential failures surface cleanly as `DetectionResultPersistenceError`.
+  - `persist_detection_results_batch()` refreshes all persisted ORM records prior to return whenever multi-rule or deduplicated commits occurred, preventing SQLAlchemy `MissingGreenlet` errors on `expire_on_commit=True` sessions.
+  - `resolve_app_runtime_detection_hook()` guards `app.state` cache initialization with `_APP_HOOK_RESOLVE_LOCK` (`threading.Lock`), ensuring concurrent cold-start requests build the 31-rule Sigma bundle once.
+  - Concurrency boundary nuance observed under live testing: Redis Level-1 `SET NX EX` prevents concurrent identical-`raw_hash` requests from issuing redundant Sigma runs (`1` non-duplicate + `N-1` `possible_duplicate=True`), whereas when Redis is unavailable (`dedup_cache.client is None`), PostgreSQL `READ COMMITTED` raw-hash lookup permits overlapping in-flight transactions to proceed concurrently while `uq_raw_event_envelopes_ingestion_id` strictly enforces `1x 201` + `(N-1)x 409` per `ingestion_id` and `uq_detection_results_event_detector` strictly caps detection rows per `(source_event_id, detector_type, detector_id, detector_version)`.
+
+- **Foreign-Key Integrity (`ON DELETE RESTRICT`):**
+  - Verified live PostgreSQL constraints `fk_detection_results_norm_row` and `fk_detection_results_source_event` (`confdeltype='r'`) block parent `normalized_events` deletion whenever `detection_results` rows exist, preserve existing rows across rollback, allow unreferenced `normalized_events` deletion, and guarantee zero orphaned detection rows under concurrent write/delete races.
+
+- **Log & Error Secret Redaction (`backend/app/core/logging.py`):**
+  - `sanitize_log_text()` redacts URI credentials (including passwords containing `@`), `Bearer`/`Basic` tokens (quoted and unquoted), quoted and unquoted secret key-value fields (`password`, `passwd`, `pwd`, `db_password`, `database_password`, `api_key`, `token`, `secret`, `client_secret`, `aws_secret_access_key`, `aws_access_key_id`, `aws_session_token`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `x-auth-token`), provider/JWT token prefixes (`sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `github_pat_`, `glpat-`, `AIza`, `AKIA`, `ASIA`, `eyJ...`), PEM private keys, and internal OS paths under concurrent log and API failure load while preserving benign SQL constraint/exception class diagnostics.
+
+- **Docker Compose & Multi-Container Readiness:**
+  - `docker-compose.yml` runs stateful infrastructure (`postgres`, `redis`, `qdrant`, `zookeeper`, `kafka`) with `restart: unless-stopped`, healthchecks, and `kafka.depends_on.zookeeper: service_healthy` matching `app/core/config.py`. Loss of a single dependency degrades `GET /ready` to HTTP `503` while preserving fail-open ingestion behavior (e.g., Redis unavailable falls back cleanly to PostgreSQL) and recovers cleanly once connectivity is restored. Note: `.env.example` omits optional `SIGMA_*` overrides because `Settings.SIGMA_DETECTION_ENABLED` defaults to `false`.
