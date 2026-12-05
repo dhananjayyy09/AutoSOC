@@ -6,14 +6,14 @@
 
 ## 2. LLM Provider Abstraction
 **Decision:** Abstract LLM interactions behind a `ProviderAdapter` interface.
-**Rationale:** 
+**Rationale:**
 - Vendor lock-in prevention.
 - Flexibility to route different tasks to different models based on cost, speed, or reasoning capabilities.
 - Concept: `Agent -> LLMService -> ProviderAdapter -> [OpenAI | xAI | Gemini | Anthropic]`
 
 ## 3. Persistent Data Storage
 **Decision:** PostgreSQL as primary, Redis for ephemeral, Qdrant for vectors, Kafka for streaming.
-**Rationale:** 
+**Rationale:**
 - **Postgres**: ACID compliance and relational structure are ideal for alerts, RBAC, and incident metadata.
 - **Redis**: Fast caching and task queuing.
 - **Qdrant**: Essential for RAG (Retrieval-Augmented Generation) in threat intelligence context retrieval.

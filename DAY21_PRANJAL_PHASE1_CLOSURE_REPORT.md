@@ -1,9 +1,9 @@
-# AutoSOC Day 21 — Phase 1 Security Data Foundation & Contract Closure Audit
+# AutoSOC Day 21 â€” Phase 1 Security Data Foundation & Contract Closure Audit
 
-**Author / Role:** Pranjal — Senior Cybersecurity Data Engineer, Security Event Contract Auditor, and Threat Intelligence Foundation Reviewer  
-**Project:** AutoSOC — Explainable Multi-Agent AI Platform for Autonomous Security Operations and Threat Hunting  
-**Phase / Day:** Phase 1 Closure — Day 21 of 21 (Phase 2 begins Day 22)  
-**Branch:** `feature/pranjal/day21` (branched cleanly from `develop` at `8441f5a30bd06ca7338b613bb28cf3d3f2a5fc6e`)  
+**Author / Role:** Pranjal â€” Senior Cybersecurity Data Engineer, Security Event Contract Auditor, and Threat Intelligence Foundation Reviewer
+**Project:** AutoSOC â€” Explainable Multi-Agent AI Platform for Autonomous Security Operations and Threat Hunting
+**Phase / Day:** Phase 1 Closure â€” Day 21 of 21 (Phase 2 begins Day 22)
+**Branch:** `feature/pranjal/day21` (branched cleanly from `develop` at `8441f5a30bd06ca7338b613bb28cf3d3f2a5fc6e`)
 **Assessment Recommendation:** **PASS WITH NON-BLOCKING LIMITATIONS**
 
 ---
@@ -41,7 +41,7 @@
   - Captures the 6 required transport fields: `ingestion_id` (UUID v4), `source_type` (`SourceTypeEnum`), `sensor_id`, `ingest_time` (ISO 8601 UTC), `raw_hash` (`^sha256:[0-9a-f]{64}$`), and `raw_payload` (max 65,536 bytes).
   - HTTP DTO `EventIngestionRequest` trims and validates `ingestion_id` (RFC 4122 UUID v4), `sensor_id`, and `ingest_time` at FastAPI ingress, matching `validate_ingestion_envelope` (`app/events/validation.py`).
 - **`NormalizedSecurityEvent` (`app/events/schemas.py`):**
-  - Preserves the 10 required + 10 optional field structure documented in `docs/security/security-data-contract.md` §2.2, including optional fields defaulting to `None` when absent.
+  - Preserves the 10 required + 10 optional field structure documented in `docs/security/security-data-contract.md` Â§2.2, including optional fields defaulting to `None` when absent.
   - Enforces non-empty trimmed required strings (`event_id`, `ingestion_id`, `timestamp`, `event_type`, `host`, `raw_event`), distinct trimmed `event_id != ingestion_id`, UTC ISO 8601 `timestamp` (trimmed via `_check_contract_invariants`), `severity` integer bounds `[1, 5]`, port bounds `[0, 65535]`, rejection of booleans/fractional floats on numeric fields, and non-null dict `metadata`.
 - **`EventMetadata` & API Response Projection:**
   - `EventMetadata` carries provenance and normalization attributes (`ingest_time`, `pipeline_version`, `raw_hash`, `sensor_id`, `source_event_id`, `correlation_id`, `source_severity`, `raw_truncated`, `possible_duplicate`, `timestamp_future`, `timestamp_stale`, `is_internal_src`, `is_internal_dst`, `geo`, `threat_intel`, `mitre_techniques`, `alert_id`, `hashes`, `pid`, `parent_pid`, `parent_process`, `process_path`, `user_domain`, `tags`, `source_fields`).
@@ -51,7 +51,7 @@
 
 ## 4. Validation Boundary & Control-Character Hygiene (`validation.py`, `api_schemas.py`, `query_contract.py`)
 
-- **Control & Bidirectional Character Hygiene:** Control characters (`0x00–0x1F`, `0x7F–0x9F`, zero-width characters, BiDi overrides `U+202A–U+202E` / `U+2066–U+2069`, BOM) are rejected consistently across `EventIngestionRequest` (`has_unsafe_control_chars`) and runtime validation (`validate_ingestion_envelope`, `validate_event_metadata`).
+- **Control & Bidirectional Character Hygiene:** Control characters (`0x00â€“0x1F`, `0x7Fâ€“0x9F`, zero-width characters, BiDi overrides `U+202Aâ€“U+202E` / `U+2066â€“U+2069`, BOM) are rejected consistently across `EventIngestionRequest` (`has_unsafe_control_chars`) and runtime validation (`validate_ingestion_envelope`, `validate_event_metadata`).
 - **Strict JSON Constant Rejection:** `_reject_json_constant` in `_check_payload_structure` rejects non-standard JSON constants (`NaN`, `Infinity`, `-Infinity`) prior to storage/parsing.
 - **Metadata Integrity:** `validate_event_metadata` checks required metadata types, nested container bounds, Unicode/control-character safety, and verifies `metadata["raw_hash"]` matches `expected_raw_hash` passed from `validate_ingestion_envelope`.
 - **UTC Query & Timestamp Parity:** `_parse_iso8601_utc`, `_is_valid_utc_iso8601`, and `_parse_utc_query_timestamp` (`app/events/query_contract.py`) consistently enforce explicit UTC offsets (`Z` or `+00:00`/`-00:00`) and non-naive datetimes; `SEARCHABLE_NORMALIZED_EVENT_FIELDS` and `EXPLICITLY_FORBIDDEN_SEARCH_FIELDS` cleanly separate queryable metadata from `raw_event`/`raw_payload` and nested internals.
@@ -73,7 +73,7 @@
 
 ---
 
-## 6. Raw-Event Provenance & Persistence Integrity (`models.py`, `001`–`004` SQL Migrations)
+## 6. Raw-Event Provenance & Persistence Integrity (`models.py`, `001`â€“`004` SQL Migrations)
 
 - **Immutable Raw Evidence Chain:**
   - `raw_event_envelopes` (`001_create_raw_event_envelopes.sql`) persists verbatim `raw_payload`, `payload_size_bytes`, unique `ingestion_id`, indexed `raw_hash`, and `possible_duplicate`.
@@ -89,7 +89,7 @@
 - **Configuration Fail-Closed Defaults (`app/core/config.py`):**
   - `TI_ENABLED: bool = False`, `TI_PROVIDERS: str = ""`, and all provider secrets (`TI_VIRUSTOTAL_API_KEY`, `TI_ABUSEIPDB_API_KEY`, `TI_OTX_API_KEY`, `TI_GENERIC_API_KEY`) default to `None` (`Optional[SecretStr]`). No live external TI call runs by default.
 - **Observable-Only Requests:**
-  - `ObservableLookupRequest` (`app/threat_intelligence/provider_contract.py`) contains strictly `observable_type` and `normalized_value` — never `event_id`, `ingestion_id`, `raw_event`, user identity, command lines, or secrets.
+  - `ObservableLookupRequest` (`app/threat_intelligence/provider_contract.py`) contains strictly `observable_type` and `normalized_value` â€” never `event_id`, `ingestion_id`, `raw_event`, user identity, command lines, or secrets.
 - **Sanitization & Evidence Invariants (`provider_contract.py`, `schemas.py`, `enrichment_contract.py`):**
   - `_scrub_secret_text` strips control/BiDi characters and masks bearer tokens, `api_key`/`token`/`secret`/`password` key-value pairs, and `?key=` query secrets; `_FORBIDDEN_PROVIDER_KEYS` / `FORBIDDEN_ENRICHMENT_KEYS` block credential and raw payload key leakage case-insensitively and recursively.
   - `ProviderReference` rejects embedded URL credentials (`user:pass@host`) and non-HTTP(S) schemes.
@@ -121,15 +121,15 @@ All checks below ran freshly on `feature/pranjal/day21`:
 |---|---|---|---|
 | Bytecode compilation | `backend\.venv\Scripts\python.exe -m compileall -q backend\app backend\tests` | `0` | Passed cleanly with zero syntax/compile errors |
 | Targeted security contract suite | `.\.venv\Scripts\python.exe -m pytest tests/test_day20_contract_integrity.py tests/test_day19_security_regression.py tests/test_day18_contract_consistency.py tests/test_day17_security_integrity.py tests/test_contract_consistency.py tests/test_ingestion_validation.py tests/test_normalization.py tests/test_enrichment.py tests/test_ti_provider_contract.py tests/test_ti_reliability_day11.py tests/test_day15_ti_reliability.py tests/test_security_foundation_verification.py -q -rs` | `0` | `139 passed in 7.47s` (0 failed, 0 skipped, 0 errors) |
-| Full backend suite | `.\.venv\Scripts\python.exe -m pytest tests -v -rs` (Python 3.11.9, Pydantic 2.4.2, pytest 7.4.2) | `0` | `collected 365 items` — **`365 passed in 59.73s`** (0 failed, 0 skipped, 0 errors) |
-| Standalone Python 3.12 fallback suite (11 compatible modules) | `$env:PYTHONPATH="."; python -m unittest tests.test_day20_contract_integrity tests.test_day19_security_regression tests.test_day18_contract_consistency tests.test_contract_consistency tests.test_ingestion_validation tests.test_normalization tests.test_enrichment tests.test_ti_provider_contract tests.test_day13_contract_stability tests.test_day14_contract_reliability tests.test_day15_ti_reliability -v` (Python 3.12.1) | `0` | `Ran 121 tests in 0.160s` — **`118` passed, `3` skipped** |
+| Full backend suite | `.\.venv\Scripts\python.exe -m pytest tests -v -rs` (Python 3.11.9, Pydantic 2.4.2, pytest 7.4.2) | `0` | `collected 365 items` â€” **`365 passed in 59.73s`** (0 failed, 0 skipped, 0 errors) |
+| Standalone Python 3.12 fallback suite (11 compatible modules) | `$env:PYTHONPATH="."; python -m unittest tests.test_day20_contract_integrity tests.test_day19_security_regression tests.test_day18_contract_consistency tests.test_contract_consistency tests.test_ingestion_validation tests.test_normalization tests.test_enrichment tests.test_ti_provider_contract tests.test_day13_contract_stability tests.test_day14_contract_reliability tests.test_day15_ti_reliability -v` (Python 3.12.1) | `0` | `Ran 121 tests in 0.160s` â€” **`118` passed, `3` skipped** |
 | Fallback incompatibility observation (`test_day17_security_integrity`) | Same Python 3.12.1 `unittest` command including `tests.test_day17_security_integrity` | `1` | Failed test module import with `ModuleNotFoundError: No module named 'httpx'` (`errors=1` out of 122 discovered items); module is designed for the `.venv` runtime and passes under `pytest` |
 
 ### Exact Skipped Cases Under Bare Python 3.12.1 `unittest` (3 skips)
 
-1. `test_enrichment_contract_canonical_observable_and_forbidden_keys_case_insensitive` (`test_day18_contract_consistency`) — skipped: `'enrichment_contract requires Pydantic v2'`
-2. `test_event_ingestion_request_dto_aligned_with_runtime_validator` (`test_day13_contract_stability`) — skipped: `'Requires Pydantic ...'` (`api_schemas` uses Pydantic v2)
-3. `test_orchestrator_suspicious_vs_benign_conflict_resolution` (`test_day15_ti_reliability`) — skipped: `'pydantic_settings/orchestrator dependencies not installed'`
+1. `test_enrichment_contract_canonical_observable_and_forbidden_keys_case_insensitive` (`test_day18_contract_consistency`) â€” skipped: `'enrichment_contract requires Pydantic v2'`
+2. `test_event_ingestion_request_dto_aligned_with_runtime_validator` (`test_day13_contract_stability`) â€” skipped: `'Requires Pydantic ...'` (`api_schemas` uses Pydantic v2)
+3. `test_orchestrator_suspicious_vs_benign_conflict_resolution` (`test_day15_ti_reliability`) â€” skipped: `'pydantic_settings/orchestrator dependencies not installed'`
 
 ---
 
@@ -145,8 +145,8 @@ All checks below ran freshly on `feature/pranjal/day21`:
 The Phase 1 security data foundation is **ready to enter Phase 2 (Day 22)** with the following explicit, documented Phase 2 handoff items:
 
 1. **Fourth Telemetry Source (`auth` / `windows_event_log` / `auditd` / `osquery`):** Currently accepted at ingestion and intentionally marked `UNSUPPORTED` at normalization (`SUPPORTED_PARSER_SOURCES = {"suricata", "sysmon", "zeek"}`); `AuthParser` and additional source normalizers remain Phase 2 deliverables per `docs/security/phase2-implementation-plan.md`.
-2. **Kafka & Dead-Letter Transport Topics:** Phase 1 ingestion currently enters through the FastAPI `/api/v1/events/ingest` endpoint and PostgreSQL `raw_event_envelopes`; Kafka raw/DLQ topic producers/consumers (`autosoc.raw.*`, `autosoc.errors.*`, `autosoc.unsupported`) belong to Phase 2 Week 4–5.
-3. **Downstream Persistence Migrations:** Phase 1 defines SQL migrations `001`–`004` (`raw_event_envelopes`, `normalized_events`, query indexes, `event_enrichments`); downstream Phase 2 tables (`event_features`, `detection_results`, `alerts`, `incidents`) and optional `TIMESTAMPTZ`/`INET` column alignment for `normalized_events` remain Phase 2 work.
+2. **Kafka & Dead-Letter Transport Topics:** Phase 1 ingestion currently enters through the FastAPI `/api/v1/events/ingest` endpoint and PostgreSQL `raw_event_envelopes`; Kafka raw/DLQ topic producers/consumers (`autosoc.raw.*`, `autosoc.errors.*`, `autosoc.unsupported`) belong to Phase 2 Week 4â€“5.
+3. **Downstream Persistence Migrations:** Phase 1 defines SQL migrations `001`â€“`004` (`raw_event_envelopes`, `normalized_events`, query indexes, `event_enrichments`); downstream Phase 2 tables (`event_features`, `detection_results`, `alerts`, `incidents`) and optional `TIMESTAMPTZ`/`INET` column alignment for `normalized_events` remain Phase 2 work.
 4. **Live TI Enablement & Rate-Limit Governance:** TI remains fail-closed (`TI_ENABLED=False`); Phase 2+ operational rollout requires explicit provider allowlisting, environment secrets (`SecretStr`), and Redis-backed cache availability.
 5. **Sensitive Command-Line Redaction & GeoIP Population:** Fields (`command_line`, `metadata.geo`, `metadata.mitre_techniques`, `metadata.alert_id`) are modeled in `NormalizedSecurityEvent`/`EventMetadata`, while production argument-redaction rules and live GeoIP lookup wiring remain Phase 2 tasks.
 

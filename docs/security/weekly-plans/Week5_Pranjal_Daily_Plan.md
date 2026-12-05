@@ -1,29 +1,29 @@
-# AutoSOC — Week 5 Individual Daily Plan (Pranjal)
+# AutoSOC â€” Week 5 Individual Daily Plan (Pranjal)
 
-**Owner:** Pranjal (Senior Cybersecurity Data Pipeline Engineer)  
-**Roadmap Position:** Phase 2 — Security Data Layer | Week 5: Parsing and Normalization  
-**Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md), [security-data-contract.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md), [security-event-model.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-event-model.md)  
-**Verified Baseline:** `integration/day33` (`a644f30`) / `develop` (`149818b`)  
-**Branch:** `feature/pranjal/day34`  
+**Owner:** Pranjal (Senior Cybersecurity Data Pipeline Engineer)
+**Roadmap Position:** Phase 2 â€” Security Data Layer | Week 5: Parsing and Normalization
+**Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md), [security-data-contract.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md), [security-event-model.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-event-model.md)
+**Verified Baseline:** `integration/day33` (`a644f30`) / `develop` (`149818b`)
+**Branch:** `feature/pranjal/day34`
 **Scope Notice:** This document tracks **Pranjal's** parsing, normalization, validation, source-contract, and detection-input quality work only. DJ's Redis/Kafka/PostgreSQL infrastructure and Shreyash's frontend rendering work appear strictly as external interface dependencies.
 
 ---
 
-## 1. Continuity Recovery Log (Days 22–33 Verified from Git & Codebase)
+## 1. Continuity Recovery Log (Days 22â€“33 Verified from Git & Codebase)
 
-Week 5 ("Parsing and Normalization") in [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L94-L200) spans multiple implementation/hardening cycles because detection rules, lifecycle integrity, and Phase 8 security regressions were interleaved across Days 28–33. The completed state verified in Git on `149818b` (`develop`) is:
+Week 5 ("Parsing and Normalization") in [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L94-L200) spans multiple implementation/hardening cycles because detection rules, lifecycle integrity, and Phase 8 security regressions were interleaved across Days 28â€“33. The completed state verified in Git on `149818b` (`develop`) is:
 
 | Day Range | Verified Git Evidence | Summary of Completed Work (Pranjal Scope) | Classification |
 | :--- | :--- | :--- | :--- |
-| **Days 22–28** | `aa40e9f`..`e1da4ca`, [parser.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/parser.py), [normalizer.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/normalizer.py), [validation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/validation.py) | Hardened ingestion validation, implemented strict Linux `sshd` / PAM `auth` syslog parser, Zeek `conn.log` TSV and `dns.log` TSV parsers, bounded query contracts, Stage 4 semantic validation (`SemanticEventValidator`), and deterministic detection rules. | `ORIGINAL` / `CARRY-FORWARD` |
-| **Days 29–30** | `e36a46e`, `662b576`, `cb36ed8`, [lifecycle.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/lifecycle.py) | Implemented canonical detection lifecycle policy (`open`, `investigating`, `resolved`, `false_positive`) and integrity/concurrency verification ([test_day29_lifecycle_integrity.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day29_lifecycle_integrity.py), [test_day30_lifecycle_integrity.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day30_lifecycle_integrity.py)). | `CARRY-FORWARD` |
+| **Days 22â€“28** | `aa40e9f`..`e1da4ca`, [parser.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/parser.py), [normalizer.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/normalizer.py), [validation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/validation.py) | Hardened ingestion validation, implemented strict Linux `sshd` / PAM `auth` syslog parser, Zeek `conn.log` TSV and `dns.log` TSV parsers, bounded query contracts, Stage 4 semantic validation (`SemanticEventValidator`), and deterministic detection rules. | `ORIGINAL` / `CARRY-FORWARD` |
+| **Days 29â€“30** | `e36a46e`, `662b576`, `cb36ed8`, [lifecycle.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/lifecycle.py) | Implemented canonical detection lifecycle policy (`open`, `investigating`, `resolved`, `false_positive`) and integrity/concurrency verification ([test_day29_lifecycle_integrity.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day29_lifecycle_integrity.py), [test_day30_lifecycle_integrity.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day30_lifecycle_integrity.py)). | `CARRY-FORWARD` |
 | **Day 31** | `ed3aa70`, `a31d661` | Conducted adversarial security testing and hardened bounded JSON/XML/TSV parsing, identifier checks, and engine eligibility guards ([test_day31_adversarial_security.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day31_adversarial_security.py)). | `CARRY-FORWARD` |
 | **Day 32** | `7bb0cc6`, `e77013b`, `599092e` | Audited all parsers/normalizers (`Sysmon`, `Zeek`, `Suricata`, `Auth`), hardened bounded ints/control chars/Zeek metadata consistency, and added regression suite ([test_day32_parsing_normalization.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day32_parsing_normalization.py)). | `CARRY-FORWARD` |
 | **Day 33** | `eda2ece`, `a644f30`, `149818b` | Implemented pre-storage command-line & metadata secret redaction, structured metadata boolean flags (`timestamp_future`, `timestamp_stale`, `possible_duplicate`), configurable staleness/skew/naive-tz settings ([config.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/config.py)), Stage 4A severity/hash recovery parity, and UTF-8-safe 64 KiB `raw_event` truncation ([test_day33_redaction_metadata_recovery.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day33_redaction_metadata_recovery.py)). | `CARRY-FORWARD` |
 
 ---
 
-## 2. Day 34 Plan — Source Coverage Expansion & Auth Parser Completion
+## 2. Day 34 Plan â€” Source Coverage Expansion & Auth Parser Completion
 
 > Note: The original Day 2 Phase 2 plan specified Week 5 parser completeness (`ZeekParser` TSV log family & `AuthParser` Windows EventLog XML + Linux syslog) without assigning exact calendar days. The specific Day 34 grouping below reflects the agreed Day 34 scope proposal.
 
@@ -67,7 +67,7 @@ Week 5 ("Parsing and Normalization") in [phase2-implementation-plan.md](file:///
 
 ---
 
-## 3. Day 35 Plan — Week 5 Closeout & Feature-Extractor Readiness Matrix
+## 3. Day 35 Plan â€” Week 5 Closeout & Feature-Extractor Readiness Matrix
 
 | Task ID | Task | Tag | Description & Acceptance Criteria | Dependencies |
 | :--- | :--- | :--- | :--- | :--- |
@@ -80,5 +80,5 @@ Week 5 ("Parsing and Normalization") in [phase2-implementation-plan.md](file:///
 - **Merged Deliverables Verified:** `backend/app/events/normalizer.py` (`sudo` short `-p` redaction in `metadata.source_fields.message`) and all 9 Pranjal `test_section_2*` tests unified into `backend/tests/test_day35_week5_verification.py` (`16/16` tests passed in combined Day 35 file without silent drops).
 - **Resolved Cross-Team & Known Items:**
   - **Zeek TSV/JSON DLQ Routing:** Fixed `_is_parse_failure_message` (`backend/app/events/kafka_bridge.py`) and verified both malformed Zeek TSV (`dns.log`, `http.log`, `ssl.log`, `conn.log`) and malformed Zeek JSON (`log_format`, `_path`, malformed/non-object JSON) route to `autosoc.errors.parse`, while genuine validation failures route to `autosoc.errors.validation` (confirmed via both bridge tests and live Kafka broker readback). Preserved established Day 24/25 `conn.log` vs other TSV log-type disposition semantics.
-  - **Day 28 Combined Asyncpg Regression:** Resolved in integrated baseline; standalone (`6 passed`), combined Day 28–35 (`248 passed`), and full unified backend suite (`719 passed, 0 failed, 0 skipped`) passed with zero asyncpg pool errors.
-- **Closure Status:** `INTEGRATION ACCEPTED WITH NON-BLOCKING LIMITATIONS` — Phase 2 Week 5 formally closed cleanly with `PIPELINE_VERSION == "0.2.1"`.
+  - **Day 28 Combined Asyncpg Regression:** Resolved in integrated baseline; standalone (`6 passed`), combined Day 28â€“35 (`248 passed`), and full unified backend suite (`719 passed, 0 failed, 0 skipped`) passed with zero asyncpg pool errors.
+- **Closure Status:** `INTEGRATION ACCEPTED WITH NON-BLOCKING LIMITATIONS` â€” Phase 2 Week 5 formally closed cleanly with `PIPELINE_VERSION == "0.2.1"`.
