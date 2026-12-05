@@ -8,20 +8,35 @@ from typing import Any, Optional
 _correlation_id_ctx: ContextVar[str] = ContextVar("autosoc_correlation_id", default="-")
 _VALID_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
-_URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]*:[^/\s@]+@")
-_BEARER_TOKEN_RE = re.compile(r"\bBearer\s+\S+", re.IGNORECASE)
-_KV_SECRET_RE = re.compile(
-    r"(token|api[_-]?key|apikey|secret|password|authorization|x-api-key)\s*[:=]\s*\S+",
+_URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s\"'`]*:[^\s/\"'`]+@")
+_BEARER_TOKEN_RE = re.compile(
+    r"\b(Bearer|Basic)\s+(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)",
     re.IGNORECASE,
 )
-_SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
+_KV_SECRET_RE = re.compile(
+    r"(db[_-]?password|database[_-]?password|client[_-]?secret|secret[_-]?key|"
+    r"aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|aws[_-]?session[_-]?token|"
+    r"access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|"
+    r"x-api-key|x-auth-token|api[_-]?key|apikey|password|passwd|pwd|secret|token|authorization)"
+    r"\s*[:=]\s*(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)",
+    re.IGNORECASE,
+)
+_SK_TOKEN_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pous]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|"
+    r"glpat-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|A[KS]IA[0-9A-Z]{16}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b"
+)
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]{0,8192}?-----END [A-Z0-9 ]*PRIVATE KEY-----|[^\r\n]*)"
+)
 
 
 def sanitize_log_text(value: Any, *, max_length: int = 512) -> str:
     """Scrub credentials, bearer tokens, URI passwords, and control chars from log text."""
     raw = str(value if value is not None else "")
-    redacted = _URI_CREDENTIALS_RE.sub(r"\1[REDACTED]@", raw)
-    redacted = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", redacted)
+    redacted = _PEM_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", raw)
+    redacted = _URI_CREDENTIALS_RE.sub(r"\1[REDACTED]@", redacted)
+    redacted = _BEARER_TOKEN_RE.sub(r"\1 [REDACTED]", redacted)
     redacted = _KV_SECRET_RE.sub(r"\1=[REDACTED]", redacted)
     redacted = _SK_TOKEN_RE.sub("[REDACTED]", redacted)
     # Strip CR/LF/control characters to prevent log injection
