@@ -1,7 +1,8 @@
 """
 AutoSOC Incidents Package - Week 7 Day 43 Canonical Contracts & FSM Exports.
 
-Does NOT execute clustering runtime, database writes, or API route registration.
+Exports the single canonical Incident DTOs and FSM helpers without executing
+clustering runtime, database writes, or API route registration.
 """
 
 from app.incidents.schemas import (
@@ -10,14 +11,11 @@ from app.incidents.schemas import (
     INCIDENT_CONTRACT_STATUS,
     INCIDENT_GROUPING_WINDOW_SECONDS,
     INCIDENT_SORT_TO_COLUMN_NAME,
-    IncidentContractDetailResponse,
-    IncidentContractResponse,
     IncidentDetailResponse,
     IncidentLifecycleHistoryEntry,
     IncidentListResponse,
     IncidentQueryParams,
     IncidentResponse,
-    IncidentSortField,
     IncidentSortFieldEnum,
     IncidentStatusEnum,
     IncidentStatusUpdateRequest,
@@ -34,14 +32,11 @@ __all__ = [
     "INCIDENT_CONTRACT_STATUS",
     "INCIDENT_GROUPING_WINDOW_SECONDS",
     "INCIDENT_SORT_TO_COLUMN_NAME",
-    "IncidentContractDetailResponse",
-    "IncidentContractResponse",
     "IncidentDetailResponse",
     "IncidentLifecycleHistoryEntry",
     "IncidentListResponse",
     "IncidentQueryParams",
     "IncidentResponse",
-    "IncidentSortField",
     "IncidentSortFieldEnum",
     "IncidentStatusEnum",
     "IncidentStatusUpdateRequest",

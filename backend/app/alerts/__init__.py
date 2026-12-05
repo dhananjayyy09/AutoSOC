@@ -1,8 +1,9 @@
 """
 AutoSOC Alerts Package - Week 7 Day 43 Canonical Contracts & Pure Dedup Helpers.
 
-Exports unified DTOs, status transition helpers, and pure deduplication hash
-utilities without triggering database queries, Redis calls, or API route registration.
+Exports the single canonical Alert DTOs, FSM helpers, deterministic rule-family
+derivation, and single canonical deduplication hash / Redis key utilities without
+performing database queries, Redis calls, or API route registration.
 """
 
 from app.alerts.dedup_contract import (
@@ -17,21 +18,22 @@ from app.alerts.dedup_contract import (
     build_alert_dedup_redis_key,
     compute_alert_dedup_bucket,
     compute_alert_dedup_hash,
+    derive_rule_family,
     format_canonical_utc_iso,
     normalize_alert_host,
     normalize_canonical_detector_id,
     parse_alert_utc_timestamp,
     parse_utc_epoch_seconds,
+    resolve_alert_dedup_redis_ttl,
     resolve_alert_timestamp,
     resolve_detection_timestamp_strict,
+    validate_rule_family_token,
 )
 from app.alerts.schemas import (
     ALERT_ALLOWED_TRANSITIONS,
     ALERT_CONTRACT_STATUS,
     ALERT_SORT_TO_COLUMN_NAME,
     ALLOWED_ALERT_STATUS_TRANSITIONS,
-    Alert,
-    AlertContractResponse,
     AlertDedupInput,
     AlertDetailResponse,
     AlertLifecycleHistoryEntry,
@@ -39,20 +41,15 @@ from app.alerts.schemas import (
     AlertListResponse,
     AlertQueryParams,
     AlertResponse,
-    AlertSortField,
     AlertSortFieldEnum,
     AlertStatusEnum,
     AlertStatusUpdateRequest,
     AlertStatusUpdateResponse,
+    LegacyDetectionAlert,
     PipelineStatsResponse,
-    PipelineThroughputStatsResponse,
-    build_alert_dedup_hash,
     get_allowed_alert_next_statuses,
     get_allowed_next_alert_statuses,
-    is_valid_alert_status_transition,
     is_valid_alert_transition,
-    validate_detector_id_token,
-    validate_rule_family_token,
 )
 
 __all__ = [
@@ -62,8 +59,6 @@ __all__ = [
     "ALERT_DEDUP_REDIS_PREFIX",
     "ALERT_SORT_TO_COLUMN_NAME",
     "ALLOWED_ALERT_STATUS_TRANSITIONS",
-    "Alert",
-    "AlertContractResponse",
     "AlertContractValidationError",
     "AlertDedupInput",
     "AlertDetailResponse",
@@ -72,33 +67,31 @@ __all__ = [
     "AlertListResponse",
     "AlertQueryParams",
     "AlertResponse",
-    "AlertSortField",
     "AlertSortFieldEnum",
     "AlertStatusEnum",
     "AlertStatusUpdateRequest",
     "AlertStatusUpdateResponse",
     "DEFAULT_ALERT_DEDUP_WINDOW_SECONDS",
+    "LegacyDetectionAlert",
     "MAX_ALERT_DEDUP_WINDOW_SECONDS",
     "MIN_ALERT_DEDUP_WINDOW_SECONDS",
     "PipelineStatsResponse",
-    "PipelineThroughputStatsResponse",
     "SENTINEL_HOST_VALUES",
     "UNTRUSTED_HOST_SENTINELS",
-    "build_alert_dedup_hash",
     "build_alert_dedup_redis_key",
     "compute_alert_dedup_bucket",
     "compute_alert_dedup_hash",
+    "derive_rule_family",
     "format_canonical_utc_iso",
     "get_allowed_alert_next_statuses",
     "get_allowed_next_alert_statuses",
-    "is_valid_alert_status_transition",
     "is_valid_alert_transition",
     "normalize_alert_host",
     "normalize_canonical_detector_id",
     "parse_alert_utc_timestamp",
     "parse_utc_epoch_seconds",
+    "resolve_alert_dedup_redis_ttl",
     "resolve_alert_timestamp",
     "resolve_detection_timestamp_strict",
-    "validate_detector_id_token",
     "validate_rule_family_token",
 ]

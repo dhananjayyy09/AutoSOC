@@ -1,26 +1,23 @@
 """
-AutoSOC Week 7 Day 43 - Canonical Incident Contracts & FSM Helpers
-==================================================================
+AutoSOC Week 7 Day 43 - Canonical Incident Response & FSM Contracts
+====================================================================
 
 Contract Status:
-  PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF
+  REMEDIATED_CANONICAL_CONTRACTS_PENDING_POLICY_APPROVAL
 
-Reconciles both Day 43 integration streams cleanly without duplicate validators:
-  - Uses Stage-3 canonical wire contracts (`IncidentResponse`,
-    `IncidentDetailResponse`, `IncidentSortFieldEnum`) aligned 1:1 with
-    `frontend/src/types/index.ts`.
-  - Preserves Stage-2 contract DTOs (`IncidentContractResponse` with reserved
-    `llm_triage_summary=None` & `llm_recommended_actions=[]` fields,
-    `IncidentContractDetailResponse`, `IncidentLifecycleHistoryEntry`,
-    `IncidentSortField`) and 15m (`900s`) grouping window helper.
-  - Performs zero clustering/grouping runtime, DB writes, or route registration.
+Consolidates Incident API contracts to ONE canonical response model
+(`IncidentResponse`, plus `IncidentDetailResponse` extending it cleanly) aligned 1:1
+with `frontend/src/types/index.ts`, eliminating competing `IncidentContractResponse` /
+`IncidentContractDetailResponse` / `IncidentSortField` duplicates while keeping
+Phase 3 LLM triage placeholders (`llm_triage_summary`, `llm_recommended_actions`)
+strictly inert and nullable.
 """
 
 from __future__ import annotations
 
 from enum import Enum
 import math
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Union
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -34,7 +31,6 @@ from app.alerts._contract_utils import (
     normalize_search_filter,
     pre_normalize_query_dict,
     reject_boolean_int_fields,
-    validate_dual_sort_enum,
     validate_sort_enum,
     validate_strict_canonical_status_payload,
     validate_utc_time_range,
@@ -42,13 +38,9 @@ from app.alerts._contract_utils import (
 from app.alerts.dedup_contract import (
     AlertContractValidationError,
     parse_utc_epoch_seconds,
-)
-from app.alerts.schemas import (
-    AlertContractResponse,
-    AlertLinkedEventSummary,
-    AlertResponse,
     validate_rule_family_token,
 )
+from app.alerts.schemas import AlertLinkedEventSummary, AlertResponse
 from app.detection.contracts import MAX_LIFECYCLE_REASON_LENGTH
 from app.events.query_contract import (
     DEFAULT_QUERY_LIMIT,
@@ -63,7 +55,7 @@ from app.events.query_contract import (
     _validate_int_bound,
 )
 
-INCIDENT_CONTRACT_STATUS = "PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF"
+INCIDENT_CONTRACT_STATUS = "CANONICAL_DAY43_CONTRACTS_PENDING_POLICY_APPROVAL"
 INCIDENT_GROUPING_WINDOW_SECONDS = 900
 MAX_INCIDENT_TITLE_LENGTH = MAX_ALERT_TITLE_LENGTH
 MAX_INCIDENT_DESCRIPTION_LENGTH = 2_000
@@ -125,8 +117,8 @@ def is_valid_incident_transition(
     """
     Validate permitted Week 7 incident transitions:
       `new -> investigating -> contained -> closed` and `investigating -> false_positive`.
-    Defaults to forward-only strict FSM; callers performing idempotent PATCH checks
-    may pass `allow_idempotent=True`.
+    Defaults to strict forward-only transitions; PATCH callers performing explicit
+    idempotent checks pass `allow_idempotent=True`.
     """
     if not isinstance(current_status, IncidentStatusEnum) or not isinstance(
         target_status, IncidentStatusEnum
@@ -170,7 +162,7 @@ def is_within_incident_grouping_window(
 
 
 class IncidentSortFieldEnum(str, Enum):
-    """Canonical allowlisted sortable columns aligned with frontend `IncidentSortField`."""
+    """Canonical allowlisted sortable columns aligned 1:1 with frontend `IncidentSortField`."""
 
     CREATED_AT = "created_at"
     FIRST_SEEN = "first_seen"
@@ -178,17 +170,6 @@ class IncidentSortFieldEnum(str, Enum):
     SEVERITY = "severity"
     ALERT_COUNT = "alert_count"
     STATUS = "status"
-
-
-class IncidentSortField(str, Enum):
-    """Compatibility sort field aliases matching `IncidentContractResponse` timestamp names."""
-
-    CREATED_AT = "created_at"
-    FIRST_SEEN_AT = "first_seen_at"
-    LAST_SEEN_AT = "last_seen_at"
-    SEVERITY = "severity"
-    STATUS = "status"
-    ALERT_COUNT = "alert_count"
 
 
 INCIDENT_SORT_TO_COLUMN_NAME: Dict[IncidentSortFieldEnum, str] = {
@@ -211,7 +192,11 @@ class IncidentLifecycleHistoryEntry(BaseModel):
 
 
 class IncidentResponse(BaseModel):
-    """Canonical Week 7 Incident API DTO aligned with `frontend/src/types/index.ts`."""
+    """
+    Canonical Week 7 Incident API DTO (`snake_case`, numeric severity `1..5`)
+    aligned 1:1 with `frontend/src/types/index.ts::IncidentResponse`.
+    Phase 3 triage placeholders remain inert (`None` / `[]`) in Phase 2.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -220,23 +205,45 @@ class IncidentResponse(BaseModel):
     description: Optional[str] = Field(
         default=None, max_length=MAX_INCIDENT_DESCRIPTION_LENGTH
     )
+    summary: Optional[str] = Field(
+        default=None, max_length=MAX_INCIDENT_SUMMARY_LENGTH
+    )
     rule_family: Optional[str] = Field(
         default=None,
         max_length=MAX_RULE_FAMILY_LENGTH,
-        description="Proposed rule family grouping key pending Day 43 ADR sign-off",
+        description="Deterministic rule family grouping key derived from constituent alerts",
     )
     primary_host: Optional[str] = Field(default=None, max_length=MAX_HOST_LENGTH)
     affected_hosts: List[str] = Field(default_factory=list)
+    affected_users: List[str] = Field(default_factory=list)
+
     severity: int = Field(ge=1, le=5)
     status: IncidentStatusEnum = IncidentStatusEnum.NEW
     alert_count: int = Field(default=1, ge=1)
+
+    alert_ids: List[str] = Field(default_factory=list)
+    event_ids: List[str] = Field(default_factory=list)
+    mitre_tactics: List[str] = Field(default_factory=list)
+    mitre_techniques: List[str] = Field(default_factory=list)
+
     first_seen: str
     last_seen: str
     grouping_window_seconds: int = Field(
-        default=INCIDENT_GROUPING_WINDOW_SECONDS, ge=1
+        default=INCIDENT_GROUPING_WINDOW_SECONDS, ge=1, le=86_400
     )
     assigned_to: Optional[str] = Field(default=None, max_length=MAX_ASSIGNEE_LENGTH)
     notes: Optional[str] = Field(default=None, max_length=MAX_NOTES_LENGTH)
+
+    llm_triage_summary: Optional[str] = Field(
+        default=None, description="Reserved Phase 3 field (must remain null in Phase 2)"
+    )
+    llm_recommended_actions: List[str] = Field(
+        default_factory=list,
+        description="Reserved Phase 3 field (must remain empty in Phase 2)",
+    )
+    timeline: List[Dict[str, Any]] = Field(default_factory=list)
+
+    closed_at: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -247,76 +254,28 @@ class IncidentResponse(BaseModel):
             data, ("severity", "alert_count", "grouping_window_seconds")
         )
 
+    @model_validator(mode="after")
+    def _enforce_phase2_invariants(self) -> "IncidentResponse":
+        if self.rule_family is not None:
+            self.rule_family = validate_rule_family_token(self.rule_family)
+        if self.llm_triage_summary is not None or self.llm_recommended_actions:
+            raise ValueError(
+                "Phase 3 LLM triage placeholders must remain null/empty in Phase 2"
+            )
+        return self
+
 
 class IncidentDetailResponse(IncidentResponse):
-    """Canonical expanded Incident detail view aligned with `frontend/src/types/index.ts`."""
+    """Canonical expanded Incident detail view aligned with frontend `IncidentDetailResponse`."""
 
     linked_alert_ids: List[str] = Field(default_factory=list)
-    alerts: List[Union[AlertResponse, AlertContractResponse]] = Field(default_factory=list)
-
-
-class IncidentContractResponse(BaseModel):
-    """Extended Week 7 Incident DTO preserving reserved Phase 3 nullable fields."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    incident_id: str = Field(description="UUID v4 identifying this incident")
-    host: str = Field(
-        max_length=MAX_HOST_LENGTH,
-        description="Canonical primary host shared by grouped alerts",
-    )
-    rule_family: Optional[str] = Field(
-        default=None,
-        max_length=MAX_RULE_FAMILY_LENGTH,
-        description="Agreed rule-family namespace (pending Day 43 UUID ADR lock)",
-    )
-    grouping_window_seconds: int = Field(
-        default=INCIDENT_GROUPING_WINDOW_SECONDS, ge=1, le=86_400
-    )
-
-    title: str = Field(max_length=MAX_INCIDENT_TITLE_LENGTH)
-    summary: str = Field(max_length=MAX_INCIDENT_SUMMARY_LENGTH)
-    severity: int = Field(ge=1, le=5)
-    status: IncidentStatusEnum = Field(default=IncidentStatusEnum.NEW)
-
-    alert_count: int = Field(default=1, ge=1)
-    alert_ids: List[str] = Field(default_factory=list)
-    event_ids: List[str] = Field(default_factory=list)
-    affected_hosts: List[str] = Field(default_factory=list)
-    affected_users: List[str] = Field(default_factory=list)
-    mitre_tactics: List[str] = Field(default_factory=list)
-    mitre_techniques: List[str] = Field(default_factory=list)
-
-    assigned_analyst: Optional[str] = None
-    llm_triage_summary: Optional[str] = Field(
-        default=None, description="Reserved Phase 3 field (always null in Phase 2)"
-    )
-    llm_recommended_actions: List[str] = Field(
-        default_factory=list,
-        description="Reserved Phase 3 field (always empty in Phase 2)",
-    )
-    timeline: List[Dict[str, Any]] = Field(default_factory=list)
-
-    first_seen_at: str
-    last_seen_at: str
-    closed_at: Optional[str] = None
-    created_at: str
-    updated_at: str
-
-
-class IncidentContractDetailResponse(BaseModel):
-    """Wrapper detail DTO pairing `IncidentContractResponse` with linked alerts/events."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    incident: IncidentContractResponse
-    alerts: List[Union[AlertResponse, AlertContractResponse]] = Field(default_factory=list)
+    alerts: List[AlertResponse] = Field(default_factory=list)
     linked_events: List[AlertLinkedEventSummary] = Field(default_factory=list)
     lifecycle_history: List[IncidentLifecycleHistoryEntry] = Field(default_factory=list)
 
 
 class IncidentQueryParams(BaseModel):
-    """Unified bounded query contract for planned `GET /api/v1/incidents`."""
+    """Canonical bounded query contract for planned `GET /api/v1/incidents`."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -330,9 +289,7 @@ class IncidentQueryParams(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     search: Optional[str] = None
-    sort_by: Union[IncidentSortFieldEnum, IncidentSortField] = (
-        IncidentSortFieldEnum.CREATED_AT
-    )
+    sort_by: IncidentSortFieldEnum = IncidentSortFieldEnum.CREATED_AT
     sort_order: SortOrderEnum = SortOrderEnum.DESC
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
@@ -386,10 +343,9 @@ class IncidentQueryParams(BaseModel):
             self.start_time, self.end_time
         )
         self.search = normalize_search_filter(self.search, max_length=MAX_SEARCH_LENGTH)
-        self.sort_by = validate_dual_sort_enum(
+        self.sort_by = validate_sort_enum(
             self.sort_by,
             IncidentSortFieldEnum,
-            IncidentSortField,
             "sort_by",
             IncidentSortFieldEnum.CREATED_AT,
         )
@@ -406,11 +362,11 @@ class IncidentQueryParams(BaseModel):
 
 
 class IncidentListResponse(BaseModel):
-    """Bounded, paginated list of incidents."""
+    """Bounded, paginated list of canonical `IncidentResponse` items."""
 
     model_config = ConfigDict(extra="forbid")
 
-    items: List[Union[IncidentResponse, IncidentContractResponse]]
+    items: List[IncidentResponse]
     count: int = Field(ge=0)
     total: int = Field(default=0, ge=0)
     limit: int = Field(ge=1, le=MAX_QUERY_LIMIT)
@@ -460,7 +416,7 @@ class IncidentStatusUpdateResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    incident: Union[IncidentResponse, IncidentContractResponse]
+    incident: IncidentResponse
     previous_status: IncidentStatusEnum
     current_status: IncidentStatusEnum
     transitioned: bool
@@ -474,14 +430,11 @@ __all__ = [
     "INCIDENT_CONTRACT_STATUS",
     "INCIDENT_GROUPING_WINDOW_SECONDS",
     "INCIDENT_SORT_TO_COLUMN_NAME",
-    "IncidentContractDetailResponse",
-    "IncidentContractResponse",
     "IncidentDetailResponse",
     "IncidentLifecycleHistoryEntry",
     "IncidentListResponse",
     "IncidentQueryParams",
     "IncidentResponse",
-    "IncidentSortField",
     "IncidentSortFieldEnum",
     "IncidentStatusEnum",
     "IncidentStatusUpdateRequest",

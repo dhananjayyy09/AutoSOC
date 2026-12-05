@@ -15,6 +15,7 @@ import type {
   AlertLifecycleStatus,
   AlertListResponse,
   AlertQueryParams,
+  AlertResponse,
   AlertSortField,
   AlertStatus,
   AlertStatusUpdateRequest,
@@ -57,6 +58,7 @@ import type {
   Incident,
   IncidentListResponse,
   IncidentQueryParams,
+  IncidentResponse,
   IncidentSortField,
   IncidentStatus,
   IndicatorEnrichmentContext,
@@ -4159,7 +4161,11 @@ export function buildAlertsQueryString(params: AlertQueryParams = {}): string {
   appendSafeStringQueryParam(searchParams, "host", params.host, MAX_HOST_LENGTH);
   appendSafeStringQueryParam(searchParams, "source_ip", params.source_ip, MAX_IP_LENGTH);
   appendSafeStringQueryParam(searchParams, "destination_ip", params.destination_ip, MAX_IP_LENGTH);
-  if (params.rule_id && isValidRuleId(params.rule_id)) {
+  if (
+    params.rule_id &&
+    !UNSAFE_CONTROL_CHAR_RE.test(params.rule_id) &&
+    DETECTOR_ID_PATTERN.test(params.rule_id.trim())
+  ) {
     searchParams.set("rule_id", params.rule_id.trim());
   }
   if (
@@ -4169,6 +4175,9 @@ export function buildAlertsQueryString(params: AlertQueryParams = {}): string {
   ) {
     searchParams.set("detector_id", params.detector_id.trim());
   }
+  appendSafeStringQueryParam(searchParams, "rule_family", params.rule_family, MAX_RULE_FAMILY_LENGTH, {
+    lowercase: true,
+  });
   appendSafeStringQueryParam(searchParams, "incident_id", params.incident_id, MAX_RESOURCE_ID_LENGTH);
   appendSafeStringQueryParam(searchParams, "assigned_to", params.assigned_to, MAX_ASSIGNEE_LENGTH);
   appendSafeStringQueryParam(searchParams, "since", params.since, 64);
@@ -4260,142 +4269,283 @@ function extractSanitizedStringList(
   return out;
 }
 
+const SHA256_HEX_64_RE = /^[0-9a-fA-F]{64}$/;
+
+function asOptionalSanitizedDisplay(
+  value: unknown,
+  maxLength: number
+): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return sanitizeSafeDisplayText(value, maxLength);
+}
+
 /**
- * Validates, redacts, and normalizes an `Alert` payload aligned with
- * `backend/app/detection/schemas.py::Alert` and `detection-pipeline.md` §3.6.
+ * Validates, redacts, and normalizes the canonical persisted `AlertResponse` payload
+ * aligned 1:1 with `backend/app/alerts/schemas.py::AlertResponse`.
  */
-export function normalizeProvisionalAlert(raw: unknown): Alert | null {
+export function normalizeProvisionalAlert(raw: unknown): AlertResponse | null {
   if (!isPlainJsonObject(raw)) return null;
 
   const alertId = typeof raw.alert_id === "string" ? raw.alert_id.trim() : "";
-  const createdAt = asSafeTimestampString(raw.created_at);
-  const title = sanitizeSafeDisplayText(raw.title, 256);
-  const description = sanitizeSafeDisplayText(raw.description, 1024);
+  const detectorId = typeof raw.detector_id === "string" ? raw.detector_id.trim() : "";
+  const rawDetectorType =
+    typeof raw.detector_type === "string" ? raw.detector_type.trim().toLowerCase() : "";
+  const ruleName = sanitizeSafeDisplayText(
+    typeof raw.rule_name === "string" && raw.rule_name.trim() ? raw.rule_name : raw.title,
+    255
+  );
   const host = sanitizeSafeDisplayText(raw.host, MAX_HOST_LENGTH);
   const severity = asValidSeverityRating(raw.severity);
   const rawStatus =
     typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+  const dedupHash = typeof raw.dedup_hash === "string" ? raw.dedup_hash.trim().toLowerCase() : "";
+  const firstSeen = asSafeTimestampString(raw.first_seen);
+  const lastSeen = asSafeTimestampString(raw.last_seen);
+  const createdAt = asSafeTimestampString(raw.created_at);
+  const updatedAt = asSafeTimestampString(raw.updated_at);
+
+  const detectionCountRaw =
+    raw.detection_count === undefined ? 1 : asOptionalIntInRange(raw.detection_count, 1);
+  const dedupWindowRaw =
+    raw.dedup_window_seconds === undefined
+      ? 300
+      : asOptionalIntInRange(raw.dedup_window_seconds, 1, 86_400);
+
+  let confidence = 1.0;
+  if (raw.confidence !== undefined) {
+    if (
+      typeof raw.confidence !== "number" ||
+      !Number.isFinite(raw.confidence) ||
+      raw.confidence < 0 ||
+      raw.confidence > 1
+    ) {
+      return null;
+    }
+    confidence = raw.confidence;
+  }
 
   if (
     !isValidEventIdentifierString(alertId) ||
-    !createdAt ||
-    !title ||
-    !description ||
+    !isValidDetectorId(detectorId) ||
+    !VALID_DETECTOR_TYPES.has(rawDetectorType as DetectorType) ||
+    !ruleName ||
     !host ||
     severity === null ||
-    !VALID_ALERT_STATUSES.has(rawStatus as AlertStatus)
+    !VALID_ALERT_STATUSES.has(rawStatus as AlertStatus) ||
+    !SHA256_HEX_64_RE.test(dedupHash) ||
+    detectionCountRaw === null ||
+    detectionCountRaw === undefined ||
+    dedupWindowRaw === null ||
+    dedupWindowRaw === undefined ||
+    !firstSeen ||
+    !lastSeen ||
+    !createdAt ||
+    !updatedAt
   ) {
+    return null;
+  }
+
+  const ruleFamily =
+    raw.rule_family === undefined || raw.rule_family === null
+      ? null
+      : asOptionalSafeStringOrNull(raw.rule_family, MAX_RULE_FAMILY_LENGTH)?.toLowerCase() ??
+        null;
+  if (raw.rule_family !== undefined && raw.rule_family !== null && ruleFamily === null) {
     return null;
   }
 
   const tactics = extractSanitizedStringList(raw.mitre_tactics, 64, 64);
   const techniques = extractSanitizedStringList(raw.mitre_techniques, 128, 64);
+  const matchedIndicators = extractSanitizedStringList(
+    raw.matched_indicators,
+    MAX_DETECTION_ARRAY_ITEMS,
+    256
+  );
   const eventIds = extractSanitizedStringList(raw.event_ids, MAX_DETECTION_ARRAY_ITEMS, 128);
-  if (!tactics || !techniques || !eventIds) return null;
+  const detectionResultIds = extractSanitizedStringList(
+    raw.detection_result_ids,
+    MAX_DETECTION_ARRAY_ITEMS,
+    128
+  );
+  if (!tactics || !techniques || !matchedIndicators || !eventIds || !detectionResultIds) {
+    return null;
+  }
 
-  const ruleId =
-    raw.rule_id === undefined || raw.rule_id === null
-      ? null
-      : sanitizeSafeDisplayText(raw.rule_id, MAX_DETECTOR_ID_LENGTH);
-  const modelId =
-    raw.model_id === undefined || raw.model_id === null
-      ? null
-      : sanitizeSafeDisplayText(raw.model_id, MAX_DETECTOR_ID_LENGTH);
-  const user =
-    raw.user === undefined || raw.user === null
-      ? null
-      : sanitizeSafeDisplayText(raw.user, 256);
-  const sourceIp =
-    raw.source_ip === undefined || raw.source_ip === null
-      ? null
-      : sanitizeSafeDisplayText(raw.source_ip, MAX_IP_LENGTH);
-  const destinationIp =
-    raw.destination_ip === undefined || raw.destination_ip === null
-      ? null
-      : sanitizeSafeDisplayText(raw.destination_ip, MAX_IP_LENGTH);
-  const assignedTo =
-    raw.assigned_to === undefined || raw.assigned_to === null
-      ? null
-      : sanitizeSafeDisplayText(raw.assigned_to, 128);
-  const explanation =
-    raw.explanation === undefined || raw.explanation === null
-      ? null
-      : sanitizeSafeDisplayText(raw.explanation, 512);
+  const evidence: DetectionEvidenceItem[] = [];
+  if (raw.evidence !== undefined && raw.evidence !== null) {
+    if (!Array.isArray(raw.evidence) || raw.evidence.length > MAX_DETECTION_LIST_ITEMS) {
+      return null;
+    }
+    for (const entry of raw.evidence) {
+      const sanitizedEntry = sanitizeBoundedDetectionJson(entry);
+      if (
+        !sanitizedEntry ||
+        typeof sanitizedEntry.field !== "string" ||
+        !sanitizedEntry.field.trim()
+      ) {
+        return null;
+      }
+      evidence.push({
+        field: sanitizeSafeDisplayText(sanitizedEntry.field, 128) ?? sanitizedEntry.field.trim(),
+        value:
+          typeof sanitizedEntry.value === "string"
+            ? redactSensitiveText(sanitizedEntry.value)
+            : sanitizedEntry.value,
+        ...(typeof sanitizedEntry.indicator === "string"
+          ? { indicator: redactSensitiveText(sanitizedEntry.indicator) }
+          : {}),
+      });
+    }
+  }
 
   let safeMetadata: Record<string, unknown> = {};
   if (raw.metadata !== undefined && raw.metadata !== null) {
-    if (!isPlainJsonObject(raw.metadata)) return null;
     const bounded = sanitizeBoundedDetectionJson(raw.metadata);
     if (!bounded) return null;
     safeMetadata = bounded;
   }
 
+  const destPort = asOptionalIntInRange(raw.destination_port, 0, 65_535);
+  if (raw.destination_port !== undefined && raw.destination_port !== null && destPort === null) {
+    return null;
+  }
+  const dedupBucket = asOptionalIntInRange(raw.dedup_bucket, 0);
+  if (raw.dedup_bucket !== undefined && raw.dedup_bucket !== null && dedupBucket === null) {
+    return null;
+  }
+
   return {
     alert_id: alertId,
-    created_at: createdAt,
-    rule_id: ruleId,
-    model_id: modelId,
-    title,
-    description,
+    detector_id: detectorId,
+    detector_type: rawDetectorType as DetectorType,
+    detector_version:
+      typeof raw.detector_version === "string" && raw.detector_version.trim()
+        ? sanitizeSafeDisplayText(raw.detector_version, 64) ?? "1.0.0"
+        : "1.0.0",
+    rule_name: ruleName,
+    ...(raw.title !== undefined
+      ? { title: asOptionalSanitizedDisplay(raw.title, 255) ?? null }
+      : {}),
+    ...(raw.description !== undefined
+      ? { description: asOptionalSanitizedDisplay(raw.description, 2048) ?? null }
+      : {}),
+    rule_family: ruleFamily,
+    ...(raw.rule_id !== undefined
+      ? { rule_id: asOptionalSafeStringOrNull(raw.rule_id, MAX_DETECTOR_ID_LENGTH) ?? null }
+      : {}),
+    ...(raw.model_id !== undefined
+      ? { model_id: asOptionalSafeStringOrNull(raw.model_id, MAX_DETECTOR_ID_LENGTH) ?? null }
+      : {}),
     severity,
+    confidence,
+    status: rawStatus as AlertStatus,
+    host,
+    user: asOptionalSanitizedDisplay(raw.user, 256) ?? null,
+    source_ip: asOptionalSanitizedDisplay(raw.source_ip, MAX_IP_LENGTH) ?? null,
+    destination_ip: asOptionalSanitizedDisplay(raw.destination_ip, MAX_IP_LENGTH) ?? null,
+    ...(destPort !== undefined ? { destination_port: destPort } : {}),
+    ...(raw.source_type !== undefined
+      ? { source_type: asOptionalSafeStringOrNull(raw.source_type, 64) ?? null }
+      : {}),
+    dedup_hash: dedupHash,
+    ...(dedupBucket !== undefined ? { dedup_bucket: dedupBucket } : {}),
+    dedup_window_seconds: dedupWindowRaw,
+    detection_count: detectionCountRaw,
+    first_seen: firstSeen,
+    last_seen: lastSeen,
+    incident_id: asOptionalSafeStringOrNull(raw.incident_id, MAX_RESOURCE_ID_LENGTH) ?? null,
+    assigned_to: asOptionalSanitizedDisplay(raw.assigned_to, MAX_ASSIGNEE_LENGTH) ?? null,
+    notes: asOptionalSanitizedDisplay(raw.notes, MAX_NOTES_LENGTH) ?? null,
+    latest_detection_result_id:
+      asOptionalSafeStringOrNull(raw.latest_detection_result_id, MAX_RESOURCE_ID_LENGTH) ?? null,
+    event_ids: eventIds,
+    detection_result_ids: detectionResultIds,
+    evidence,
+    matched_indicators: matchedIndicators,
     mitre_tactics: tactics,
     mitre_techniques: techniques,
-    event_ids: eventIds,
-    host,
-    user,
-    source_ip: sourceIp,
-    destination_ip: destinationIp,
-    status: rawStatus as AlertStatus,
-    assigned_to: assignedTo,
-    explanation,
-    metadata: safeMetadata,
+    ...(raw.explanation !== undefined
+      ? { explanation: asOptionalSanitizedDisplay(raw.explanation, 512) ?? null }
+      : {}),
+    ...(raw.metadata !== undefined ? { metadata: safeMetadata } : {}),
+    created_at: createdAt,
+    updated_at: updatedAt,
   };
 }
 
 /**
- * Validates, redacts, and normalizes an `Incident` payload strictly matching
- * `docs/security/detection-pipeline.md` §3.7 (`snake_case`).
+ * Validates, redacts, and normalizes the canonical `IncidentResponse` payload
+ * aligned 1:1 with `backend/app/incidents/schemas.py::IncidentResponse`.
+ * Strictly enforces inert Phase 2 placeholders (`llm_triage_summary: null`,
+ * `llm_recommended_actions: []`).
  */
-export function normalizeProvisionalIncident(raw: unknown): Incident | null {
+export function normalizeProvisionalIncident(raw: unknown): IncidentResponse | null {
   if (!isPlainJsonObject(raw)) return null;
 
   const incidentId = typeof raw.incident_id === "string" ? raw.incident_id.trim() : "";
-  const createdAt = asSafeTimestampString(raw.created_at);
-  const title = sanitizeSafeDisplayText(raw.title, 256);
-  const summary = sanitizeSafeDisplayText(raw.summary, 2048);
+  const title = sanitizeSafeDisplayText(raw.title, 255);
   const severity = asValidSeverityRating(raw.severity);
   const rawStatus =
     typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+  const firstSeen = asSafeTimestampString(raw.first_seen);
+  const lastSeen = asSafeTimestampString(raw.last_seen);
+  const createdAt = asSafeTimestampString(raw.created_at);
+  const updatedAt = asSafeTimestampString(raw.updated_at);
+
+  const alertCount =
+    raw.alert_count === undefined ? 1 : asOptionalIntInRange(raw.alert_count, 1);
+  const groupingWindow =
+    raw.grouping_window_seconds === undefined
+      ? 900
+      : asOptionalIntInRange(raw.grouping_window_seconds, 1, 86_400);
 
   if (
     !isValidEventIdentifierString(incidentId) ||
-    !createdAt ||
     !title ||
-    !summary ||
     severity === null ||
-    !VALID_INCIDENT_STATUSES.has(rawStatus as IncidentStatus)
+    !VALID_INCIDENT_STATUSES.has(rawStatus as IncidentStatus) ||
+    !firstSeen ||
+    !lastSeen ||
+    !createdAt ||
+    !updatedAt ||
+    alertCount === null ||
+    alertCount === undefined ||
+    groupingWindow === null ||
+    groupingWindow === undefined
   ) {
     return null;
   }
 
+  // Enforce Phase 2 boundary: LLM triage outputs must remain inert (null / empty).
+  if (raw.llm_triage_summary !== undefined && raw.llm_triage_summary !== null) {
+    return null;
+  }
+  if (raw.llm_recommended_actions !== undefined) {
+    if (
+      !Array.isArray(raw.llm_recommended_actions) ||
+      raw.llm_recommended_actions.length > 0
+    ) {
+      return null;
+    }
+  }
+
+  const ruleFamily =
+    raw.rule_family === undefined || raw.rule_family === null
+      ? null
+      : asOptionalSafeStringOrNull(raw.rule_family, MAX_RULE_FAMILY_LENGTH)?.toLowerCase() ??
+        null;
+  if (raw.rule_family !== undefined && raw.rule_family !== null && ruleFamily === null) {
+    return null;
+  }
+
   const alertIds = extractSanitizedStringList(raw.alert_ids, MAX_DETECTION_ARRAY_ITEMS, 128);
+  const eventIds = extractSanitizedStringList(raw.event_ids, MAX_DETECTION_ARRAY_ITEMS, 128);
   const affectedHosts = extractSanitizedStringList(raw.affected_hosts, 256, MAX_HOST_LENGTH);
   const affectedUsers = extractSanitizedStringList(raw.affected_users, 256, 256);
   const tactics = extractSanitizedStringList(raw.mitre_tactics, 64, 64);
   const techniques = extractSanitizedStringList(raw.mitre_techniques, 128, 64);
-  const recommendedActions = extractSanitizedStringList(
-    raw.llm_recommended_actions,
-    64,
-    256
-  );
-  if (
-    !alertIds ||
-    !affectedHosts ||
-    !affectedUsers ||
-    !tactics ||
-    !techniques ||
-    !recommendedActions
-  ) {
+  if (!alertIds || !eventIds || !affectedHosts || !affectedUsers || !tactics || !techniques) {
     return null;
   }
 
@@ -4411,39 +4561,50 @@ export function normalizeProvisionalIncident(raw: unknown): Incident | null {
     }
   }
 
-  const assignedAnalyst =
-    raw.assigned_analyst === undefined || raw.assigned_analyst === null
+  const closedAt =
+    raw.closed_at === undefined || raw.closed_at === null
       ? null
-      : sanitizeSafeDisplayText(raw.assigned_analyst, 128);
-  const llmSummary =
-    raw.llm_triage_summary === undefined || raw.llm_triage_summary === null
-      ? null
-      : sanitizeSafeDisplayText(raw.llm_triage_summary, 2048);
+      : asSafeTimestampString(raw.closed_at);
+  if (raw.closed_at !== undefined && raw.closed_at !== null && !closedAt) {
+    return null;
+  }
 
   return {
     incident_id: incidentId,
-    created_at: createdAt,
     title,
-    summary,
-    severity,
-    status: rawStatus as IncidentStatus,
-    alert_ids: alertIds,
+    description: asOptionalSanitizedDisplay(raw.description, 2000) ?? null,
+    ...(raw.summary !== undefined
+      ? { summary: asOptionalSanitizedDisplay(raw.summary, 4096) ?? null }
+      : {}),
+    rule_family: ruleFamily,
+    primary_host: asOptionalSanitizedDisplay(raw.primary_host, MAX_HOST_LENGTH) ?? null,
     affected_hosts: affectedHosts,
     affected_users: affectedUsers,
+    severity,
+    status: rawStatus as IncidentStatus,
+    alert_count: alertCount,
+    alert_ids: alertIds,
+    event_ids: eventIds,
     mitre_tactics: tactics,
     mitre_techniques: techniques,
-    assigned_analyst: assignedAnalyst,
-    llm_triage_summary: llmSummary,
-    llm_recommended_actions: recommendedActions,
+    first_seen: firstSeen,
+    last_seen: lastSeen,
+    grouping_window_seconds: groupingWindow,
+    assigned_to: asOptionalSanitizedDisplay(raw.assigned_to, MAX_ASSIGNEE_LENGTH) ?? null,
+    notes: asOptionalSanitizedDisplay(raw.notes, MAX_NOTES_LENGTH) ?? null,
+    llm_triage_summary: null,
+    llm_recommended_actions: [],
     timeline,
+    ...(raw.closed_at !== undefined ? { closed_at: closedAt } : {}),
+    created_at: createdAt,
+    updated_at: updatedAt,
   };
 }
 
 /**
- * Validates bounded numeric operational fields for `PipelineStatsResponse`, supporting
- * DJ's proposed canonical fields (`backend/app/alerts/schemas.py::PipelineStatsResponse`)
- * alongside bounded generic `metrics` without fabricating unconfirmed keys.
- * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`; route not mounted.
+ * Validates bounded numeric operational fields for `PipelineStatsResponse` matching
+ * `backend/app/alerts/schemas.py::PipelineStatsResponse` alongside optional generic `metrics`.
+ * @provisional Route `/api/v1/stats/pipeline` not yet mounted.
  */
 export function normalizePipelineStatsResponse(raw: unknown): PipelineStatsResponse | null {
   if (!isPlainJsonObject(raw)) return null;
@@ -4463,11 +4624,13 @@ export function normalizePipelineStatsResponse(raw: unknown): PipelineStatsRespo
   const canonicalCountKeys = [
     "raw_events_total",
     "normalized_events_total",
+    "failed_normalizations_total",
     "detection_results_total",
     "alerts_total",
     "open_alerts_total",
     "incidents_total",
     "open_incidents_total",
+    "dedup_window_seconds",
   ] as const;
 
   const canonicalCounts: Partial<PipelineStatsResponse> = {};

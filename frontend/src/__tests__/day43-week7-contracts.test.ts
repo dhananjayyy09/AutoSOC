@@ -71,23 +71,47 @@ import type {
 function makeSampleAlert(overrides: Partial<Alert> = {}): Alert {
   return {
     alert_id: "11111111-1111-4111-8111-111111111111",
-    created_at: "2026-12-05T14:00:00.000Z",
+    detector_id: "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+    detector_type: "rule_sigma",
+    detector_version: "1.0.0",
+    rule_name: "Suspicious Encoded PowerShell Execution",
+    rule_family: "sigma:windows.process_creation",
     rule_id: "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
     model_id: null,
     title: "Suspicious Encoded PowerShell Execution",
     description: "Sigma rule matched encoded command execution on wkst-01.",
     severity: 4,
+    confidence: 1.0,
     mitre_tactics: ["TA0002"],
     mitre_techniques: ["T1059.001"],
     event_ids: ["22222222-2222-4222-8222-222222222222"],
+    detection_result_ids: ["55555555-5555-4555-8555-555555555555"],
+    evidence: [
+      {
+        field: "process.command_line",
+        value: "powershell.exe -EncodedCommand ZQBjAGgAbwA=",
+        indicator: "EncodedCommand",
+      },
+    ],
+    matched_indicators: ["EncodedCommand"],
     host: "wkst-01.corp.local",
     user: "alice",
     source_ip: "10.0.1.15",
     destination_ip: "198.51.100.42",
     status: "open",
+    dedup_hash: "a".repeat(64),
+    dedup_window_seconds: 300,
+    detection_count: 1,
+    first_seen: "2026-12-05T14:00:00.000Z",
+    last_seen: "2026-12-05T14:00:00.000Z",
+    incident_id: null,
     assigned_to: null,
+    notes: null,
+    latest_detection_result_id: "55555555-5555-4555-8555-555555555555",
     explanation: "Matched process.command_line encoded flag",
     metadata: { dedup_count: 1 },
+    created_at: "2026-12-05T14:00:00.000Z",
+    updated_at: "2026-12-05T14:00:00.000Z",
     ...overrides,
   };
 }
@@ -95,20 +119,31 @@ function makeSampleAlert(overrides: Partial<Alert> = {}): Alert {
 function makeSampleIncident(overrides: Partial<Incident> = {}): Incident {
   return {
     incident_id: "33333333-3333-4333-8333-333333333333",
-    created_at: "2026-12-05T14:05:00.000Z",
     title: "Execution Activity on wkst-01.corp.local",
+    description: "Grouped Sigma execution alerts on workstation wkst-01.",
     summary: "Grouped Sigma execution alerts on workstation wkst-01.",
-    severity: 4,
-    status: "new",
-    alert_ids: ["11111111-1111-4111-8111-111111111111"],
+    rule_family: "sigma:windows.process_creation",
+    primary_host: "wkst-01.corp.local",
     affected_hosts: ["wkst-01.corp.local"],
     affected_users: ["alice"],
+    severity: 4,
+    status: "new",
+    alert_count: 1,
+    alert_ids: ["11111111-1111-4111-8111-111111111111"],
+    event_ids: ["22222222-2222-4222-8222-222222222222"],
     mitre_tactics: ["TA0002"],
     mitre_techniques: ["T1059.001"],
-    assigned_analyst: null,
+    first_seen: "2026-12-05T14:00:00.000Z",
+    last_seen: "2026-12-05T14:05:00.000Z",
+    grouping_window_seconds: 900,
+    assigned_to: null,
+    notes: null,
     llm_triage_summary: null,
     llm_recommended_actions: [],
     timeline: [{ timestamp: "2026-12-05T14:05:00.000Z", event: "incident_created" }],
+    closed_at: null,
+    created_at: "2026-12-05T14:05:00.000Z",
+    updated_at: "2026-12-05T14:05:00.000Z",
     ...overrides,
   };
 }
@@ -310,6 +345,7 @@ describe("Day 43 Bounded Query String & Endpoint Path Builders", () => {
         since: "2026-12-05T14:00:00Z",
         rule_id: "DET-AUTH-001",
         detector_id: "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+        rule_family: "sigma:windows.process_creation",
         incident_id: "33333333-3333-4333-8333-333333333333",
         search: "lsass",
         sort_by: "detection_count",
@@ -326,6 +362,7 @@ describe("Day 43 Bounded Query String & Endpoint Path Builders", () => {
     expect(alertQs.get("since")).toBe("2026-12-05T14:00:00Z");
     expect(alertQs.get("rule_id")).toBe("DET-AUTH-001");
     expect(alertQs.get("detector_id")).toBe("6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001");
+    expect(alertQs.get("rule_family")).toBe("sigma:windows.process_creation");
     expect(alertQs.get("incident_id")).toBe("33333333-3333-4333-8333-333333333333");
     expect(alertQs.get("sort_by")).toBe("detection_count");
     expect(alertQs.get("limit")).toBe("25");
@@ -336,12 +373,14 @@ describe("Day 43 Bounded Query String & Endpoint Path Builders", () => {
         status: "investigating" as AlertStatus,
         rule_id: "../etc/passwd",
         detector_id: "bad\nid",
+        rule_family: "bad\nfamily",
         min_severity: 0,
       })
     );
     expect(invalidAlertQs.get("status")).toBeNull();
     expect(invalidAlertQs.get("rule_id")).toBeNull();
     expect(invalidAlertQs.get("detector_id")).toBeNull();
+    expect(invalidAlertQs.get("rule_family")).toBeNull();
     expect(invalidAlertQs.get("min_severity")).toBeNull();
 
     const incidentQs = new URLSearchParams(
@@ -383,6 +422,14 @@ describe("Day 43 Domain Normalizers, Sanitization & Secret Redaction", () => {
         explanation: "Found --password MySecretPass! on postgresql://svc:DbPass@db.internal/prod",
         rule_id: null,
         user: null,
+        confidence: 0.92,
+        evidence: [
+          {
+            field: "process.command_line",
+            value: "curl -H 'Authorization: Bearer top-secret-token'",
+            indicator: "Bearer top-secret-token",
+          },
+        ],
         metadata: {
           dedup_count: 3,
           safe_note: "ok",
@@ -396,12 +443,18 @@ describe("Day 43 Domain Normalizers, Sanitization & Secret Redaction", () => {
     expect(normalized?.explanation).toContain("--password [REDACTED]");
     expect(normalized?.explanation).toContain("postgresql://[REDACTED]@");
     expect(normalized?.explanation).not.toContain("DbPass");
+    expect(normalized?.evidence?.[0]?.value).not.toContain("top-secret-token");
+    expect(normalized?.confidence).toBe(0.92);
+    expect(normalized?.rule_family).toBe("sigma:windows.process_creation");
     expect(normalized?.rule_id).toBeNull();
     expect(normalized?.user).toBeNull();
 
-    // Missing required fields or out-of-range severities reject cleanly
+    // Missing required canonical fields, non-finite confidence, invalid hashes, or out-of-range severities reject cleanly
     expect(normalizeProvisionalAlert(null)).toBeNull();
     expect(normalizeProvisionalAlert(makeSampleAlert({ severity: 9 }))).toBeNull();
+    expect(normalizeProvisionalAlert(makeSampleAlert({ confidence: Number.NaN }))).toBeNull();
+    expect(normalizeProvisionalAlert(makeSampleAlert({ confidence: 1.5 }))).toBeNull();
+    expect(normalizeProvisionalAlert(makeSampleAlert({ dedup_hash: "short" }))).toBeNull();
     expect(
       normalizeProvisionalAlert(
         makeSampleAlert({ status: "resolved" as unknown as AlertStatus })
@@ -410,7 +463,7 @@ describe("Day 43 Domain Normalizers, Sanitization & Secret Redaction", () => {
     expect(normalizeProvisionalAlert({ ...makeSampleAlert(), host: "" })).toBeNull();
   });
 
-  it("normalizes Incidents safely with null llm_triage_summary and rejects prototype keys", () => {
+  it("normalizes Incidents safely with null llm_triage_summary and rejects prototype keys or Phase 3 leaks", () => {
     const incident = normalizeProvisionalIncident(
       makeSampleIncident({
         summary: "User executed command with api_key=sk-proj-1234567890",
@@ -426,7 +479,20 @@ describe("Day 43 Domain Normalizers, Sanitization & Secret Redaction", () => {
     expect(incident?.summary).toContain("[REDACTED]");
     expect(incident?.summary).not.toContain("sk-proj-1234567890");
     expect(incident?.llm_triage_summary).toBeNull();
+    expect(incident?.llm_recommended_actions).toEqual([]);
     expect(incident?.timeline).toHaveLength(1);
+
+    // Enforce inert Phase 2 boundaries strictly
+    expect(
+      normalizeProvisionalIncident(
+        makeSampleIncident({ llm_triage_summary: "AI triage should not exist in Phase 2" })
+      )
+    ).toBeNull();
+    expect(
+      normalizeProvisionalIncident(
+        makeSampleIncident({ llm_recommended_actions: ["isolate host"] })
+      )
+    ).toBeNull();
 
     // Rejects prototype-polluting JSON keys strictly rather than mutating/persisting unsafe objects
     expect(

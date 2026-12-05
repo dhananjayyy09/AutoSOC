@@ -176,33 +176,23 @@ def validate_sort_enum(
     return parsed if parsed is not None else default
 
 
-def validate_dual_sort_enum(
-    value: Any,
-    primary_enum: type[Enum],
-    compat_enum: type[Enum],
-    field_name: str,
-    default: Enum,
-) -> Enum:
-    """
-    Validate a sort field against both the canonical enum and Stage-compatible
-    alias enum (e.g. `last_seen` vs `last_seen_at`) without duplicating logic.
-    """
-    if value is None:
-        return default
-    if isinstance(value, (primary_enum, compat_enum)):
-        return value
-    raw = value.lower() if isinstance(value, str) else value
-    for candidate_cls in (primary_enum, compat_enum):
-        try:
-            parsed = _validate_enum_field(raw, candidate_cls, field_name)
-            if parsed is not None:
-                return parsed
-        except ValueError:
-            continue
-    allowed = ", ".join(
-        [m.value for m in primary_enum] + [m.value for m in compat_enum]
-    )
-    raise ValueError(f"{field_name} must be one of: {allowed}")
+import math
+
+
+def reject_boolean_or_nonfinite_float(
+    data: Any, field_names: Sequence[str]
+) -> Any:
+    """Reject booleans or non-finite floats (NaN/Inf) passed for float score fields."""
+    if not isinstance(data, dict):
+        return data
+    for field_name in field_names:
+        if field_name in data and data[field_name] is not None:
+            val = data[field_name]
+            if isinstance(val, bool) or (
+                isinstance(val, (int, float)) and not math.isfinite(float(val))
+            ):
+                raise ValueError(f"{field_name} must be a finite number")
+    return data
 
 
 def enforce_severity_filter_bounds(

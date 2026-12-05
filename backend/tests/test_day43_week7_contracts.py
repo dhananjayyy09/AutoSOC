@@ -1,16 +1,20 @@
 """
 AutoSOC Week 7 Day 43 - Canonical Contract, Normalization, and Dedup Unit Tests
 
-Verifies the reconciled Day 43 backend foundation on `develop` combining both
-Day 43 contract suites without speculative SQL migrations, mounted Week 7 HTTP
+Verifies the remediated Day 43 backend foundation on `develop` using a single
+canonical DTO, deduplication hash, Redis key prefix, and deterministic
+rule-family surface without speculative SQL migrations, mounted Week 7 HTTP
 routes, WebSocket runtime, or alert/incident persistence loops:
-  - Proposed Alert & Incident DTO validation (canonical `AlertResponse`/
-    `IncidentResponse` aligned with `frontend/src/types/index.ts` alongside
-    preserved `AlertContractResponse`/`IncidentContractResponse` DTOs)
+  - Single canonical `AlertResponse` / `AlertDetailResponse` / `IncidentResponse` /
+    `IncidentDetailResponse` / `PipelineStatsResponse` DTOs aligned 1:1 with
+    `frontend/src/types/index.ts` (zero duplicate contract aliases)
   - Alert & Incident finite-state-machine transitions and coercion rejection
   - Host & detector_id canonical normalization and sentinel rejection (incl. `"unknown"`)
   - Strict UTC timestamp parsing, precedence, and caller-ordered resolution
-  - Deterministic deduplication hash math, bucket boundaries, and Redis key format
+  - Single delimiter-free dedup hash `sha256(detector_id + host + bucket)`,
+    centralized Redis key `autosoc:dedup:alert:<hash>`, and exact TTL binding
+  - Deterministic `derive_rule_family()` verified across all 40 real Sigma YAML
+    rules and all 4 legacy deterministic rules
   - Non-regression of Week 6 schemas, disabled-by-default Sigma config, and routes
 """
 
@@ -30,13 +34,13 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+import app.alerts as app_alerts  # noqa: E402
 from app.alerts import (  # noqa: E402
     ALERT_ALLOWED_TRANSITIONS,
     ALERT_DEDUP_REDIS_KEY_PREFIX,
     ALERT_DEDUP_REDIS_PREFIX,
     ALLOWED_ALERT_STATUS_TRANSITIONS,
     DEFAULT_ALERT_DEDUP_WINDOW_SECONDS,
-    AlertContractResponse,
     AlertContractValidationError,
     AlertDedupInput,
     AlertDetailResponse,
@@ -47,25 +51,25 @@ from app.alerts import (  # noqa: E402
     AlertStatusEnum,
     AlertStatusUpdateRequest,
     PipelineStatsResponse,
-    PipelineThroughputStatsResponse,
-    build_alert_dedup_hash,
     build_alert_dedup_redis_key,
     compute_alert_dedup_bucket,
     compute_alert_dedup_hash,
+    derive_rule_family,
     get_allowed_alert_next_statuses,
     get_allowed_next_alert_statuses,
-    is_valid_alert_status_transition,
     is_valid_alert_transition,
     normalize_alert_host,
     normalize_canonical_detector_id,
     parse_alert_utc_timestamp,
     parse_utc_epoch_seconds,
+    resolve_alert_dedup_redis_ttl,
     resolve_alert_timestamp,
     resolve_detection_timestamp_strict,
     validate_rule_family_token,
 )
 from app.core.config import Settings  # noqa: E402
 from app.detection.contracts import ALLOWED_STATUS_TRANSITIONS, DetectionStatusEnum  # noqa: E402
+from app.detection.rules import build_default_rule_registry  # noqa: E402
 from app.detection.schemas import (  # noqa: E402
     Alert as LegacyDetectionAlert,
     AlertStatusEnum as DetectionSchemasAlertStatusEnum,
@@ -74,13 +78,16 @@ from app.detection.schemas import (  # noqa: E402
     EvidenceItem,
     SourceEventRef,
 )
+from app.detection.sigma_engine import (  # noqa: E402
+    SigmaDetectionEngine,
+    build_sigma_rule_metadata,
+)
 from app.events.schemas import SourceTypeEnum  # noqa: E402
+import app.incidents as app_incidents  # noqa: E402
 from app.incidents import (  # noqa: E402
     ALLOWED_INCIDENT_STATUS_TRANSITIONS,
     INCIDENT_ALLOWED_TRANSITIONS,
     INCIDENT_GROUPING_WINDOW_SECONDS,
-    IncidentContractDetailResponse,
-    IncidentContractResponse,
     IncidentDetailResponse,
     IncidentListResponse,
     IncidentQueryParams,
@@ -327,6 +334,8 @@ def test_resolve_detection_timestamp_strict_fails_fast_on_malformed_first_presen
 
 def test_compute_alert_dedup_hash_matches_formula_and_window_boundaries() -> None:
     assert DEFAULT_ALERT_DEDUP_WINDOW_SECONDS == 300
+    assert ALERT_DEDUP_REDIS_PREFIX == "autosoc:dedup:alert"
+    assert ALERT_DEDUP_REDIS_KEY_PREFIX == "autosoc:dedup:alert:"
 
     assert compute_alert_dedup_bucket(299.999) == 0
     assert compute_alert_dedup_bucket(300.000) == 1
@@ -347,8 +356,12 @@ def test_compute_alert_dedup_hash_matches_formula_and_window_boundaries() -> Non
         parse_utc_epoch_seconds("2026-06-15T10:04:59Z") / 300
     )
     expected_digest = hashlib.sha256(
+        f"DET-AUTH-001srv-auth-01{expected_bucket}".encode("utf-8")
+    ).hexdigest()
+    legacy_pipe_digest = hashlib.sha256(
         f"DET-AUTH-001|srv-auth-01|{expected_bucket}".encode("utf-8")
     ).hexdigest()
+    assert expected_digest != legacy_pipe_digest
 
     hash_a = compute_alert_dedup_hash(
         detector_id="DET-AUTH-001",
@@ -378,6 +391,19 @@ def test_compute_alert_dedup_hash_matches_formula_and_window_boundaries() -> Non
         timestamp="2026-06-15T10:02:00Z",
     )
     assert dedup_input.compute_dedup_hash() == expected_digest
+    cache_key, cache_ttl = dedup_input.build_redis_cache_entry()
+    assert cache_key == redis_key
+    assert cache_ttl == DEFAULT_ALERT_DEDUP_WINDOW_SECONDS
+
+    custom_dedup = AlertDedupInput(
+        detector_id="DET-AUTH-001",
+        host="SRV-AUTH-01",
+        timestamp="2026-06-15T10:02:00Z",
+        dedup_window_seconds=600,
+    )
+    _, custom_ttl = custom_dedup.build_redis_cache_entry()
+    assert custom_ttl == 600
+    assert resolve_alert_dedup_redis_ttl(600) == 600
 
 
 def test_day43_dedup_hash_formula_boundaries_and_redis_key() -> None:
@@ -396,14 +422,16 @@ def test_day43_dedup_hash_formula_boundaries_and_redis_key() -> None:
         .isoformat()
     )
 
-    h_prev, b_prev = build_alert_dedup_hash(detector_id, host, ts_end_of_bucket)
-    h_curr, b_curr = build_alert_dedup_hash(detector_id, host, ts_start_next_bucket)
-    h_same, b_same = build_alert_dedup_hash(
-        detector_id, "wkst-43.corp.local", ts_offset_equiv
+    h_prev = compute_alert_dedup_hash(
+        detector_id=detector_id, host=host, timestamp=ts_end_of_bucket
+    )
+    h_curr = compute_alert_dedup_hash(
+        detector_id=detector_id, host=host, timestamp=ts_start_next_bucket
+    )
+    h_same = compute_alert_dedup_hash(
+        detector_id=detector_id, host="wkst-43.corp.local", timestamp=ts_offset_equiv
     )
 
-    assert b_prev + 1 == b_curr
-    assert b_curr == b_same
     assert h_prev != h_curr
     assert h_curr == h_same
 
@@ -416,14 +444,32 @@ def test_day43_dedup_hash_formula_boundaries_and_redis_key() -> None:
     assert redis_key == f"{ALERT_DEDUP_REDIS_PREFIX}:{h_curr}"
     assert build_alert_dedup_redis_key(f"sha256:{h_curr.upper()}") == redis_key
 
-    h_diff_det, _ = build_alert_dedup_hash(
-        "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1002", host, ts_start_next_bucket
+    h_diff_det = compute_alert_dedup_hash(
+        detector_id="6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1002",
+        host=host,
+        timestamp=ts_start_next_bucket,
     )
-    h_diff_host, _ = build_alert_dedup_hash(
-        detector_id, "srv-02.corp.local", ts_start_next_bucket
+    h_diff_host = compute_alert_dedup_hash(
+        detector_id=detector_id,
+        host="srv-02.corp.local",
+        timestamp=ts_start_next_bucket,
     )
     assert h_diff_det != h_curr
     assert h_diff_host != h_curr
+
+    # Fallback ref host resolution works strictly when primary host is absent,
+    # while explicit untrusted sentinel remains rejected unless opted in.
+    h_fallback = compute_alert_dedup_hash(
+        detector_id=detector_id,
+        host="   ",
+        fallback_ref_host="SRV-FALLBACK-01.",
+        timestamp=ts_start_next_bucket,
+    )
+    assert h_fallback == compute_alert_dedup_hash(
+        detector_id=detector_id,
+        host="srv-fallback-01",
+        timestamp=ts_start_next_bucket,
+    )
 
     with pytest.raises(AlertContractValidationError):
         compute_alert_dedup_bucket(boundary_base, 0)
@@ -437,10 +483,71 @@ def test_compute_alert_dedup_bucket_and_redis_key_validation() -> None:
     for bad_window in (0, -300, True, "300", 86_401):
         with pytest.raises(AlertContractValidationError):
             compute_alert_dedup_bucket(100.0, dedup_window_seconds=bad_window)  # type: ignore[arg-type]
+        with pytest.raises(AlertContractValidationError):
+            resolve_alert_dedup_redis_ttl(bad_window)  # type: ignore[arg-type]
 
     for bad_hash in ("", "abc", "z" * 64, "a" * 63):
         with pytest.raises(AlertContractValidationError):
             build_alert_dedup_redis_key(bad_hash)
+
+
+def test_derive_rule_family_all_sigma_catalog_rules_and_legacy_rules() -> None:
+    engine, report = SigmaDetectionEngine.from_directory()
+    assert report.loaded_count == 40
+    assert report.issue_count == 0
+    assert len(engine.invalid_rule_errors) == 0
+    assert len(engine.rules) == 40
+
+    families_by_rule_id: dict[str, str] = {}
+    for loaded in engine.rules:
+        meta = loaded.metadata
+        meta_dict = build_sigma_rule_metadata(meta)
+        family = derive_rule_family(
+            detector_type=DetectorTypeEnum.RULE_SIGMA,
+            detector_id=meta.rule_id,
+            rule_metadata=meta_dict,
+        )
+        assert validate_rule_family_token(family) == family
+        assert family.startswith("sigma:")
+        assert not family.startswith("sigma:6d4a8e21")
+        families_by_rule_id[meta.rule_id] = family
+
+    unique_families = set(families_by_rule_id.values())
+    assert len(unique_families) >= 10
+    assert "sigma:zeek.dns" in unique_families
+    assert "sigma:authentication" in unique_families or "sigma:windows.security" in unique_families
+
+    # Rules sharing the same 6d4a8e21-8f2c UUID prefix do NOT collapse to UUID prefix when logsource differs,
+    # and missing metadata falls back deterministically to distinct per-UUID tokens.
+    fallback_a = derive_rule_family(
+        detector_type=DetectorTypeEnum.RULE_SIGMA,
+        detector_id="6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+        rule_metadata=None,
+    )
+    fallback_b = derive_rule_family(
+        detector_type=DetectorTypeEnum.RULE_SIGMA,
+        detector_id="6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1002",
+        rule_metadata={"logsource": {}},
+    )
+    assert fallback_a == "sigma:unmapped.6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001"
+    assert fallback_b == "sigma:unmapped.6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1002"
+    assert fallback_a != fallback_b
+
+    # All 4 Day 28 deterministic rules retain 2-segment semantic prefixes
+    registry = build_default_rule_registry()
+    det_families = {
+        defn.rule_id: derive_rule_family(
+            detector_type=DetectorTypeEnum.CORRELATION,
+            detector_id=defn.rule_id,
+        )
+        for defn in registry.list_definitions()
+    }
+    assert det_families == {
+        "DET-AUTH-001": "det-auth",
+        "DET-AUTH-002": "det-auth",
+        "DET-DNS-001": "det-dns",
+        "DET-NET-001": "det-net",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -476,16 +583,6 @@ def test_alert_fsm_transitions_align_with_detection_contracts() -> None:
         AlertStatusEnum.FALSE_POSITIVE, AlertStatusEnum.ACKNOWLEDGED
     )
     assert get_allowed_alert_next_statuses(AlertStatusEnum.CLOSED) == frozenset()
-
-    assert is_valid_alert_status_transition(
-        AlertStatusEnum.OPEN, AlertStatusEnum.ACKNOWLEDGED
-    )
-    assert is_valid_alert_status_transition(
-        AlertStatusEnum.ACKNOWLEDGED, AlertStatusEnum.CLOSED
-    )
-    assert not is_valid_alert_status_transition(
-        AlertStatusEnum.CLOSED, AlertStatusEnum.OPEN
-    )
     assert get_allowed_next_alert_statuses(AlertStatusEnum.CLOSED) == []
 
 
@@ -591,7 +688,9 @@ def test_alert_and_incident_dto_and_query_contracts() -> None:
         detector_id="6d4a8e21-8f2c-4a12-b3d1-112233445566",
         detector_type=DetectorTypeEnum.RULE_SIGMA,
         rule_name="SSH Brute Force",
+        rule_family="sigma:linux.sshd",
         severity=4,
+        confidence=0.95,
         status=AlertStatusEnum.OPEN,
         host="web-01",
         dedup_hash=dedup_hash,
@@ -612,11 +711,13 @@ def test_alert_and_incident_dto_and_query_contracts() -> None:
         items=[alert_dto], count=1, total=1, limit=20, offset=0, has_more=False
     )
     assert alert_detail.linked_detection_result_ids == [result_id]
+    assert alert_detail.confidence == 0.95
     assert alert_list.count == 1
 
     incident_dto = IncidentResponse(
         incident_id=incident_id,
         title="Credential Brute Force on web-01",
+        rule_family="sigma:linux.sshd",
         primary_host="web-01",
         affected_hosts=["web-01"],
         severity=4,
@@ -627,6 +728,9 @@ def test_alert_and_incident_dto_and_query_contracts() -> None:
         created_at="2026-06-15T10:02:05.000Z",
         updated_at="2026-06-15T10:02:05.000Z",
     )
+    assert incident_dto.llm_triage_summary is None
+    assert incident_dto.llm_recommended_actions == []
+
     incident_detail = IncidentDetailResponse(
         **incident_dto.model_dump(),
         linked_alert_ids=[alert_id],
@@ -640,6 +744,18 @@ def test_alert_and_incident_dto_and_query_contracts() -> None:
 
     with pytest.raises(ValidationError):
         AlertResponse(**{**alert_dto.model_dump(), "severity": True})
+    with pytest.raises(ValidationError):
+        AlertResponse(**{**alert_dto.model_dump(), "confidence": float("nan")})
+    with pytest.raises(ValidationError):
+        AlertResponse(**{**alert_dto.model_dump(), "confidence": True})
+    with pytest.raises(ValidationError):
+        IncidentResponse(
+            **{**incident_dto.model_dump(), "llm_triage_summary": "Phase 3 leak"}
+        )
+    with pytest.raises(ValidationError):
+        IncidentResponse(
+            **{**incident_dto.model_dump(), "llm_recommended_actions": ["block ip"]}
+        )
     with pytest.raises(ValidationError):
         AlertStatusUpdateRequest(status="OPEN")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
@@ -698,73 +814,103 @@ def test_day43_extended_contract_dtos_and_query_bounds() -> None:
                 IncidentQueryParams(**bad_kw)
 
     now_iso = "2026-12-05T15:30:00.000Z"
-    dedup_hash, bucket = build_alert_dedup_hash(
-        "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001", "wkst-09", now_iso
+    dedup_hash = compute_alert_dedup_hash(
+        detector_id="6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+        host="wkst-09",
+        timestamp=now_iso,
     )
-    alert_contract = AlertContractResponse(
+    bucket = compute_alert_dedup_bucket(parse_utc_epoch_seconds(now_iso))
+    rule_family = derive_rule_family(
+        detector_type=DetectorTypeEnum.RULE_SIGMA,
+        detector_id="6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
+        rule_metadata={"logsource": {"product": "windows", "category": "process_creation"}},
+    )
+    alert_canonical = AlertResponse(
         alert_id=str(uuid.uuid4()),
         dedup_hash=dedup_hash,
         dedup_bucket=bucket,
-        count=2,
+        detection_count=2,
         detector_type=DetectorTypeEnum.RULE_SIGMA,
         detector_id="6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
         detector_version="1.0.0",
-        rule_family=None,
+        rule_name="Encoded PowerShell Execution",
+        rule_family=rule_family,
         title="Encoded PowerShell Execution",
         description="PowerShell encoded command detected on wkst-09.",
         severity=4,
+        confidence=1.0,
         status=AlertStatusEnum.OPEN,
         host="wkst-09",
         source_type=SourceTypeEnum.SYSMON,
         mitre_tactics=["TA0002"],
         mitre_techniques=["T1059.001"],
-        first_seen_at=now_iso,
-        last_seen_at=now_iso,
+        first_seen=now_iso,
+        last_seen=now_iso,
         created_at=now_iso,
         updated_at=now_iso,
     )
     alert_list = AlertListResponse(
-        items=[alert_contract], count=1, total=1, limit=20, offset=0, has_more=False
+        items=[alert_canonical], count=1, total=1, limit=20, offset=0, has_more=False
     )
     assert alert_list.items[0].dedup_hash == dedup_hash
+    assert alert_list.items[0].rule_family == "sigma:windows.process_creation"
 
-    inc_contract = IncidentContractResponse(
+    inc_canonical = IncidentResponse(
         incident_id=str(uuid.uuid4()),
-        host="wkst-09",
-        rule_family=None,
+        primary_host="wkst-09",
+        rule_family=rule_family,
         title="Host wkst-09 PowerShell Activity",
         summary="Grouped alerts on wkst-09 within 15m window.",
         severity=4,
         status=IncidentStatusEnum.NEW,
         alert_count=1,
-        alert_ids=[alert_contract.alert_id],
+        alert_ids=[alert_canonical.alert_id],
         affected_hosts=["wkst-09"],
-        first_seen_at=now_iso,
-        last_seen_at=now_iso,
+        first_seen=now_iso,
+        last_seen=now_iso,
         created_at=now_iso,
         updated_at=now_iso,
     )
-    assert inc_contract.llm_triage_summary is None
-    assert inc_contract.llm_recommended_actions == []
+    assert inc_canonical.llm_triage_summary is None
+    assert inc_canonical.llm_recommended_actions == []
 
-    inc_detail = IncidentContractDetailResponse(
-        incident=inc_contract, alerts=[alert_contract]
+    inc_detail = IncidentDetailResponse(
+        **inc_canonical.model_dump(),
+        linked_alert_ids=[alert_canonical.alert_id],
+        alerts=[alert_canonical],
     )
     inc_list = IncidentListResponse(
-        items=[inc_contract], count=1, total=1, limit=20, offset=0, has_more=False
+        items=[inc_canonical], count=1, total=1, limit=20, offset=0, has_more=False
     )
-    assert inc_detail.incident.incident_id == inc_list.items[0].incident_id
+    assert inc_detail.incident_id == inc_list.items[0].incident_id
 
-    stats_dto = PipelineThroughputStatsResponse(
-        raw_envelopes_total=20,
+    stats_dto = PipelineStatsResponse(
+        raw_events_total=20,
         normalized_events_total=20,
         detection_results_total=2,
         alerts_total=1,
+        open_alerts_total=1,
         incidents_total=1,
-        sigma_runtime_enabled=Settings(_env_file=None).SIGMA_DETECTION_ENABLED,
+        open_incidents_total=1,
+        sigma_enabled=Settings(_env_file=None).SIGMA_DETECTION_ENABLED,
         generated_at=now_iso,
     )
-    assert stats_dto.sigma_runtime_enabled is False
+    assert stats_dto.sigma_enabled is False
+
+    # Verify duplicate contract schemas & competing hash helper were removed cleanly
+    for removed_symbol in (
+        "AlertContractResponse",
+        "PipelineThroughputStatsResponse",
+        "AlertSortField",
+        "build_alert_dedup_hash",
+    ):
+        assert not hasattr(app_alerts, removed_symbol)
+    for removed_inc_symbol in (
+        "IncidentContractResponse",
+        "IncidentContractDetailResponse",
+        "IncidentSortField",
+    ):
+        assert not hasattr(app_incidents, removed_inc_symbol)
 
 
 def test_query_params_enforce_bounds_timezone_and_uuid() -> None:
