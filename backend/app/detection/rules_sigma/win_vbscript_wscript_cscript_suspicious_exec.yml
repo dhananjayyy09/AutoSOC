@@ -1,0 +1,41 @@
+title: Suspicious VBScript Host Execution from Staging or Remote Path
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3005
+status: experimental
+description: Detects wscript.exe or cscript.exe running VBScript/WSF payloads from user-writable staging directories, UNC shares, or via explicit //E:vbscript engine flags.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1059/005/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith:
+      - '\wscript.exe'
+      - '\cscript.exe'
+  sel_vbs_ext:
+    CommandLine|contains:
+      - '.vbs'
+      - '.vbe'
+      - '.wsf'
+      - '.wsh'
+  sel_staging:
+    CommandLine|contains:
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\AppData\Roaming\'
+      - '\ProgramData\'
+      - 'C:\Temp\'
+      - '\Downloads\'
+  sel_unc:
+    CommandLine|re: '(?i)(?:^|\s)\\\\[a-z0-9_.-]+\\'
+  sel_engine_vbs:
+    CommandLine|re: '(?i)(?:^|\s)//?e:vbscript(?:\s|$)'
+  condition: sel_image and ((sel_vbs_ext and (sel_staging or sel_unc)) or sel_engine_vbs)
+falsepositives:
+  - Legacy enterprise logon scripts hosted on trusted netlogon SMB shares
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.005

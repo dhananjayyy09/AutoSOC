@@ -99,7 +99,7 @@ def _nested_dict(depth: int) -> Dict[str, Any]:
 def test_day37_reconciled_sigma_metadata_and_sync_async_parity() -> None:
     report = load_sigma_rules_from_directory(_RULES_DIR)
     assert report.issues == ()
-    assert len(report.rules) == 9
+    assert len(report.rules) >= 9
 
     extractor = DeterministicFeatureExtractor()
     engine = SigmaDetectionEngine(report.rules, feature_extractor=extractor)

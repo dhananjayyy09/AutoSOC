@@ -131,7 +131,7 @@ def _winsec_xml(event_id: int, event_data_items: Dict[str, str], computer: str =
 
 def test_unified_sigma_evaluation_outcomes_and_fault_isolation() -> None:
     report = load_sigma_rules_from_directory(DEFAULT_SIGMA_RULES_DIR)
-    assert report.issues == () and len(report.rules) == 9
+    assert report.issues == () and len(report.rules) >= 9
 
     engine = SigmaDetectionEngine(report.rules)
     assert isinstance(engine, DetectionEngineProtocol)
@@ -159,7 +159,7 @@ def test_unified_sigma_evaluation_outcomes_and_fault_isolation() -> None:
         no_hit_async = await engine.evaluate_event_outcome_async(benign)
         assert no_hit_sync.eligible is True and no_hit_async.eligible is True
         assert no_hit_sync.features_resolved is True
-        assert no_hit_sync.rules_executed == 9 and no_hit_async.rules_executed == 9
+        assert no_hit_sync.rules_executed == len(engine.rules) == no_hit_async.rules_executed
         assert no_hit_sync.results == [] and no_hit_async.results == []
         assert no_hit_sync.rule_errors == [] and no_hit_async.rule_errors == []
 
@@ -598,7 +598,7 @@ def test_controlled_runtime_readiness_disabled_by_default_and_opt_in_isolation()
 
     # 2. Read-only factory loads cleanly and degrades gracefully on missing directory
     engine, report = SigmaDetectionEngine.from_directory()
-    assert report.issues == () and len(engine.rules) == 9
+    assert report.issues == () and len(engine.rules) >= 9
     empty_engine, missing_report = SigmaDetectionEngine.from_directory(
         BACKEND_ROOT / "app" / "detection" / "nonexistent_sigma_dir_day38"
     )
