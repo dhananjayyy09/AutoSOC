@@ -152,3 +152,70 @@ Per [Week7_Implementation_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/
 
 ### Acceptance Criteria
 - Zero failing/skipped backend or frontend checks; clean Git history; live full-stack & browser E2E evidence recorded accurately; maintainer sign-off checklist prepared for Day 50 Phase 3 kickoff.
+
+---
+
+## Day 43 Execution Log, Contract Freeze & Database Implementation Plan (Updated on `feature/dj/day43`)
+
+- **Execution Status:** `DAY43_FOUNDATION_COMPLETED_PENDING_CROSS_DEV_ADRS`
+- **Verified Baseline:** `develop` / `origin/develop` at `fb35941` (`merge: integrate AutoSOC Day 43`, containing Week 6 acceptance `a4edfb5` and `integration/day42` `509ba25`).
+- **Working Branch:** `feature/dj/day43` (branched from `fb35941`; preserved pre-existing working-tree modification `docs/security/weekly-plans/Week7_Pranjal_Daily_Plan.md` and `stash@{0}` / `stash@{1}`).
+- **Safety Invariants Preserved:** `SIGMA_DETECTION_ENABLED: bool = False` in `backend/app/core/config.py` (line 478), SQL migrations `001`–`009` unmodified, no runtime Alert/Incident routes mounted in `backend/app/api/v1/router.py`, no changes to Sigma YAML rules or feature extraction.
+
+### 1. Day 43 Foundation Deliverables Implemented
+
+| File | Purpose | Scope Boundary |
+|---|---|---|
+| `backend/app/alerts/schemas.py` & `backend/app/alerts/__init__.py` | Canonical Week 7 Alert DTOs (`snake_case`, `ConfigDict(extra="forbid")`), `AlertStatusEnum` & FSM policy, host normalization, UTC timestamp precedence, SHA-256 dedup key & Redis key helpers, `AlertQueryParams` (with `since` cursor), `AlertStatusUpdateRequest`, `PipelineThroughputStatsResponse`. | Pure contract/helper layer only; no DB writes, no Redis I/O, no router mounting. |
+| `backend/app/incidents/schemas.py` & `backend/app/incidents/__init__.py` | Canonical Week 7 Incident DTOs (`IncidentContractResponse`, `IncidentDetailResponse`, `IncidentQueryParams`, `IncidentListResponse`, `IncidentStatusUpdateRequest`, `IncidentStatusUpdateResponse`), `IncidentStatusEnum` (`new`, `investigating`, `contained`, `closed`, `false_positive`), transition matrix, 15-minute (`900s`) grouping window validator, reserved Phase 3 `llm_triage_summary=None` & `llm_recommended_actions=[]` fields. | Pure contract/validation layer only; no grouping worker, no LLM execution. |
+| `backend/tests/test_day43_week7_contracts.py` | Six contract test functions verifying host sentinel rejection, UTC precedence & naive/malformed timestamp rejection, exact `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))` boundaries & Redis key formatting, Alert/Incident FSM transitions & coercion blocking, 900s/901s incident grouping window boundaries, query bounds, and DTO serialization. | Unit/contract tests only; zero skipped assertions. |
+
+### 2. Canonical Contract Helpers & Invariants Implemented
+
+- **Alert Lifecycle FSM:** Uses existing Week 6 `AlertStatusEnum` (`open`, `acknowledged`, `closed`, `false_positive`) with `ALLOWED_ALERT_STATUS_TRANSITIONS` (`open -> acknowledged | closed | false_positive`, `acknowledged -> closed | false_positive`; `closed` and `false_positive` terminal) plus `is_valid_alert_status_transition` and `get_allowed_next_alert_statuses`.
+- **Incident Lifecycle FSM:** Defines `IncidentStatusEnum` (`new`, `investigating`, `contained`, `closed`, `false_positive`) with `ALLOWED_INCIDENT_STATUS_TRANSITIONS` (`new -> investigating`, `investigating -> contained | false_positive`, `contained -> closed`; `closed` and `false_positive` terminal), `is_valid_incident_transition`, and `get_allowed_next_incident_statuses`.
+- **Coercion Guard on Triage Payloads:** Both `AlertStatusUpdateRequest` and `IncidentStatusUpdateRequest` enforce `reject_non_canonical_lifecycle_payload(...)` and `normalize_lifecycle_reason(...)` (max 500 chars, rejects unsafe control chars, rejects case-coerced/non-canonical statuses such as `OPEN`, `investigating` on alerts, or `open`/`triaged`/`resolved` on incidents).
+- **Host Normalization:** `normalize_alert_host(primary_host=None, *, fallback_ref_host=None)` enforces `NormalizedEvent.host -> source_event_ref.host`, trims and lowercases within `MAX_HOST_LENGTH = 255`, rejects control characters, and rejects sentinel values `SENTINEL_HOST_VALUES = {"-", "(empty)", "null", "none", "n/a", "unknown"}` with `AlertContractValidationError` so unrelated unattributed detections never collide on a shared dedup or incident key.
+- **Timestamp Precedence & UTC Normalization:** `resolve_alert_timestamp` enforces `DetectionResultRecord.event_timestamp -> source_event_ref.timestamp -> created_at`, converts offsets to canonical UTC millisecond ISO (`YYYY-MM-DDTHH:MM:SS.mmmZ`), skips only `None`/whitespace-blank higher-precedence inputs, and fails loudly (`AlertContractValidationError`) on naive strings/datetimes, malformed strings, booleans, or numeric epochs.
+- **Deduplication Key & Redis Key Formula:** `build_alert_dedup_hash` computes `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))` (default `DEFAULT_ALERT_DEDUP_WINDOW_SECONDS = 300`, range `1..86400`), returning `(digest_hex64, bucket_index)`. `build_alert_dedup_redis_key` formats `autosoc:dedup:alert:<64hex>`.
+
+### 3. Cross-Developer Contract Freeze Matrix (Resolved vs Deferred)
+
+| Topic | Day 43 Status | Details & Owner Decision Needed Before Day 44 Implementation |
+|---|---|---|
+| Canonical DTO field casing & pagination | **Agreed (Safe)** | `snake_case`, `ConfigDict(extra="forbid")`, `limit` `1..100` (default `20`), `offset` `0..10000`. |
+| Alert & Incident status enums / FSMs | **Backend Agreed; Frontend Mismatch Open** | Backend uses `AlertStatusEnum` (`open`, `acknowledged`, `closed`, `false_positive`) and `IncidentStatusEnum` (`new`, `investigating`, `contained`, `closed`, `false_positive`). `frontend/src/types/index.ts` lines 724 & 740 still hold Phase 1 drafts (`investigating`/`resolved` for alerts; `open`/`triaged`/`resolved` for incidents) and must align with Shreyash on Day 44. |
+| Dedup hash & grouping window constants | **Agreed (Safe)** | `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))` (`300s` default) and `INCIDENT_GROUPING_WINDOW_SECONDS = 900`. |
+| `rule_family` derivation for Sigma UUIDs | **Unresolved ADR (Deferred)** | All 40 Sigma rules use UUID `detector_id`s (e.g., `6d4a8e21-8f2c-...`). `AlertContractResponse.rule_family` and `IncidentContractResponse.rule_family` remain `Optional[str] = None` until Pranjal & DJ choose: (A) `rule_metadata.logsource` (`sigma:<product>.<category_or_service>`), (B) literal first-two UUID segments (`6d4a8e21-8f2c`), or (C) primary MITRE tactic/filename group. |
+| `MIN_SEVERITY_TO_ALERT` threshold | **Unresolved ADR (Deferred)** | Choose minimum promotion threshold (`1` vs `2`) with Pranjal before implementing alert promotion worker. |
+| Sentinel host policy (`"unknown"` / missing) | **Unresolved ADR (Deferred)** | `normalize_alert_host()` rejects sentinel/missing hosts loudly; confirm with Pranjal whether unattributed detections quarantine without grouping or fail promotion. |
+| Real-time delivery transport | **Unresolved ADR (Deferred)** | `AlertQueryParams.since` supports Option A (incremental polling `GET /api/v1/alerts?since=...`). Lock Option A vs Option B (ticketed WebSocket `/ws/alerts` + Redis Pub/Sub + `?since=` backfill) with Shreyash & Pranjal before mounting routes. |
+| Auth / RBAC / Rate-Limiting / CSRF rollout | **Unresolved ADR (Deferred)** | `backend/app/auth/__init__.py` and `backend/app/audit/__init__.py` are empty packages; existing v1 routers (`system`, `events`, `detections`, `llm`) have no auth dependencies. Define test/runtime opt-in/token strategy before enforcing RBAC (`viewer`/`analyst`/`admin`), `429` + `Retry-After`, and CSRF protections so existing Day 6-42 suites remain green. |
+
+### 4. Planned PostgreSQL Database Implementation (`010-012`, Deferred Until Contract Freeze)
+
+All migrations will follow existing `backend/app/db/migrations/001`-`009` conventions (`CREATE TABLE IF NOT EXISTS`, `DO $$ BEGIN IF NOT EXISTS ...` constraint guards, explicit `CHECK` constraints, `ON DELETE RESTRICT` foreign keys, lowercase `lower(host)` lookup indexes):
+
+1. **`010_create_alerts.sql`:**
+   - `alerts`: `alert_id` UUID PK, `dedup_hash` `CHAR(64) UNIQUE NOT NULL`, `dedup_bucket` BIGINT `NOT NULL CHECK (dedup_bucket >= 0)`, `dedup_window_seconds` INTEGER `NOT NULL DEFAULT 300 CHECK (dedup_window_seconds BETWEEN 1 AND 86400)`, `count` INTEGER `NOT NULL DEFAULT 1 CHECK (count >= 1)`, `detector_type`, `detector_id`, `detector_version`, `rule_family` (nullable until UUID ADR locks), `rule_id`, `model_id`, `title`, `description`, `severity` SMALLINT `CHECK (severity BETWEEN 1 AND 5)`, `status` `CHECK (status IN ('open', 'acknowledged', 'closed', 'false_positive'))`, canonical `host`, enrichment fields (`user`, `source_ip`, `destination_ip`, `destination_port`, `source_type`), JSONB evidence/MITRE/indicator/ID arrays, `assigned_to`, `explanation`, `metadata`, `first_seen_at`, `last_seen_at`, `status_updated_at`, `status_updated_by`, `created_at`, `updated_at`.
+   - `alert_detection_links`: join table linking `alert_id -> alerts(alert_id) ON DELETE RESTRICT` and `detection_result_id -> detection_results(result_id) ON DELETE RESTRICT` with unique key preventing duplicate promotion of a detection result.
+   - `alert_lifecycle_history`: append-only status audit table mirroring `detection_lifecycle_history`.
+   - **Redis-to-PostgreSQL Non-Atomic Consistency Design:** Redis `autosoc:dedup:alert:<sha256>` (`TTL = dedup_window_seconds`) acts strictly as an optional burst cache hint, never as durable state. PostgreSQL `INSERT INTO alerts ... ON CONFLICT (dedup_hash) DO UPDATE SET count = alerts.count + 1, last_seen_at = GREATEST(alerts.last_seen_at, EXCLUDED.last_seen_at), ...` is the ACID source of truth surviving Redis flush/restart/eviction; Kafka consumer offsets commit only after durable PostgreSQL commit.
+2. **`011_create_incidents.sql`:**
+   - `incidents`: `incident_id` UUID PK, canonical `host`, `rule_family`, `grouping_window_seconds` `DEFAULT 900 CHECK (grouping_window_seconds BETWEEN 1 AND 86400)`, `title`, `summary`, `severity CHECK (severity BETWEEN 1 AND 5)`, `status CHECK (status IN ('new', 'investigating', 'contained', 'closed', 'false_positive'))`, `alert_count CHECK (alert_count >= 1)`, `assigned_analyst`, reserved Phase 3 columns `llm_triage_summary` (default `NULL`) and `llm_recommended_actions` (default `'[]'::jsonb`), `timeline` JSONB, `first_seen_at`, `last_seen_at`, `closed_at`, `created_at`, `updated_at`.
+   - `incident_alerts`: join table linking `incident_id -> incidents(incident_id) ON DELETE RESTRICT` and `alert_id -> alerts(alert_id) ON DELETE RESTRICT` (`UNIQUE (alert_id)`).
+   - `incident_lifecycle_history`: append-only transition table recording `new -> investigating -> contained -> closed` and `investigating -> false_positive`.
+   - Active cluster index on `(lower(host), rule_family, last_seen_at DESC) WHERE status IN ('new', 'investigating')` for row-locked (`SELECT ... FOR UPDATE`) 15-minute window merging.
+3. **`012_add_auth_audit_and_fts_indexes.sql`:**
+   - `users`: UUID PK, unique lowercase username/email, password hash column, role `CHECK (role IN ('viewer', 'analyst', 'admin'))`, active flag, timestamps.
+   - `audit_logs`: append-only security audit trail (actor, action, resource type/ID, request/correlation ID, outcome, timestamp).
+   - Full-Text Search GIN indexes on `normalized_events`: `to_tsvector('simple', coalesce(command_line, ''))`, `to_tsvector('simple', coalesce(domain, ''))`, `to_tsvector('simple', coalesce(message, ''))` queried strictly via SQLAlchemy parameterized `plainto_tsquery` / `websearch_to_tsquery`.
+
+### 5. Day 43 Verification Summary & Advisory Day 44 Sequence
+
+- **Live Infrastructure (`backend/verify.py`):** Postgres `True` (`155.69ms`), Redis `True` (`1.3ms`), Qdrant `True` (`11.18ms`), Kafka `True` (`2.48ms`).
+- **Bytecode Compile (`python -m compileall -q app tests`):** Exit code `0`.
+- **Day 43 + Week 6 Regression Suite (8 test files):** `125 passed in 427.99s (0:07:07)` (`0` failed, `0` skipped across `test_day43_week7_contracts.py`, `test_day42_week6_verification.py`, `test_day41_concurrency_hardening.py`, `test_day40_sigma_runtime_activation.py`, `test_day36_detection_results_foundation.py`, `test_phase2_detection_day28.py`, `test_phase2_detection_lifecycle_day29.py`, and `test_event_query_api.py`).
+- **Advisory Day 44 Backend Tasks:**
+  1. Freeze all 6 open cross-developer ADRs (`rule_family`, frontend/backend status alignment, `MIN_SEVERITY_TO_ALERT`, sentinel host policy, real-time transport, auth/test compatibility).
+  2. Implement migrations `010_create_alerts.sql` and `011_create_incidents.sql`, SQLAlchemy ORM models, and Alert deduplication + Incident grouping runtime repositories behind agreed configuration controls.
