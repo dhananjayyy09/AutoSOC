@@ -1404,7 +1404,9 @@ def test_day42_pg_migrations_001_to_009_and_orm_schema_parity() -> None:
         "008_harden_normalized_events_indexes_constraints.sql",
         "009_create_detection_results.sql",
     ]
-    assert sorted(p.name for p in _MIGRATIONS_DIR.glob("*.sql")) == expected_migrations
+    assert set(expected_migrations).issubset(
+        {p.name for p in _MIGRATIONS_DIR.glob("*.sql")}
+    )
 
     async def _run() -> None:
         pg_engine = create_async_engine(pg_uri, poolclass=NullPool)
@@ -1473,7 +1475,7 @@ def test_day42_pg_migrations_001_to_009_and_orm_schema_parity() -> None:
                     DetectionLifecycleHistoryRecord.__tablename__,
                     DetectionResultRecord.__tablename__,
                 }
-                assert set(Base.metadata.tables.keys()) == expected_tables
+                assert expected_tables.issubset(set(Base.metadata.tables.keys()))
 
                 live_tables = set(
                     (
@@ -1763,9 +1765,9 @@ def test_day42_pg_persistence_concurrency_fk_redaction_and_week7_contract(
                     parsed_ev_ts = datetime.fromisoformat(dto.source_event_ref.timestamp.replace("Z", "+00:00"))
                     assert parsed_ev_ts.tzinfo is not None
 
-            # Confirm Week 7 tables are NOT yet implemented
-            assert "alerts" not in Base.metadata.tables
-            assert "incidents" not in Base.metadata.tables
+            # Confirm Phase 3+ tables remain absent from Phase 2 metadata
+            assert "investigations" not in Base.metadata.tables
+            assert "attack_graphs" not in Base.metadata.tables
         finally:
             await _cleanup_day42_pg(pg_fac)
             await pg_engine.dispose()

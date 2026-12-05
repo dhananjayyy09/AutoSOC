@@ -1,0 +1,138 @@
+"""
+AutoSOC API v1 - Pipeline Telemetry Statistics Endpoint (Week 7 Day 45)
+
+Exposes `GET /api/v1/stats/pipeline` returning strictly aggregated operational
+counts across ingestion, normalization, detection results, alerts, and incidents
+without exposing raw payloads, secrets, or internal traces.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict
+
+from fastapi import APIRouter, Depends, Request, status
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.alerts.models import AlertRecord
+from app.alerts.repository import AlertPersistenceError
+from app.alerts.schemas import AlertStatusEnum, PipelineStatsResponse
+from app.auth.rbac import READ_ACCESS_ROLES, AuthenticatedPrincipal
+from app.core.config import settings
+from app.core.exceptions import reject_unknown_query_params
+from app.core.rate_limit import require_rate_limited_roles
+from app.db.session import get_db
+from app.detection.models import DetectionResultRecord
+from app.events.models import NormalizedEvent, RawEventEnvelope
+from app.events.schemas import NormalizationStatusEnum
+from app.incidents.models import IncidentRecord
+from app.incidents.schemas import IncidentStatusEnum
+
+router = APIRouter()
+
+
+@router.get(
+    "/pipeline",
+    status_code=status.HTTP_200_OK,
+    response_model=PipelineStatsResponse,
+    summary="Get Telemetry & Alerting Pipeline Statistics",
+)
+async def get_pipeline_stats(
+    request: Request,
+    _principal: AuthenticatedPrincipal = Depends(
+        require_rate_limited_roles(*READ_ACCESS_ROLES)
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Return bounded, aggregated pipeline counts across Phase 2 storage tables."""
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
+
+    try:
+        raw_total = int(
+            (await db.scalar(select(func.count(RawEventEnvelope.id)))) or 0
+        )
+        norm_total = int(
+            (await db.scalar(select(func.count(NormalizedEvent.id)))) or 0
+        )
+        failed_norm_total = int(
+            (
+                await db.scalar(
+                    select(func.count(NormalizedEvent.id)).where(
+                        NormalizedEvent.normalization_status
+                        == NormalizationStatusEnum.FAILED.value
+                    )
+                )
+            )
+            or 0
+        )
+        det_results_total = int(
+            (await db.scalar(select(func.count(DetectionResultRecord.id)))) or 0
+        )
+
+        alert_status_rows = (
+            await db.execute(
+                select(AlertRecord.status, func.count(AlertRecord.id)).group_by(
+                    AlertRecord.status
+                )
+            )
+        ).all()
+        alerts_by_status: Dict[str, int] = {
+            str(row[0]): int(row[1]) for row in alert_status_rows
+        }
+        alerts_total = sum(alerts_by_status.values())
+        open_alerts_total = int(
+            alerts_by_status.get(AlertStatusEnum.OPEN.value, 0)
+        )
+
+        alert_sev_rows = (
+            await db.execute(
+                select(AlertRecord.severity, func.count(AlertRecord.id)).group_by(
+                    AlertRecord.severity
+                )
+            )
+        ).all()
+        alerts_by_severity: Dict[str, int] = {
+            str(row[0]): int(row[1]) for row in alert_sev_rows
+        }
+
+        inc_status_rows = (
+            await db.execute(
+                select(IncidentRecord.status, func.count(IncidentRecord.id)).group_by(
+                    IncidentRecord.status
+                )
+            )
+        ).all()
+        incidents_by_status: Dict[str, int] = {
+            str(row[0]): int(row[1]) for row in inc_status_rows
+        }
+        incidents_total = sum(incidents_by_status.values())
+        open_incidents_total = int(
+            incidents_by_status.get(IncidentStatusEnum.NEW.value, 0)
+            + incidents_by_status.get(IncidentStatusEnum.INVESTIGATING.value, 0)
+        )
+    except SQLAlchemyError as exc:
+        raise AlertPersistenceError("Failed to compute pipeline statistics") from exc
+
+    generated_iso = (
+        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    )
+    return PipelineStatsResponse(
+        raw_events_total=raw_total,
+        normalized_events_total=norm_total,
+        failed_normalizations_total=failed_norm_total,
+        detection_results_total=det_results_total,
+        alerts_total=alerts_total,
+        open_alerts_total=open_alerts_total,
+        alerts_by_status=alerts_by_status,
+        alerts_by_severity=alerts_by_severity,
+        incidents_total=incidents_total,
+        open_incidents_total=open_incidents_total,
+        incidents_by_status=incidents_by_status,
+        dedup_window_seconds=settings.ALERT_DEDUP_WINDOW_SECONDS,
+        sigma_enabled=bool(settings.SIGMA_DETECTION_ENABLED),
+        generated_at=generated_iso,
+    )

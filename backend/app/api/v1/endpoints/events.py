@@ -60,6 +60,7 @@ from app.events.query_contract import (
     NormalizedEventQueryParams,
     NormalizedEventSortField,
     SortOrderEnum,
+    Week7EventQueryParams,
 )
 from app.events.repository import (
     get_event_enrichment_by_event_id,
@@ -97,6 +98,9 @@ _default_enrichment_service = EnrichmentService()
 _ALLOWED_INGESTED_QUERY_KEYS = frozenset({"limit"})
 _ALLOWED_NORMALIZED_QUERY_KEYS = frozenset(
     NormalizedEventQueryParams.__annotations__.keys()
+)
+_ALLOWED_WEEK7_EVENTS_QUERY_KEYS = _ALLOWED_NORMALIZED_QUERY_KEYS | frozenset(
+    Week7EventQueryParams.__annotations__.keys()
 )
 _ALLOWED_ENRICHMENT_QUERY_KEYS = frozenset(
     EventEnrichmentQueryParams.__annotations__.keys()
@@ -427,6 +431,16 @@ async def get_recent_normalized_events(
     except ValidationError as exc:
         return validation_error_response(exc, prefix="query", request=request)
 
+    return await _execute_normalized_event_query(
+        db, normalization_service, query_params
+    )
+
+
+async def _execute_normalized_event_query(
+    db: AsyncSession,
+    normalization_service: NormalizationService,
+    query_params: NormalizedEventQueryParams,
+) -> NormalizedEventListResponse:
     records, enrichment_map, total = (
         await normalization_service.query_normalized_events_with_enrichments(
             db,
@@ -643,3 +657,108 @@ async def get_threat_intelligence_providers_status(
     if isinstance(orchestrator, ThreatIntelOrchestrator):
         return orchestrator.get_providers_status()
     return ThreatIntelOrchestrator().get_providers_status()
+
+
+@router.get(
+    "",
+    status_code=status.HTTP_200_OK,
+    response_model=NormalizedEventListResponse,
+    summary="Query Security Events (Week 7 Explorer & FTS Search)",
+)
+async def list_week7_events(
+    request: Request,
+    limit: int = Query(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT),
+    offset: int = Query(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET),
+    source: Optional[SourceTypeEnum] = Query(
+        default=None, description="Alias filter by telemetry source_type"
+    ),
+    source_type: Optional[SourceTypeEnum] = Query(default=None),
+    normalization_status: Optional[NormalizationStatusEnum] = Query(default=None),
+    event_category: Optional[EventCategoryEnum] = Query(default=None),
+    event_type: Optional[str] = Query(default=None, max_length=MAX_EVENT_TYPE_LENGTH),
+    severity: Optional[int] = Query(default=None, ge=1, le=5),
+    host: Optional[str] = Query(default=None, max_length=MAX_HOST_LENGTH),
+    domain: Optional[str] = Query(default=None, max_length=MAX_DOMAIN_LENGTH + 1),
+    command_line: Optional[str] = Query(
+        default=None,
+        max_length=MAX_SEARCH_LENGTH,
+        description="Parameterized PostgreSQL GIN FTS + substring search on command_line",
+    ),
+    ip: Optional[str] = Query(default=None, max_length=MAX_IP_LENGTH),
+    source_ip: Optional[str] = Query(default=None, max_length=MAX_IP_LENGTH),
+    destination_ip: Optional[str] = Query(default=None, max_length=MAX_IP_LENGTH),
+    start_time: Optional[str] = Query(default=None),
+    end_time: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None, max_length=MAX_SEARCH_LENGTH),
+    sort_by: NormalizedEventSortField = Query(
+        default=NormalizedEventSortField.CREATED_AT
+    ),
+    sort_order: SortOrderEnum = Query(default=SortOrderEnum.DESC),
+    db: AsyncSession = Depends(get_db),
+    normalization_service: NormalizationService = Depends(get_normalization_service),
+) -> Any:
+    """
+    Week 7 normalized security event explorer endpoint (`GET /api/v1/events`)
+    supporting `source`, GIN FTS `command_line`/`domain`, and strict bounded pagination.
+    """
+    rejected = reject_unknown_query_params(request, _ALLOWED_WEEK7_EVENTS_QUERY_KEYS)
+    if rejected is not None:
+        return rejected
+
+    try:
+        query_params = Week7EventQueryParams(
+            limit=limit,
+            offset=offset,
+            source=source,
+            source_type=source_type,
+            normalization_status=normalization_status,
+            event_category=event_category,
+            event_type=event_type,
+            severity=severity,
+            host=host,
+            domain=domain,
+            command_line=command_line,
+            ip=ip,
+            source_ip=source_ip,
+            destination_ip=destination_ip,
+            start_time=start_time,
+            end_time=end_time,
+            search=search,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+    except ValidationError as exc:
+        return validation_error_response(exc, prefix="query", request=request)
+
+    return await _execute_normalized_event_query(
+        db, normalization_service, query_params
+    )
+
+
+@router.get(
+    "/{event_id}",
+    status_code=status.HTTP_200_OK,
+    response_model=NormalizedEventResponse,
+    summary="Get Security Event by Event ID (Week 7 Route Alias)",
+)
+async def get_week7_event_detail(
+    request: Request,
+    event_id: str,
+    db: AsyncSession = Depends(get_db),
+    normalization_service: NormalizationService = Depends(get_normalization_service),
+) -> Any:
+    """Retrieve a single persisted NormalizedEvent by its stable UUID v4 event_id."""
+    rejected = reject_unknown_query_params(request, frozenset())
+    if rejected is not None:
+        return rejected
+
+    found = await normalization_service.get_normalized_event_with_enrichment(
+        db,
+        event_id,
+        event_fn=get_normalized_event_by_event_id,
+        enrichment_fn=get_event_enrichment_by_event_id,
+    )
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    record, enrichment_rec = found
+    return _to_normalized_response(record, enrichment_rec)

@@ -1,0 +1,499 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import { ArrowLeft, ExternalLink, Info, ShieldAlert } from "lucide-react"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
+import { SeverityBadge } from "@/components/ui/severity-badge"
+import { LoadingState } from "@/components/ui/loading-state"
+import { ErrorState } from "@/components/ui/error-state"
+import { EmptyState } from "@/components/ui/empty-state"
+import { AlertStatusBadge } from "@/features/alerts/alert-status-badge"
+import {
+  IncidentStatusBadge,
+  formatIncidentUtcTimestamp,
+  mapIncidentSeverityToLevel,
+} from "./incident-status-badge"
+import { IncidentStatusControls } from "./incident-status-controls"
+import type {
+  AuthSessionStatus,
+  IncidentDetailResponse,
+  IncidentResponse,
+  IncidentStatusUpdateRequest,
+} from "@/types"
+
+interface IncidentDetailPanelProps {
+  incident: IncidentDetailResponse | null
+  isLoading: boolean
+  error: string | null
+  errorTitle?: string
+  errorCorrelationId?: string | null
+  canMutate?: boolean
+  authStatus?: AuthSessionStatus
+  enableStatusMutation?: boolean
+  onBack: () => void
+  onRetry?: () => void
+  onIncidentUpdated?: (updated: IncidentResponse) => void
+  onSubmitStatusUpdate?: (
+    incidentId: string,
+    payload: IncidentStatusUpdateRequest
+  ) => Promise<IncidentResponse>
+}
+
+function DetailField({
+  label,
+  value,
+  mono = false,
+}: {
+  label: string
+  value?: string | number | null
+  mono?: boolean
+}) {
+  const display =
+    value !== null && value !== undefined && String(value).trim() !== ""
+      ? String(value)
+      : "—"
+  return (
+    <div className="space-y-0.5">
+      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
+      <dd
+        className={
+          mono
+            ? "break-all font-mono text-xs text-foreground"
+            : "break-words text-xs text-foreground"
+        }
+      >
+        {display}
+      </dd>
+    </div>
+  )
+}
+
+export function IncidentDetailPanel({
+  incident,
+  isLoading,
+  error,
+  errorTitle = "Unable to Load Incident Detail",
+  errorCorrelationId = null,
+  canMutate = false,
+  authStatus = "unauthenticated",
+  enableStatusMutation = false,
+  onBack,
+  onRetry,
+  onIncidentUpdated,
+  onSubmitStatusUpdate,
+}: IncidentDetailPanelProps) {
+  const severityLevel = mapIncidentSeverityToLevel(incident?.severity)
+  const relatedAlerts = incident?.alerts ?? []
+  const linkedAlertIds = incident
+    ? incident.linked_alert_ids?.length
+      ? incident.linked_alert_ids
+      : incident.alert_ids ?? []
+    : []
+  const eventIds = incident?.event_ids ?? []
+  const linkedEvents = incident?.linked_events ?? []
+  const lifecycleHistory = incident?.lifecycle_history ?? []
+
+  return (
+    <Card aria-label="Incident detail view">
+      <CardHeader className="flex flex-col gap-3 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onBack}
+              aria-label="Back to incidents list"
+            >
+              <ArrowLeft className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Back to Incidents
+            </Button>
+            <CardTitle className="text-lg">
+              {incident ? incident.title : "Incident Detail"}
+            </CardTitle>
+          </div>
+          <CardDescription>
+            Grouped security incident metadata, related alerts, linked events, and backend transition lifecycle.
+          </CardDescription>
+        </div>
+        {incident && (
+          <div className="flex flex-wrap items-center gap-2">
+            {severityLevel ? (
+              <SeverityBadge
+                level={severityLevel}
+                aria-label={`Severity ${incident.severity} (${severityLevel})`}
+              />
+            ) : (
+              <Badge variant="outline">Severity {incident.severity}</Badge>
+            )}
+            <IncidentStatusBadge status={incident.status} />
+            <Badge variant="secondary" className="font-mono text-xs">
+              {incident.alert_count} {incident.alert_count === 1 ? "alert" : "alerts"}
+            </Badge>
+          </div>
+        )}
+      </CardHeader>
+
+      <CardContent className="space-y-6 pt-6">
+        {isLoading && !incident && (
+          <LoadingState text="Loading incident detail record..." className="h-[260px]" />
+        )}
+
+        {!isLoading && error && !incident && (
+          <ErrorState
+            title={errorTitle}
+            description={error}
+            correlationId={errorCorrelationId}
+            onRetry={onRetry}
+            className="h-[260px]"
+          />
+        )}
+
+        {!isLoading && !error && !incident && (
+          <EmptyState
+            title="Incident record unavailable"
+            description="No incident record was returned for the selected incident identifier."
+            actionLabel="Back to Incidents"
+            onAction={onBack}
+            className="h-[240px]"
+          />
+        )}
+
+        {incident && (
+          <div className="space-y-6">
+            {/* Core Metadata */}
+            <section
+              aria-label="Incident summary metadata"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex items-center gap-2 border-b pb-2">
+                <ShieldAlert className="h-4 w-4 text-primary" aria-hidden="true" />
+                <h3 className="text-sm font-semibold">Incident Metadata & Host Context</h3>
+              </div>
+
+              <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="sm:col-span-2">
+                  <DetailField label="Incident ID" value={incident.incident_id} mono />
+                </div>
+                <DetailField label="Primary Host" value={incident.primary_host} mono />
+                <DetailField label="Rule Family" value={incident.rule_family} mono />
+                <DetailField label="Alert Count" value={incident.alert_count} mono />
+                <DetailField
+                  label="Grouping Window"
+                  value={`${incident.grouping_window_seconds}s`}
+                  mono
+                />
+                <DetailField label="Assigned To" value={incident.assigned_to} mono />
+                <DetailField
+                  label="Closed At"
+                  value={formatIncidentUtcTimestamp(incident.closed_at)}
+                  mono
+                />
+                <DetailField
+                  label="First Seen"
+                  value={formatIncidentUtcTimestamp(incident.first_seen)}
+                  mono
+                />
+                <DetailField
+                  label="Last Seen"
+                  value={formatIncidentUtcTimestamp(incident.last_seen)}
+                  mono
+                />
+                <DetailField
+                  label="Created At"
+                  value={formatIncidentUtcTimestamp(incident.created_at)}
+                  mono
+                />
+                <DetailField
+                  label="Updated At"
+                  value={formatIncidentUtcTimestamp(incident.updated_at)}
+                  mono
+                />
+                <div className="sm:col-span-2">
+                  <DetailField
+                    label="Affected Hosts"
+                    value={
+                      incident.affected_hosts.length > 0
+                        ? incident.affected_hosts.join(", ")
+                        : "—"
+                    }
+                    mono
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <DetailField
+                    label="Affected Users"
+                    value={
+                      incident.affected_users && incident.affected_users.length > 0
+                        ? incident.affected_users.join(", ")
+                        : "—"
+                    }
+                    mono
+                  />
+                </div>
+              </dl>
+
+              {(incident.description || incident.summary) && (
+                <div className="border-t pt-3">
+                  <p className="text-xs font-medium text-muted-foreground">Summary / Description</p>
+                  <p className="mt-1 text-xs text-foreground break-words">
+                    {incident.summary || incident.description}
+                  </p>
+                </div>
+              )}
+
+              {incident.notes && (
+                <div className="border-t pt-3">
+                  <p className="text-xs font-medium text-muted-foreground">Analyst Notes</p>
+                  <p className="mt-1 rounded border bg-background p-2.5 text-xs text-foreground break-words">
+                    {incident.notes}
+                  </p>
+                </div>
+              )}
+
+              {((incident.mitre_tactics?.length ?? 0) > 0 ||
+                (incident.mitre_techniques?.length ?? 0) > 0) && (
+                <div className="flex flex-wrap gap-1.5 border-t pt-3">
+                  {(incident.mitre_tactics ?? []).map((tactic) => (
+                    <Badge key={`tac-${tactic}`} variant="secondary" className="font-mono text-[11px]">
+                      {tactic}
+                    </Badge>
+                  ))}
+                  {(incident.mitre_techniques ?? []).map((tech) => (
+                    <Badge key={`tech-${tech}`} variant="outline" className="font-mono text-[11px]">
+                      {tech}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Phase 2 Boundary Placeholder Notice (Never fabricate AI triage) */}
+            <div
+              role="note"
+              className="flex items-start gap-2 rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground"
+            >
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span>
+                Phase 2 boundary: automated LLM triage summaries (<code className="font-mono">llm_triage_summary</code>) and recommended containment actions remain reserved (<code className="font-mono">null</code> / empty) until Phase 3 (Day 50+).
+              </span>
+            </div>
+
+            {/* Status Workflow Controls */}
+            <IncidentStatusControls
+              incident={incident}
+              canMutate={canMutate}
+              authStatus={authStatus}
+              enableMutationControls={enableStatusMutation}
+              onIncidentUpdated={onIncidentUpdated}
+              onSubmitUpdate={onSubmitStatusUpdate}
+            />
+
+            {/* Related Alerts with Direct Navigation */}
+            <section
+              aria-label="Incident related alerts"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                <h3 className="text-sm font-semibold">
+                  Related Alerts ({Math.max(relatedAlerts.length, linkedAlertIds.length)})
+                </h3>
+                <Link
+                  href={`/alerts?incident_id=${encodeURIComponent(incident.incident_id)}`}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <span>Filter Alerts Queue by Incident</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              </div>
+
+              {relatedAlerts.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Alert ID</th>
+                        <th className="py-2 pr-3 font-medium">Rule Name</th>
+                        <th className="py-2 pr-3 font-medium">Host</th>
+                        <th className="py-2 pr-3 font-medium">Severity</th>
+                        <th className="py-2 pr-3 font-medium">Status</th>
+                        <th className="py-2 font-medium">Count</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {relatedAlerts.map((alert) => {
+                        const alertSev = mapIncidentSeverityToLevel(alert.severity)
+                        return (
+                          <tr key={alert.alert_id} className="border-b last:border-0">
+                            <td className="py-2 pr-3 font-mono">
+                              <Link
+                                href={`/alerts?alertId=${encodeURIComponent(alert.alert_id)}`}
+                                className="inline-flex items-center gap-1 text-primary hover:underline"
+                              >
+                                <span>{alert.alert_id}</span>
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </Link>
+                            </td>
+                            <td className="py-2 pr-3 break-words">
+                              {alert.title || alert.rule_name}
+                            </td>
+                            <td className="py-2 pr-3 font-mono">{alert.host}</td>
+                            <td className="py-2 pr-3">
+                              {alertSev ? (
+                                <SeverityBadge level={alertSev} />
+                              ) : (
+                                <span>Severity {alert.severity}</span>
+                              )}
+                            </td>
+                            <td className="py-2 pr-3">
+                              <AlertStatusBadge status={alert.status} />
+                            </td>
+                            <td className="py-2 font-mono">×{alert.detection_count}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : linkedAlertIds.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {linkedAlertIds.map((alertId) => (
+                    <Link
+                      key={alertId}
+                      href={`/alerts?alertId=${encodeURIComponent(alertId)}`}
+                      className="inline-flex items-center gap-1 rounded border bg-background px-2 py-0.5 font-mono text-xs text-primary hover:underline"
+                    >
+                      <span>{alertId}</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No related alerts returned for this incident.
+                </p>
+              )}
+            </section>
+
+            {/* Related Events */}
+            <section
+              aria-label="Incident linked event references"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                <h3 className="text-sm font-semibold">
+                  Relevant Event References ({Math.max(eventIds.length, linkedEvents.length)})
+                </h3>
+                <Link
+                  href="/events"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <span>Open Event Explorer</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              </div>
+
+              {eventIds.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {eventIds.map((eventId) => (
+                    <Link
+                      key={eventId}
+                      href={`/events?search=${encodeURIComponent(eventId)}`}
+                      className="inline-flex items-center gap-1 rounded border bg-background px-2 py-0.5 font-mono text-xs text-primary hover:underline"
+                    >
+                      <span>{eventId}</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </Link>
+                  ))}
+                </div>
+              )}
+
+              {linkedEvents.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Event ID</th>
+                        <th className="py-2 pr-3 font-medium">Timestamp</th>
+                        <th className="py-2 pr-3 font-medium">Source</th>
+                        <th className="py-2 pr-3 font-medium">Host</th>
+                        <th className="py-2 font-medium">Type</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {linkedEvents.map((evt) => (
+                        <tr key={evt.event_id} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">
+                            <Link
+                              href={`/events?search=${encodeURIComponent(evt.event_id)}`}
+                              className="text-primary hover:underline"
+                            >
+                              {evt.event_id}
+                            </Link>
+                          </td>
+                          <td className="py-2 pr-3 font-mono">
+                            {formatIncidentUtcTimestamp(evt.timestamp)}
+                          </td>
+                          <td className="py-2 pr-3 font-mono">{evt.source_type}</td>
+                          <td className="py-2 pr-3 font-mono">{evt.host || "—"}</td>
+                          <td className="py-2 font-mono">{evt.event_type || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {eventIds.length === 0 && linkedEvents.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  No linked event references returned for this incident.
+                </p>
+              )}
+            </section>
+
+            {/* Timeline / Audit History if provided */}
+            {lifecycleHistory.length > 0 && (
+              <section
+                aria-label="Incident lifecycle history"
+                className="space-y-2 rounded-md border bg-muted/20 p-4"
+              >
+                <h3 className="text-sm font-semibold">
+                  Incident Transition History ({lifecycleHistory.length})
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Timestamp</th>
+                        <th className="py-2 pr-3 font-medium">Transition</th>
+                        <th className="py-2 pr-3 font-medium">Actor</th>
+                        <th className="py-2 font-medium">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lifecycleHistory.map((entry) => (
+                        <tr key={entry.history_id} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">
+                            {formatIncidentUtcTimestamp(entry.changed_at)}
+                          </td>
+                          <td className="py-2 pr-3 font-mono">
+                            {entry.previous_status} → {entry.new_status}
+                          </td>
+                          <td className="py-2 pr-3 font-mono">{entry.actor || "—"}</td>
+                          <td className="py-2 break-words">{entry.reason || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

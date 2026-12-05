@@ -201,3 +201,82 @@ All migrations will follow `backend/app/db/migrations/001`-`009` idempotent DDL 
 
 1. Hold cross-developer contract freeze across DJ, Pranjal, and Shreyash to ratify the 5 open Week 7 ADRs (`rule_family`, dedup hash delimiter, `MIN_SEVERITY_TO_ALERT` + sentinel host/timestamp precedence, real-time transport, and Auth/RBAC compatibility).
 2. Implement migrations `010`, `011`, and `012` + SQLAlchemy ORM models, parity tests, and failure-isolated `AlertGenerator` / incident grouping repositories.
+
+---
+
+## Days 44–45 Combined Implementation Plan *(Active Execution — `feature/dj/day44-45` from `ae71479`)*
+
+> **Phase Constraint:** Phase 2 Week 7 only (Days 44–45 atop accepted Day 43 baseline `ae71479`). Zero Phase 3 features (`LLM triage`, `Qdrant RAG`, `ML scoring`, `Neo4j`, live TI feeds, automated containment/SOAR, Elasticsearch/OpenSearch).
+
+### A. Explicit Implementation Sequence & Dependencies
+1. **Day 44 Database & Persistence Foundation (Migrations `010`–`012` + ORM + Config + Redis):**
+   - Verify `001`–`009` schema parity & preserve Day 43 canonical contracts (`sha256` delimiter-free concatenation, `autosoc:dedup:alert:<hash>`, `derive_rule_family()`, host/timestamp precedence).
+   - Create `010_create_alerts.sql` (`alerts`, `alert_detection_links` with `UNIQUE (detection_result_id)` replay idempotency, `alert_lifecycle_history`), `011_create_incidents.sql` (`incidents`, `alerts.incident_id` FK, `incident_alerts` with `UNIQUE (alert_id)`, `incident_lifecycle_history`), and `012_add_week7_search_and_fts_indexes.sql` (GIN FTS `'simple'` indexes on `normalized_events.command_line` & `domain`, plus `alerts` & `incidents` search vectors).
+   - Register SQLAlchemy 2.0 models (`app/alerts/models.py`, `app/incidents/models.py`) on `Base` cleanly inside `app/db/session.py` (`_init_db_schema`), add bounded Week 7 config settings (`ALERT_DEDUP_WINDOW_SECONDS`, `ALERT_MIN_SEVERITY`, `INCIDENT_GROUPING_WINDOW_SECONDS`, `INCIDENT_GROUPING_ANCHOR_POLICY`, `ALERT_ALLOW_UNKNOWN_HOST_SENTINEL`), and add fail-open `RedisService` alert dedup cache methods (`autosoc:dedup:alert:<hash>`).
+2. **Day 45 Alert & Incident Services, FTS Search, Auth/RBAC Interface & REST Endpoints:**
+   - Implement `AlertService` + PostgreSQL atomic `ON CONFLICT (dedup_hash)` upsert + `alert_detection_links` replay protection + Redis fail-open fallback + `AlertLifecycleHistoryRecord` FSM transitions + `?since=` cursor polling (`updated_at >= since`, monotonic `(updated_at, alert_id)` tie-breaker).
+   - Implement `IncidentGroupingService` + transaction-serialized `(host, rule_family, 900s)` window clustering (reversible `fixed_first_seen` vs `sliding_last_seen` anchor policy) + active/terminal state isolation (`contained`/`closed`/`false_positive` never re-merged).
+   - Implement fail-closed `app/auth/rbac.py` dependencies (`AuthRoleEnum`, `get_current_principal`, `require_roles` — zero fake auth bypass, no unapproved JWT packages) & sanitized `app/audit/logger.py`.
+   - Add parameterized FTS filtering (`command_line` + `domain`/`command_line` via `?search=`, alongside exact canonical `domain` and `source` filters) in `app/events/repository.py` & `query_contract.py`, and expose REST endpoints: `GET /api/v1/events`, `GET /api/v1/events/{event_id}`, `GET /api/v1/alerts`, `GET /api/v1/alerts/{alert_id}`, `PATCH /api/v1/alerts/{alert_id}/status`, `GET /api/v1/incidents`, `GET /api/v1/incidents/{incident_id}`, and `GET /api/v1/stats/pipeline`.
+
+### B. Acceptance Criteria & Verification Plan
+- Live PostgreSQL executes `001`–`012` idempotently with full ORM/DDL, FK (`ON DELETE RESTRICT`), `UNIQUE (detection_result_id)`, `UNIQUE (dedup_hash)`, and GIN FTS index verification.
+- Focused Day 44–45 suites verify Alert dedup hits/misses/replays, Incident grouping boundaries (`<= 900s` vs `>= 901s`, terminal non-merge), Redis outage fallback, PG rollback/concurrency, RBAC (`401`/`403` enforcement), HTTP REST validation/pagination/sorting/`?since=` cursor/filtering, and full backend `pytest` regression (`0` failures, `0` skipped, `git diff --check` exit `0`).
+- Verification results and policy decision table (`7` policies) recorded below upon completion.
+
+### C. Policy Decision Record (Day 44–45 Explicit Contracts)
+
+| # | Policy Area | Frozen Decision & Config Default | Implementation & Reversibility Rationale |
+|---|---|---|---|
+| **1** | **Minimum Alert Severity** | `ALERT_MIN_SEVERITY = 2` (`1..5` bounded integer; `bool`/`float` rejected) | Aligns with Sigma `low=2`, `medium=3`, `high=4`, `critical=5`; suppresses `informational=1` noise by default while remaining env/config tunable (`AlertService(min_severity_to_alert=...)`). |
+| **2** | **Sentinel / Missing Host** | `ALERT_ALLOW_UNKNOWN_HOST_SENTINEL = False` | Enforces `normalize_event_host` precedence (`normalized_event.host` -> `source_event_ref.host`) and rejects blank or placeholder values (`unknown`, `none`, `null`, `n/a`, `localhost`-only fallback disabled) to prevent cross-host alert collapse. |
+| **3** | **Severity & Field Aggregation** | `max(severity)`, `max(confidence)`, monotonic `detection_count`, `min(first_seen)`, `max(last_seen)` | Bounded deduplicated evidence (`<= 256`) and linked ID arrays (`<= 512`) inside `app.alerts.repository._apply_candidate_hit_to_record`, with secret redaction via `redact_sensitive_text` before DB storage. |
+| **4** | **`DetectionResult` Replay Idempotency** | PostgreSQL `UNIQUE (detection_result_id)` on `alert_detection_links` + `UNIQUE (alert_id)` on `incident_alerts` | Guarantees Kafka/HTTP redeliveries never double-count `detection_count` or create orphan duplicate alerts/incidents; Redis `autosoc:dedup:alert:<hash>` acts purely as an optional TTL optimization cache. |
+| **5** | **Incident Grouping Window & Anchor** | `INCIDENT_GROUPING_WINDOW_SECONDS = 900`, `INCIDENT_GROUPING_ANCHOR_POLICY = "fixed_first_seen"` | Correlates `(lower(primary_host), rule_family, 900s)` strictly across active (`new`, `investigating`) incidents under `pg_advisory_xact_lock` + `FOR UPDATE`; terminal incidents (`contained`, `closed`, `false_positive`) never absorb new alerts; reversible to `"sliding_last_seen"` via config. |
+| **6** | **Realtime Alert Delivery & Cursor** | Incremental REST polling `GET /api/v1/alerts?since=<utc_iso>` sorted `(updated_at ASC, alert_id ASC)`, `ALERT_POLLING_CURSOR_OVERLAP_SECONDS = 0` | Inclusive `updated_at >= since` predicate + secondary `alert_id ASC` tie-breaker prevents lost same-timestamp updates across reconnects while deferring WebSocket (`/ws/alerts`) & ticket auth to joint ADR. |
+| **7** | **Auth/RBAC, CSRF & Rate Limit** | Fail-closed `app.auth.rbac` (`get_token_verifier()` default `None` -> HTTP `401`) + Redis `check_rate_limit` (`WEEK7_RATE_LIMIT_ENABLED = True`, `WEEK7_RATE_LIMIT_PER_MINUTE = 1000`) | Rejects spoofed headers (`X-Role`); enforces `READ_ACCESS_ROLES` on `/api/v1/alerts*`, `/api/v1/incidents*`, `/api/v1/stats/pipeline` and `ANALYST_OR_HIGHER_ROLES` (`403` for `read_only`) on `PATCH /api/v1/alerts/{alert_id}/status`; leaves `/api/v1/events*` backward-compatible pending Day 46 Auth ADR (`users`/`audit_logs` DDL + approved PyPI JWT/password libraries); rate limiter returns `429 + Retry-After` and fails open cleanly on Redis outage. |
+
+### D. Manual Rollback Runbook (Migrations `010`–`012`)
+
+> Forward SQL migrations remain strictly additive (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`). If an operator must manually revert Days 44–45 schema changes in reverse dependency order, run inside an explicit reviewed DBA transaction:
+> ```sql
+> -- 1. Roll back Migration 012 GIN FTS indexes
+> DROP INDEX IF EXISTS idx_incidents_search_fts;
+> DROP INDEX IF EXISTS idx_alerts_search_fts;
+> DROP INDEX IF EXISTS idx_normalized_events_domain_fts;
+> DROP INDEX IF EXISTS idx_normalized_events_command_line_fts;
+>
+> -- 2. Roll back Migration 011 Incident tables & alerts.incident_id FK
+> DROP TABLE IF EXISTS incident_lifecycle_history;
+> DROP TABLE IF EXISTS incident_alerts;
+> ALTER TABLE IF EXISTS alerts DROP CONSTRAINT IF EXISTS fk_alerts_incident_id;
+> DROP TABLE IF EXISTS incidents;
+>
+> -- 3. Roll back Migration 010 Alert tables
+> DROP TABLE IF EXISTS alert_lifecycle_history;
+> DROP TABLE IF EXISTS alert_detection_links;
+> DROP TABLE IF EXISTS alerts;
+> ```
+
+### E. Historical Milestone Guard Adjustments
+
+To reflect the planned Day 44–45 Week 7 database and router milestones without weakening Phase 2 Week 4–6 invariants, only three pre-milestone negative/exact-set guards in prior test files were updated:
+1. `backend/tests/test_phase2_kafka_and_migration_day23.py`: extended checked forward SQL migration list to include `010_create_alerts.sql`, `011_create_incidents.sql`, and `012_add_week7_search_and_fts_indexes.sql`.
+2. `backend/tests/test_day42_week6_verification.py`: changed Week 6 exact table/migration set equalities (`==`) to subset assertions (`.issubset(...)`) and shifted negative Phase 3 ORM table checks to `investigations` / `attack_graphs` while preserving all Week 4–6 column/constraint checks.
+3. `backend/tests/test_day43_week7_contracts.py`: updated `forbidden_prefix` to `("/api/v1/auth", "/ws/alerts")` since Week 7 `/api/v1/alerts*`, `/api/v1/incidents*`, and `/api/v1/stats/pipeline` are now intentionally mounted in Day 45.
+
+### F. Limitation-to-Test Traceability Matrix & Day 46–47 Advisory
+
+| Requirement / Risk Area | Verification Coverage (`backend/tests/test_day44_45_alerts_incidents_api.py`) |
+|---|---|
+| DDL `010`–`012` idempotency, ORM parity, `CHECK` constraints, `ON DELETE RESTRICT`, & 4 GIN FTS indexes | `test_day44_migrations_010_to_012_orm_and_live_pg_parity` |
+| Alert min severity, sentinel host rejection, 300s dedup hit/miss, max severity, replay idempotency, & lifecycle FSM | `test_day45_alert_dedup_replay_escalation_and_lifecycle_live_pg` |
+| Concurrent dedup race serialization & Redis outage PostgreSQL ACID fallback | `test_day45_concurrent_dedup_and_redis_outage_fallback_live_pg` |
+| Incident `(host, rule_family, 900s)` grouping, boundary split, terminal non-merge, lifecycle FSM, & advisory-lock concurrency | `test_day45_incident_grouping_boundaries_families_terminal_and_concurrency` |
+| All 8 Week 7 REST routes, fail-closed `401`, `read_only` -> `403`, `409`/`422`, SQLi parameterization, `?since=` polling, & `429 + Retry-After` | `test_day45_rest_endpoints_fts_rbac_polling_and_rate_limit_live_pg` |
+| PostgreSQL outage transaction rollback & sanitized HTTP `500` without secret leakage | `test_day45_postgres_failure_rollback_and_sanitized_500` |
+| Identical-timestamp `?since=` `(updated_at ASC, alert_id ASC)` tie-breaking, PG `EXPLAIN` GIN index plans, corrupt Redis cache tolerance, & audit secret redaction | `test_day45_fts_plan_polling_tiebreak_audit_and_corrupt_redis_live_pg` |
+
+**Day 46–47 Advisory:**
+1. **Day 46 (Cross-Developer Contract & Auth ADR Lock + API/Triage Integration):** Confirm Auth/RBAC token issuance (`/api/v1/auth/*`, approved `PyJWT`/hashing packages, `users` + `audit_logs` DDL) with Pranjal & Shreyash, align incident status endpoint exposure if required by `/incidents` triage views, and integrate Shreyash's `/events`, `/alerts`, and `/dashboard` polling UI against the Day 45 endpoints (`Authorization: Bearer` + `?since=` cursor).
+2. **Day 47 (Pipeline Hook Wiring & Realtime Verification):** Wire `AlertService` + `IncidentService` onto `DetectionResultPipelineService` inside failure-isolated post-detection hooks (preserving Week 6 `SIGMA_DETECTION_ENABLED = False` default and raw/normalized/detection isolation on both HTTP ingest and Kafka bridge), verify benign corpus emits zero alerts, and coordinate Week 7 realtime polling / incident triage QA with Pranjal & Shreyash.

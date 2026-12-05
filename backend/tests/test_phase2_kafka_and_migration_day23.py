@@ -240,6 +240,9 @@ def test_migration_sql_matches_orm_without_destructive_ddl():
         "007_harden_detection_lifecycle_constraints.sql",
         "008_harden_normalized_events_indexes_constraints.sql",
         "009_create_detection_results.sql",
+        "010_create_alerts.sql",
+        "011_create_incidents.sql",
+        "012_add_week7_search_and_fts_indexes.sql",
     ]
     for sql_file in sql_files:
         text = sql_file.read_text(encoding="utf-8")

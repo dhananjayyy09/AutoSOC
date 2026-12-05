@@ -1,9 +1,9 @@
-# AutoSOC â€” Week 7 Daily Implementation Plan (Shreyash: Next.js Frontend, TypeScript Contracts, UX & Browser E2E)
+# AutoSOC — Week 7 Daily Implementation Plan (Shreyash: Next.js Frontend, TypeScript Contracts, UX & Browser E2E)
 
-**Document Status:** `DRAFT â€” BLOCKED_PENDING_WEEK6_ACCEPTANCE`
+**Document Status:** `IN_PROGRESS — DAY 44–45 COMPLETE ON feature/shreyash/day44-45 (PENDING BACKEND ROUTE MOUNT)`
 **Owner:** Shreyash *(Next.js App Router, TypeScript Contracts, API Client, Dashboard/Events/Alerts/Incidents/Auth UX, Responsive & Accessible UI, Jest + Real Browser E2E)*
-**Phase:** Phase 2 â€” Security Data Layer *(Week 7, Days 43â€“49)*
-**Target Baseline:** Branch `feature/shreyash/day43` from `develop` (`a4edfb5` â€” *do NOT branch from stale `feature/shreyash/day42` `feb0be4`*)
+**Phase:** Phase 2 — Security Data Layer *(Week 7, Days 43–49)*
+**Target Baseline:** Branch `feature/shreyash/day44-45` from `develop` (`ae71479`, merged Day 43 baseline)
 **Scope Notice:** Covers Shreyash-owned frontend contracts, API integration, UI components, accessibility, responsive layout, and frontend/browser tests. Never invent unimplemented backend endpoints, never store secrets in client logs, and do **not** implement Phase 3 UI workflows (LLM chat/auto-remediation execution, attack graph, live TI config UI beyond placeholder/Phase 2 boundaries).
 
 ---
@@ -149,23 +149,71 @@ Per [Week7_Implementation_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/
 
 ---
 
-## Day 45 â€” `/login` Auth UX, Role-Aware Shell & `/events` Full-Text Search Upgrade
+## Combined Day 44 & Day 45 — Alerts UI, Incidents UI, Events Search Upgrade, Auth/Shell, Dashboard Stats & Realtime Polling
 
-### Daily Objectives
-1. **Authentication & Role Context (`frontend/src/features/auth/`, `app/login/page.tsx`, `components/layout/sidebar.tsx`, `top-nav.tsx`):**
-   - Replace `(Authentication is not implemented yet)` stub in `app/login/page.tsx` with functional, accessible login form bound to `/api/v1/auth/login`, handling invalid credentials (`401`), lockout/rate-limit backoff (`429 + Retry-After`), safe redirect after login, and session restoration.
-   - Replace hardcoded `SOC Operator / Level 1 Analyst` footer in `sidebar.tsx` with authenticated operator identity + role badge + clean Logout button; display explicit `Read-Only` mode indicator when signed in as `read_only`.
-   - Preserve smooth degraded UX when backend requires auth (`401` redirects or prompts inline sign-in cleanly without uncaught Promise rejections).
-2. **Event Explorer Search Upgrade (`frontend/src/features/events/normalized-event-explorer.tsx`, `app/(dashboard)/events/page.tsx`):**
-   - Expose clear filter controls for `command_line` / full-text search, `domain`, `source_ip`, `destination_ip`, `host`, `source_type`, `event_type`, `severity`, and UTC time range backed by DJ's GIN-indexed `/api/v1/events` (or `/normalized`) endpoint.
-   - Preserve existing `/events?search=<event_id>` deep-link hydration verified in Days 36â€“42.
+### Combined Plan, Tasks, Dependencies & Backend Gates
+- **Baseline:** Accepted Day 43 `develop` (`ae71479`), preserving canonical `snake_case` DTOs (`AlertResponse`, `AlertDetailResponse`, `IncidentResponse`, `IncidentDetailResponse`, `PipelineStatsResponse`), `AlertStatus` (`open | acknowledged | closed | false_positive`), `IncidentStatus` (`new | investigating | contained | closed | false_positive`), strict FSMs, query builders, and all existing `445` tests.
+- **Day 44 Tasks (Alerts Workflow UI):**
+  1. Build `frontend/src/features/alerts/` (`AlertStatusBadge`, `AlertStatusControls`, `AlertDetailPanel`, `AlertsDashboard`, barrel export) and wire `src/app/(dashboard)/alerts/page.tsx`.
+  2. Support URL sync (`?alertId=`, `?incident_id=`, `?status=`), `status`/`severity`/`min_severity`/`host`/`incident_id`/UTC range/`search`/sort filters, bounded pagination (`offset` reset on filter change), occurrence count (`×N`), linked `event_ids`, redacted evidence, related `incident_id` deep-link, lifecycle history, strict FSM transition buttons (no optimistic status flip, in-flight lock, `409` recovery), and fail-closed RBAC gating (`analyst`+ only; `read_only` and unauthenticated/404-auth hide controls cleanly).
+- **Day 45 Tasks (Incidents, Events, Realtime, Auth & Dashboard):**
+  1. Build `frontend/src/features/incidents/` (`IncidentStatusBadge`, `IncidentStatusControls`, `IncidentDetailPanel`, `IncidentsDashboard`, barrel export) and wire `src/app/(dashboard)/incidents/page.tsx` with related alert links (`/alerts?alertId=...`, `/alerts?incident_id=...`), event links (`/events?search=...`), Phase 2 boundary notes (`llm_triage_summary: null`, `llm_recommended_actions: []`), and honest read-only FSM notice until `PATCH /api/v1/incidents/{incident_id}/status` mounts.
+  2. Upgrade `frontend/src/features/events/normalized-event-explorer.tsx` with `command_line` search mapped cleanly to live `/api/v1/events/normalized` (`search=` + exact `domain=`, rejecting unknown `?command_line=` conflicts via Clear Search & inline validation) plus compact row command-line preview.
+  3. Implement `frontend/src/hooks/use-realtime-alerts.ts` (`GET /api/v1/alerts?since=<utc_iso>`, 2s overlap cursor + bounded page drain, dedup/in-place merge by `alert_id`, `AbortController`, no overlapping polls, exponential backoff + `Retry-After`, visibility pause/resume, clean halt on `401`/`403`/`404`).
+  4. Build `frontend/src/features/auth/` (`AuthProvider` at `src/app/layout.tsx` + nested test safety, in-memory Bearer token only), accessible `/login` (`app/login/page.tsx` with SPA `useRouter().push()` redirect preserving in-memory session), role-aware `Sidebar`/`TopNav`, and `PipelineStatsPanel` + `Recent Alerts Feed` on `/dashboard` (keeping truthful `"No security events yet"` empty state on zero raw events).
+- **Backend Dependency Status Gate on `develop @ ae71479`:** Committed `develop @ ae71479` `backend/app/api/v1/router.py` mounts only `system`, `events`, `detections`, `llm`; Week 7 REST routes remain isolated behind `@provisional` helpers without faking success or Phase 3 behavior. *(Note: during this session, a parallel DJ session checked out `feature/dj/day44-45` at `ae71479` in the shared workspace and added uncommitted `backend/` Week 7 changes; Shreyash's frontend verification ran strictly against the `ae71479` contract/offline state and CDP fixture responses without modifying or testing DJ's concurrent uncommitted backend edits.)*
 
 ### Acceptance Criteria
-- Login flow, role badge display, `429` error state, and `/events` search/deep-link UX pass mocked RTL/Jest tests cleanly.
+- Zero TypeScript errors, zero ESLint errors/warnings (`react-hooks/refs`, `react-hooks/set-state-in-effect`), clean Next.js production build, 100% Jest pass rate across baseline + new Day 44–45 suites, real Chromium responsive/accessibility/offline/interactive CDP checks passing, and full limitation-to-test traceability documented.
+
+### Verification Commands
+```powershell
+Set-Location c:\Users\ACER\Downloads\AutoSOC\frontend
+npx tsc --noEmit
+npm run lint
+npx jest --runInBand
+npm run build
+```
+
+### Combined Day 44–45 Implementation & Verification Report
+
+1. **Git State & Branch:** Cut `feature/shreyash/day44-45` cleanly from `develop` (`ae71479`, Day 43 baseline). During execution, a parallel workspace session checked out `feature/dj/day44-45` (also at `ae71479`) in the shared working copy alongside Shreyash's uncommitted `frontend/` and `Week7_Shreyash_Daily_Plan.md` changes. Preserved `develop`, `feature/shreyash/day44-45`, `feature/dj/day44-45`, stashes (`stash@{0}`, `stash@{1}`), DJ's backend/planning files, Pranjal's plan, and protected root docs completely untouched; zero commits or pushes made (`git diff --check` exit `0`).
+2. **Files Created & Modified (Shreyash Frontend + Docs Scope):**
+   - **Contracts & API Client:** [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts), [lib/api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) (`AuthSessionStatus`, `LoginRequest`, `LoginResponse`, `RealtimeConnectionState`, `AlertLinkedEventSummary`, `AlertLifecycleHistoryEntry`, `IncidentLifecycleHistoryEntry`, in-memory bearer token injector/helpers, `updateIncidentStatusProvisional`, `loginOperatorProvisional`, `fetchCurrentUserProvisional`, `logoutOperatorProvisional`, `normalizeAlertDetail`, `normalizeIncidentDetail`).
+   - **Auth & Shell Navigation:** [auth-context.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/auth/auth-context.tsx), [features/auth/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/auth/index.ts), [app/layout.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/layout.tsx), [app/(dashboard)/layout.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/layout.tsx), [sidebar.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/components/layout/sidebar.tsx), [top-nav.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/components/layout/top-nav.tsx), [app/login/page.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/login/page.tsx).
+   - **Realtime & Dashboard:** [use-realtime-alerts.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/hooks/use-realtime-alerts.ts), [pipeline-stats-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/system/pipeline-stats-panel.tsx), [features/system/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/system/index.ts), [app/(dashboard)/dashboard/page.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/dashboard/page.tsx).
+   - **Alerts UI (`/alerts`):** [alert-status-badge.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/alerts/alert-status-badge.tsx), [alert-status-controls.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/alerts/alert-status-controls.tsx), [alert-detail-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/alerts/alert-detail-panel.tsx), [alerts-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/alerts/alerts-dashboard.tsx), [features/alerts/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/alerts/index.ts), [app/(dashboard)/alerts/page.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/alerts/page.tsx).
+   - **Incidents UI (`/incidents`):** [incident-status-badge.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/incidents/incident-status-badge.tsx), [incident-status-controls.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/incidents/incident-status-controls.tsx), [incident-detail-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/incidents/incident-detail-panel.tsx), [incidents-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/incidents/incidents-dashboard.tsx), [features/incidents/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/incidents/index.ts), [app/(dashboard)/incidents/page.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/incidents/page.tsx).
+   - **Events Search Upgrade (`/events`):** [normalized-event-explorer.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/events/normalized-event-explorer.tsx).
+   - **Test Suites:** [day36-week6-readiness.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day36-week6-readiness.test.tsx) *(updated `/alerts` readiness check for async empty state & zero fabricated table rows)*, [day44-alerts-ui.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day44-alerts-ui.test.tsx) *(new)*, [day45-incidents-events-auth.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day45-incidents-events-auth.test.tsx) *(new)*, [day45-realtime-a11y.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day45-realtime-a11y.test.tsx) *(new)*.
+3. **Verification Results (Post-Final-Edit):**
+   - `npx tsc --noEmit`: **PASS** (`exit 0`).
+   - `npm run lint` (`eslint` with React 19 `react-hooks/refs` & `react-hooks/set-state-in-effect` rules): **PASS** (`exit 0`, `0` errors, `0` warnings).
+   - `npx jest --runInBand`: **PASS** (`42/42` test suites, `462/462` tests passed, `0` failed, `0` skipped, `108.424 s`).
+   - `npm run build` (`next build` Next.js `16.4.6` Turbopack): **PASS** (`exit 0`, `17/17` static pages generated cleanly).
+   - **Real Browser CDP E2E Verification (`Microsoft Edge Chromium Edg/158.0.4370.45` against `next start`):**
+     - **Offline Backend Phase A (`18/18` viewport × route checks):** `1440×900`, `768×1024`, `390×844` across `/login`, `/dashboard`, `/events`, `/detections`, `/alerts`, `/incidents` showed `0` uncaught page exceptions and `maxOverflowPx: 0` (`scrollWidth <= innerWidth`), honest error/status banners, mobile menu drawer open + `Escape` close, and visible `Tab` skip-link focus.
+     - **Interactive CDP Fetch Phase B (`localhost:8000` API fixtures):** Verified `/login` in-memory Bearer auth + SPA `useRouter().push("/dashboard")` preserving session into `/dashboard` (`42 / 42` telemetry, zero `localStorage`/`sessionStorage` token storage, zero body leaks), `/events` `command_line` + `domain` query mapping (`GET /api/v1/events/normalized?...&search=EncodedCommand&domain=c2.bad.example&...`) + Clear Search, `/alerts` row count badge (`×3`) -> Alert Detail -> `Acknowledged` transition sending `PATCH /api/v1/alerts/{id}/status` with `Authorization: Bearer ...` -> `history.back()` to `/alerts`, and `/incidents` -> Incident Detail with related alert link, events link, Phase 2 `llm_triage_summary: null` notice, and read-only incident lifecycle notice.
+     - **Honest Browser Binary Limitation:** Google Chrome (`chrome.exe`) is absent on this Windows workstation, so Chrome DevTools could not run with Google Chrome binary; Edge Chromium (`msedge.exe` `158.0.4370.45`) was verified instead, and Phase B API states used CDP `Fetch` route interception because backend Week 7 routes are not mounted yet.
+
+4. **Limitation-to-Test Traceability Matrix:**
+
+| Limitation / Contract Gap | Frontend Enforcement & UX Safeguard | Verified Evidence (`Tests` & `CDP`) |
+| --- | --- | --- |
+| `/api/v1/alerts*` unmounted on `develop @ ae71479` (`HTTP 404`) | `AlertsDashboard` surfaces honest `404` / unavailable state + Retry without fake rows; `useRealtimeAlerts` stops retrying on `404`. | `day44-alerts-ui.test.tsx`, `day45-realtime-a11y.test.tsx`, Edge CDP Phase A |
+| `/api/v1/incidents*` & `PATCH /incidents/{id}/status` unmounted (`HTTP 404`) | `IncidentStatusControls` defaults to read-only FSM preview (`enableMutationControls=false`) noticing unmounted route; provisional helper still propagates `404`/`409`. | `day45-incidents-events-auth.test.tsx`, Edge CDP Phase A & B |
+| `/api/v1/events/normalized` rejects unknown `?command_line=` (`422 extra="forbid"`) | `NormalizedEventExplorer` maps command-line queries to `search=` alongside `domain=` exact filter; blocks dual non-empty search vs command_line conflict. | `day45-incidents-events-auth.test.tsx`, `normalized-event-explorer.test.tsx`, Edge CDP Phase B |
+| `/api/v1/auth/*` unmounted & no backend RBAC/refresh cookies yet | In-memory bearer token only (no `localStorage`/`sessionStorage`), SPA `useRouter().push()` via root `<AuthProvider>`, mutation controls fail closed (hidden) when unauthenticated or `read_only`. | `day44-alerts-ui.test.tsx`, `day45-incidents-events-auth.test.tsx`, Edge CDP Phase B |
+| `/api/v1/stats/pipeline` unmounted (`404`) or `0` raw events | `PipelineStatsPanel` displays clean `404` status banner and retains `"No security events yet"` empty state unless `raw_events_total > 0`. | `day36-week6-readiness.test.tsx`, `day45-incidents-events-auth.test.tsx`, Edge CDP Phase A & B |
+| Phase 2 boundary (`llm_triage_summary`, `/ws/alerts`) out of scope | Normalizer rejects non-null LLM outputs; Incident detail shows read-only Phase 2 notice; `?since=` polling only (no WebSocket stubs). | `day43-week7-contracts.test.ts`, `day45-incidents-events-auth.test.tsx`, Edge CDP Phase B |
+| Host `chrome.exe` absent; Edge `msedge.exe` present | Executed CDP verification via `msedge.exe` `Edg/158.0.4370.45`; documented distinction explicitly without claiming Chrome binary pass. | `edge_cdp_day44_45.mjs` output (`Edg/158.0.4370.45`, `0` exceptions) |
+
+5. **Day 46–47 Advisory Recommendation *(Do Not Start Automatically)*:**
+   - Once DJ mounts `/api/v1/auth/*`, `/api/v1/alerts*`, `/api/v1/incidents*`, `/api/v1/stats/pipeline`, and GIN FTS `/api/v1/events`, remove `@provisional` markers after verifying exact live wire payloads (especially `PATCH /alerts/{id}` vs `/alerts/{id}/status`, `source_type` vs `source`, and CSRF/refresh-cookie contract if backend enables cookie sessions alongside Bearer), enable `IncidentStatusControls` mutation flow when backend RBAC is enforced, and run Day 49 live full-stack browser E2E (`Chrome` on Linux/CI or approved `msedge` CDP).
 
 ---
 
-## Day 46 â€” `/alerts` Triage Queue, Linked-Event Inspector & Status Workflow UI
+## Day 46 — Live Backend Integration & End-to-End Wiring Check *(Future — Do Not Start Before Day 46 Prompt)*
 
 ### Daily Objectives
 1. **Build Alerts Feature Components (`frontend/src/features/alerts/`):**

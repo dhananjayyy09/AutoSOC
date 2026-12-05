@@ -483,6 +483,55 @@ class Settings(BaseSettings):
     SIGMA_MAX_RULE_BYTES: int = Field(default=65_536, ge=1, le=1_048_576)
     SIGMA_FAIL_ON_INVALID_RULES: bool = False
 
+    # Week 7 Alert Deduplication, Incident Grouping & Realtime Polling (Days 44-45)
+    ALERT_DEDUP_WINDOW_SECONDS: int = Field(default=300, ge=1, le=86_400)
+    ALERT_MIN_SEVERITY: int = Field(default=2, ge=1, le=5)
+    ALERT_ALLOW_UNKNOWN_HOST_SENTINEL: bool = False
+    INCIDENT_GROUPING_WINDOW_SECONDS: int = Field(default=900, ge=1, le=86_400)
+    INCIDENT_GROUPING_ANCHOR_POLICY: str = "fixed_first_seen"
+    ALERT_POLLING_CURSOR_OVERLAP_SECONDS: int = Field(default=0, ge=0, le=60)
+    WEEK7_RATE_LIMIT_ENABLED: bool = True
+    WEEK7_RATE_LIMIT_PER_MINUTE: int = Field(default=1000, ge=1, le=100_000)
+
+    @field_validator(
+        "ALERT_DEDUP_WINDOW_SECONDS",
+        "ALERT_MIN_SEVERITY",
+        "INCIDENT_GROUPING_WINDOW_SECONDS",
+        "ALERT_POLLING_CURSOR_OVERLAP_SECONDS",
+        "WEEK7_RATE_LIMIT_PER_MINUTE",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_float_week7_ints(cls, value: object) -> object:
+        if isinstance(value, (bool, float)):
+            raise ValueError("Week 7 numeric setting must be an integer")
+        return value
+
+    @field_validator(
+        "ALERT_ALLOW_UNKNOWN_HOST_SENTINEL", "WEEK7_RATE_LIMIT_ENABLED", mode="before"
+    )
+    @classmethod
+    def _validate_week7_bools(cls, value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered == "true":
+                return True
+            if lowered == "false":
+                return False
+        raise ValueError("Week 7 boolean setting must be true or false")
+
+    @field_validator("INCIDENT_GROUPING_ANCHOR_POLICY")
+    @classmethod
+    def _validate_incident_anchor_policy(cls, value: str) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized not in ("fixed_first_seen", "sliding_last_seen"):
+            raise ValueError(
+                "INCIDENT_GROUPING_ANCHOR_POLICY must be 'fixed_first_seen' or 'sliding_last_seen'"
+            )
+        return normalized
+
     @field_validator("SIGMA_DETECTION_ENABLED", "SIGMA_FAIL_ON_INVALID_RULES", mode="before")
     @classmethod
     def _validate_sigma_bool_settings(cls, value: object) -> bool:

@@ -1,13 +1,29 @@
 /**
- * Incidents Feature Module Foundation
- * AutoSOC Phase 1 – Architecture and Infrastructure
+ * Incidents Feature Module
+ * AutoSOC Week 7 Days 44-45 - Incident Queue, Detail View & Status Workflow
  */
-import type { Incident, IncidentStatus, SeverityLevel } from "@/types";
-
-export type { Incident, IncidentStatus, SeverityLevel };
-
-export const INCIDENTS_CONFIG = {
-  title: "Incidents",
-  description: "Confirmed security incidents escalated from alerts or manual creation.",
-  emptyMessage: "No active incidents.",
-} as const;
+export {
+  DEFAULT_INCIDENT_FILTERS,
+  INCIDENTS_CONFIG,
+  IncidentsDashboard,
+  type IncidentsDashboardProps,
+  type IncidentsFilterState,
+} from "./incidents-dashboard";
+export { IncidentDetailPanel } from "./incident-detail-panel";
+export {
+  IncidentStatusControls,
+  type IncidentStatusControlsProps,
+} from "./incident-status-controls";
+export {
+  IncidentStatusBadge,
+  formatIncidentUtcTimestamp,
+  getIncidentStatusPresentation,
+  mapIncidentSeverityToLevel,
+} from "./incident-status-badge";
+export type {
+  Incident,
+  IncidentDetailResponse,
+  IncidentResponse,
+  IncidentStatus,
+  SeverityLevel,
+} from "@/types";

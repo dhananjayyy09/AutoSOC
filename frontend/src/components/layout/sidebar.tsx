@@ -16,9 +16,14 @@ import {
   Server,
   Activity,
   FileText,
+  LogIn,
+  LogOut,
   Settings
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useAuth } from "@/features/auth"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 
 const navigation = [
   { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
@@ -42,6 +47,16 @@ interface SidebarProps {
 
 export function Sidebar({ className, onNavigate }: SidebarProps) {
   const pathname = usePathname()
+  const { user, status, logout } = useAuth()
+  const displayName = user?.username || user?.email || "Guest Session"
+  const initials = (displayName.slice(0, 2) || "GS").toUpperCase()
+  const roleLabel = user
+    ? user.role.replace(/_/g, " ")
+    : status === "unmounted"
+      ? "Auth Not Mounted"
+      : status === "checking"
+        ? "Checking Session…"
+        : "Unauthenticated"
 
   return (
     <div className={cn("flex h-full w-64 flex-col border-r bg-sidebar text-sidebar-foreground", className)}>
@@ -75,13 +90,44 @@ export function Sidebar({ className, onNavigate }: SidebarProps) {
         </nav>
       </div>
       <div className="border-t p-4">
-        <div className="flex items-center gap-3 rounded-md px-3 py-2 text-sm text-muted-foreground">
-          <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center">
-            <span className="text-xs font-bold text-foreground">OP</span>
+        <div className="space-y-2 rounded-md px-2 py-2 text-sm text-muted-foreground">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted">
+              <span className="text-xs font-bold text-foreground">{initials}</span>
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate font-medium text-foreground">{displayName}</span>
+              <span className="text-xs capitalize">{roleLabel}</span>
+            </div>
+            {user?.role === "read_only" && (
+              <Badge variant="outline" className="text-[10px]">
+                Read-Only
+              </Badge>
+            )}
           </div>
-          <div className="flex flex-col">
-            <span className="font-medium text-foreground">SOC Operator</span>
-            <span className="text-xs">Level 1 Analyst</span>
+          <div className="flex items-center">
+            {user ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full justify-start text-xs"
+                onClick={() => void logout()}
+                aria-label="Sign out"
+              >
+                <LogOut className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                Sign Out
+              </Button>
+            ) : (
+              <Link
+                href="/login"
+                onClick={onNavigate}
+                className="inline-flex w-full items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-sidebar-hover"
+              >
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sign In</span>
+              </Link>
+            )}
           </div>
         </div>
       </div>

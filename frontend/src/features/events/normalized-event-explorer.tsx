@@ -209,6 +209,7 @@ export function NormalizedEventExplorer({
   }, [initialSearch])
 
   const [searchInput, setSearchInput] = React.useState(() => sanitizedInitialSearch)
+  const [commandLineInput, setCommandLineInput] = React.useState("")
   const [eventTypeInput, setEventTypeInput] = React.useState("")
   const [hostInput, setHostInput] = React.useState("")
   const [domainInput, setDomainInput] = React.useState("")
@@ -363,6 +364,7 @@ export function NormalizedEventExplorer({
     setFilterValidationError(null)
 
     const trimmedSearch = searchInput.trim()
+    const trimmedCommandLine = commandLineInput.trim()
     if (trimmedSearch.length > MAX_SEARCH_LENGTH) {
       setFilterValidationError(
         `Search query must not exceed ${MAX_SEARCH_LENGTH} characters.`
@@ -373,6 +375,23 @@ export function NormalizedEventExplorer({
       setFilterValidationError("Search query must not contain control characters.")
       return
     }
+    if (trimmedCommandLine.length > MAX_SEARCH_LENGTH) {
+      setFilterValidationError(
+        `Command-line search must not exceed ${MAX_SEARCH_LENGTH} characters.`
+      )
+      return
+    }
+    if (trimmedCommandLine && UNSAFE_CONTROL_CHAR_REGEX.test(trimmedCommandLine)) {
+      setFilterValidationError("Command-line search must not contain control characters.")
+      return
+    }
+    if (trimmedSearch && trimmedCommandLine && trimmedSearch !== trimmedCommandLine) {
+      setFilterValidationError(
+        "Use either general Search or Command Line search: backend /api/v1/events/normalized accepts one unified search parameter."
+      )
+      return
+    }
+    const effectiveSearch = trimmedCommandLine || trimmedSearch
 
     const cleanedEventType = eventTypeInput.trim().toLowerCase()
     if (cleanedEventType.length > MAX_EVENT_TYPE_LENGTH) {
@@ -454,25 +473,59 @@ export function NormalizedEventExplorer({
       return
     }
 
+    const nextStart = startIso ?? ""
+    const nextEnd = endIso ?? ""
+    if (
+      !error &&
+      filters.offset === 0 &&
+      filters.appliedSearch === effectiveSearch &&
+      filters.appliedEventType === cleanedEventType &&
+      filters.appliedHost === trimmedHost &&
+      filters.appliedDomain === canonicalDomain &&
+      filters.appliedIp === trimmedIp &&
+      filters.appliedSourceIp === trimmedSourceIp &&
+      filters.appliedDestinationIp === trimmedDestIp &&
+      filters.start_time === nextStart &&
+      filters.end_time === nextEnd
+    ) {
+      return
+    }
+
     setIsLoading(true)
     setError(null)
     setFilters((prev) => ({
       ...prev,
-      appliedSearch: trimmedSearch,
+      appliedSearch: effectiveSearch,
       appliedEventType: cleanedEventType,
       appliedHost: trimmedHost,
       appliedDomain: canonicalDomain,
       appliedIp: trimmedIp,
       appliedSourceIp: trimmedSourceIp,
       appliedDestinationIp: trimmedDestIp,
-      start_time: startIso ?? "",
-      end_time: endIso ?? "",
+      start_time: nextStart,
+      end_time: nextEnd,
       offset: 0,
     }))
   }
 
+  const handleClearSearch = () => {
+    setSearchInput("")
+    setCommandLineInput("")
+    setFilterValidationError(null)
+    if (filters.appliedSearch || filters.offset > 0 || error) {
+      setIsLoading(true)
+      setError(null)
+      setFilters((prev) => ({
+        ...prev,
+        appliedSearch: "",
+        offset: 0,
+      }))
+    }
+  }
+
   const handleClearFilters = () => {
     setSearchInput("")
+    setCommandLineInput("")
     setEventTypeInput("")
     setHostInput("")
     setDomainInput("")
@@ -531,6 +584,7 @@ export function NormalizedEventExplorer({
             disabled={
               !hasActiveFilters &&
               !searchInput &&
+              !commandLineInput &&
               !eventTypeInput &&
               !hostInput &&
               !domainInput &&
@@ -580,20 +634,42 @@ export function NormalizedEventExplorer({
                   className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 />
               </div>
-              <input
-                type="text"
-                aria-label="Filter by event type"
-                placeholder="Event type (e.g. alert.ids)"
-                value={eventTypeInput}
-                onChange={(e) => setEventTypeInput(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-48"
-              />
-              <Button type="submit" size="sm" disabled={isLoading}>
-                Search
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  aria-label="Search command line"
+                  placeholder="Command line (e.g. powershell -EncodedCommand)"
+                  value={commandLineInput}
+                  onChange={(e) => setCommandLineInput(e.target.value)}
+                  className="h-9 min-w-[220px] flex-1 rounded-md border border-input bg-background px-3 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                />
+                <input
+                  type="text"
+                  aria-label="Filter by event type"
+                  placeholder="Event type (e.g. alert.ids)"
+                  value={eventTypeInput}
+                  onChange={(e) => setEventTypeInput(e.target.value)}
+                  className="h-9 rounded-md border border-input bg-background px-3 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:w-48"
+                />
+                <Button type="submit" size="sm" disabled={isLoading}>
+                  Search
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    isLoading || (!searchInput && !commandLineInput && !filters.appliedSearch)
+                  }
+                  onClick={handleClearSearch}
+                  aria-label="Clear search"
+                >
+                  Clear Search
+                </Button>
+              </div>
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Free-text search matches substrings across host, domain, IPs, user, process, file hash, command line, and IDs; use the structured fields below for exact canonical host, domain, or IP matching.
+              Free-text &amp; command-line search query supported fields (<code className="font-mono">command_line</code>, <code className="font-mono">domain</code>, <code className="font-mono">host</code>, IPs, user, process, file hash, IDs) via <code className="font-mono">search=</code>; Domain below uses exact canonical <code className="font-mono">domain=</code> matching. Dedicated GIN <code className="font-mono">?command_line=</code> awaits Week 7 backend FTS wiring.
             </p>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
               <input
@@ -913,6 +989,14 @@ export function NormalizedEventExplorer({
                       {endpointSummary && (
                         <div className="font-mono text-[11px] text-muted-foreground">
                           {endpointSummary}
+                        </div>
+                      )}
+                      {evt.command_line && (
+                        <div className="font-mono text-[11px] text-foreground/80 break-all">
+                          Cmd:{" "}
+                          {evt.command_line.length > 96
+                            ? `${evt.command_line.slice(0, 96)}…`
+                            : evt.command_line}
                         </div>
                       )}
                     </TableCell>

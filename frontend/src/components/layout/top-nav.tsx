@@ -1,6 +1,12 @@
+"use client"
+
 import * as React from "react"
+import Link from "next/link"
 import { Bell, Menu, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
+import { useAuth } from "@/features/auth"
+import { MAX_SEARCH_LENGTH, hasUnsafeControlChars } from "@/lib/api"
 
 interface TopNavProps {
   onOpenMobileMenu?: () => void
@@ -8,6 +14,16 @@ interface TopNavProps {
 }
 
 export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps) {
+  const { user } = useAuth()
+  const [quickQuery, setQuickQuery] = React.useState("")
+
+  const handleQuickSearch = (e: React.FormEvent<HTMLFormElement>) => {
+    const trimmed = quickQuery.trim()
+    if (!trimmed || hasUnsafeControlChars(trimmed)) {
+      e.preventDefault()
+    }
+  }
+
   return (
     <header className="flex h-16 items-center justify-between border-b bg-background px-4 lg:px-6">
       <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
@@ -25,21 +41,48 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
             <Menu className="h-5 w-5" aria-hidden="true" />
           </Button>
         )}
-        <div className="relative w-full max-w-md hidden md:block">
-          <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+        <form
+          action="/events"
+          method="get"
+          onSubmit={handleQuickSearch}
+          className="relative hidden w-full max-w-md md:block"
+        >
+          <Search
+            className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground"
+            aria-hidden="true"
+          />
           <input
             type="search"
-            placeholder="Search alerts, assets, or IP addresses..."
+            name="search"
+            value={quickQuery}
+            onChange={(e) => setQuickQuery(e.target.value.slice(0, MAX_SEARCH_LENGTH))}
+            aria-label="Global quick search to event explorer"
+            placeholder="Search events, hosts, domains, or IPs..."
             className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-4 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
-        </div>
+        </form>
       </div>
-      <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" className="relative">
-          <Bell className="h-5 w-5" />
-          <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-destructive" />
-          <span className="sr-only">Notifications</span>
-        </Button>
+      <div className="flex items-center gap-3">
+        {user ? (
+          <Badge variant="outline" className="hidden capitalize sm:inline-flex">
+            {user.role.replace(/_/g, " ")}
+          </Badge>
+        ) : (
+          <Link
+            href="/login"
+            className="text-xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            Sign In
+          </Link>
+        )}
+        <Link
+          href="/alerts"
+          aria-label="Open alerts queue"
+          className="relative inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Bell className="h-5 w-5" aria-hidden="true" />
+          <span className="sr-only">Alerts notifications</span>
+        </Link>
       </div>
     </header>
   )

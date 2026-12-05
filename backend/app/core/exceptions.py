@@ -265,7 +265,7 @@ async def invalid_detection_transition_handler(request: Request, exc: Exception)
         else f"Invalid lifecycle transition from '{current_status}' to '{target_status}'"
     )
     logger.warning(
-        "Invalid detection transition conflict on %s %s (%s -> %s) [category=%s]",
+        "Invalid lifecycle transition conflict on %s %s (%s -> %s) [category=%s]",
         request.method,
         request.url.path,
         current_status,
@@ -277,6 +277,9 @@ async def invalid_detection_transition_handler(request: Request, exc: Exception)
         content={"message": message},
         headers=_correlation_headers(request),
     )
+
+
+invalid_lifecycle_transition_handler = invalid_detection_transition_handler
 
 
 # ---------------------------------------------------------------------------

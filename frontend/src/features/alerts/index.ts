@@ -1,13 +1,26 @@
 /**
- * Alerts Feature Module Foundation
- * AutoSOC Phase 1 – Architecture and Infrastructure
+ * Alerts Feature Module
+ * AutoSOC Week 7 Days 44-45 - Alert Listing, Filtering, Detail & Triage Workflow
  */
-import type { Alert, AlertStatus, SeverityLevel } from "@/types";
-
-export type { Alert, AlertStatus, SeverityLevel };
-
-export const ALERTS_CONFIG = {
-  title: "Alerts",
-  description: "Real-time security alerts requiring triage and initial analysis.",
-  emptyMessage: "No alerts have been triggered.",
-} as const;
+export {
+  ALERTS_CONFIG,
+  AlertsDashboard,
+  DEFAULT_ALERT_FILTERS,
+  type AlertsDashboardProps,
+  type AlertsFilterState,
+} from "./alerts-dashboard";
+export { AlertDetailPanel } from "./alert-detail-panel";
+export { AlertStatusControls, type AlertStatusControlsProps } from "./alert-status-controls";
+export {
+  AlertStatusBadge,
+  formatAlertUtcTimestamp,
+  getAlertStatusPresentation,
+  mapAlertSeverityToLevel,
+} from "./alert-status-badge";
+export type {
+  Alert,
+  AlertDetailResponse,
+  AlertResponse,
+  AlertStatus,
+  SeverityLevel,
+} from "@/types";

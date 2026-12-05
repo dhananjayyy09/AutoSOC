@@ -18,12 +18,20 @@ from app.core.exceptions import (
     RequestLoggingMiddleware,
     RequestSizeLimitMiddleware,
 )
+from app.alerts.repository import (
+    AlertPersistenceError,
+    InvalidAlertTransitionError,
+)
 from app.detection.repository import (
     DetectionPersistenceError,
     InvalidDetectionTransitionError,
 )
 from app.detection.results_repository import DetectionResultPersistenceError
 from app.events.repository import DuplicateIngestionIdError, EventPersistenceError
+from app.incidents.repository import (
+    IncidentPersistenceError,
+    InvalidIncidentTransitionError,
+)
 from app.api.health import router as health_router
 from app.api.v1.router import api_v1_router
 
@@ -73,8 +81,16 @@ def create_app() -> FastAPI:
     app.add_exception_handler(EventPersistenceError, persistence_exception_handler)
     app.add_exception_handler(DetectionPersistenceError, persistence_exception_handler)
     app.add_exception_handler(DetectionResultPersistenceError, persistence_exception_handler)
+    app.add_exception_handler(AlertPersistenceError, persistence_exception_handler)
+    app.add_exception_handler(IncidentPersistenceError, persistence_exception_handler)
     app.add_exception_handler(
         InvalidDetectionTransitionError, invalid_detection_transition_handler
+    )
+    app.add_exception_handler(
+        InvalidAlertTransitionError, invalid_detection_transition_handler
+    )
+    app.add_exception_handler(
+        InvalidIncidentTransitionError, invalid_detection_transition_handler
     )
 
     # ---- Routers ----
