@@ -16,7 +16,7 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
 
 ---
 
-## Implemented Security Data Layer — Ingestion & Normalization API Contracts (Day 22)
+## Implemented Security Data Layer â€” Ingestion & Normalization API Contracts (Day 22)
 
 ### 1. Layered Ingestion Architecture
 - **API Route (`backend/app/api/v1/endpoints/events.py`):** Exposes `/api/v1/events/ingest` (`POST`, HTTP `201`), `/api/v1/events/ingested` (`GET`, HTTP `200`), `/api/v1/events/normalized` (`GET`), `/api/v1/events/normalized/{event_id}` (`GET`), `/api/v1/events/enrichments` (`GET`), and `/api/v1/events/normalized/{event_id}/enrich` (`POST`).
@@ -32,32 +32,32 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
   - `raw_hash` (`sha256:<64-lowercase-hex>`, verified against UTF-8 bytes of `raw_payload`)
   - `raw_payload` (non-empty raw telemetry string, preserved verbatim; > 65,536 bytes rejected at HTTP ingestion with `422` `payload_truncated` without echoing payload contents)
 - **`NormalizedSecurityEvent` (10 required / 10 optional fields):**
-  - Required: `event_id` (UUID v4 distinct from `ingestion_id`), `ingestion_id`, `timestamp` (UTC ISO 8601), `source`, `event_category`, `event_type`, `host`, `severity` (int `1`–`5`), `raw_event`, `metadata` (object containing `ingest_time`, `pipeline_version`, `raw_hash`, `sensor_id`, `source_fields`, and optional forensic/network keys).
+  - Required: `event_id` (UUID v4 distinct from `ingestion_id`), `ingestion_id`, `timestamp` (UTC ISO 8601), `source`, `event_category`, `event_type`, `host`, `severity` (int `1`â€“`5`), `raw_event`, `metadata` (object containing `ingest_time`, `pipeline_version`, `raw_hash`, `sensor_id`, `source_fields`, and optional forensic/network keys).
   - Optional (`null` when absent): `user`, `source_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `process`, `file_hash`, `domain`, `command_line`.
 - **Error & Correlation Guarantees:** Validation failures return HTTP `422` (`Validation error` with sanitized `field`/`message`/`type`), duplicate `ingestion_id` returns HTTP `409`, database errors return sanitized HTTP `500`, and all responses preserve `X-Request-ID`.
 
-### 3. Schema Migration Strategy (Day 22–23 Assessment)
-- Current Phase 1/Day 22 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`) are backed by idempotent SQL scripts (`backend/app/db/migrations/001`–`004.sql`) matching ORM models in `backend/app/events/models.py` and verified at startup by `init_db()`.
-- Live PostgreSQL schema comparison confirms identical column sets across `raw_event_envelopes`, `normalized_events`, and `event_enrichments`, alongside index/constraint naming differences between `001`–`004.sql` (`uq_raw_event_envelopes_ingestion_id`, `ix_normalized_events_status`) and `Base.metadata.create_all` (`ix_normalized_events_normalization_status`).
+### 3. Schema Migration Strategy (Day 22â€“23 Assessment)
+- Current Phase 1/Day 22 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`) are backed by idempotent SQL scripts (`backend/app/db/migrations/001`â€“`004.sql`) matching ORM models in `backend/app/events/models.py` and verified at startup by `init_db()`.
+- Live PostgreSQL schema comparison confirms identical column sets across `raw_event_envelopes`, `normalized_events`, and `event_enrichments`, alongside index/constraint naming differences between `001`â€“`004.sql` (`uq_raw_event_envelopes_ingestion_id`, `ix_normalized_events_status`) and `Base.metadata.create_all` (`ix_normalized_events_normalization_status`).
 - **Alembic Blocker & Safe Baseline Sequence:** `alembic` is not yet listed in `backend/requirements.txt` or installed in `.venv`, so Alembic was not initialized speculatively. Before Week 5/6 schema evolution:
   1. Add pinned `alembic` to `backend/requirements.txt` and install into `.venv`.
   2. Run `alembic init backend/alembic` configured to read `app.db.base.Base.metadata` and `settings.async_database_uri`.
-  3. Author a reviewed baseline revision `0001_phase1_day22_baseline` (do NOT run unreviewed `--autogenerate` against live DB) invoking idempotent DDL matching `001`–`004.sql`.
+  3. Author a reviewed baseline revision `0001_phase1_day22_baseline` (do NOT run unreviewed `--autogenerate` against live DB) invoking idempotent DDL matching `001`â€“`004.sql`.
   4. On **existing databases**: run `alembic stamp head` (non-destructive; preserves live tables/data). On **fresh databases**: run `alembic upgrade head` (and guard `init_db()` schema sync once Alembic owns DDL).
 
-### 4. Kafka Topic & Error-Routing Contracts (Day 23 — Contract Only)
+### 4. Kafka Topic & Error-Routing Contracts (Day 23 â€” Contract Only)
 - Implemented as pure Pydantic contracts & routing helpers in `backend/app/events/kafka_contract.py` (no live Kafka consumers, producers, or DLQ workers yet; live broker `autosoc_kafka` currently has `0` active topics provisioned):
-  - **Raw Topics (Parser-Backed Sources Only):** `autosoc.raw.sysmon` (`sysmon`), `autosoc.raw.zeek` (`zeek`), `autosoc.raw.suricata` (`suricata`), `autosoc.raw.auth` (`auth` — Linux `sshd`/PAM syslog implemented in Day 23).
+  - **Raw Topics (Parser-Backed Sources Only):** `autosoc.raw.sysmon` (`sysmon`), `autosoc.raw.zeek` (`zeek`), `autosoc.raw.suricata` (`suricata`), `autosoc.raw.auth` (`auth` â€” Linux `sshd`/PAM syslog implemented in Day 23).
   - **Error / Dead-Letter / Unsupported Topics:** `autosoc.errors.ingestion` (transient infra outage -> `retryable=true`; malformed envelope -> `terminal`), `autosoc.errors.parse` (`terminal`, parser-backed sources only), `autosoc.errors.validation` (`terminal`), `autosoc.unsupported` (`windows_event_log`, `auditd`, `osquery`, `custom`, unknown -> `terminal`).
   - **Keys, Correlation & Provenance:** Partition keys derive deterministically via `build_kafka_message_key()` (`<source_type>:<sensor_id>`), preserving `KafkaCorrelationMetadata` (`correlation_id`, `ingestion_id`, `raw_hash`, `ingest_time`, `pipeline_stage`, `attempt`) and `raw_payload` / `payload_size_bytes` / `raw_truncated` with secret redaction via `sanitize_log_text()`.
 
-### 5. Fourth Telemetry Source Contract Reconciliation (Day 23 — Authentication Telemetry)
+### 5. Fourth Telemetry Source Contract Reconciliation (Day 23 â€” Authentication Telemetry)
 - **Implemented Day 23 Source (`auth`):** `SourceTypeEnum.AUTH = "auth"` parses strict ISO 8601/timezone-offset Linux `sshd`/PAM authentication syslog lines (`linux_sshd_syslog`) in `parser.py` and maps `auth.logon`, `auth.logoff`, and `auth.failure` under `event_category="auth"` in `normalizer.py`.
-- **Distinct Unimplemented Auth Sources (`windows_event_log`, `auditd`):** Kept separate from `auth` per `docs/security/security-data-contract.md` §6.5. Until dedicated parsers are added in Day 24+, `IngestionService` persists raw `windows_event_log` and `auditd` envelopes verbatim in `raw_event_envelopes` while `NormalizationService` deterministically marks `normalization_status="unsupported"` (and `kafka_contract.py` routes them to `autosoc.unsupported`).
+- **Distinct Unimplemented Auth Sources (`windows_event_log`, `auditd`):** Kept separate from `auth` per `docs/security/security-data-contract.md` Â§6.5. Until dedicated parsers are added in Day 24+, `IngestionService` persists raw `windows_event_log` and `auditd` envelopes verbatim in `raw_event_envelopes` while `NormalizationService` deterministically marks `normalization_status="unsupported"` (and `kafka_contract.py` routes them to `autosoc.unsupported`).
 
 ### 6. Zeek `conn.log` TSV Telemetry Contract Coordination (Day 24)
 - **Source & Topic:** `source_type="zeek"` (`SourceTypeEnum.ZEEK`), Kafka topic `autosoc.raw.zeek` (`KafkaTopic.RAW_ZEEK`), preserving backward compatibility with existing Zeek JSON payloads while extending support to Zeek `conn.log` TSV (`ZEEK_CONN_TSV_CONTRACT` in `backend/app/events/kafka_contract.py`).
-- **TSV Format & Directives:** Accounts for `#separator` (default `\x09`), `#set_separator` (`,`), `#empty_field` (`(empty)` -> `""`), `#unset_field` (`-` -> `null`), `#path`, `#fields` (authoritative header-driven column ordering — never fixed column positions), and `#types` metadata alongside tab-delimited data records.
+- **TSV Format & Directives:** Accounts for `#separator` (default `\x09`), `#set_separator` (`,`), `#empty_field` (`(empty)` -> `""`), `#unset_field` (`-` -> `null`), `#path`, `#fields` (authoritative header-driven column ordering â€” never fixed column positions), and `#types` metadata alongside tab-delimited data records.
 - **Timestamp & Mapping Rules:** Epoch `ts` normalizes to ISO 8601 UTC; `conn` records map to `event_category="network"`, `event_type="network.connection"`, `host=IngestionEnvelope.sensor_id`, `metadata.source_event_id=uid` (`-` or blank -> `null`), optional endpoints/protocol (`id.orig_h`, `id.orig_p`, `id.resp_h`, `id.resp_p`, `proto`, `service`), and remaining conn columns preserved in `metadata.source_fields`.
 - **Ingestion, Provenance & Error Isolation:** `IngestionService` accepts multiline Zeek TSV envelopes (rejecting unsafe non-tab/CR/LF control bytes via `validation.py`), persists `RawEventEnvelope` verbatim with exact UTF-8 SHA-256 `raw_hash` and `possible_duplicate` flagging, and ensures parser failures never destroy raw evidence (`autosoc.errors.parse` in the Kafka DLQ contract). No schema changes or Alembic initialization are required.
 
@@ -99,7 +99,7 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
     - Response DTO (`DetectionResult`): preserves `rule_metadata` (provenance/catalog metadata with internal paths scrubbed to basenames) separately from `explanation_data` (event-specific match evidence), redacts secret tokens/credentials across nested fields and `matched_indicators`, and embeds bounded `feature_snapshot` with `raw_payload`/`raw_event` and `behavioral` metrics stripped.
   - `GET /api/v1/detections/rules/sigma`
     - Query parameters (strict allowlist): `level` (`informational | low | medium | high | critical`), `status`, `product`, `category`, `service` (validated filter tokens, max length `64`), `limit` (`1..100`, default `20`), `offset` (`0..10000`, default `0`).
-    - Response DTO (`SigmaRuleCatalogListResponse`): `{ items: SigmaRuleCatalogItem[], count, total, limit, offset, has_more, runtime_enabled, engine_available, catalog_available }`. `SigmaRuleCatalogItem` contains `rule_id`, `title`, sanitized bounded `description` (max `512` chars), `author`, `status`, `level`, `severity`, `logsource`, `target_event_types`, `mitre_tactics`, `mitre_techniques`, `tags`, `rule_version`, `rule_hash` — excluding filesystem paths (`source_path`, `rules_dir`), raw YAML, and secrets.
+    - Response DTO (`SigmaRuleCatalogListResponse`): `{ items: SigmaRuleCatalogItem[], count, total, limit, offset, has_more, runtime_enabled, engine_available, catalog_available }`. `SigmaRuleCatalogItem` contains `rule_id`, `title`, sanitized bounded `description` (max `512` chars), `author`, `status`, `level`, `severity`, `logsource`, `target_event_types`, `mitre_tactics`, `mitre_techniques`, `tags`, `rule_version`, `rule_hash` â€” excluding filesystem paths (`source_path`, `rules_dir`), raw YAML, and secrets.
   - `GET /api/v1/detections/rules/sigma/status`
     - Query parameters: none (unknown params rejected `422`).
     - Response DTO (`SigmaEngineStatusResponse`): `{ configured, engine_available, catalog_available, runtime_enabled, status: "disabled"|"ready"|"degraded"|"unavailable", loaded_rules_count, invalid_rules_count, http_ingestion_hook_active, kafka_ingestion_hook_active, diagnostics: SigmaDiagnosticIssueSummary[], diagnostic_message, checked_at }` (up to `64` diagnostic items; basename-only `source_name` max `128`, `error_type` max `64`, path/secret-scrubbed `message` max `256`).
@@ -184,7 +184,7 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
   }
   ```
 
-  `GET /api/v1/detections/rules/sigma/status` (`200 OK`, default runtime disabled — integrated Day 39 `21`-rule catalog):
+  `GET /api/v1/detections/rules/sigma/status` (`200 OK`, default runtime disabled â€” integrated Day 39 `21`-rule catalog):
   ```json
   {
     "configured": true,
@@ -271,7 +271,7 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
 
 - **Week 6 Pipeline Convergence (`backend/tests/test_day42_week6_verification.py`):**
   - End-to-end backend path verified from `RawEventEnvelope` -> `NormalizationService` -> `NormalizedEvent` -> six-namespace `DeterministicFeatureExtractor` (`categorical`, `network`, `process`, `file`, `dns`, `temporal`; `behavioral` and `temporal.time_since_last_event_from_host` remain intentionally excluded) -> curated 40-rule `SigmaDetectionEngine` (`issue_count=0` under strict validation, deterministic `sha256:` rule hashes, bounded rule count/byte limits) -> `DetectionResultPipelineService` -> PostgreSQL `detection_results` -> read-only HTTP APIs (`GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`, `GET /api/v1/detections/rules/sigma/status`).
-  - Schema parity confirmed across SQL Migrations `001`–`009` and SQLAlchemy `Base.metadata` tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_lifecycle_history`, `detection_results`) with repeatable non-destructive `_init_db_schema()` execution, `ON DELETE RESTRICT` foreign keys, and live `CHECK`/`UNIQUE` constraint enforcement.
+  - Schema parity confirmed across SQL Migrations `001`â€“`009` and SQLAlchemy `Base.metadata` tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_lifecycle_history`, `detection_results`) with repeatable non-destructive `_init_db_schema()` execution, `ON DELETE RESTRICT` foreign keys, and live `CHECK`/`UNIQUE` constraint enforcement.
   - Controlled HTTP + `KafkaIngestionBridge` verification runs only under temporary process-scoped test overrides and preserves `SIGMA_DETECTION_ENABLED=false` by default (`http_ingestion_hook_active=false`, `kafka_ingestion_hook_active=false`).
 
 - **Week 7 Readiness Boundary & Contract Notes (Not Implemented in Week 6):**

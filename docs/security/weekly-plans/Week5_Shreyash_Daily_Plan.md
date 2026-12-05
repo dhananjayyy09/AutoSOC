@@ -1,7 +1,7 @@
-# AutoSOC — Week 5 Daily Implementation Plan (Shreyash: Frontend)
+# AutoSOC â€” Week 5 Daily Implementation Plan (Shreyash: Frontend)
 
-**Owner:** Shreyash (Senior Frontend Engineer — Next.js, TypeScript, Tailwind, Dashboard UX, API Integration & Frontend Testing)
-**Roadmap Position:** Phase 2 — Security Data Layer | Week 5: Parsing and Normalization
+**Owner:** Shreyash (Senior Frontend Engineer â€” Next.js, TypeScript, Tailwind, Dashboard UX, API Integration & Frontend Testing)
+**Roadmap Position:** Phase 2 â€” Security Data Layer | Week 5: Parsing and Normalization
 **Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/phase2-implementation-plan.md), [security-data-contract.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/security-data-contract.md), [security-event-model.md](file:///c:/Users/ACER/Downloads/AutoSOC/docs/security/security-event-model.md)
 **Verified Baseline:** `develop` (`24fed4b`, integrating `integration/day34` `38ae65f`)
 **Active Branch:** `feature/shreyash/day35`
@@ -9,7 +9,7 @@
 
 ---
 
-## 1. Continuity-Recovery Summary (Days 22–33 Verified from Git & Codebase)
+## 1. Continuity-Recovery Summary (Days 22â€“33 Verified from Git & Codebase)
 
 No pre-existing `docs/security/weekly-plans/Week5_Shreyash_Daily_Plan.md` file existed at the Day 34 baseline. Completed work below is reconstructed strictly from verified Git commits and actual frontend modules on `develop` (`149818b`):
 
@@ -22,7 +22,7 @@ No pre-existing `docs/security/weekly-plans/Week5_Shreyash_Daily_Plan.md` file e
 | **Day 26** | `e7fc98d` (merged `56bce1b`) | Hardened UTF-8 65,536-byte validation, SHA-256 fallback hashing, and duplicate-submission locks. | `CARRY-FORWARD` |
 | **Day 27** | `725ec16` (merged `e1e85e6`) | Delivered `NormalizedEventExplorer` bounded filtering, sorting, pagination, and deep event inspection. | `ORIGINAL` / `CARRY-FORWARD` |
 | **Day 28** | `c434a2e` (merged `0d131d6`) | Delivered Detections Dashboard (`DetectionDashboard`, `DetectionDetailPanel`) consuming normalized evidence summaries. | `CARRY-FORWARD` |
-| **Days 29–30** | `fc24c07`, `459cf27`, `fe7131a` | Implemented Detection Lifecycle controls/history UI and concurrency/stale-request reliability safeguards. | `CARRY-FORWARD` |
+| **Days 29â€“30** | `fc24c07`, `459cf27`, `fe7131a` | Implemented Detection Lifecycle controls/history UI and concurrency/stale-request reliability safeguards. | `CARRY-FORWARD` |
 | **Day 31** | `77cbfeb` (merged `670967d`) | Strengthened API envelope/UUID validation, error classification, secret redaction, and failure-state UI tests. | `CARRY-FORWARD` |
 | **Day 32** | `a39ffd4` (merged `35ea800`, `599092e`) | Audited normalized event TypeScript contracts against backend `NormalizedEventResponse`, hardened nullables and unsafe metadata sanitization, and added adversarial security + contract regression tests. | `CARRY-FORWARD` |
 | **Day 33** | `01139e2` (merged `abafd01`, `a644f30`, `149818b`) | Corrected Sysmon form to `Sysmon (XML only)` with valid EventID=1 XML sample, added backend `SourceTypeEnum` filter-only parity (`windows_event_log`, `auditd`, `osquery`), surfaced `possible_duplicate` Explorer badges + `raw_truncated`/`timestamp_future`/`timestamp_stale` detail indicators, and aligned 64 KiB HTTP 422 guidance. | `CARRY-FORWARD` |
@@ -30,7 +30,7 @@ No pre-existing `docs/security/weekly-plans/Week5_Shreyash_Daily_Plan.md` file e
 
 ---
 
-## 2. Day 34 Plan — Structured Metadata Sections, 7-Log Zeek Selector & Auth Examples
+## 2. Day 34 Plan â€” Structured Metadata Sections, 7-Log Zeek Selector & Auth Examples
 
 > Note: The original Day 2 Phase 2 plan defines Week 5 parsing/normalization outputs without prescribing calendar-day frontend subtasks. Day 34 reflects the agreed frontend alignment scope.
 
@@ -57,7 +57,7 @@ No pre-existing `docs/security/weekly-plans/Week5_Shreyash_Daily_Plan.md` file e
 
 ---
 
-## 3. Day 35 Plan & Execution Status — Week 5 Contract Verification & Live Browser E2E Sign-Off
+## 3. Day 35 Plan & Execution Status â€” Week 5 Contract Verification & Live Browser E2E Sign-Off
 
 > Note: Week 6 detection UI work must not begin until Day 35 Week 5 verification and live integration sign-off complete.
 

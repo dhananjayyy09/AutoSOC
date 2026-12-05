@@ -1,19 +1,19 @@
-# AutoSOC — Week 6 Daily Implementation Plan (DJ: Backend Infrastructure & Persistence)
+# AutoSOC â€” Week 6 Daily Implementation Plan (DJ: Backend Infrastructure & Persistence)
 
-**Owner:** DJ (Backend Infrastructure, Database, Orchestration, Reliability)  
-**Phase:** Phase 2 — Security Data Layer  
-**Week:** Week 6 — Feature Extraction and Rule-Based Detection (Sigma) (Days 36–42)  
-**Starting Baseline:** `develop` (`56087d6`, verified ancestor `origin/integration/day35` `5d89dfc`)  
-**Working Branch:** `feature/dj/day36`  
-**Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/phase2-implementation-plan.md), [security-data-contract.md](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/security-data-contract.md), [detection-pipeline.md](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/detection-pipeline.md)  
+**Owner:** DJ (Backend Infrastructure, Database, Orchestration, Reliability)
+**Phase:** Phase 2 â€” Security Data Layer
+**Week:** Week 6 â€” Feature Extraction and Rule-Based Detection (Sigma) (Days 36â€“42)
+**Starting Baseline:** `develop` (`56087d6`, verified ancestor `origin/integration/day35` `5d89dfc`)
+**Working Branch:** `feature/dj/day36`
+**Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/phase2-implementation-plan.md), [security-data-contract.md](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/security-data-contract.md), [detection-pipeline.md](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/detection-pipeline.md)
 **Scope Notice:** Tracks DJ-owned infrastructure, PostgreSQL schema/migration, repository, API contract preservation, and pipeline integration tasks only. Pranjal owns deterministic feature extraction (`FeatureExtractorProtocol`) and Sigma rule curation/evaluation (`DetectionEngineProtocol`); Shreyash owns frontend UI integration (deferred until Week 7 / integration readiness). Week 6 is strictly deterministic rule-based detection (no ML models or rolling-window behavioral baselines).
 
 ---
 
-## Day 36 (Project Week 6, Day 1) — `detection_results` Foundation & Pipeline Integration Hook (`VERIFIED`)
+## Day 36 (Project Week 6, Day 1) â€” `detection_results` Foundation & Pipeline Integration Hook (`VERIFIED`)
 
 ### Objective
-Establish the PostgreSQL schema, SQLAlchemy ORM model, idempotent repository layer, and fault-isolated normalized-event pipeline extension seam for Week 6 per-event `DetectionResult` outputs without altering existing Day 28–30 detection endpoints or Week 5 ingestion/Kafka/normalization behavior.
+Establish the PostgreSQL schema, SQLAlchemy ORM model, idempotent repository layer, and fault-isolated normalized-event pipeline extension seam for Week 6 per-event `DetectionResult` outputs without altering existing Day 28â€“30 detection endpoints or Week 5 ingestion/Kafka/normalization behavior.
 
 ### Specific DJ Workstream Tasks (Implemented Today)
 - **`[ORIGINAL]` / `[PROPOSED]` Migration 009 & ORM Schema Parity:**
@@ -27,7 +27,7 @@ Establish the PostgreSQL schema, SQLAlchemy ORM model, idempotent repository lay
 
 ### Dependencies & Coordination
 - Coordinates cleanly with Pranjal's `FeatureExtractorProtocol`, `DetectionEngineProtocol`, and canonical `DetectionResult` contract (`app/detection/schemas.py`).
-- Leaves Shreyash frontend untouched and keeps Day 28–30 `/api/v1/detections/*` contracts intact.
+- Leaves Shreyash frontend untouched and keeps Day 28â€“30 `/api/v1/detections/*` contracts intact.
 
 ### Acceptance Criteria & Verification Approach
 - `DetectionResultRecord` compiles cleanly on SQLite and matches live PostgreSQL `009_create_detection_results.sql` across repeated runs; multi-rule inserts and duplicate `(source_event_id, detector_type, detector_id, detector_version)` conflicts resolve cleanly; failing hooks isolate cleanly in HTTP `/ingest` and `KafkaIngestionBridge`.
@@ -38,7 +38,7 @@ Establish the PostgreSQL schema, SQLAlchemy ORM model, idempotent repository lay
 
 ---
 
-## Day 37 (Project Week 6, Day 2) — Adapter Parity, JSON/Size Guards, Metadata Contract & Query Plans (`VERIFIED`)
+## Day 37 (Project Week 6, Day 2) â€” Adapter Parity, JSON/Size Guards, Metadata Contract & Query Plans (`VERIFIED`)
 
 ### Objective
 Validate normalized-event adapter compatibility against Pranjal's implemented `FeatureExtractorProtocol` and `SigmaDetectionEngine` across all 5 supported sources, add deterministic JSON-serializability and documented payload-size guards before PostgreSQL persistence, resolve the `explanation_data` vs `rule_metadata` contract, and inspect live PostgreSQL query plans on `detection_results` without activating the runtime Sigma hook yet.
@@ -58,17 +58,17 @@ Validate normalized-event adapter compatibility against Pranjal's implemented `F
 - `backend/app/detection/schemas.py`, `backend/app/detection/models.py`, `backend/app/detection/result_service.py`, `backend/app/detection/results_repository.py`, `backend/tests/test_day37_adapter_json_guards.py`, `backend/tests/test_day37_central_integration.py`
 
 ### Dependencies & Coordination
-- Verified against Pranjal's `DeterministicFeatureExtractor` (`app/events/features.py`) and `SigmaDetectionEngine` (`app/detection/sigma_engine.py`); reconciled `DetectionResult.rule_metadata` across backend Pydantic, SQLAlchemy ORM, and Shreyash's TypeScript `DetectionResult` contract; runtime Sigma hook remains `None` by default in HTTP/Kafka until Days 38–40.
+- Verified against Pranjal's `DeterministicFeatureExtractor` (`app/events/features.py`) and `SigmaDetectionEngine` (`app/detection/sigma_engine.py`); reconciled `DetectionResult.rule_metadata` across backend Pydantic, SQLAlchemy ORM, and Shreyash's TypeScript `DetectionResult` contract; runtime Sigma hook remains `None` by default in HTTP/Kafka until Days 38â€“40.
 
 ### Acceptance Criteria & Verification Approach
 - Adapter outputs identical `EventFeatures` across all 5 sources; invalid JSON/oversized payloads reject cleanly pre-transaction with zero `AsyncSession` poisoning; reconciled non-duplicative `explanation_data` vs `rule_metadata` contract (`{}` for non-Sigma/legacy) round-trips end-to-end; `test_day37_adapter_json_guards.py`, `test_day37_central_integration.py`, Day 36 tests, `compileall`, `verify.py`, and full backend suite pass.
 
 ### Explicit Out-of-Scope Items
-- Enabling runtime Sigma detection hook in HTTP/Kafka (`Days 38–40`), behavioral/historical `temporal.time_since_last_event_from_host` or `behavioral.*` features, ML models, OpenAI integration, Week 7 alerts/incidents, and modifying `ChangeLog.md`/`Decisions.md`/`Flow.md`.
+- Enabling runtime Sigma detection hook in HTTP/Kafka (`Days 38â€“40`), behavioral/historical `temporal.time_since_last_event_from_host` or `behavioral.*` features, ML models, OpenAI integration, Week 7 alerts/incidents, and modifying `ChangeLog.md`/`Decisions.md`/`Flow.md`.
 
 ---
 
-## Day 38 (Project Week 6, Day 3) — Sigma Runtime Config, Path Security, Rule Loader & Factory Boundary (`VERIFIED`)
+## Day 38 (Project Week 6, Day 3) â€” Sigma Runtime Config, Path Security, Rule Loader & Factory Boundary (`VERIFIED`)
 
 ### Objective
 Deliver typed Sigma configuration (`Settings` + immutable `SigmaConfig`), canonical rule-directory/file path containment security, bounded deterministic Sigma YAML loading diagnostics (`load_sigma_rule_file`, hardened `load_sigma_rules_from_directory`), and a controlled factory/runtime-hook boundary (`sigma_factory.py`) while keeping runtime Sigma detection disabled by default (`SIGMA_DETECTION_ENABLED=False`, `detection_hook=None`).
@@ -88,20 +88,20 @@ Deliver typed Sigma configuration (`Settings` + immutable `SigmaConfig`), canoni
 - Consumes Pranjal's curated 9-rule Sigma catalog (`backend/app/detection/rules_sigma/`), `SigmaDetectionEngine`, and reconciled Day 37 `explanation_data` / `rule_metadata` contract (`697c95d`); preserves DJ/Shreyash HTTP & Kafka boundaries untouched until explicit activation days.
 
 ### Acceptance Criteria & Verification Approach
-- `Settings()` initializes cleanly with `SIGMA_DETECTION_ENABLED=False` and rejects invalid types/paths/extensions; security suite blocks traversal, UNC, cross-drive/drive-relative, and symlink escapes; controlled loader loads the 9 curated rules cleanly and enforces limits/diagnostics; Day 38 tests, Day 36–37 suites, `compileall`, `git diff --check`, and `verify.py` / backend suite pass.
+- `Settings()` initializes cleanly with `SIGMA_DETECTION_ENABLED=False` and rejects invalid types/paths/extensions; security suite blocks traversal, UNC, cross-drive/drive-relative, and symlink escapes; controlled loader loads the 9 curated rules cleanly and enforces limits/diagnostics; Day 38 tests, Day 36â€“37 suites, `compileall`, `git diff --check`, and `verify.py` / backend suite pass.
 
 ### Explicit Out-of-Scope Items
 - Enabling runtime Sigma detection automatically in HTTP `/ingest` or `KafkaIngestionBridge`, editing Pranjal's Sigma rules or parser behavior, editing Shreyash's frontend, or modifying `ChangeLog.md`/`Decisions.md`/`Flow.md`.
 
 ---
 
-## Day 39 (Project Week 6, Day 4) — `detection_results` Read-Only API & Sigma Rule Catalog (`VERIFIED`)
+## Day 39 (Project Week 6, Day 4) â€” `detection_results` Read-Only API & Sigma Rule Catalog (`VERIFIED`)
 
 ### Objective
-Expose persisted `detection_results` and sanitized Sigma rule catalog / engine status via bounded, strictly validated, read-only FastAPI v1 endpoints without activating Day 40 runtime hooks or breaking Day 28–30 `/api/v1/detections/*` routes.
+Expose persisted `detection_results` and sanitized Sigma rule catalog / engine status via bounded, strictly validated, read-only FastAPI v1 endpoints without activating Day 40 runtime hooks or breaking Day 28â€“30 `/api/v1/detections/*` routes.
 
 ### Specific DJ Workstream Tasks
-- **`[COMPLETED]`** Defined strict DTOs and validators (`DetectionResultQueryParams`, `DetectionResultListResponse`, `SigmaRuleCatalogQueryParams`, `SigmaRuleCatalogItem`, `SigmaRuleCatalogListResponse`, `SigmaEngineStatusResponse`, `SigmaDiagnosticIssueSummary`, `MAX_DETECTOR_ID_LENGTH = 128` vs Day 28 `MAX_RULE_ID_LENGTH = 64`) for `GET /api/v1/detections/results` and `GET /api/v1/detections/results/{detection_id}` without breaking Day 28–30 routes.
+- **`[COMPLETED]`** Defined strict DTOs and validators (`DetectionResultQueryParams`, `DetectionResultListResponse`, `SigmaRuleCatalogQueryParams`, `SigmaRuleCatalogItem`, `SigmaRuleCatalogListResponse`, `SigmaEngineStatusResponse`, `SigmaDiagnosticIssueSummary`, `MAX_DETECTOR_ID_LENGTH = 128` vs Day 28 `MAX_RULE_ID_LENGTH = 64`) for `GET /api/v1/detections/results` and `GET /api/v1/detections/results/{detection_id}` without breaking Day 28â€“30 routes.
 - **`[COMPLETED]`** Implemented read-only Sigma catalog (`GET /api/v1/detections/rules/sigma`) and non-activating operational status (`GET /api/v1/detections/rules/sigma/status`) via `SigmaCatalogService` with path/secret scrubbing and `SIGMA_DETECTION_ENABLED = false` default preservation.
 - **`[COMPLETED]`** Verified SQL query pagination bounds (`1-100`, default `20`; offset `0-10000`), allowlisted deterministic sorting, query-param allowlisting (`reject_unknown_query_params`), `DetectionResultPersistenceError` sanitized `500` handling, and `EventFeatures` embedded-only (`feature_snapshot`) scope decision.
 
@@ -119,7 +119,7 @@ Expose persisted `detection_results` and sanitized Sigma rule catalog / engine s
 
 ---
 
-## Day 40 (Project Week 6, Day 5) — Guarded Sigma Runtime Activation, HTTP/Kafka DI & Failure Isolation (`VERIFIED`)
+## Day 40 (Project Week 6, Day 5) â€” Guarded Sigma Runtime Activation, HTTP/Kafka DI & Failure Isolation (`VERIFIED`)
 
 ### Objective
 Implement explicit, disabled-by-default runtime Sigma activation (`SIGMA_DETECTION_ENABLED`) across HTTP `/ingest` DI and `KafkaIngestionBridge` lifespan wiring with strict failure isolation and configuration-based rollback.
@@ -127,7 +127,7 @@ Implement explicit, disabled-by-default runtime Sigma activation (`SIGMA_DETECTI
 ### Completed Work
 - **`[COMPLETED]`** Added fail-safe runtime hook resolution and per-app config/directory-signature caching (`resolve_safe_runtime_detection_hook`, `resolve_app_runtime_detection_hook`, `clear_app_runtime_detection_hook`) plus fatal directory policy checks in `backend/app/detection/sigma_factory.py`.
 - **`[COMPLETED]`** Wired `Depends(get_detection_hook)` into `POST /api/v1/events/ingest` (`backend/app/api/v1/endpoints/events.py`) and startup/shutdown hook lifecycle into `backend/app/core/lifespan.py` + `KafkaIngestionBridge` (`backend/app/events/kafka_bridge.py`) while keeping signature defaults `None` and `SIGMA_DETECTION_ENABLED = False`.
-- **`[COMPLETED]`** Added defensive post-exception session rollback isolation in `IngestionService.ingest_envelope()` and `KafkaIngestionBridge.process_message()`, updated read-only hook status reporting in `sigma_catalog.py` / `detections.py`, and documented runtime activation & rollback in `docs/architecture/system-architecture.md` (§9).
+- **`[COMPLETED]`** Added defensive post-exception session rollback isolation in `IngestionService.ingest_envelope()` and `KafkaIngestionBridge.process_message()`, updated read-only hook status reporting in `sigma_catalog.py` / `detections.py`, and documented runtime activation & rollback in `docs/architecture/system-architecture.md` (Â§9).
 - **`[COMPLETED]`** Verified live PostgreSQL + Redis + Kafka end-to-end activation across the reconciled 31-rule integrated catalog (`21` baseline/Day 39 rules + `10` Pranjal Batch 2 rules on `integration/day40`), fault isolation (invalid config, invalid rules, engine init error, eval error, persistence error), duplicate idempotency, and `SIGMA_DETECTION_ENABLED=False` rollback in `backend/tests/test_day40_sigma_runtime_activation.py`.
 
 ### Actual Files / Components
@@ -144,7 +144,7 @@ Implement explicit, disabled-by-default runtime Sigma activation (`SIGMA_DETECTI
 
 ---
 
-## Day 41 (Project Week 6, Day 6) — Concurrency, Failure Isolation & Security Hardening (`VERIFIED`)
+## Day 41 (Project Week 6, Day 6) â€” Concurrency, Failure Isolation & Security Hardening (`VERIFIED`)
 
 ### Objective
 Harden concurrent detection persistence, PostgreSQL transaction/foreign-key boundaries, secret redaction under concurrent load, HTTP/Kafka failure isolation, and multi-container Docker Compose readiness without altering Week 6 architecture or Day 40 default-off safety.
@@ -170,14 +170,14 @@ Harden concurrent detection persistence, PostgreSQL transaction/foreign-key boun
 
 ---
 
-## Day 42 (Project Week 6, Day 7) — Week 6 Final Verification & Week 7 Alerting Handoff (`VERIFIED — Backend Closeout`)
+## Day 42 (Project Week 6, Day 7) â€” Week 6 Final Verification & Week 7 Alerting Handoff (`VERIFIED â€” Backend Closeout`)
 
 ### Objective
-Perform full Week 6 backend pipeline verification, PostgreSQL Migration `001`–`009` and ORM schema parity validation, live infrastructure verification, and document read-only Week 7 alerting/deduplication interface boundaries without starting Week 7 implementation.
+Perform full Week 6 backend pipeline verification, PostgreSQL Migration `001`â€“`009` and ORM schema parity validation, live infrastructure verification, and document read-only Week 7 alerting/deduplication interface boundaries without starting Week 7 implementation.
 
 ### Specific DJ Workstream Tasks
 - **Verified (`backend/tests/test_day42_week6_verification.py`):** Established end-to-end Week 6 convergence across `NormalizedEvent` -> six-namespace `DeterministicFeatureExtractor` (`categorical`, `network`, `process`, `file`, `dns`, `temporal`) -> curated 40-rule `SigmaDetectionEngine` (`31` baseline/Batch 2 + `9` Batch 3 rules, zero invalid rules under strict mode, deterministic `sha256:` rule hashes, bounded size/count checks, non-fabricated unsupported logsources/fields) -> `DetectionResultPipelineService` -> PostgreSQL `detection_results` -> read-only HTTP APIs (`GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`, `GET /api/v1/detections/rules/sigma/status`).
-- **Verified (`001`–`009` Schema Parity):** Confirmed non-destructive `_init_db_schema()` idempotency (sentinel rows preserved intact), live PostgreSQL column/type/nullability/index parity across all 6 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_lifecycle_history`, `detection_results`), `uq_detection_results_event_detector`, `uq_detection_results_detection_id`, `ON DELETE RESTRICT` foreign keys (`fk_detection_results_norm_row`, `fk_detection_results_source_event`), and live `CHECK` constraint enforcement.
+- **Verified (`001`â€“`009` Schema Parity):** Confirmed non-destructive `_init_db_schema()` idempotency (sentinel rows preserved intact), live PostgreSQL column/type/nullability/index parity across all 6 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_lifecycle_history`, `detection_results`), `uq_detection_results_event_detector`, `uq_detection_results_detection_id`, `ON DELETE RESTRICT` foreign keys (`fk_detection_results_norm_row`, `fk_detection_results_source_event`), and live `CHECK` constraint enforcement.
 - **Verified (`SIGMA_DETECTION_ENABLED=False` Default & Controlled E2E):** Verified HTTP and `KafkaIngestionBridge` end-to-end execution under process-scoped opt-in with automatic restore to disabled state (`http_ingestion_hook_active=False`, `kafka_ingestion_hook_active=False`), plus Day 41 concurrency/FK/redaction hardening under the 40-rule catalog and documented Week 7 interface readiness (`sha256(detector_id + host + floor(timestamp / dedup_window_seconds))` inputs available on `DetectionResult` with `alerts`/`incidents` unimplemented).
 
 ### Verified Files / Components
@@ -187,7 +187,7 @@ Perform full Week 6 backend pipeline verification, PostgreSQL Migration `001`–
 - Built strictly on integrated Day 41 baseline (`develop` `96c3e0d` / `origin/integration/day41` `758d256`) alongside Pranjal's 40-rule Sigma catalog and Shreyash's detection catalog/results frontend views; formal Week 6 / Phase 2 acceptance remains the maintainer's decision.
 
 ### Acceptance Criteria & Verification Approach
-- Day 42 verification suite, Day 36–41 suites, full backend test suite, `compileall`, and live `backend/verify.py` infrastructure checks executed sequentially with zero hidden failures/skips and `SIGMA_DETECTION_ENABLED=False` preserved by default.
+- Day 42 verification suite, Day 36â€“41 suites, full backend test suite, `compileall`, and live `backend/verify.py` infrastructure checks executed sequentially with zero hidden failures/skips and `SIGMA_DETECTION_ENABLED=False` preserved by default.
 
 ### Explicit Out-of-Scope Items
 - Implementing Week 7 `alerts` / `incidents` tables, alert deduplication workers, WebSocket/SSE push, `behavioral.*` / `temporal.time_since_last_event_from_host`, or Phase 3 ML/LLM work.

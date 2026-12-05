@@ -1,8 +1,8 @@
-# AutoSOC — Detection Pipeline Architecture
+# AutoSOC â€” Detection Pipeline Architecture
 
-**Version:** 0.1.2  
-**Owner:** Pranjal (Cybersecurity Pipeline)  
-**Status:** Active — Day 2  
+**Version:** 0.1.2
+**Owner:** Pranjal (Cybersecurity Pipeline)
+**Status:** Active â€” Day 2
 **Last Updated:** 2026-11-20
 
 > **Day 2 changes (v0.1.2):** Added Validation as an explicit pipeline stage between Normalization and Feature Extraction (corrects Day 1 omission where validation was listed as an internal step of normalization rather than a distinct stage). Updated Data Flow Contracts table accordingly. See `Decisions.md` DECISION-003 for rationale. The consolidated Security Data Contract (`docs/security/security-data-contract.md`) is the authoritative lifecycle, contract, and boundary reference.
@@ -11,7 +11,7 @@
 
 ## 1. Purpose
 
-This document describes the end-to-end detection pipeline for AutoSOC — from raw telemetry ingestion through alert generation and incident creation. It defines the boundaries between pipeline stages and documents how future ML and AI components will integrate.
+This document describes the end-to-end detection pipeline for AutoSOC â€” from raw telemetry ingestion through alert generation and incident creation. It defines the boundaries between pipeline stages and documents how future ML and AI components will integrate.
 
 > **Day 1 scope:** This is a design and architecture document. No stage implementations exist yet. The goal is to establish clear contracts between stages so that DJ (infrastructure), Pranjal (detection), and Shreyash (visualization) can build toward compatible interfaces.
 
@@ -20,88 +20,88 @@ This document describes the end-to-end detection pipeline for AutoSOC — from r
 ## 2. Pipeline Overview
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                           AutoSOC Detection Pipeline                            │
-└─────────────────────────────────────────────────────────────────────────────────┘
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚                           AutoSOC Detection Pipeline                            â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
 
   [Telemetry Sources]
-       │
-       │  Raw bytes, XML, JSON, TSV
-       ▼
-┌─────────────┐
-│   INGESTION  │  ← Beats, Kafka, syslog, flat-file tail
-│   LAYER      │
-└──────┬───────┘
-       │  Raw event strings
-       ▼
-┌─────────────┐
-│   PARSING    │  ← Source-specific parsers (Sysmon XML, Zeek TSV, Suricata EVE JSON)
-│   STAGE      │
-└──────┬───────┘
-       │  Parsed key-value maps (source schema)
-       ▼
-┌─────────────────┐
-│  NORMALIZATION   │  ← Apply field mappings → Normalized Security Event (see event model)
-│  STAGE           │  ← Assign event_id, ingestion_id, event_category, ingest_time, pipeline_version
-└────────┬─────────┘
-         │  Normalized Security Events (JSON)
-         ▼
-┌─────────────────────┐
-│  VALIDATION          │  ← Schema checks (required fields, types, enums)
-│  STAGE               │  ← Semantic checks (timestamp sanity, field consistency)
-│                      │  ← Dedup flags (raw_hash + source_event_id cache → Redis)
-│                      │  Disposition: Accepted | Accepted-with-warnings | Rejected
-└──────────┬───────────┘
-           │  Validated Normalized Security Events
-           │  (Rejected events → autosoc.errors.validation Kafka topic)
-           ▼
-┌─────────────────────┐
-│  FEATURE EXTRACTION  │  ← Extract structured features for detection & ML
-│  STAGE               │
-└──────────┬───────────┘
-           │  Feature vectors + enriched events
-           ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                       DETECTION LAYER                             │
-│                                                                   │
-│  ┌───────────────┐  ┌──────────────┐  ┌────────────────────┐    │
-│  │  Rule-Based   │  │  ML-Based    │  │  Threat Intel       │    │
-│  │  Detection    │  │  Detection   │  │  Enrichment         │    │
-│  │  (Sigma)      │  │  (Future)    │  │  (Future)           │    │
-│  └───────┬───────┘  └──────┬───────┘  └─────────┬──────────┘    │
-│          │                 │                     │               │
-│          └─────────────────┴─────────────────────┘               │
-│                            │                                      │
-│                    ┌───────┴───────┐                              │
-│                    │  Correlation  │  ← Cross-event grouping      │
-│                    │  Engine       │  (Future)                    │
-│                    └───────┬───────┘                              │
-└────────────────────────────┼─────────────────────────────────────┘
-                             │  Detection results
-                             ▼
-                    ┌────────────────┐
-                    │  ALERT         │  ← Deduplicated, enriched alert objects
-                    │  GENERATION    │
-                    └───────┬────────┘
-                            │  Alert objects
-                            ▼
-                    ┌────────────────┐
-                    │  TRIAGE &      │  ← LLM agents (future) + analyst queue
-                    │  INCIDENT      │
-                    │  CREATION      │
-                    └───────┬────────┘
-                            │  Incidents
-                            ▼
-                    ┌────────────────┐
-                    │  STORAGE &     │  ← PostgreSQL (selected); Redis (cache/state)
-                    │  INDEXING      │     [Elasticsearch / TimescaleDB: deferred]
-                    └───────┬────────┘
-                            │
-                            ▼
-                    ┌────────────────┐
-                    │  DASHBOARD     │  ← Shreyash's frontend
-                    │  (Shreyash)    │
-                    └────────────────┘
+       â”‚
+       â”‚  Raw bytes, XML, JSON, TSV
+       â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚   INGESTION  â”‚  â† Beats, Kafka, syslog, flat-file tail
+â”‚   LAYER      â”‚
+â””â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”˜
+       â”‚  Raw event strings
+       â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚   PARSING    â”‚  â† Source-specific parsers (Sysmon XML, Zeek TSV, Suricata EVE JSON)
+â”‚   STAGE      â”‚
+â””â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”˜
+       â”‚  Parsed key-value maps (source schema)
+       â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚  NORMALIZATION   â”‚  â† Apply field mappings â†’ Normalized Security Event (see event model)
+â”‚  STAGE           â”‚  â† Assign event_id, ingestion_id, event_category, ingest_time, pipeline_version
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+         â”‚  Normalized Security Events (JSON)
+         â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚  VALIDATION          â”‚  â† Schema checks (required fields, types, enums)
+â”‚  STAGE               â”‚  â† Semantic checks (timestamp sanity, field consistency)
+â”‚                      â”‚  â† Dedup flags (raw_hash + source_event_id cache â†’ Redis)
+â”‚                      â”‚  Disposition: Accepted | Accepted-with-warnings | Rejected
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+           â”‚  Validated Normalized Security Events
+           â”‚  (Rejected events â†’ autosoc.errors.validation Kafka topic)
+           â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚  FEATURE EXTRACTION  â”‚  â† Extract structured features for detection & ML
+â”‚  STAGE               â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+           â”‚  Feature vectors + enriched events
+           â–¼
+â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+â”‚                       DETECTION LAYER                             â”‚
+â”‚                                                                   â”‚
+â”‚  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”  â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”    â”‚
+â”‚  â”‚  Rule-Based   â”‚  â”‚  ML-Based    â”‚  â”‚  Threat Intel       â”‚    â”‚
+â”‚  â”‚  Detection    â”‚  â”‚  Detection   â”‚  â”‚  Enrichment         â”‚    â”‚
+â”‚  â”‚  (Sigma)      â”‚  â”‚  (Future)    â”‚  â”‚  (Future)           â”‚    â”‚
+â”‚  â””â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”˜  â””â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”˜  â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜    â”‚
+â”‚          â”‚                 â”‚                     â”‚               â”‚
+â”‚          â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”´â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜               â”‚
+â”‚                            â”‚                                      â”‚
+â”‚                    â”Œâ”€â”€â”€â”€â”€â”€â”€â”´â”€â”€â”€â”€â”€â”€â”€â”                              â”‚
+â”‚                    â”‚  Correlation  â”‚  â† Cross-event grouping      â”‚
+â”‚                    â”‚  Engine       â”‚  (Future)                    â”‚
+â”‚                    â””â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”˜                              â”‚
+â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”¼â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                             â”‚  Detection results
+                             â–¼
+                    â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+                    â”‚  ALERT         â”‚  â† Deduplicated, enriched alert objects
+                    â”‚  GENERATION    â”‚
+                    â””â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                            â”‚  Alert objects
+                            â–¼
+                    â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+                    â”‚  TRIAGE &      â”‚  â† LLM agents (future) + analyst queue
+                    â”‚  INCIDENT      â”‚
+                    â”‚  CREATION      â”‚
+                    â””â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                            â”‚  Incidents
+                            â–¼
+                    â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+                    â”‚  STORAGE &     â”‚  â† PostgreSQL (selected); Redis (cache/state)
+                    â”‚  INDEXING      â”‚     [Elasticsearch / TimescaleDB: deferred]
+                    â””â”€â”€â”€â”€â”€â”€â”€â”¬â”€â”€â”€â”€â”€â”€â”€â”€â”˜
+                            â”‚
+                            â–¼
+                    â”Œâ”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”
+                    â”‚  DASHBOARD     â”‚  â† Shreyash's frontend
+                    â”‚  (Shreyash)    â”‚
+                    â””â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”˜
 ```
 
 ---
@@ -113,7 +113,7 @@ This document describes the end-to-end detection pipeline for AutoSOC — from r
 **Responsibility:** Transport raw telemetry from sources into the pipeline.
 
 **Inputs:**
-- Windows Event Forwarding (WEF) → Winlogbeat/Filebeat
+- Windows Event Forwarding (WEF) â†’ Winlogbeat/Filebeat
 - Zeek log files (tail or Kafka)
 - Suricata EVE JSON stream (tail or Kafka)
 - Future: cloud trail logs, EDR APIs, SIEM forwarding
@@ -137,19 +137,19 @@ This document describes the end-to-end detection pipeline for AutoSOC — from r
 
 | Source | Parser approach | Input format |
 |--------|----------------|--------------|
-| Sysmon | XML → dict | Windows XML EventLog |
-| Zeek | TSV / JSON → dict | Per-log-type schemas |
-| Suricata | JSON → dict | EVE JSON (all event types) |
-| Windows Event Log | XML → dict | EVTX via Winlogbeat |
+| Sysmon | XML â†’ dict | Windows XML EventLog |
+| Zeek | TSV / JSON â†’ dict | Per-log-type schemas |
+| Suricata | JSON â†’ dict | EVE JSON (all event types) |
+| Windows Event Log | XML â†’ dict | EVTX via Winlogbeat |
 | auditd | Key=value string | `audit.log` |
 
 **Outputs:** `ParsedEvent` objects: source schema as a flat dict plus `source_type` and `received_at`.
 
 **Error handling:**
-- Malformed events → routed to `parse_error` queue with original raw bytes preserved
-- Unknown source type → rejected with error logged
+- Malformed events â†’ routed to `parse_error` queue with original raw bytes preserved
+- Unknown source type â†’ rejected with error logged
 
-**Interface contract:** Parsers must be stateless, pure functions: `raw_string → ParsedEvent | ParseError`.
+**Interface contract:** Parsers must be stateless, pure functions: `raw_string â†’ ParsedEvent | ParseError`.
 
 ---
 
@@ -171,7 +171,7 @@ This document describes the end-to-end detection pipeline for AutoSOC — from r
 
 **Outputs:** Normalized Security Event JSON objects (conforming to `security-event-model.md`).
 
-**Idempotency:** Normalization must be idempotent — re-running on the same ParsedEvent produces the same NormalizedEvent (except `event_id` which is generated once and preserved on replay via `metadata.source_event_id` lookup).
+**Idempotency:** Normalization must be idempotent â€” re-running on the same ParsedEvent produces the same NormalizedEvent (except `event_id` which is generated once and preserved on replay via `metadata.source_event_id` lookup).
 
 ---
 
@@ -181,16 +181,16 @@ This document describes the end-to-end detection pipeline for AutoSOC — from r
 
 **Input:** Normalized Security Event from Normalization Stage.
 
-**Schema checks:** Required field presence, type correctness, enum membership (source, event_category, event_type, protocol), UUID format (event_id, ingestion_id), IP address format, port range [0–65535], non-empty host and raw_event.
+**Schema checks:** Required field presence, type correctness, enum membership (source, event_category, event_type, protocol), UUID format (event_id, ingestion_id), IP address format, port range [0â€“65535], non-empty host and raw_event.
 
 **Semantic checks:** Timestamp not in future (beyond skew tolerance), timestamp not excessively stale, network field consistency, process field consistency for process events.
 
 **Deduplication check:** `metadata.raw_hash` + `metadata.source_event_id` checked against Redis cache; duplicates flagged with `metadata.possible_duplicate: true` (never silently discarded).
 
 **Event disposition:**
-- **Accepted:** Passes all checks → stored in PostgreSQL `events` table
-- **Accepted with warnings:** Passes schema; semantic warnings present → stored with warning flags
-- **Rejected:** Failed required schema check → routed to `autosoc.errors.validation` Kafka dead-letter topic; NOT stored
+- **Accepted:** Passes all checks â†’ stored in PostgreSQL `events` table
+- **Accepted with warnings:** Passes schema; semantic warnings present â†’ stored with warning flags
+- **Rejected:** Failed required schema check â†’ routed to `autosoc.errors.validation` Kafka dead-letter topic; NOT stored
 
 **See:** Full validation specification in `security-data-contract.md` Section 3 / Stage 4 and `Decisions.md` DECISION-003.
 
@@ -228,7 +228,7 @@ The detection layer consists of four distinct detection mechanisms. These are **
 
 **Purpose:** Deterministic, human-authored detection rules expressed in Sigma format, converted to backend-specific query languages.
 
-**Input:** Normalized Security Events  
+**Input:** Normalized Security Events
 **Output:** Rule match results: `{rule_id, rule_name, severity, matched_event_id, mitre_techniques}`
 
 **Sigma integration approach:**
@@ -276,7 +276,7 @@ The detection layer consists of four distinct detection mechanisms. These are **
 | LLM-based | Command-line analysis, log reasoning | Fine-tuned LLM + RAG |
 
 **Interface contract (for future implementation):**
-- ML models expose a `score(NormalizedEvent) → DetectionResult` interface
+- ML models expose a `score(NormalizedEvent) â†’ DetectionResult` interface
 - DetectionResult includes: `model_id`, `score`, `confidence`, `explanation`, `features_used`
 - Models are version-controlled and loaded by the pipeline via a model registry
 - Explanations must be machine-readable (SHAP values) for the LLM agent to consume
@@ -297,7 +297,7 @@ The detection layer consists of four distinct detection mechanisms. These are **
 - Multi-stage correlation: map event sequences to kill chain / ATT&CK tactics
 - Cross-source correlation: Sysmon process + Zeek network connection from same host
 
-**Key challenge:** Entity resolution — linking a Sysmon host name to a Zeek `id.orig_h` IP to a Suricata alert requires an asset inventory (future).
+**Key challenge:** Entity resolution â€” linking a Sysmon host name to a Zeek `id.orig_h` IP to a Suricata alert requires an asset inventory (future).
 
 ---
 
@@ -410,15 +410,15 @@ The detection layer consists of four distinct detection mechanisms. These are **
 
 | Boundary | Format | Schema |
 |----------|--------|--------|
-| Ingestion → Parsing | Raw bytes + metadata envelope | `{source_type, sensor_id, received_at, raw_payload}` |
-| Parsing → Normalization | ParsedEvent JSON | Source-native field names + `source_type`, `received_at` |
-| Normalization → Validation | NormalizedEvent JSON | AutoSOC event model (`security-event-model.md`) — includes `ingestion_id`, `event_category` |
-| Validation → Feature Extraction | Validated NormalizedEvent JSON | Same schema; rejected events routed to `autosoc.errors.validation` |
-| Feature Extraction → Detection | EnrichedEvent JSON | NormalizedEvent + `features` object |
-| Detection → Alert Generation | DetectionResult JSON | `{detector_type, detector_id, confidence, severity, event_id, mitre_techniques, evidence}` |
-| Alert Generation → Triage | Alert JSON | Alert schema (Section 3.6) |
-| Triage → Storage | Incident JSON | Incident schema (Section 3.7) |
-| Storage → Dashboard | REST API / WebSocket | To be defined by DJ |
+| Ingestion â†’ Parsing | Raw bytes + metadata envelope | `{source_type, sensor_id, received_at, raw_payload}` |
+| Parsing â†’ Normalization | ParsedEvent JSON | Source-native field names + `source_type`, `received_at` |
+| Normalization â†’ Validation | NormalizedEvent JSON | AutoSOC event model (`security-event-model.md`) â€” includes `ingestion_id`, `event_category` |
+| Validation â†’ Feature Extraction | Validated NormalizedEvent JSON | Same schema; rejected events routed to `autosoc.errors.validation` |
+| Feature Extraction â†’ Detection | EnrichedEvent JSON | NormalizedEvent + `features` object |
+| Detection â†’ Alert Generation | DetectionResult JSON | `{detector_type, detector_id, confidence, severity, event_id, mitre_techniques, evidence}` |
+| Alert Generation â†’ Triage | Alert JSON | Alert schema (Section 3.6) |
+| Triage â†’ Storage | Incident JSON | Incident schema (Section 3.7) |
+| Storage â†’ Dashboard | REST API / WebSocket | To be defined by DJ |
 
 ---
 
@@ -426,7 +426,7 @@ The detection layer consists of four distinct detection mechanisms. These are **
 
 | Requirement | Target | Notes |
 |-------------|--------|-------|
-| **Throughput** | ≥ 10,000 EPS sustained | Events Per Second; Zeek on busy network generates significant volume |
+| **Throughput** | â‰¥ 10,000 EPS sustained | Events Per Second; Zeek on busy network generates significant volume |
 | **Latency (normalization)** | < 100 ms p99 | Event to normalized output |
 | **Latency (detection, rules)** | < 500 ms p99 | Normalized event to alert |
 | **Availability** | 99.9% | Detection pipeline must not be a single point of failure |
@@ -484,13 +484,13 @@ alerts:
 | # | Question | Owner | Priority |
 |---|---------|-------|---------|
 | 1 | ~~What message queue does DJ plan to use?~~ **RESOLVED:** Kafka is the selected event-streaming / message-bus technology | DJ | ~~High~~ Resolved |
-| 2 | ~~What storage backend for normalized events?~~ **RESOLVED:** PostgreSQL (primary relational store); Redis (cache / transient state). Elasticsearch, OpenSearch, and TimescaleDB are deferred alternatives — not current dependencies | DJ | ~~High~~ Resolved |
+| 2 | ~~What storage backend for normalized events?~~ **RESOLVED:** PostgreSQL (primary relational store); Redis (cache / transient state). Elasticsearch, OpenSearch, and TimescaleDB are deferred alternatives â€” not current dependencies | DJ | ~~High~~ Resolved |
 | 3 | How will Winlogbeat/Filebeat be configured for lab testing? | DJ | High |
 | 4 | What is the deployment environment for Day 1 pipeline tests? (Docker? local?) | DJ | Medium |
 | 5 | Does Shreyash need real-time alert push (WebSocket) or polling REST API? | Shreyash | Medium |
-| 6 | What is the alert → incident grouping logic? (time window? host? rule family?) | Pranjal + DJ | Medium |
+| 6 | What is the alert â†’ incident grouping logic? (time window? host? rule family?) | Pranjal + DJ | Medium |
 | 7 | Will ML models be deployed as microservices or in-process? | DJ | Low (future) |
-| 8 | Attack-graph layer (Neo4j) — confirm target phase for implementation planning | DJ + Pranjal | Low (future) |
+| 8 | Attack-graph layer (Neo4j) â€” confirm target phase for implementation planning | DJ + Pranjal | Low (future) |
 
 ---
 

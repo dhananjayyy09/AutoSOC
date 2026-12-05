@@ -1,4 +1,4 @@
-# AutoSOC Day 21 — Phase 1 Frontend, API Contract and Dashboard Foundation Closure Audit
+# AutoSOC Day 21 â€” Phase 1 Frontend, API Contract and Dashboard Foundation Closure Audit
 
 **Final Recommendation:** **PASS WITH NON-BLOCKING LIMITATIONS**
 
@@ -78,7 +78,7 @@ Verified all Day 20 hardening behaviors across `api.ts`, `types/index.ts`, `erro
 Audited `frontend/src/components/health-check.tsx`, `use-health-check.ts`, and `use-readiness.ts`:
 - **Liveness vs Readiness Separation:** `/health` renders `Backend Connected` / `Checking process...` / `Backend Unavailable` distinctly from `/ready` (`READY` / `DEGRADED / NOT READY` / `UNAVAILABLE` / `CHECKING...`). Connecting to `/health` never marks infrastructure dependencies ready.
 - **HTTP 503 Degraded Handling:** `checkReadiness()` parses FastAPI `HTTPException(503)` `detail` payloads (`{ status: "degraded", postgres, redis, qdrant, kafka }`) into `state: "degraded"`, showing per-dependency `Ready` / `Not Ready` accurately without fabricating booleans. When booleans are missing or requests fail, dependencies fall back to `Unknown`.
-- **Retry, Stale & Recovery Behavior:** Manual Refresh disables during flight (`isRetrying`), clears prior error messages/correlation IDs when entering `loading`, preserves `lastVerifiedAt` with ` (stale — latest check failed)` after a failure, and clears stale warnings upon subsequent recovery. No unrequested background polling is active by default (`intervalMs` optional, only active when explicitly supplied).
+- **Retry, Stale & Recovery Behavior:** Manual Refresh disables during flight (`isRetrying`), clears prior error messages/correlation IDs when entering `loading`, preserves `lastVerifiedAt` with ` (stale â€” latest check failed)` after a failure, and clears stale warnings upon subsequent recovery. No unrequested background polling is active by default (`intervalMs` optional, only active when explicitly supplied).
 
 ---
 
@@ -86,7 +86,7 @@ Audited `frontend/src/components/health-check.tsx`, `use-health-check.ts`, and `
 
 Verified across `api.ts`, `error-classification.ts`, `ErrorState`, `HealthCheck`, `ProviderStatusPanel`, `AiProviderStatusPanel`, `RecentEventsList`, `NormalizedEventExplorer`, `NormalizedEventView`, `EventIngestionForm`, and `EventsPage`:
 - `extractSafeCorrelationId` checks `X-Request-ID` first and falls back to `X-Correlation-ID` when `X-Request-ID` is absent or whitespace-only, validating strictly against `/^[A-Za-z0-9._-]{1,64}$/`.
-- Unsafe/malformed header values, missing `headers` objects, network errors, and timeouts yield `undefined` / `null` correlation IDs — zero IDs are fabricated.
+- Unsafe/malformed header values, missing `headers` objects, network errors, and timeouts yield `undefined` / `null` correlation IDs â€” zero IDs are fabricated.
 - `Request ID: <id>` is rendered cleanly in `ErrorState`, `HealthCheck`, `ProviderStatusPanel`, `AiProviderStatusPanel`, `RecentEventsList`, `NormalizedEventExplorer`, `NormalizedEventView`, and `EventIngestionForm` only when provided by backend responses.
 - `sanitizeOperationalText` / `sanitizeFailureCategory` and `ApiError.userMessage` strip tokens, Bearer headers, `api_key`/`password`/`secret` pairs, URL credentials, and multi-line stack traces.
 
@@ -129,13 +129,13 @@ Audited operational components and shell layouts:
 
 All checks ran from `frontend/` against the Day 20 integrated codebase (`8441f5a`):
 - **TypeScript (`npx tsc --noEmit`):** Exit `0` (**PASSED**, 0 errors).
-- **Jest Unit/Component Suite (`npm test -- --maxWorkers=2`, mocked fetch/API layer):** Exit `0` (**PASSED** — `16 passed, 16 total` suites; `263 passed, 263 total` tests; `0` failed; `0` skipped).
+- **Jest Unit/Component Suite (`npm test -- --maxWorkers=2`, mocked fetch/API layer):** Exit `0` (**PASSED** â€” `16 passed, 16 total` suites; `263 passed, 263 total` tests; `0` failed; `0` skipped).
 - **ESLint (`npm run lint`):** Exit `0` (**PASSED**, 0 warnings, 0 errors).
-- **Clean Production Build (`Remove-Item -Recurse -Force .next; npm run build`, `next build --webpack`):** Exit `0` (**PASSED** — compiled cleanly; `16/16` static pages generated; pre-existing multiple-lockfile `outputFileTracingRoot` warning comparing root `package-lock.json` and `frontend/package-lock.json` unchanged and benign).
+- **Clean Production Build (`Remove-Item -Recurse -Force .next; npm run build`, `next build --webpack`):** Exit `0` (**PASSED** â€” compiled cleanly; `16/16` static pages generated; pre-existing multiple-lockfile `outputFileTracingRoot` warning comparing root `package-lock.json` and `frontend/package-lock.json` unchanged and benign).
 - **SSR Smoke Verification (`next start -p 3005 -H 127.0.0.1`):**
   - `/` -> `HTTP 307`
   - `/login`, `/dashboard`, `/events`, `/settings`, `/alerts`, `/incidents`, `/investigations`, `/threat-intelligence`, `/threat-hunting`, `/mitre`, `/agents`, `/audit` -> `HTTP 200`
-- **Interactive Browser E2E:** **Not executed** — `Test-Path "$env:LOCALAPPDATA\Google\Chrome\User Data\DevToolsActivePort"` returned `False` (Chrome DevTools automation unavailable in this environment; SSR `HTTP 200` does not substitute for live browser interaction).
+- **Interactive Browser E2E:** **Not executed** â€” `Test-Path "$env:LOCALAPPDATA\Google\Chrome\User Data\DevToolsActivePort"` returned `False` (Chrome DevTools automation unavailable in this environment; SSR `HTTP 200` does not substitute for live browser interaction).
 
 ---
 
@@ -173,7 +173,7 @@ No blocking Phase 1 defects remain. Documented non-blocking risks:
 
 ## 15. Minimal Corrections
 
-None applied to application source code, tests, backend files, documentation, or lockfiles — all verification suites passed cleanly on the accepted Day 20 tree (`1247cda947dc103163fc3780e0b4f2a5d45c87d2`) with zero blocking defects.
+None applied to application source code, tests, backend files, documentation, or lockfiles â€” all verification suites passed cleanly on the accepted Day 20 tree (`1247cda947dc103163fc3780e0b4f2a5d45c87d2`) with zero blocking defects.
 
 ---
 
@@ -194,4 +194,4 @@ None applied to application source code, tests, backend files, documentation, or
 
 ## 18. Final Recommendation
 
-**PASS WITH NON-BLOCKING LIMITATIONS** — The AutoSOC frontend architecture, API client contract resilience, health/readiness telemetry, correlation ID propagation, and shared UX primitives are verified ready to proceed into **Day 22 (Phase 2 — Security Data Layer)** once live Docker dependencies and interactive Chrome smoke checks are run in a container-enabled environment.
+**PASS WITH NON-BLOCKING LIMITATIONS** â€” The AutoSOC frontend architecture, API client contract resilience, health/readiness telemetry, correlation ID propagation, and shared UX primitives are verified ready to proceed into **Day 22 (Phase 2 â€” Security Data Layer)** once live Docker dependencies and interactive Chrome smoke checks are run in a container-enabled environment.

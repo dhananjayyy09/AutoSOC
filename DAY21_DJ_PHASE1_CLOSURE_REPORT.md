@@ -1,4 +1,4 @@
-# AutoSOC Day 21 — DJ Phase 1 Backend, Architecture & Infrastructure Closure Audit
+# AutoSOC Day 21 â€” DJ Phase 1 Backend, Architecture & Infrastructure Closure Audit
 
 **Final Recommendation:** **PASS WITH NON-BLOCKING LIMITATIONS**
 
@@ -11,7 +11,7 @@ The AutoSOC Phase 1 backend architecture and infrastructure foundation on `devel
 - **Automated Backend Suite:** `365 passed, 0 failed, 0 skipped, 0 errors, 0 warnings` in `30.58s` (`compileall` exited `0`).
 - **Day 19/20 Reliability Regression Suite:** `10 passed in 4.21s` across PostgreSQL concurrency locks, single/multiple dependency outages, cancellation cleanup, failure injection, configuration validation, and secret redaction.
 - **Live Infrastructure Verification:** All 5 Docker Compose services (`postgres`, `redis`, `qdrant`, `zookeeper`, `kafka`) are running and healthy; `backend/verify.py` verified real connectivity to all 4 backend dependencies (`Postgres: True`, `Redis: True`, `Qdrant: True`, `Kafka: True`); live `uvicorn` HTTP probes returned `200` on `/health`, `/ready`, `/api/v1/system/info`, `/api/v1/events/threat-intelligence/providers`, and `/api/v1/llm/status` with `X-Request-ID` propagation and CORS exposure headers.
-- **Non-Blocking Gaps Identified:** Alembic (`alembic.ini` / `alembic/` / `alembic` dependency) is not yet initialized (Phase 1 relies on versioned idempotent SQL files `001`–`004` + `Base.metadata.create_all`), `CORSMiddleware` currently uses wildcard `allow_origins=["*"]` with `allow_credentials=True` for local development, `README.md` omits `.venv` invocation details and `verify.py`/shutdown steps, and `REDIS_PASSWORD` / `QDRANT_API_KEY` from `.env.example` are not yet wired into runtime clients.
+- **Non-Blocking Gaps Identified:** Alembic (`alembic.ini` / `alembic/` / `alembic` dependency) is not yet initialized (Phase 1 relies on versioned idempotent SQL files `001`â€“`004` + `Base.metadata.create_all`), `CORSMiddleware` currently uses wildcard `allow_origins=["*"]` with `allow_credentials=True` for local development, `README.md` omits `.venv` invocation details and `verify.py`/shutdown steps, and `REDIS_PASSWORD` / `QDRANT_API_KEY` from `.env.example` are not yet wired into runtime clients.
 
 ---
 
@@ -63,7 +63,7 @@ Inspected `backend/app/db/session.py`, `backend/app/db/base.py`, `backend/app/ev
   - `003_add_normalized_events_query_indexes.sql` (query & explorer indexes)
   - `004_create_event_enrichments.sql` (`EventEnrichment`, `ON DELETE RESTRICT` FKs to `normalized_events`)
   - Alongside ORM metadata sync (`await conn.run_sync(Base.metadata.create_all)`) inside `init_db()`.
-- **Model vs. SQL Parity:** Columns, types, JSONB defaults, unique constraints, `ON DELETE RESTRICT` foreign keys, and query indexes match across `backend/app/events/models.py` and `001`–`004.sql`. Minor index naming difference noted on `normalized_events(normalization_status)`: SQL migration `002` creates `ix_normalized_events_status` while ORM `index=True` creates `ix_normalized_events_normalization_status` (both idempotent).
+- **Model vs. SQL Parity:** Columns, types, JSONB defaults, unique constraints, `ON DELETE RESTRICT` foreign keys, and query indexes match across `backend/app/events/models.py` and `001`â€“`004.sql`. Minor index naming difference noted on `normalized_events(normalization_status)`: SQL migration `002` creates `ix_normalized_events_status` while ORM `index=True` creates `ix_normalized_events_normalization_status` (both idempotent).
 
 ---
 
@@ -73,11 +73,11 @@ Inspected `docker-compose.yml` and ran live checks:
 
 - **Configuration Validation:** `docker compose config --quiet` exited `0`.
 - **Services Verified (`docker compose ps`):**
-  - `autosoc_postgres` (`postgres:15-alpine`, port `5432`) — `Up (healthy)` (`pg_isready`)
-  - `autosoc_redis` (`redis:7-alpine`, port `6379`) — `Up (healthy)` (`redis-cli ping`)
-  - `autosoc_qdrant` (`qdrant/qdrant:latest`, ports `6333-6334`) — `Up (healthy)` (TCP `127.0.0.1:6333`)
-  - `autosoc_zookeeper` (`confluentinc/cp-zookeeper:7.4.0`, port `2181`) — `Up (healthy)` (TCP `127.0.0.1:2181`)
-  - `autosoc_kafka` (`confluentinc/cp-kafka:7.4.0`, port `9092`, `depends_on: zookeeper condition: service_healthy`) — `Up (healthy)` (`kafka-topics --list`)
+  - `autosoc_postgres` (`postgres:15-alpine`, port `5432`) â€” `Up (healthy)` (`pg_isready`)
+  - `autosoc_redis` (`redis:7-alpine`, port `6379`) â€” `Up (healthy)` (`redis-cli ping`)
+  - `autosoc_qdrant` (`qdrant/qdrant:latest`, ports `6333-6334`) â€” `Up (healthy)` (TCP `127.0.0.1:6333`)
+  - `autosoc_zookeeper` (`confluentinc/cp-zookeeper:7.4.0`, port `2181`) â€” `Up (healthy)` (TCP `127.0.0.1:2181`)
+  - `autosoc_kafka` (`confluentinc/cp-kafka:7.4.0`, port `9092`, `depends_on: zookeeper condition: service_healthy`) â€” `Up (healthy)` (`kafka-topics --list`)
 - **Persistent Volumes & Restart Policies:** All 5 services specify `restart: unless-stopped` and persistent named volumes (`postgres_data`, `redis_data`, `qdrant_data`, `zookeeper_data`, `zookeeper_log`, `kafka_data`).
 - **Live Connectivity (`..\.venv\Scripts\python.exe verify.py` from `backend/`):** Exited `0`:
   - `Postgres: True` (`[postgres] OK (64.05ms)`)
@@ -99,16 +99,16 @@ Inspected `docker-compose.yml` and ran live checks:
 Command (from `backend/`): `..\.venv\Scripts\python.exe -m pytest tests/test_phase1_reliability_day19.py tests/test_phase1_reliability_day20.py -v -rs`
 
 - **Result:** **`10 passed in 4.21s`**, 0 failed, 0 skipped:
-  - `test_partial_startup_and_shutdown_preserve_failed_vs_closed_states` — PASSED
-  - `test_postgres_session_partial_failure_stale_probe_and_recovery` — PASSED
-  - `test_stale_health_probe_overlapping_reconnection_and_connect_cancellation` — PASSED
-  - `test_readiness_during_recovery_and_middleware_cancellation_cleanup` — PASSED
-  - `test_day19_configuration_validation_matrix` — PASSED
-  - `test_day19_correlation_and_secret_redaction_under_500_and_concurrency` — PASSED
-  - `test_postgres_lifecycle_lock_serializes_concurrent_init_and_close` — PASSED
-  - `test_lifespan_single_dependency_outage_isolation_recovery_and_shutdown` — PASSED
-  - `test_lifespan_cancellation_during_startup_cleans_up_partial_services` — PASSED
-  - `test_failure_injection_cleanup_exceptions_auth_timeouts_and_stale_kafka_probe` — PASSED
+  - `test_partial_startup_and_shutdown_preserve_failed_vs_closed_states` â€” PASSED
+  - `test_postgres_session_partial_failure_stale_probe_and_recovery` â€” PASSED
+  - `test_stale_health_probe_overlapping_reconnection_and_connect_cancellation` â€” PASSED
+  - `test_readiness_during_recovery_and_middleware_cancellation_cleanup` â€” PASSED
+  - `test_day19_configuration_validation_matrix` â€” PASSED
+  - `test_day19_correlation_and_secret_redaction_under_500_and_concurrency` â€” PASSED
+  - `test_postgres_lifecycle_lock_serializes_concurrent_init_and_close` â€” PASSED
+  - `test_lifespan_single_dependency_outage_isolation_recovery_and_shutdown` â€” PASSED
+  - `test_lifespan_cancellation_during_startup_cleans_up_partial_services` â€” PASSED
+  - `test_failure_injection_cleanup_exceptions_auth_timeouts_and_stale_kafka_probe` â€” PASSED
 
 ---
 
@@ -139,7 +139,7 @@ Command (from `backend/`): `..\.venv\Scripts\python.exe -m pytest tests/test_pha
 
 ## 10. Operational Readiness
 
-`README.md` (lines 110–159) covers prerequisites, `.env.example` copy, `docker compose up -d`, `uvicorn main:app`, `npm run dev`, and test commands. Identified operational doc gaps (recorded without altering protected governance files):
+`README.md` (lines 110â€“159) covers prerequisites, `.env.example` copy, `docker compose up -d`, `uvicorn main:app`, `npm run dev`, and test commands. Identified operational doc gaps (recorded without altering protected governance files):
 - Windows PowerShell users running without activating `.venv/` encounter `ModuleNotFoundError` unless invoking `..\.venv\Scripts\python.exe` (and two virtual environments exist: root `.venv/` and `backend/venv/`).
 - `README.md` does not yet document `verify.py` (`..\.venv\Scripts\python.exe verify.py`) or shutdown (`docker compose down` / `docker compose stop`), and references `docs/ChangeLog.md`, `docs/Decisions.md`, and `docs/Flow.md` which are not present under `docs/`.
 
@@ -156,7 +156,7 @@ The Phase 1 foundation is **ready** for Phase 2 (**Security Data Layer**):
 ## 12. Identified Defects and Risks
 
 No P0/P1 blocking defects were found. Non-blocking Phase 1/pre-production risks observed:
-1. **Missing Alembic Tooling:** `alembic` is not configured (`alembic.ini` / `alembic/` / `alembic` requirement absent); `init_db()` relies on `Base.metadata.create_all` alongside manual `001`–`004.sql` scripts, which cannot track or apply `ALTER TABLE` schema evolutions automatically.
+1. **Missing Alembic Tooling:** `alembic` is not configured (`alembic.ini` / `alembic/` / `alembic` requirement absent); `init_db()` relies on `Base.metadata.create_all` alongside manual `001`â€“`004.sql` scripts, which cannot track or apply `ALTER TABLE` schema evolutions automatically.
 2. **Duplicate `normalization_status` Index Name:** `002_create_normalized_events.sql` creates `ix_normalized_events_status` while ORM `NormalizedEvent.normalization_status` (`index=True`) creates `ix_normalized_events_normalization_status` on the same column.
 3. **Production CORS & Backing Service Auth:** `main.py` hardcodes `allow_origins=["*"]` with `allow_credentials=True`; `RedisService` and `QdrantService` do not consume `REDIS_PASSWORD` or `QDRANT_API_KEY` from `.env.example`.
 4. **Operational Docs & Dual Venv Ambiguity:** Root `.venv` vs `backend/venv` and missing `verify.py` / `docker compose down` instructions in `README.md`.
@@ -165,7 +165,7 @@ No P0/P1 blocking defects were found. Non-blocking Phase 1/pre-production risks 
 
 ## 13. Recommended Minimal Corrections (For Phase 2 / Integration Prep)
 
-1. Initialize Alembic (`alembic init`, `alembic.ini`, baseline revision stamped to existing `001`–`004` tables) before adding Phase 2 schema migrations.
+1. Initialize Alembic (`alembic init`, `alembic.ini`, baseline revision stamped to existing `001`â€“`004` tables) before adding Phase 2 schema migrations.
 2. Make `CORSMiddleware` origins configurable via `Settings.CORS_ORIGINS` before non-local deployment.
 3. Align index name on `NormalizedEvent.normalization_status` (`ix_normalized_events_status`) in future migration cleanup, and document `.venv` + `verify.py` + `docker compose down` in `README.md` when approved.
 
@@ -189,4 +189,4 @@ No P0/P1 blocking defects were found. Non-blocking Phase 1/pre-production risks 
 
 ## 16. Final Recommendation
 
-**PASS WITH NON-BLOCKING LIMITATIONS** — Phase 1 backend architecture, dependency lifecycle reliability, live infrastructure connectivity, and full automated test verification (`365/365` passed) are sound and sufficient to close Phase 1 and begin Phase 2, subject to initializing Alembic before incremental Phase 2 schema changes and tightening CORS/documentation before production deployment.
+**PASS WITH NON-BLOCKING LIMITATIONS** â€” Phase 1 backend architecture, dependency lifecycle reliability, live infrastructure connectivity, and full automated test verification (`365/365` passed) are sound and sufficient to close Phase 1 and begin Phase 2, subject to initializing Alembic before incremental Phase 2 schema changes and tightening CORS/documentation before production deployment.

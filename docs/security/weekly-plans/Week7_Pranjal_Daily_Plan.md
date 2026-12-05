@@ -1,0 +1,226 @@
+# AutoSOC â€” Week 7 Daily Implementation Plan (Pranjal: Cybersecurity Pipeline & Detection Semantics)
+
+**Status:** `DRAFT â€” BLOCKED_PENDING_WEEK6_ACCEPTANCE`
+**Owner:** Pranjal (Cybersecurity Telemetry, Alert/Incident Semantics & Adversarial/Security Validation)
+**Roadmap Position:** Phase 2 â€” Security Data Layer | Week 7 (Days 43â€“49): Alert, Incident, Search and Realtime Integration
+**Verified Starting Baseline (Pending Formal Week 6 Acceptance):** `develop` / `origin/develop` at `a4edfb5` (`merge: integrate AutoSOC Day 42`, promoting `integration/day42` `509ba25`)
+**Master Reference:** [Week7_Implementation_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week7_Implementation_Plan.md)
+
+---
+
+## Day 42 Acceptance Gate Dependency
+No Week 7 code or new feature branches (`feature/pranjal/day43`) may be opened until maintainer formally accepts Week 6 / resolves [day42_integration_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day42_integration_report.md) acceptance Area 11 (`Browser E2E`) and aligns Section 16 to `509ba25` / `a4edfb5`.
+
+---
+
+## Existing Cybersecurity Pipeline Audit Summary
+- **Verified Inputs ([models.py#L150-L256](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/models.py#L150-L256), [schemas.py#L100-L165](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/schemas.py#L100-L165)):**
+  - `40` validated `experimental` Sigma YAML rules (`6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001..5009`), `SIGMA_DETECTION_ENABLED = False` by default.
+  - `DetectionResultRecord` provides required `detector_id` (`String(128)`), `source_event_ref["host"]` (no standalone `host` column on `detection_results`), nullable `event_timestamp` (`String(64)` UTC ISO 8601), `created_at` (`DateTime(timezone=True)`), `severity` (`1..5`), `confidence`, `mitre_tactics`, `mitre_techniques`, redacted `evidence`, `matched_indicators`, `rule_metadata`, `explanation`, and FK `normalized_event_row_id -> normalized_events.id`.
+- **Two Critical Semantic Gaps Identified for Day 43 Resolution:**
+  1. **Rule Family Extraction:** All `40` Sigma rules share UUID prefix `6d4a8e21-8f2c-...`, whereas Day 28 legacy rules ([rules.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules.py)) use `DET-AUTH-001` (`DET-AUTH`). Naively splitting UUIDs on `"-"[:2]` collapses all `40` Sigma rules into one `6d4a8e21-8f2c` family! Pranjal must formalize exact deterministic `rule_family` extraction semantics with DJ on Day 43 (and document how the baseline `"first two segments of detector_id namespace"` spec applies cleanly without semantic collisions).
+  2. **Status Enum Mismatch:** Backend [AlertStatusEnum](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/schemas.py#L92-L97) defines `open | acknowledged | closed | false_positive`, while [detection-pipeline.md#L385](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/detection-pipeline.md#L385) + [phase2-implementation-plan.md#L335-L340](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L335-L340) define Incident lifecycle `new -> investigating -> contained -> closed` and `investigating -> false_positive`.
+  3. **Deferred Limitations Retained:** Note coordinate `test_day39_detection_results_sigma_api.py#L733-L739` (`<= 40` rule pagination) before any future Sigma rule addition; Zeek `notice`, stateful Zeek `conn`, Linux `su`, Sysmon EventID 8 `StartAddress`/`StartModule`/`StartFunction`, and DNS response-size metrics stay out of Week 7 scope unless explicitly prioritized.
+
+---
+
+## Daily Schedule (Days 43â€“49)
+
+### Day 43 â€” `DetectionResult -> Alert` Contract, `rule_family` Semantics & Protocol Sign-Off
+- **Objective:** Freeze security semantics for Alert deduplication, host/timestamp resolution, Incident grouping (`rule_family`), and search fixtures while keeping schemas/migrations with DJ.
+- **Tasks:**
+  1. Define the `DetectionResult -> Alert` input & enrichment contract with DJ:
+     - Required fields & nullable fallbacks: `detector_id`, `host = source_event_ref["host"]` (normalized lowercase fallback `normalized_event.host`), and epoch-second timestamp conversion with strict UTC ISO parsing (`event_timestamp` -> `source_event_ref["timestamp"]` -> `created_at`).
+     - Enriched `Alert` context (`user_name -> user`, `source_ip`, `destination_ip`, `destination_port`) sourced from linked `NormalizedEvent` via `normalized_event_row_id` (plus MITRE tactics/techniques & redacted evidence transfer).
+  2. Resolve & document the `rule_family` interpretation for `"first two segments of the detector_id namespace"` (`DET-AUTH-001` vs Sigma UUIDs sharing `6d4a8e21-8f2c`), severity aggregation behavior when deduplicating, and incident lifecycle security rules (`new -> investigating -> contained -> closed`, `investigating -> false_positive`).
+  3. Review DJ's real-time delivery ADR (payload redaction / zero secret leakage in `/ws/alerts` or `?since=` alert notifications) and audit zero `behavioral.*` / `time_since_last_event_from_host` introduction.
+- **Dependencies:** Week 6 formal acceptance gate; DJ backend contract session.
+- **Deliverables:** Signed-off `DetectionResult -> Alert` & `rule_family` semantic spec integrated into Day 43 contract docs (DJ owns any DDL/migrations).
+- **Tests / Acceptance:** Documented deterministic truth table covering timestamp bucket boundaries, `event_timestamp=None`, UTC offset conversion, and `rule_family` test vectors.
+- **Explicit Exclusions:** Creating SQL migrations, alert APIs, ML risk scoring, or adding new Sigma rule batches.
+
+### Day 44 â€” Alert Mapper Logic Verification & Deduplication Test Vectors
+- **Objective:** Deliver and test deterministic security semantic mappers and boundary deduplication fixtures alongside DJ's Migration `010`.
+- **Tasks:**
+  1. Implement/validate pure Python `DetectionResult -> AlertPayload` security mapping helpers (severity preservation, redacted title/description synthesis from `rule_metadata`, `evidence` bounded copy, `mitre_tactics`/`mitre_techniques` preservation, host canonicalization, UTC timestamp bucket math `floor(ts / dedup_window_seconds)`).
+  2. Build adversarial & boundary deduplication test vectors (`test_day44_alert_semantics_dedup_vectors.py`): same rule + host across same window (`t=299s` vs `t=300s` boundary), different hosts same rule (`no dedup`), different rules same host (`no dedup`), nullable `event_timestamp` fallback, and DST/timezone-offset normalization (`+05:30` -> UTC).
+  3. Confirm zero mutations to Week 6 `normalized_events` or `detection_results` rows and zero `behavioral.*` features.
+- **Dependencies:** Day 43 frozen contract; DJ's `app/alerts/schemas.py` & `dedup.py` interfaces.
+- **Deliverables:** Alert mapping helpers (or shared schema validation fixtures) + `test_day44_alert_semantics_dedup_vectors.py`.
+- **Tests / Acceptance:** 100% deterministic SHA-256 hash vector agreement with DJ's `dedup.py`; redaction preserves zero plaintext credentials/tokens across test vectors.
+- **Risks:** Clock/TZ offset drift causing split buckets -> strictly require UTC normalization before `floor()`.
+- **Explicit Exclusions:** Writing DB migrations or UI components.
+
+### Day 45 â€” Benign, Duplicate & Adversarial Alert Generation Validation
+- **Objective:** Validate alert generation behavior against multi-source security telemetry (Sysmon, Zeek, Suricata, Auth), duplicate storms, and adversarial inputs.
+- **Tasks:**
+  1. Construct Day 45 validation suite (`test_day45_alert_security_validation.py`) exercising DJ's alert creation pipeline on `DetectionResult` outputs from all 5 Week 5â€“6 source types (keeping `SIGMA_DETECTION_ENABLED = False` outside explicitly scoped test contexts).
+  2. Verify:
+     - Repeated identical detections within 5-minute window increment `count` without creating duplicate alerts (`32` corporate benign events produce `0` alerts).
+     - Malformed/unredacted tokens (`Bearer ...`, API keys, passwords in `command_line`/`url`) are stripped/redacted in persisted Alert descriptions/evidence/metadata.
+     - Legacy Day 28 detections (`detections` table) vs Week 7 alerts (`alerts` table) do not cross-corrupt or duplicate semantically.
+  3. Validate `PATCH /api/v1/alerts/{alert_id}/status` auditability/reason sanitization (prevent control-char / injection payloads).
+- **Dependencies:** DJ's Day 45 alert service & endpoints.
+- **Deliverables:** `test_day45_alert_security_validation.py`.
+- **Tests / Acceptance:** Multi-source benign replay produces `0` false alerts; concurrent duplicate burst produces `1` alert with exact `count`; secret strings absent from alert JSONB/API responses.
+- **Explicit Exclusions:** Multi-event cross-source incident correlation chains beyond Phase 2 grouping rule.
+
+### Day 46 â€” Incident Grouping Semantics & PostgreSQL FTS Security Fixtures
+- **Objective:** Verify Phase 2 incident grouping criteria (`same host + 15-min window + rule_family`), invalid transition rejection, and `command_line`/`domain` search fixtures.
+- **Tasks:**
+  1. Build incident grouping validation suite (`test_day46_incident_grouping_semantics.py`) testing:
+     - Cluster separation across hosts (`host-a` vs `host-b`), outside 15-minute window (`+901s`), and distinct `rule_family` namespaces.
+     - Valid transitions (`new -> investigating -> contained -> closed`, `investigating -> false_positive`) and illegal shortcuts (`new -> contained`, `closed -> investigating`, `false_positive -> contained`).
+  2. Deliver security-focused FTS search test fixtures (`test_day46_fts_security_fixtures.py`) verifying GIN `tsvector` queries against realistic Windows PowerShell/LOLBIN `command_line` tokens (`-EncodedCommand`, `certutil`, `rundll32`, `sekurlsa`), Zeek/Suricata `domain` lookups (`.c2.tunnel`, Punycode/DGA domains), and SQL injection / LIKE wildcard (`%`, `_`, `\`) resistance under `REQ-INPUT-011`.
+- **Dependencies:** DJ's Day 46 Migration `011` GIN FTS + incident service.
+- **Deliverables:** `test_day46_incident_grouping_semantics.py`, `test_day46_fts_security_fixtures.py`.
+- **Tests / Acceptance:** All grouping window/family boundary cases and SQL injection/special-character search inputs pass safely with bounded query results.
+- **Explicit Exclusions:** Attack graph construction, causal parent-child correlation engine, behavioral baselines.
+
+### Day 47 â€” Pipeline Statistics Semantic Integrity & Cross-Stage Audit
+- **Objective:** Validate semantic consistency from raw telemetry -> normalized event -> feature snapshot -> detection result -> alert -> incident and verify `/api/v1/stats/pipeline` metrics.
+- **Tasks:**
+  1. Verify `/api/v1/stats/pipeline` distinguishes counts accurately without conflating `Event != DetectionResult != Alert != Incident` ([security-data-contract.md#L466-L476](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md#L466-L476)).
+  2. Validate search & filter parity across `GET /api/v1/events`, `GET /api/v1/alerts`, and `GET /api/v1/incidents` (severity `1..5`, host case-insensitivity, UTC time windows, RBAC enforcement alignment).
+  3. Confirm retained Week 6 catalog integrity (`40` rules, `0` issues, `SIGMA_DETECTION_ENABLED = False` by default).
+- **Dependencies:** DJ's Day 47 incident & stats endpoints.
+- **Deliverables:** Cross-stage verification test additions in `test_day47_incidents_stats_rbac.py` / `test_day47_security_pipeline_integrity.py`.
+- **Tests / Acceptance:** Stage count reconciliation checks pass on multi-source mixed (malicious + benign + invalid) replay batches.
+- **Explicit Exclusions:** Phase 3 ML metrics or agent accuracy benchmarks.
+
+### Day 48 â€” Real-Time Payload Semantics, Ordering & Replay Stress Tests
+- **Objective:** Validate security content, secret redaction, ordering, and deduplication of real-time alert events under sustained replay bursts.
+- **Tasks:**
+  1. Test real-time alert notification payloads under multi-source replay bursts (Sysmon + Zeek + Suricata + Auth): ensure no `raw_payload` / PII / token leakage in WS frames or incremental `/api/v1/alerts?since=` payloads.
+  2. Verify monotonic ordering and duplicate alert burst suppression (`count` increments remain accurate without duplicate UI toast floods).
+  3. Run explicit negative check confirming zero `behavioral.*` or `temporal.time_since_last_event_from_host` leakage anywhere in Alert/Incident/Realtime outputs.
+- **Dependencies:** DJ's Day 48 real-time delivery + Shreyash subscription integration.
+- **Deliverables:** `test_day48_realtime_security_audit.py`.
+- **Tests / Acceptance:** Mixed replay passes with `0` unredacted secrets, deterministic ordering, and zero deferred behavioral fields.
+- **Explicit Exclusions:** Week 8+ / Phase 3 capabilities.
+
+### Day 49 â€” Full Week 7 Security Calibration Closeout & Phase 3 Handoff Assessment
+- **Objective:** Complete security-data sign-off for Week 7 (Phase 2 closeout), run full security test matrices, and document Phase 3 interface readiness without starting Day 50 work.
+- **Tasks:**
+  1. Execute Pranjal's full security regression suite (Days 22â€“49 telemetry, normalization, feature extraction, 40-rule Sigma calibration, alert dedup, incident grouping, FTS security fixtures).
+  2. Update `Week7_Pranjal_Daily_Plan.md` verification log and compile advisory Phase 3 readiness notes (confirming `Alert`, `Incident`, and `DetectionResult.explanation_data`/`feature_snapshot` readiness for Day 50+ LLM triage / ML / TI work).
+- **Dependencies:** Integrated Day 49 candidate from DJ & Shreyash.
+- **Deliverables:** `test_day49_week7_security_closeout.py`, updated daily plan closeout notes.
+- **Acceptance:** Full security suite green, `0` false alerts on benign replay corpus, `SIGMA_DETECTION_ENABLED = False` preserved, zero Phase 3 code introduced.
+
+---
+
+## Day 43 â€” Read-Only Security Audit & Alert Semantics Report *(Hard Gate Triggered)*
+
+> **Execution Posture:** Because Week 6 (`integration/day42` `509ba25` / `develop` `a4edfb5`) does **not** yet have a maintainer formal acceptance record resolving or accepting the Day 42 Chrome DevTools block, the Day 43 hard gate applies. Only read-only repository inspection and specification/report documentation occurred today; **zero** Python code, Sigma rules, schemas, migrations, or test code files were added or modified.
+
+### 1. Git Preflight Summary
+- **Repository Root:** `C:/Users/ASUS Vivobook/Desktop/AutoSoc`
+- **Current Branch & `HEAD`:** `develop` at `a4edfb5c467de5afa07ffa7e7b81828ce7768cee` (`merge: integrate AutoSOC Day 42`, matching `origin/develop` and `origin/HEAD`)
+- **Day 42 Integration State:** `integration/day42` / `origin/integration/day42` committed at `509ba25` (reconciled atop `fefa483` and `feb0be4`); no active `MERGE_HEAD`.
+- **Working Tree Before Day 43 Edit:** Clean except the 4 untracked Week 7 planning drafts (`Week7_Implementation_Plan.md`, `Week7_DJ_Daily_Plan.md`, `Week7_Pranjal_Daily_Plan.md`, `Week7_Shreyash_Daily_Plan.md`).
+- **Stashes & Branches Preserved:** `stash@{0}` and `stash@{1}` (`feature/pranjal/day32-parsing-normalization`), `feature/pranjal/day42` (`c221c45`), `origin/feature/shreyash/day42` (`feb0be4`).
+
+### 2. Week 6 Formal Acceptance Status
+- **Status:** **`NOT FORMALLY ACCEPTED` (`BLOCKED_PENDING_WEEK6_ACCEPTANCE`)**.
+- Although `509ba25` and `a4edfb5` committed and promoted Day 42 onto `develop`, [day42_integration_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day42_integration_report.md#L202-L233) inside `a4edfb5` records `Formally Accepted? No` and Acceptance Area 11 (`Browser E2E & responsive verification`) = `BLOCKED`, with stale Section 16 pre-commit SHAs (`fefa483` / `feb0be4`) and no subsequent maintainer acceptance record.
+
+### 3. Verified Existing `DetectionResult` Schema Summary
+Inspected directly in [detection/models.py#L150-L256](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/models.py#L150-L256), [detection/schemas.py#L100-L165](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/schemas.py#L100-L165), [result_service.py#L115-L202](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/result_service.py#L115-L202), and [results_repository.py#L201-L265](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/results_repository.py#L201-L265):
+- Table `detection_results` holds unique `detection_id` (`String(36)`), composite unique `(source_event_id, detector_type, detector_id, detector_version)`, `ON DELETE RESTRICT` FKs (`normalized_event_row_id -> normalized_events.id`, `source_event_id -> normalized_events.event_id`), `source_event_ref` (`JSONB` non-null `{event_id, timestamp, host, event_type}`), nullable `event_timestamp` (`String(64)`), `detector_type` (`rule_sigma`, `ml_classification`, `ml_anomaly`, `correlation`, `threat_intel`), `detector_id` (`String(128)`), `detector_version` (`String(64)`), `severity` (`CHECK 1..5`), `confidence` (`CHECK 0.0..1.0`), `matched_indicators`, `evidence`, `mitre_tactics`, `mitre_techniques`, `explanation`, `explanation_data`, `rule_metadata`, and non-null `created_at` (`DateTime(timezone=True)`).
+- [normalized_event_to_pipeline_dict](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/result_service.py#L73-L112) & FK `normalized_event_row_id` provide `user_name`, `source_ip`, `destination_ip`, `destination_port`, `source_type`, and `host` on [NormalizedEvent](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/models.py#L58-L123).
+
+### 4. `DetectionResult -> Alert` Security Input Contract Specification
+
+| Alert Field | Authoritative Source | Required | Validation Rule | Null Behaviour | Malformed Behaviour | Transformation / Redaction |
+|---|---|---|---|---|---|---|
+| `source_detection_id` | `DetectionResultRecord.detection_id` | Yes | Canonical lowercase UUID v4 (`parse_detection_uuid`) | Reject (`ValidationError`) | Reject before DB/Redis touch | Lowercase strip; store in alert/link provenance |
+| `detector_id` | `DetectionResultRecord.detector_id` | Yes | Matches `_DETECTOR_ID_PATTERN` (`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`) | Reject | Reject (`422` / quarantined error log) | Preserve exact canonical ID for Sigma/legacy rules; trim outer spaces only if agreed |
+| `detector_version` | `DetectionResultRecord.detector_version` | Yes | Non-empty string `1..64` chars, no control chars/NUL | Default rejected at source; raise validation error | Reject | Track latest version in metadata on dedup updates |
+| `rule_family` | Derived from `detector_id` (+ `rule_metadata` coordination) | Yes | Non-empty lowercase token `1..64` chars | Fallback requires Day 43 ADR sign-off | Reject | See Section 5 semantics (`DET-AUTH` vs Sigma UUID ADR) |
+| `severity` | `DetectionResultRecord.severity` | Yes | Integer (`not bool`), `1 <= severity <= 5` | Reject | Reject (`DetectionResultValidationError`) | Retain max severity on dedup increment (`max(existing, incoming)`) if agreed |
+| `confidence` | `DetectionResultRecord.confidence` | Yes | Finite float (`not bool`), `0.0 <= confidence <= 1.0` | Reject | Reject (`NaN`/`Inf`/out-of-range) | Preserve deterministic `1.0` for Sigma |
+| `host` | `NormalizedEvent.host` -> `source_event_ref["host"]` | Yes (for dedup) | Non-empty `<= 128` chars, no control chars, not sentinel (`unknown`/`-`/`(empty)`/`null`) | Do **not** collapse missing hosts onto shared `"unknown"` bucket | Reject or quarantine from shared dedup | Strip whitespace + lowercase canonical hostname |
+| `event_timestamp` | `DetectionResultRecord.event_timestamp` -> `source_event_ref["timestamp"]` -> `created_at` | Yes (effective) | Explicit UTC timezone offset (`Z` or `Â±HH:MM`) | Ordered fallback to `source_event_ref["timestamp"]`, then `created_at` | Reject unparseable / naive strings unless fallback agreed; never emit epoch `0` silently | Normalize to UTC ISO 8601 + integer epoch seconds (`dt.timestamp()`) |
+| `source_event_ref` / `event_ids` | `source_event_id` + `source_event_ref` + `NormalizedEvent` | Yes | Valid UUID v4 `event_id` | Fail validation (`ON DELETE RESTRICT` upstream) | Reject malformed UUID or non-dict ref | Bounded unique append to alert event list / join table without copying `raw_payload` |
+| `evidence` & `matched_indicators` | `DetectionResultRecord.evidence` / `matched_indicators` | Optional (`[]`) | `evidence` list of dicts (`<= 256` items, `<= 65,536` UTF-8 bytes, depth `<= 16`), indicators `list[str]` | Coerce `None` to `[]` | Reject invalid types/oversize/NUL (`results_repository.py`) | Run `redact_sensitive_text()` again defensively; never expose raw payloads/secrets |
+| `mitre_tactics` & `mitre_techniques` | `DetectionResultRecord.mitre_tactics` / `mitre_techniques` | Optional (`[]`) | List of bounded non-control strings (`TAxxxx` / `Txxxx[.xxx]`) | Default `[]` | Strip invalid/empty items or reject control chars | Deduplicate ordered union on dedup hit |
+| `count` & `status` | Alert lifecycle state | Yes | `count >= 1` (`int`); `status` coordinated with DJ (`AlertStatusEnum` vs Week 7 contract) | Initialize `count = 1`, initial status per frozen ADR | Reject invalid transition with 409/422 & zero DB mutation | Increment `count += 1` + update `last_seen_at` on dedup cache/DB hit |
+
+*Enrichment context sourced via FK `normalized_event_row_id -> normalized_events`: `user_name -> user`, `source_ip`, `destination_ip`, `destination_port`, `source_type`.*
+
+### 5. `detector_id` Canonicalization & `rule_family` Interpretation
+- **Contract Rule:** Phase 2 defines Incident `rule_family` as **"the first two segments of `detector_id` namespace."**
+- **Verified Empirical Conflict on Existing Rules (`develop` `a4edfb5`):**
+  - Day 28 legacy rules ([rules.py#L216-L592](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules.py#L216-L592)) use hyphenated semantic IDs: `DET-AUTH-001` (`DET-AUTH`), `DET-DNS-001` (`DET-DNS`), `DET-NET-001` (`DET-NET`).
+  - All `40` Week 6 Sigma YAML rules share UUID namespace `6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001..5009`. Splitting on `-` and taking 2 segments yields **`6d4a8e21-8f2c`** for **every single Sigma rule** (PowerShell execution, LSASS credential dumping, Zeek DNS tunneling, Suricata exploit, Linux SSH brute force all collapse into the same family).
+- **Recommended Day 43 Contract Choice (Pending DJ + Maintainer ADR Sign-Off):**
+  - Keep strict 2-segment extraction normalized lowercase across delimiters `[-_.:]` for multi-segment semantic IDs (`det-auth-001 -> det-auth`), AND record an explicit joint decision on whether UUID-based Sigma `detector_id`s keep literal `6d4a8e21-8f2c` (strict spec reading) vs deriving deterministic sub-family tags when `detector_type == "rule_sigma"` (e.g., `sigma:<mitre_tactic_primary>` or `sigma:<product>.<service>`) without violating the Day 43 freeze.
+
+### 6. Host & Timestamp Handling + Deduplication Edge Cases (`sha256(detector_id + host + floor(timestamp / dedup_window_seconds))`)
+- **Hash Input Canonicalization:**
+  - `dedup_hash = hashlib.sha256(f"{detector_id}{host_norm}{math.floor(ts_epoch / dedup_window_seconds)}".encode("utf-8")).hexdigest()`
+  - Concatenate exact string order `detector_id`, normalized `host`, and stringified integer `time_bucket = math.floor(ts_epoch / dedup_window_seconds)`. Do **not** alter the formula without architecture sign-off.
+- **Verified Nuances & Edge Cases:**
+  1. **Missing / Sentinel Host (`"unknown"` Collision Hazard):** `_default_source_event_ref()` ([result_service.py#L120](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/result_service.py#L120)) sets `"host": str(norm_record.host or "unknown")`. Treating `"unknown"`, `""`, `"-"`, `"(empty)"` as valid hostnames would silently merge unrelated unattributed assets into one alert & incident. Security validation must treat sentinel hosts as missing (`NormalizedEvent.host` first; reject dedup collision by keying/quarantining `"unknown"` -> e.g., explicit error/quarantine or un-deduped alert flag per DJ ADR).
+  2. **Nullable `event_timestamp` & Timezone Offsets:** Resolve `DetectionResultRecord.event_timestamp` -> `source_event_ref["timestamp"]` -> `created_at`. Parse with `datetime.fromisoformat(...)` enforcing timezone-aware UTC normalization (`astimezone(timezone.utc)`) so `2026-12-05T15:30:00+05:30` hashes identically to `2026-12-05T10:00:00Z`. Reject naive strings without TZ offset unless explicitly fallen back to `created_at` and audited as a warning.
+  3. **Window Boundaries:** With `dedup_window_seconds = 300`, epoch `1796484899.999` -> bucket `5988282`; `1796484900.000` -> bucket `5988283` (distinct Alerts cleanly).
+  4. **Redis Cache Hit vs Stale Cache vs Replay:** Cache `{autosoc:alert:dedup:<hash> -> alert_id}` (`TTL = 300s`). Replayed identical `detection_id` (retried consumer delivery of the *same* `DetectionResult`) must remain idempotent via `(alert_id, detection_id)` / `(source_event_id)` linkage rather than artificially inflating `count`; distinct `DetectionResult` rows in the same bucket increment `count += 1`. Redis cache hit whose PG row is missing falls back to PG upsert & repairs cache; Redis unavailable falls back to PostgreSQL `UNIQUE (dedup_hash)`.
+
+### 7. Incident Grouping & Lifecycle Validation Specification
+- **Grouping Criteria:** `(host_normalized, rule_family, window_15m)` where `within_15m` evaluates `|alert_ts - incident_window_anchor| <= 900` seconds (anchor = `first_seen_at` or `last_seen_at` frozen in DJ Day 43 ADR; note boundary `+900s` inclusive vs `+901s` separate Incident!). Missing `host` or unparseable `timestamp` must **never** silently join unrelated Incidents.
+- **Permitted Lifecycle Transitions:**
+  - `new -> investigating`
+  - `investigating -> contained`
+  - `contained -> closed`
+  - `investigating -> false_positive`
+- **Invalid Transitions (Must Reject with HTTP `409`/`422` & No Mutation):** `new -> contained`, `new -> closed`, `new -> false_positive`, `contained -> investigating`, `contained -> false_positive`, `closed -> *`, `false_positive -> *`.
+
+### 8. Planned Security Test Scenarios (15 Deterministic Fixture Specifications â€” Not Written to `backend/tests/` Due to Hard Gate)
+1. **Valid Single Alert Creation:** Sysmon EventID `1` PowerShell `-EncodedCommand` (`1001`) -> creates 1 Alert (`count=1`, redacted evidence, valid MITRE `TA0002`/`T1059.001`, host `wkst-01.corp.local`).
+2. **Repeated Equivalent Detections:** Two distinct `detection_id` / `source_event_id` rows for rule `1001` on `wkst-01.corp.local` at `t` and `t+60s` inside same `300s` bucket -> 1 Alert (`count=2`, both `event_ids` linked).
+3. **Different `detector_id`s Same Host/Time:** Rules `1001` and `1002` firing on same host & timestamp -> 2 separate Alerts (`count=1` each).
+4. **Same `detector_id` Different Hosts:** Rule `5001` on `dns-sensor-01` vs `dns-sensor-02` at same timestamp -> 2 separate Alerts.
+5. **Same Host Different Rule Families:** `DET-AUTH-001` (`det-auth`) vs `DET-NET-001` (`det-net`) on `gw-01` -> separate Incidents (`rule_family` isolation).
+6. **Timestamp Window Boundary (`299.9s` vs `300.0s`):** Epochs aligned to `k*300 + 299` vs `k*300 + 300` -> bucket increment produces 2 separate Alerts.
+7. **Missing `event_timestamp`:** `DetectionResultRecord(event_timestamp=None)` resolves cleanly from `source_event_ref["timestamp"]` or `created_at` without crashing.
+8. **Malformed / Naive Timestamps:** `"not-a-timestamp"` and naive `"2026-12-05T10:00:00"` rejected explicitly rather than hashed to epoch `0`.
+9. **Missing / Sentinel Host:** `host=None`, `""`, `"unknown"`, `"-"` never merges unrelated events into a shared `"unknown"` Alert or Incident.
+10. **Invalid Severity (`0`, `6`, `True`, `"high"`):** Rejected cleanly by Pydantic/repository guards without poisoning SQLAlchemy sessions.
+11. **Malformed / Unredacted Evidence:** Non-JSON objects, NUL bytes, depth `> 16`, or embedded `--token=SecretVal` / `Bearer abc` -> rejected for invalid JSON or redacted cleanly before Alert persistence.
+12. **Duplicate `source_event_ref` Across Multi-Rule Match:** Single `mshta` Sysmon event firing both `1002` & `1003` preserves FK integrity to the single `normalized_events` row while emitting 2 Alerts (one per `detector_id`).
+13. **Replayed / Retried Consumer Delivery (`Same detection_id`):** Re-delivering the exact same `detection_id` returns the existing Alert idempotently without inflating `alert.count`.
+14. **Benign Multi-Source Replay (`32` corporate events):** Evaluates to `0` Sigma matches -> `0` Detection Results -> `0` Alerts -> `0` Incidents.
+15. **Incident Grouping Edge Cases & Transitions:** `+900s` merges into same Incident while `+901s` creates new Incident; multi-alert host escalation preserves highest severity (`max`); `new -> investigating -> contained -> closed` and `investigating -> false_positive` succeed while `new -> closed` and `closed -> investigating` fail with `409`/`422`.
+
+### 9. Search & Filter Validation Fixtures (Week 7 Contract Alignment)
+Coordinate validation atop existing [NormalizedEventQueryParams](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/events/query_contract.py#L223-L374) & [DetectionResultQueryParams](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/contracts.py#L562-L680):
+- **Host:** Case-insensitive normalized lookup (`wkst-01` == `WKST-01`); max `128` chars; reject control characters/NUL (`""` trimmed to `None`).
+- **Source (`source` / `source_type`):** Case-insensitive enum validation against `SourceTypeEnum` (`sysmon`, `zeek`, `suricata`, `auth`, `windows_event_log`, `auditd`); invalid source returns structured `422`.
+- **Event Type (`event_type`):** Lowercase alphanumeric dot-notation (`^[a-z0-9_]+(\.[a-z0-9_]+)*$`, max `64` chars).
+- **Time Range (`start_time`, `end_time`):** Explicit UTC `Z`/offset required, rejects naive ISO strings and `start_time > end_time` (`422`), boundary inclusivity `start == end` permitted.
+- **Severity:** Strict non-boolean int `1..5` (reject `0`, `6`, `True`, `"high"`).
+- **Alert Status:** Strict enum validation once Week 7 `AlertStatusEnum` is frozen (no silent `"false-positive"` -> `"false_positive"` coercion).
+- **Pagination & Parameterized Queries:** Enforce `1 <= limit <= 100`, `0 <= offset <= 10_000`, reject unknown parameters (`extra="forbid"`), and test SQL injection / wildcard (`%'; DROP TABLE`, `%_\\`) payloads across GIN `command_line` / `domain` search fixtures.
+
+### 10. Files Changed Today
+- Updated [Week7_Pranjal_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week7_Pranjal_Daily_Plan.md) (added this Day 43 Read-Only Audit & Semantic Contract Report).
+- **Zero** code, schema, migration, Sigma rule, or test files added or modified (`backend/` and `frontend/` untouched).
+
+### 11. Read-Only Verification Results (`develop` `a4edfb5`)
+- **Live Infrastructure (`cd backend; .\.venv\Scripts\python.exe verify.py`):**
+  `Postgres: True (190.61ms)`, `Redis: True (4.59ms)`, `Qdrant: True (27.54ms)`, `Kafka: True (8.28ms)` (exit `0`).
+- **Bytecode Check (`cd backend; .\.venv\Scripts\python.exe -m compileall -q app tests`):** Exit `0`.
+- **Existing Day 42 Verification Suite (`cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_day42_week6_verification.py -q --tb=short`):** **`49 passed in 143.93s (0:02:23)`** (`0` failed, `0` skipped).
+
+### 12. Limitations & Unresolved Architecture Decisions
+1. **Week 6 Gate Open:** Maintains hard block on Week 7 code/migrations until Chrome E2E / Edge acceptance and `day42_integration_report.md` refresh complete.
+2. **Sigma UUID `rule_family` Collision:** All `40` Sigma rules share `6d4a8e21-8f2c`; DJ + Pranjal must freeze exact family derivation on Day 43 ADR.
+3. **Auth / RBAC / Rate-Limit Missing Stub (`app/auth/__init__.py`):** `backend/app/auth/__init__.py` is empty; RBAC enforcement on alert status mutations remains blocked until DJ freezes the auth contract.
+4. **`AlertStatusEnum` Naming Mismatch:** Reconcile `open/acknowledged/closed/false_positive` vs `investigating`/`resolved` with DJ and Shreyash before Day 44 schema freeze.
+5. **Retained Week 6 Exclusions:** `<= 40` rule pagination test bound (`test_day39_detection_results_sigma_api.py#L733-L739`), Zeek `notice`/stateful `conn`, Linux `su`, Sysmon EventID 8 `StartAddress`/`StartModule`/`StartFunction`, DNS response-size metrics, `behavioral.*`, and `temporal.time_since_last_event_from_host`.
+
+### 13. Advisory Day 44 Recommendation *(Do Not Implement Until Gate Clears)*
+Once maintainer records formal Week 6 sign-off and DJ + Pranjal + Shreyash freeze (a) the `AlertStatusEnum` & `rule_family` UUID ADR and (b) the real-time delivery ADR:
+- Cut `feature/pranjal/day44` from accepted `develop` alongside DJ's `Migration 010` (`alerts` & `incidents`).
+- Implement pure-Python `DetectionResult -> AlertPayload` canonicalization helpers (with strict missing-host & UTC timestamp guards) and convert the 15 specification scenarios in Section 8 above into `backend/tests/test_day44_alert_semantics_dedup_vectors.py`, keeping DJ's migrations and Shreyash's UI completely isolated.
