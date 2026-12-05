@@ -68,27 +68,28 @@ Validate normalized-event adapter compatibility against Pranjal's implemented `F
 
 ---
 
-## Day 38 (Project Week 6, Day 3) — Sigma Engine Runtime Config & Dependency Readiness (`[PROPOSED] — Advisory`)
+## Day 38 (Project Week 6, Day 3) — Sigma Runtime Config, Path Security, Rule Loader & Factory Boundary (`VERIFIED`)
 
 ### Objective
-Support backend dependency packaging, read-only Sigma rule directory configuration, safe startup loading/diagnostics, and runtime wiring preparation for Pranjal's `pySigma` detection engine.
+Deliver typed Sigma configuration (`Settings` + immutable `SigmaConfig`), canonical rule-directory/file path containment security, bounded deterministic Sigma YAML loading diagnostics (`load_sigma_rule_file`, hardened `load_sigma_rules_from_directory`), and a controlled factory/runtime-hook boundary (`sigma_factory.py`) while keeping runtime Sigma detection disabled by default (`SIGMA_DETECTION_ENABLED=False`, `detection_hook=None`).
 
 ### Specific DJ Workstream Tasks
-- **`[PROPOSED]`** Coordinate any approved `pySigma` / `PyYAML` dependency additions in `backend/requirements.txt` and Docker build verification (`REQ-INPUT-010`: safe YAML parsing only).
-- **`[PROPOSED]`** Add typed `Settings` fields (`SIGMA_RULES_DIR`, `SIGMA_DETECTION_ENABLED`) in `backend/app/core/config.py` with path traversal guards and read-only mount documentation for Docker Compose.
-- **`[PROPOSED]`** Wire configurable `DetectionResultPipelineService` construction cleanly for lifespan/API/Kafka runtime without blocking startup when rules directory is empty or detection is toggled off.
+- **`VERIFIED`** Integrated typed Sigma settings (`SIGMA_DETECTION_ENABLED`, `SIGMA_RULES_DIR`, `SIGMA_TRUSTED_ROOT`, `SIGMA_RULE_EXTENSIONS`, `SIGMA_MAX_RULES`, `SIGMA_MAX_RULE_BYTES`, `SIGMA_FAIL_ON_INVALID_RULES`) into canonical `Settings` (`backend/app/core/config.py`) bridged to immutable `SigmaConfig` (`backend/app/detection/sigma_config.py`) with strict type/bounds validation and single-source-of-truth guarantees.
+- **`VERIFIED`** Hardened path-traversal and rule-directory containment (`resolve_safe_rule_directory`, `resolve_safe_rule_file`) rejecting `..` traversal, out-of-root paths, UNC/network share paths, Windows cross-drive/drive-relative escapes, symbolic links inside rule trees, unsupported extensions, directories passed as files, and missing rule files/directories.
+- **`VERIFIED`** Extended `backend/app/detection/sigma_pipeline.py` with `load_sigma_rule_file`, `max_rules` / `max_rule_bytes` / `trusted_root` / `allowed_extensions` enforcement, symlink detection before file reads, duplicate-ID/extension/directory diagnostics (`SigmaLoadReport` / `SigmaLoadIssue`), and verified all 9 curated rules under `backend/app/detection/rules_sigma/`.
+- **`VERIFIED`** Implemented `backend/app/detection/sigma_factory.py` (`SigmaEngineBundle`, `build_sigma_config`, `load_sigma_rules_from_config`, `create_sigma_engine_bundle`, `resolve_runtime_detection_hook`) validating configuration upfront, skipping rule loads and engine instantiation when disabled, enforcing `fail_on_invalid_rules`, and leaving HTTP `/api/v1/events/ingest` and `KafkaIngestionBridge` disabled by default (`detection_hook=None`).
 
 ### Expected Files / Components
-- `backend/requirements.txt`, `backend/app/core/config.py`, `docker-compose.yml`, `backend/app/detection/result_service.py`
+- `backend/app/core/config.py`, `backend/app/detection/sigma_config.py`, `backend/app/detection/sigma_pipeline.py`, `backend/app/detection/sigma_factory.py`, `backend/tests/test_day38_sigma_config_loader_factory.py`
 
 ### Dependencies & Coordination
-- Pranjal's Sigma rule directory structure (`rules/sigma/...`) and `pySigma` pipeline adapter; coordinate container volume mounts.
+- Consumes Pranjal's curated 9-rule Sigma catalog (`backend/app/detection/rules_sigma/`), `SigmaDetectionEngine`, and reconciled Day 37 `explanation_data` / `rule_metadata` contract (`697c95d`); preserves DJ/Shreyash HTTP & Kafka boundaries untouched until explicit activation days.
 
 ### Acceptance Criteria & Verification Approach
-- Backend image builds cleanly with pinned dependencies, startup loads rules read-only cleanly within timeout budgets, and toggling `SIGMA_DETECTION_ENABLED` isolates cleanly without impacting `/ingest` or `/ready`.
+- `Settings()` initializes cleanly with `SIGMA_DETECTION_ENABLED=False` and rejects invalid types/paths/extensions; security suite blocks traversal, UNC, cross-drive/drive-relative, and symlink escapes; controlled loader loads the 9 curated rules cleanly and enforces limits/diagnostics; Day 38 tests, Day 36–37 suites, `compileall`, `git diff --check`, and `verify.py` / backend suite pass.
 
 ### Explicit Out-of-Scope Items
-- Writing Sigma detection logic/rules (Pranjal), Elasticsearch DSL runtime deployment, or frontend rule management screens.
+- Enabling runtime Sigma detection automatically in HTTP `/ingest` or `KafkaIngestionBridge`, editing Pranjal's Sigma rules or parser behavior, editing Shreyash's frontend, or modifying `ChangeLog.md`/`Decisions.md`/`Flow.md`.
 
 ---
 
