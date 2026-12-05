@@ -1,13 +1,27 @@
-import type { ApiFailureCategory } from "@/types";
+import type {
+  ApiErrorContext,
+  ApiFailureCategory,
+  AsyncState,
+  AsyncUiViewState,
+} from "@/types";
 
 export interface ClassifiedApiError {
   category: ApiFailureCategory;
   label: string;
   userMessage: string;
   correlationId?: string;
+  retryAfterSeconds?: number | null;
+  isConflict?: boolean;
 }
 
 const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const VALID_API_ERROR_CONTEXTS: ReadonlySet<ApiErrorContext> = new Set([
+  "ingestion",
+  "detection_lifecycle",
+  "alert_lifecycle",
+  "incident_lifecycle",
+  "resource",
+]);
 
 /** True when the error is from an AbortController timeout or manual abort. */
 export function isAbortError(err: unknown): err is DOMException {
@@ -27,6 +41,8 @@ interface HttpLikeError {
   status: number;
   userMessage?: string;
   correlationId?: string;
+  context?: ApiErrorContext;
+  retryAfterSeconds?: number | null;
 }
 
 function asHttpLikeError(err: unknown): HttpLikeError | null {
@@ -36,17 +52,67 @@ function asHttpLikeError(err: unknown): HttpLikeError | null {
     status?: unknown;
     userMessage?: unknown;
     correlationId?: unknown;
+    context?: unknown;
+    retryAfterSeconds?: unknown;
   };
   if (candidate.name === "ApiError" && typeof candidate.status === "number") {
     const rawCid =
       typeof candidate.correlationId === "string" ? candidate.correlationId.trim() : "";
+    const context =
+      typeof candidate.context === "string" &&
+      VALID_API_ERROR_CONTEXTS.has(candidate.context as ApiErrorContext)
+        ? (candidate.context as ApiErrorContext)
+        : undefined;
+    const retryAfter =
+      typeof candidate.retryAfterSeconds === "number" &&
+      Number.isFinite(candidate.retryAfterSeconds) &&
+      candidate.retryAfterSeconds >= 0
+        ? candidate.retryAfterSeconds
+        : undefined;
     return {
       status: candidate.status,
       userMessage: typeof candidate.userMessage === "string" ? candidate.userMessage : undefined,
       correlationId: VALID_CORRELATION_ID_RE.test(rawCid) ? rawCid : undefined,
+      context,
+      retryAfterSeconds: retryAfter,
     };
   }
   return null;
+}
+
+/**
+ * Returns a safe, domain-accurate user message for HTTP 409 Conflict responses
+ * instead of leaking ingestion-only copy onto Alert, Incident, or Detection workflows.
+ */
+export function resolveHttpConflictMessage(context: ApiErrorContext = "resource"): string {
+  switch (context) {
+    case "ingestion":
+      return "Duplicate ingestion ID: an event envelope with this ingestion_id already exists.";
+    case "detection_lifecycle":
+      return "Detection status update conflict (HTTP 409): the detection status changed concurrently or the requested transition is invalid. Refresh to inspect the latest server state.";
+    case "alert_lifecycle":
+      return "Alert status update conflict (HTTP 409): the alert status changed concurrently or the requested transition is invalid. Refresh to inspect the latest server state.";
+    case "incident_lifecycle":
+      return "Incident status update conflict (HTTP 409): the incident status changed concurrently or the requested transition is invalid. Refresh to inspect the latest server state.";
+    case "resource":
+    default:
+      return "Resource conflict (HTTP 409): the request conflicts with current backend state. Refresh and try again.";
+  }
+}
+
+/**
+ * Derives a consistent loading/empty/error/ready view state from AsyncState<T>.
+ */
+export function resolveAsyncUiViewState<T>(
+  state: AsyncState<T>,
+  hasItems: (data: T) => boolean
+): AsyncUiViewState {
+  if (state.status === "loading") return "loading";
+  if (state.status === "error") return "error";
+  if (state.status === "success" && state.data !== null) {
+    return hasItems(state.data) ? "ready" : "empty";
+  }
+  return "idle";
 }
 
 /**
@@ -55,7 +121,8 @@ function asHttpLikeError(err: unknown): HttpLikeError | null {
  */
 export function classifyApiFailure(
   err: unknown,
-  fallbackMessage = "An unexpected error occurred. Please try again."
+  fallbackMessage = "An unexpected error occurred. Please try again.",
+  contextOverride?: ApiErrorContext
 ): ClassifiedApiError {
   if (isAbortError(err)) {
     return {
@@ -75,6 +142,20 @@ export function classifyApiFailure(
 
   const httpErr = asHttpLikeError(err);
   if (httpErr) {
+    if (httpErr.status === 409) {
+      const effectiveContext = contextOverride ?? httpErr.context;
+      const resolvedMessage =
+        effectiveContext !== undefined
+          ? resolveHttpConflictMessage(effectiveContext)
+          : httpErr.userMessage ?? resolveHttpConflictMessage("resource");
+      return {
+        category: "http",
+        label: "HTTP 409",
+        userMessage: resolvedMessage,
+        correlationId: httpErr.correlationId,
+        isConflict: true,
+      };
+    }
     if (httpErr.status === 422) {
       return {
         category: "validation",
@@ -86,13 +167,18 @@ export function classifyApiFailure(
       };
     }
     if (httpErr.status === 429) {
+      const retryHint =
+        typeof httpErr.retryAfterSeconds === "number"
+          ? ` Retry in ${httpErr.retryAfterSeconds}s.`
+          : "";
       return {
         category: "http",
         label: "Rate Limit Exceeded",
         userMessage:
           httpErr.userMessage ??
-          "Too many requests (HTTP 429). Please wait briefly and try again.",
+          `Too many requests (HTTP 429). Please wait briefly and try again.${retryHint}`,
         correlationId: httpErr.correlationId,
+        retryAfterSeconds: httpErr.retryAfterSeconds ?? null,
       };
     }
     if (httpErr.status === 401 || httpErr.status === 403) {
@@ -135,4 +221,15 @@ export function classifyApiFailure(
     label: "Unexpected Error",
     userMessage: fallbackMessage,
   };
+}
+
+/**
+ * Convenience helper for callers with an explicit domain workflow context.
+ */
+export function classifyContextualApiFailure(
+  err: unknown,
+  context: ApiErrorContext,
+  fallbackMessage = "An unexpected error occurred. Please try again."
+): ClassifiedApiError {
+  return classifyApiFailure(err, fallbackMessage, context);
 }

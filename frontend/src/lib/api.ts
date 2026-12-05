@@ -1,14 +1,27 @@
 import {
   classifyApiFailure,
+  classifyContextualApiFailure,
   isAbortError,
   isNetworkError,
+  resolveAsyncUiViewState,
+  resolveHttpConflictMessage,
   type ClassifiedApiError,
 } from "@/hooks/error-classification";
 import type {
   AiProviderOperationalState,
   AiProviderStatus,
   AiProviderStatusResult,
+  Alert,
+  AlertLifecycleStatus,
+  AlertListResponse,
+  AlertQueryParams,
+  AlertSortField,
+  AlertStatus,
+  AlertStatusUpdateRequest,
+  ApiErrorContext,
   ApiFailureCategory,
+  AuthRole,
+  AuthUser,
   BackendValidationErrorItem,
   DetectionEvaluationRequest,
   DetectionEvaluationResponse,
@@ -41,6 +54,11 @@ import type {
   EventObservableEnrichment,
   FileFeatures,
   HealthCheckResponse,
+  Incident,
+  IncidentListResponse,
+  IncidentQueryParams,
+  IncidentSortField,
+  IncidentStatus,
   IndicatorEnrichmentContext,
   IngestedEventRecord,
   NetworkEnrichmentContext,
@@ -52,6 +70,7 @@ import type {
   NormalizedEventsQueryParams,
   NormalizedSecurityEvent,
   ObservableProvenance,
+  PipelineStatsResponse,
   ProcessFeatures,
   ReadinessResponse,
   ReadinessResult,
@@ -75,6 +94,7 @@ import type {
   ThreatIntelContext,
   ThreatIntelProviderStatus,
   ThreatIntelProvidersStatusResult,
+  Week7EventQueryParams,
 } from "@/types";
 
 // ---------------------------------------------------------------------------
@@ -111,8 +131,12 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 // ---------------------------------------------------------------------------
 export {
   classifyApiFailure,
+  classifyContextualApiFailure,
   isAbortError,
   isNetworkError,
+  resolveAsyncUiViewState,
+  resolveHttpConflictMessage,
+  type ApiErrorContext,
   type ClassifiedApiError,
   type ApiFailureCategory,
 };
@@ -140,6 +164,41 @@ function extractSafeCorrelationId(response: Response): string | undefined {
   return candidate && VALID_CORRELATION_ID_RE.test(candidate) ? candidate : undefined;
 }
 
+function parseRetryAfterSeconds(response: Response): number | null {
+  if (!response?.headers || typeof response.headers.get !== "function") {
+    return null;
+  }
+  const raw = response.headers.get("retry-after")?.trim();
+  if (!raw || !/^\d+$/.test(raw)) {
+    return null;
+  }
+  const seconds = Number(raw);
+  if (!Number.isSafeInteger(seconds) || seconds < 0) {
+    return null;
+  }
+  return Math.min(seconds, 86_400);
+}
+
+function inferApiErrorContext(endpoint: string, method?: string): ApiErrorContext {
+  const pathOnly = endpoint.split("?")[0]?.toLowerCase() ?? "";
+  const normalizedMethod = typeof method === "string" ? method.trim().toUpperCase() : "GET";
+  if (pathOnly.endsWith("/events/ingest")) return "ingestion";
+  if (/\/detections\/[^/]+\/status$/.test(pathOnly)) return "detection_lifecycle";
+  if (
+    /\/alerts\/[^/]+\/status$/.test(pathOnly) ||
+    (normalizedMethod === "PATCH" && /\/alerts\/[^/]+$/.test(pathOnly))
+  ) {
+    return "alert_lifecycle";
+  }
+  if (
+    /\/incidents\/[^/]+\/status$/.test(pathOnly) ||
+    (normalizedMethod === "PATCH" && /\/incidents\/[^/]+$/.test(pathOnly))
+  ) {
+    return "incident_lifecycle";
+  }
+  return "resource";
+}
+
 // ---------------------------------------------------------------------------
 // ApiError — carries structured HTTP failure info
 // ---------------------------------------------------------------------------
@@ -148,14 +207,30 @@ export class ApiError extends Error {
   readonly statusText: string;
   readonly data?: unknown;
   readonly correlationId?: string;
+  readonly context?: ApiErrorContext;
+  readonly retryAfterSeconds?: number | null;
 
-  constructor(status: number, statusText: string, data?: unknown, correlationId?: string) {
+  constructor(
+    status: number,
+    statusText: string,
+    data?: unknown,
+    correlationId?: string,
+    context?: ApiErrorContext,
+    retryAfterSeconds?: number | null
+  ) {
     super(`API Error: ${status} ${statusText}`);
     this.name = "ApiError";
     this.status = status;
     this.statusText = statusText;
     this.data = data;
     this.correlationId = correlationId;
+    this.context = context;
+    this.retryAfterSeconds = retryAfterSeconds ?? null;
+  }
+
+  /** Returns a safe, domain-accurate conflict message for HTTP 409 responses. */
+  getConflictMessage(contextOverride?: ApiErrorContext): string {
+    return resolveHttpConflictMessage(contextOverride ?? this.context ?? "ingestion");
   }
 
   /** User-visible message, never leaking raw internal server errors. */
@@ -164,7 +239,11 @@ export class ApiError extends Error {
     if (this.status === 503) return "One or more backend services are currently unavailable.";
     if (this.status === 504) return "Gateway timeout (HTTP 504): upstream service did not respond in time. Please try again.";
     if (this.status >= 500) return "The server encountered an unexpected error. Please try again later.";
-    if (this.status === 429) return "Rate limit exceeded (HTTP 429): please wait briefly and try again.";
+    if (this.status === 429) {
+      return typeof this.retryAfterSeconds === "number"
+        ? `Rate limit exceeded (HTTP 429): please retry after ${this.retryAfterSeconds}s.`
+        : "Rate limit exceeded (HTTP 429): please wait briefly and try again.";
+    }
     if (this.status === 422) return "The submitted payload failed validation. Please review your input and try again.";
     if (this.status === 413) {
       const maxBytes =
@@ -176,7 +255,7 @@ export class ApiError extends Error {
       }
       return "Payload too large: the submitted payload exceeds the maximum allowed size (64 KiB raw payload limit).";
     }
-    if (this.status === 409) return "Duplicate ingestion ID: an event envelope with this ingestion_id already exists.";
+    if (this.status === 409) return this.getConflictMessage();
     if (this.status === 400) return "Bad request (HTTP 400): the backend could not process the submitted request format.";
     if (this.status === 404) return "The requested endpoint or resource was not found.";
     if (this.status === 401 || this.status === 403) return "You do not have permission to perform this action.";
@@ -271,7 +350,16 @@ export class ApiClient {
         } catch {
           // Response body is empty or not JSON — that is fine
         }
-        throw new ApiError(response.status, response.statusText, errorData, correlationId);
+        const retryAfterSeconds =
+          response.status === 429 ? parseRetryAfterSeconds(response) : null;
+        throw new ApiError(
+          response.status,
+          response.statusText,
+          errorData,
+          correlationId,
+          inferApiErrorContext(normalizedEndpoint, options.method),
+          retryAfterSeconds
+        );
       }
 
       if (response.status === 204 || response.status === 205) {
@@ -567,6 +655,17 @@ export const DETECTION_HISTORY_ENDPOINT_SUFFIX = "/history";
 export const TI_PROVIDERS_STATUS_ENDPOINT = "/api/v1/events/threat-intelligence/providers";
 /** Day 12+ backend LLM provider operational status endpoint (mounted at /api/v1/llm/status). */
 export const AI_PROVIDER_STATUS_ENDPOINT = "/api/v1/llm/status";
+/** @provisional Week 7 planned REST endpoints (not yet implemented on backend). */
+export const WEEK7_EVENTS_ENDPOINT = "/api/v1/events";
+export const ALERTS_ENDPOINT = "/api/v1/alerts";
+export const ALERT_STATUS_ENDPOINT_SUFFIX = "/status";
+export const INCIDENTS_ENDPOINT = "/api/v1/incidents";
+export const INCIDENT_STATUS_ENDPOINT_SUFFIX = "/status";
+export const PIPELINE_STATS_ENDPOINT = "/api/v1/stats/pipeline";
+export const MAX_ALERT_STATUS_REASON_LENGTH = 500;
+export const MAX_ASSIGNEE_LENGTH = 128;
+export const MAX_NOTES_LENGTH = 2000;
+export const MAX_RULE_FAMILY_LENGTH = 128;
 export const DEFAULT_RECENT_EVENTS_LIMIT = 20;
 export const MAX_QUERY_LIMIT = 100;
 export const MAX_QUERY_OFFSET = 10_000;
@@ -3840,4 +3939,919 @@ export const fetchSigmaEngineStatus = async (): Promise<SigmaEngineStatusRespons
     diagnostic_message: diagnosticMessage,
     checked_at: checkedAt,
   };
+};
+
+// ---------------------------------------------------------------------------
+// Week 7 Provisional Contracts, Query Builders & Isolated API Foundations (Day 43)
+// Backend Week 7 endpoints (/api/v1/events root, /alerts*, /incidents*, /stats/pipeline)
+// are NOT implemented yet; these helpers encode validated queries, reject malformed
+// responses safely, and never fabricate mock success payloads.
+// ---------------------------------------------------------------------------
+
+export const VALID_ALERT_STATUSES: ReadonlySet<AlertStatus> = new Set([
+  "open",
+  "acknowledged",
+  "closed",
+  "false_positive",
+]);
+
+export const ALLOWED_ALERT_TRANSITIONS: Record<AlertStatus, ReadonlyArray<AlertStatus>> = {
+  open: ["acknowledged", "closed", "false_positive"],
+  acknowledged: ["closed", "false_positive"],
+  closed: [],
+  false_positive: [],
+};
+
+/**
+ * Provisional incident lifecycle statuses aligned with Phase 2 Week 7 FSM.
+ * Note: `detection-pipeline.md` §3.7 omits `false_positive`; kept isolated pending freeze.
+ */
+export const VALID_INCIDENT_STATUSES: ReadonlySet<IncidentStatus> = new Set([
+  "new",
+  "investigating",
+  "contained",
+  "closed",
+  "false_positive",
+]);
+
+export const ALLOWED_INCIDENT_TRANSITIONS: Record<
+  IncidentStatus,
+  ReadonlyArray<IncidentStatus>
+> = {
+  new: ["investigating"],
+  investigating: ["contained", "false_positive"],
+  contained: ["closed"],
+  closed: [],
+  false_positive: [],
+};
+
+export const VALID_ALERT_SORT_FIELDS: ReadonlySet<AlertSortField> = new Set([
+  "created_at",
+  "first_seen",
+  "last_seen",
+  "severity",
+  "detection_count",
+  "status",
+]);
+
+export const VALID_INCIDENT_SORT_FIELDS: ReadonlySet<IncidentSortField> = new Set([
+  "created_at",
+  "first_seen",
+  "last_seen",
+  "severity",
+  "alert_count",
+  "status",
+]);
+
+export const VALID_AUTH_ROLES: ReadonlySet<AuthRole> = new Set([
+  "admin",
+  "senior_analyst",
+  "analyst",
+  "read_only",
+  "service",
+  "agent",
+]);
+
+export interface ProvisionalRequestOptions {
+  signal?: AbortSignal;
+}
+
+export function isValidAlertTransition(
+  currentStatus: AlertStatus,
+  targetStatus: AlertStatus
+): boolean {
+  if (currentStatus === targetStatus) return true;
+  return ALLOWED_ALERT_TRANSITIONS[currentStatus]?.includes(targetStatus) ?? false;
+}
+
+export function getAllowedAlertTransitions(
+  currentStatus: AlertStatus | string | null | undefined
+): ReadonlyArray<AlertStatus> {
+  const normalized = typeof currentStatus === "string" ? currentStatus.trim().toLowerCase() : "";
+  if (normalized === "open") return ALLOWED_ALERT_TRANSITIONS.open;
+  if (normalized === "acknowledged") return ALLOWED_ALERT_TRANSITIONS.acknowledged;
+  return [];
+}
+
+export function isValidIncidentTransition(
+  currentStatus: IncidentStatus,
+  targetStatus: IncidentStatus
+): boolean {
+  if (currentStatus === targetStatus) return true;
+  return ALLOWED_INCIDENT_TRANSITIONS[currentStatus]?.includes(targetStatus) ?? false;
+}
+
+export function getAllowedIncidentTransitions(
+  currentStatus: IncidentStatus | string | null | undefined
+): ReadonlyArray<IncidentStatus> {
+  const normalized = typeof currentStatus === "string" ? currentStatus.trim().toLowerCase() : "";
+  if (normalized === "new") return ALLOWED_INCIDENT_TRANSITIONS.new;
+  if (normalized === "investigating") return ALLOWED_INCIDENT_TRANSITIONS.investigating;
+  if (normalized === "contained") return ALLOWED_INCIDENT_TRANSITIONS.contained;
+  return [];
+}
+
+function appendSafeStringQueryParam(
+  searchParams: URLSearchParams,
+  key: string,
+  value: unknown,
+  maxLength: number,
+  options: { lowercase?: boolean; stripTrailingDots?: boolean } = {}
+): void {
+  if (typeof value !== "string") return;
+  let cleaned = value.trim();
+  if (!cleaned || UNSAFE_CONTROL_CHAR_RE.test(cleaned)) return;
+  if (options.stripTrailingDots) {
+    cleaned = cleaned.replace(/\.+$/, "");
+  }
+  if (options.lowercase) {
+    cleaned = cleaned.toLowerCase();
+  }
+  if (!cleaned) return;
+  searchParams.set(key, cleaned.slice(0, maxLength));
+}
+
+function appendValidSeverityQueryParam(
+  searchParams: URLSearchParams,
+  key: string,
+  value: unknown
+): void {
+  const severity = asValidSeverityRating(value);
+  if (severity !== null) {
+    searchParams.set(key, String(severity));
+  }
+}
+
+function createBaseWeek7SearchParams(params: {
+  limit?: number;
+  offset?: number;
+  start_time?: string;
+  end_time?: string;
+  search?: string;
+  sort_order?: "asc" | "desc";
+}): URLSearchParams {
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(sanitizeQueryLimit(params.limit)));
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  if (safeOffset > 0) {
+    searchParams.set("offset", String(safeOffset));
+  }
+  appendSafeStringQueryParam(searchParams, "search", params.search, MAX_SEARCH_LENGTH);
+  appendSafeStringQueryParam(searchParams, "start_time", params.start_time, 64);
+  appendSafeStringQueryParam(searchParams, "end_time", params.end_time, 64);
+  if (params.sort_order === "asc" || params.sort_order === "desc") {
+    searchParams.set("sort_order", params.sort_order);
+  }
+  return searchParams;
+}
+
+/**
+ * Builds a bounded URL query string for Week 7 event search (`Week7EventQueryParams`).
+ * Supports `host`, `source`/`source_type`, `event_type`, `severity`, `domain`,
+ * `command_line`, `search`, IP filters, UTC range, and bounded pagination.
+ * @provisional Root `/api/v1/events` and `source`/`command_line` params await DJ freeze.
+ */
+export function buildWeek7EventsQueryString(
+  params: Week7EventQueryParams = {}
+): string {
+  const searchParams = createBaseWeek7SearchParams(params);
+  appendSafeStringQueryParam(searchParams, "source", params.source, 64, { lowercase: true });
+  appendSafeStringQueryParam(searchParams, "source_type", params.source_type, 64, {
+    lowercase: true,
+  });
+  appendSafeStringQueryParam(searchParams, "normalization_status", params.normalization_status, 64, {
+    lowercase: true,
+  });
+  appendSafeStringQueryParam(searchParams, "event_category", params.event_category, 64, {
+    lowercase: true,
+  });
+  appendSafeStringQueryParam(searchParams, "event_type", params.event_type, MAX_EVENT_TYPE_LENGTH, {
+    lowercase: true,
+  });
+  appendValidSeverityQueryParam(searchParams, "severity", params.severity);
+  appendSafeStringQueryParam(searchParams, "host", params.host, MAX_HOST_LENGTH);
+  appendSafeStringQueryParam(searchParams, "domain", params.domain, MAX_DOMAIN_LENGTH, {
+    lowercase: true,
+    stripTrailingDots: true,
+  });
+  appendSafeStringQueryParam(searchParams, "command_line", params.command_line, MAX_SEARCH_LENGTH);
+  appendSafeStringQueryParam(searchParams, "ip", params.ip, MAX_IP_LENGTH);
+  appendSafeStringQueryParam(searchParams, "source_ip", params.source_ip, MAX_IP_LENGTH);
+  appendSafeStringQueryParam(searchParams, "destination_ip", params.destination_ip, MAX_IP_LENGTH);
+  if (params.sort_by) {
+    appendSafeStringQueryParam(searchParams, "sort_by", params.sort_by, 64, { lowercase: true });
+  }
+  return searchParams.toString();
+}
+
+/**
+ * Builds a bounded URL query string planned for GET /api/v1/alerts.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export function buildAlertsQueryString(params: AlertQueryParams = {}): string {
+  const searchParams = createBaseWeek7SearchParams(params);
+  const status = typeof params.status === "string" ? params.status.trim().toLowerCase() : "";
+  if (VALID_ALERT_STATUSES.has(status as AlertStatus)) {
+    searchParams.set("status", status);
+  }
+  appendValidSeverityQueryParam(searchParams, "severity", params.severity);
+  appendValidSeverityQueryParam(searchParams, "min_severity", params.min_severity);
+  appendSafeStringQueryParam(searchParams, "host", params.host, MAX_HOST_LENGTH);
+  appendSafeStringQueryParam(searchParams, "source_ip", params.source_ip, MAX_IP_LENGTH);
+  appendSafeStringQueryParam(searchParams, "destination_ip", params.destination_ip, MAX_IP_LENGTH);
+  if (params.rule_id && isValidRuleId(params.rule_id)) {
+    searchParams.set("rule_id", params.rule_id.trim());
+  }
+  if (
+    params.detector_id &&
+    !UNSAFE_CONTROL_CHAR_RE.test(params.detector_id) &&
+    DETECTOR_ID_PATTERN.test(params.detector_id.trim())
+  ) {
+    searchParams.set("detector_id", params.detector_id.trim());
+  }
+  appendSafeStringQueryParam(searchParams, "incident_id", params.incident_id, MAX_RESOURCE_ID_LENGTH);
+  appendSafeStringQueryParam(searchParams, "assigned_to", params.assigned_to, MAX_ASSIGNEE_LENGTH);
+  appendSafeStringQueryParam(searchParams, "since", params.since, 64);
+  const sortBy = typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
+  if (VALID_ALERT_SORT_FIELDS.has(sortBy as AlertSortField)) {
+    searchParams.set("sort_by", sortBy);
+  }
+  return searchParams.toString();
+}
+
+/**
+ * Builds a bounded URL query string planned for GET /api/v1/incidents.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export function buildIncidentsQueryString(params: IncidentQueryParams = {}): string {
+  const searchParams = createBaseWeek7SearchParams(params);
+  const status = typeof params.status === "string" ? params.status.trim().toLowerCase() : "";
+  if (VALID_INCIDENT_STATUSES.has(status as IncidentStatus)) {
+    searchParams.set("status", status);
+  }
+  appendValidSeverityQueryParam(searchParams, "severity", params.severity);
+  appendValidSeverityQueryParam(searchParams, "min_severity", params.min_severity);
+  appendSafeStringQueryParam(searchParams, "rule_family", params.rule_family, MAX_RULE_FAMILY_LENGTH);
+  appendSafeStringQueryParam(searchParams, "host", params.host, MAX_HOST_LENGTH);
+  appendSafeStringQueryParam(searchParams, "assigned_to", params.assigned_to, MAX_ASSIGNEE_LENGTH);
+  appendSafeStringQueryParam(
+    searchParams,
+    "assigned_analyst",
+    params.assigned_analyst,
+    MAX_ASSIGNEE_LENGTH
+  );
+  const sortBy = typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
+  if (VALID_INCIDENT_SORT_FIELDS.has(sortBy as IncidentSortField)) {
+    searchParams.set("sort_by", sortBy);
+  }
+  return searchParams.toString();
+}
+
+function validatePathIdentifier(
+  rawId: string,
+  label: string
+): string {
+  const trimmed = validateResourceIdentifier(
+    rawId,
+    `${label} ID is required`,
+    `Invalid ${label.toLowerCase()} ID`
+  );
+  if (/\s/.test(trimmed)) {
+    throw new Error(`Invalid ${label.toLowerCase()} ID`);
+  }
+  return trimmed;
+}
+
+export function buildWeek7EventDetailEndpoint(eventId: string): string {
+  return `${WEEK7_EVENTS_ENDPOINT}/${encodeURIComponent(validatePathIdentifier(eventId, "Event"))}`;
+}
+
+export function buildAlertDetailEndpoint(alertId: string): string {
+  return `${ALERTS_ENDPOINT}/${encodeURIComponent(validatePathIdentifier(alertId, "Alert"))}`;
+}
+
+export function buildAlertStatusEndpoint(alertId: string): string {
+  return `${buildAlertDetailEndpoint(alertId)}${ALERT_STATUS_ENDPOINT_SUFFIX}`;
+}
+
+export function buildIncidentDetailEndpoint(incidentId: string): string {
+  return `${INCIDENTS_ENDPOINT}/${encodeURIComponent(validatePathIdentifier(incidentId, "Incident"))}`;
+}
+
+export function buildIncidentStatusEndpoint(incidentId: string): string {
+  return `${buildIncidentDetailEndpoint(incidentId)}${INCIDENT_STATUS_ENDPOINT_SUFFIX}`;
+}
+
+function extractSanitizedStringList(
+  raw: unknown,
+  maxItems = MAX_DETECTION_LIST_ITEMS,
+  maxLength = 256
+): string[] | null {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > maxItems) return null;
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string" || entry.includes("\x00")) return null;
+    const cleaned = sanitizeSafeDisplayText(entry, maxLength);
+    if (cleaned !== null) {
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+/**
+ * Validates, redacts, and normalizes an `Alert` payload aligned with
+ * `backend/app/detection/schemas.py::Alert` and `detection-pipeline.md` §3.6.
+ */
+export function normalizeProvisionalAlert(raw: unknown): Alert | null {
+  if (!isPlainJsonObject(raw)) return null;
+
+  const alertId = typeof raw.alert_id === "string" ? raw.alert_id.trim() : "";
+  const createdAt = asSafeTimestampString(raw.created_at);
+  const title = sanitizeSafeDisplayText(raw.title, 256);
+  const description = sanitizeSafeDisplayText(raw.description, 1024);
+  const host = sanitizeSafeDisplayText(raw.host, MAX_HOST_LENGTH);
+  const severity = asValidSeverityRating(raw.severity);
+  const rawStatus =
+    typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+
+  if (
+    !isValidEventIdentifierString(alertId) ||
+    !createdAt ||
+    !title ||
+    !description ||
+    !host ||
+    severity === null ||
+    !VALID_ALERT_STATUSES.has(rawStatus as AlertStatus)
+  ) {
+    return null;
+  }
+
+  const tactics = extractSanitizedStringList(raw.mitre_tactics, 64, 64);
+  const techniques = extractSanitizedStringList(raw.mitre_techniques, 128, 64);
+  const eventIds = extractSanitizedStringList(raw.event_ids, MAX_DETECTION_ARRAY_ITEMS, 128);
+  if (!tactics || !techniques || !eventIds) return null;
+
+  const ruleId =
+    raw.rule_id === undefined || raw.rule_id === null
+      ? null
+      : sanitizeSafeDisplayText(raw.rule_id, MAX_DETECTOR_ID_LENGTH);
+  const modelId =
+    raw.model_id === undefined || raw.model_id === null
+      ? null
+      : sanitizeSafeDisplayText(raw.model_id, MAX_DETECTOR_ID_LENGTH);
+  const user =
+    raw.user === undefined || raw.user === null
+      ? null
+      : sanitizeSafeDisplayText(raw.user, 256);
+  const sourceIp =
+    raw.source_ip === undefined || raw.source_ip === null
+      ? null
+      : sanitizeSafeDisplayText(raw.source_ip, MAX_IP_LENGTH);
+  const destinationIp =
+    raw.destination_ip === undefined || raw.destination_ip === null
+      ? null
+      : sanitizeSafeDisplayText(raw.destination_ip, MAX_IP_LENGTH);
+  const assignedTo =
+    raw.assigned_to === undefined || raw.assigned_to === null
+      ? null
+      : sanitizeSafeDisplayText(raw.assigned_to, 128);
+  const explanation =
+    raw.explanation === undefined || raw.explanation === null
+      ? null
+      : sanitizeSafeDisplayText(raw.explanation, 512);
+
+  let safeMetadata: Record<string, unknown> = {};
+  if (raw.metadata !== undefined && raw.metadata !== null) {
+    if (!isPlainJsonObject(raw.metadata)) return null;
+    const bounded = sanitizeBoundedDetectionJson(raw.metadata);
+    if (!bounded) return null;
+    safeMetadata = bounded;
+  }
+
+  return {
+    alert_id: alertId,
+    created_at: createdAt,
+    rule_id: ruleId,
+    model_id: modelId,
+    title,
+    description,
+    severity,
+    mitre_tactics: tactics,
+    mitre_techniques: techniques,
+    event_ids: eventIds,
+    host,
+    user,
+    source_ip: sourceIp,
+    destination_ip: destinationIp,
+    status: rawStatus as AlertStatus,
+    assigned_to: assignedTo,
+    explanation,
+    metadata: safeMetadata,
+  };
+}
+
+/**
+ * Validates, redacts, and normalizes an `Incident` payload strictly matching
+ * `docs/security/detection-pipeline.md` §3.7 (`snake_case`).
+ */
+export function normalizeProvisionalIncident(raw: unknown): Incident | null {
+  if (!isPlainJsonObject(raw)) return null;
+
+  const incidentId = typeof raw.incident_id === "string" ? raw.incident_id.trim() : "";
+  const createdAt = asSafeTimestampString(raw.created_at);
+  const title = sanitizeSafeDisplayText(raw.title, 256);
+  const summary = sanitizeSafeDisplayText(raw.summary, 2048);
+  const severity = asValidSeverityRating(raw.severity);
+  const rawStatus =
+    typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+
+  if (
+    !isValidEventIdentifierString(incidentId) ||
+    !createdAt ||
+    !title ||
+    !summary ||
+    severity === null ||
+    !VALID_INCIDENT_STATUSES.has(rawStatus as IncidentStatus)
+  ) {
+    return null;
+  }
+
+  const alertIds = extractSanitizedStringList(raw.alert_ids, MAX_DETECTION_ARRAY_ITEMS, 128);
+  const affectedHosts = extractSanitizedStringList(raw.affected_hosts, 256, MAX_HOST_LENGTH);
+  const affectedUsers = extractSanitizedStringList(raw.affected_users, 256, 256);
+  const tactics = extractSanitizedStringList(raw.mitre_tactics, 64, 64);
+  const techniques = extractSanitizedStringList(raw.mitre_techniques, 128, 64);
+  const recommendedActions = extractSanitizedStringList(
+    raw.llm_recommended_actions,
+    64,
+    256
+  );
+  if (
+    !alertIds ||
+    !affectedHosts ||
+    !affectedUsers ||
+    !tactics ||
+    !techniques ||
+    !recommendedActions
+  ) {
+    return null;
+  }
+
+  const timeline: Record<string, unknown>[] = [];
+  if (raw.timeline !== undefined && raw.timeline !== null) {
+    if (!Array.isArray(raw.timeline) || raw.timeline.length > MAX_DETECTION_LIST_ITEMS) {
+      return null;
+    }
+    for (const entry of raw.timeline) {
+      const sanitized = sanitizeBoundedDetectionJson(entry);
+      if (!sanitized) return null;
+      timeline.push(sanitized);
+    }
+  }
+
+  const assignedAnalyst =
+    raw.assigned_analyst === undefined || raw.assigned_analyst === null
+      ? null
+      : sanitizeSafeDisplayText(raw.assigned_analyst, 128);
+  const llmSummary =
+    raw.llm_triage_summary === undefined || raw.llm_triage_summary === null
+      ? null
+      : sanitizeSafeDisplayText(raw.llm_triage_summary, 2048);
+
+  return {
+    incident_id: incidentId,
+    created_at: createdAt,
+    title,
+    summary,
+    severity,
+    status: rawStatus as IncidentStatus,
+    alert_ids: alertIds,
+    affected_hosts: affectedHosts,
+    affected_users: affectedUsers,
+    mitre_tactics: tactics,
+    mitre_techniques: techniques,
+    assigned_analyst: assignedAnalyst,
+    llm_triage_summary: llmSummary,
+    llm_recommended_actions: recommendedActions,
+    timeline,
+  };
+}
+
+/**
+ * Validates bounded numeric operational fields for `PipelineStatsResponse`, supporting
+ * DJ's proposed canonical fields (`backend/app/alerts/schemas.py::PipelineStatsResponse`)
+ * alongside bounded generic `metrics` without fabricating unconfirmed keys.
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`; route not mounted.
+ */
+export function normalizePipelineStatsResponse(raw: unknown): PipelineStatsResponse | null {
+  if (!isPlainJsonObject(raw)) return null;
+
+  const status =
+    raw.status !== undefined ? sanitizeSafeDisplayText(raw.status, 64) ?? undefined : undefined;
+  const generatedAt =
+    raw.generated_at === null || raw.generated_at === undefined
+      ? raw.generated_at === null
+        ? null
+        : undefined
+      : asSafeTimestampString(raw.generated_at);
+  if (raw.generated_at !== undefined && raw.generated_at !== null && !generatedAt) {
+    return null;
+  }
+
+  const canonicalCountKeys = [
+    "raw_events_total",
+    "normalized_events_total",
+    "detection_results_total",
+    "alerts_total",
+    "open_alerts_total",
+    "incidents_total",
+    "open_incidents_total",
+  ] as const;
+
+  const canonicalCounts: Partial<PipelineStatsResponse> = {};
+  for (const field of canonicalCountKeys) {
+    if (field in raw && raw[field] !== undefined) {
+      const parsed = sanitizeNonNegativeNumber(raw[field]);
+      if (parsed === null || !Number.isInteger(parsed)) {
+        return null;
+      }
+      canonicalCounts[field] = parsed;
+    }
+  }
+
+  if ("sigma_enabled" in raw && raw.sigma_enabled !== undefined && typeof raw.sigma_enabled !== "boolean") {
+    return null;
+  }
+
+  const metrics: Record<string, number> = {};
+  const metricSource = isPlainJsonObject(raw.metrics) ? raw.metrics : raw;
+  for (const [key, val] of Object.entries(metricSource)) {
+    if (
+      FORBIDDEN_OBJECT_KEYS.has(key) ||
+      key === "status" ||
+      key === "generated_at" ||
+      key === "sigma_enabled"
+    ) {
+      continue;
+    }
+    const num = sanitizeNonNegativeNumber(val);
+    if (num !== null && !UNSAFE_CONTROL_CHAR_RE.test(key) && key.length <= 64) {
+      metrics[key] = num;
+    }
+  }
+
+  return {
+    ...canonicalCounts,
+    ...(typeof raw.sigma_enabled === "boolean" ? { sigma_enabled: raw.sigma_enabled } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(generatedAt !== undefined ? { generated_at: generatedAt } : {}),
+    metrics,
+  };
+}
+
+/**
+ * Validates and normalizes an `AuthUser` identity payload cleanly without exposing secrets.
+ * @provisional Pending DJ's backend `app/auth/` schema freeze.
+ */
+export function normalizeProvisionalAuthUser(raw: unknown): AuthUser | null {
+  if (!isPlainJsonObject(raw)) return null;
+  const userId = typeof raw.user_id === "string" ? raw.user_id.trim() : "";
+  const rawRole = typeof raw.role === "string" ? raw.role.trim().toLowerCase() : "";
+  if (!isValidEventIdentifierString(userId) || !VALID_AUTH_ROLES.has(rawRole as AuthRole)) {
+    return null;
+  }
+  const username =
+    raw.username === undefined || raw.username === null
+      ? null
+      : sanitizeSafeDisplayText(raw.username, 128);
+  const email =
+    raw.email === undefined || raw.email === null
+      ? null
+      : sanitizeSafeDisplayText(raw.email, 255);
+  return {
+    user_id: userId,
+    ...(raw.username !== undefined ? { username } : {}),
+    ...(raw.email !== undefined ? { email } : {}),
+    role: rawRole as AuthRole,
+    ...(typeof raw.is_active === "boolean" ? { is_active: raw.is_active } : {}),
+  };
+}
+
+function normalizePaginatedListPayload<T>(
+  res: unknown,
+  endpointLabel: string,
+  safeLimit: number,
+  safeOffset: number,
+  itemNormalizer: (entry: unknown) => T | null
+): { items: T[]; count: number; total: number; limit: number; offset: number; has_more: boolean } {
+  if (!isPlainJsonObject(res) || !Array.isArray(res.items)) {
+    throw new Error(`Malformed response from ${endpointLabel}`);
+  }
+  const rawSlice = res.items.slice(0, safeLimit);
+  const items = rawSlice
+    .map(itemNormalizer)
+    .filter((item): item is T => item !== null);
+  if (items.length !== rawSlice.length) {
+    throw new Error(`Malformed response from ${endpointLabel}`);
+  }
+  return {
+    items,
+    ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
+  };
+}
+
+/**
+ * Isolated Week 7 helper targeting GET /api/v1/events.
+ * @provisional Backend currently exposes /api/v1/events/normalized; root /events awaits DJ freeze.
+ */
+export const queryEventsV2Provisional = async (
+  params: Week7EventQueryParams = {},
+  options: ProvisionalRequestOptions = {}
+): Promise<NormalizedEventListResult> => {
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  const queryString = buildWeek7EventsQueryString({
+    ...params,
+    limit: safeLimit,
+    offset: safeOffset,
+  });
+
+  const res = await ApiClient.get<NormalizedEventResponse[] | NormalizedEventsEnvelope>(
+    `${WEEK7_EVENTS_ENDPOINT}?${queryString}`,
+    { cache: "no-store", signal: options.signal }
+  );
+
+  if (Array.isArray(res)) {
+    const rawSlice = res.slice(0, safeLimit);
+    const validRaw = rawSlice.filter(isValidWireNormalizedEvent);
+    if (rawSlice.length > 0 && validRaw.length !== rawSlice.length) {
+      throw new Error("Malformed response from events endpoint");
+    }
+    const items = validRaw.map(mapNormalizedEventResponse);
+    return {
+      items,
+      count: items.length,
+      limit: safeLimit,
+      offset: safeOffset,
+      has_more: false,
+    };
+  }
+
+  if (isPlainJsonObject(res) && Array.isArray(res.items)) {
+    const rawSlice = res.items.slice(0, safeLimit);
+    const validRaw = rawSlice.filter(isValidWireNormalizedEvent);
+    if (rawSlice.length > 0 && validRaw.length !== rawSlice.length) {
+      throw new Error("Malformed response from events endpoint");
+    }
+    const items = validRaw.map(mapNormalizedEventResponse);
+    const meta = normalizePaginatedMeta(res, safeLimit, safeOffset, items.length);
+    return { items, ...meta };
+  }
+
+  throw new Error("Malformed response from events endpoint");
+};
+
+/**
+ * Isolated Week 7 helper targeting GET /api/v1/events/{event_id}.
+ * @provisional Backend currently exposes /api/v1/events/normalized/{event_id}.
+ */
+export const fetchEventByIdV2Provisional = async (
+  eventId: string,
+  options: ProvisionalRequestOptions = {}
+): Promise<NormalizedSecurityEvent> => {
+  const trimmedId = validatePathIdentifier(eventId, "Event");
+  const res = await ApiClient.get<NormalizedEventResponse>(
+    buildWeek7EventDetailEndpoint(trimmedId),
+    { cache: "no-store", signal: options.signal }
+  );
+  if (!isValidWireNormalizedEvent(res)) {
+    throw new Error("Malformed response from event detail endpoint");
+  }
+  if (
+    typeof res.event_id === "string" &&
+    res.event_id.trim() &&
+    res.event_id.trim().toLowerCase() !== trimmedId.toLowerCase()
+  ) {
+    throw new Error("Malformed response from event detail endpoint");
+  }
+  return mapNormalizedEventResponse(res);
+};
+
+/**
+ * Isolated Week 7 helper targeting GET /api/v1/alerts.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export const queryAlertsProvisional = async (
+  params: AlertQueryParams = {},
+  options: ProvisionalRequestOptions = {}
+): Promise<AlertListResponse> => {
+  if (
+    typeof params.severity === "number" &&
+    typeof params.min_severity === "number" &&
+    params.min_severity > params.severity
+  ) {
+    throw new Error("min_severity must be less than or equal to severity");
+  }
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  const queryString = buildAlertsQueryString({
+    ...params,
+    limit: safeLimit,
+    offset: safeOffset,
+  });
+
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${ALERTS_ENDPOINT}?${queryString}`,
+    { cache: "no-store", signal: options.signal }
+  );
+  return normalizePaginatedListPayload(
+    res,
+    "alerts endpoint",
+    safeLimit,
+    safeOffset,
+    normalizeProvisionalAlert
+  );
+};
+
+/**
+ * Isolated Week 7 helper targeting GET /api/v1/alerts/{alert_id}.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export const fetchAlertByIdProvisional = async (
+  alertId: string,
+  options: ProvisionalRequestOptions = {}
+): Promise<Alert> => {
+  const trimmedId = validatePathIdentifier(alertId, "Alert");
+  const res = await ApiClient.get<Record<string, unknown>>(
+    buildAlertDetailEndpoint(trimmedId),
+    { cache: "no-store", signal: options.signal }
+  );
+  const mapped = normalizeProvisionalAlert(res);
+  if (!mapped || mapped.alert_id.toLowerCase() !== trimmedId.toLowerCase()) {
+    throw new Error("Malformed response from alert detail endpoint");
+  }
+  return mapped;
+};
+
+/**
+ * Isolated Week 7 helper targeting PATCH /api/v1/alerts/{alert_id}/status.
+ * Contextual HTTP 409 conflicts are automatically surfaced cleanly as alert_lifecycle errors.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export const updateAlertStatusProvisional = async (
+  alertId: string,
+  payload: AlertStatusUpdateRequest,
+  options: ProvisionalRequestOptions = {}
+): Promise<Alert> => {
+  const trimmedId = validatePathIdentifier(alertId, "Alert");
+  const rawStatus = typeof payload?.status === "string" ? payload.status.trim().toLowerCase() : "";
+  if (!VALID_ALERT_STATUSES.has(rawStatus as AlertLifecycleStatus)) {
+    throw new Error("Invalid alert lifecycle status requested");
+  }
+
+  const body: AlertStatusUpdateRequest = {
+    status: rawStatus as AlertLifecycleStatus,
+  };
+  if (
+    payload.expected_previous_status !== undefined &&
+    payload.expected_previous_status !== null
+  ) {
+    const rawExpected =
+      typeof payload.expected_previous_status === "string"
+        ? payload.expected_previous_status.trim().toLowerCase()
+        : "";
+    if (!VALID_ALERT_STATUSES.has(rawExpected as AlertLifecycleStatus)) {
+      throw new Error("Invalid expected_previous_status requested");
+    }
+    body.expected_previous_status = rawExpected as AlertLifecycleStatus;
+  }
+  if (typeof payload.reason === "string") {
+    if (UNSAFE_CONTROL_CHAR_RE.test(payload.reason)) {
+      throw new Error("Reason must not contain control characters");
+    }
+    if (payload.reason.length > MAX_ALERT_STATUS_REASON_LENGTH) {
+      throw new Error(`Reason must not exceed ${MAX_ALERT_STATUS_REASON_LENGTH} characters`);
+    }
+    const trimmedReason = payload.reason.trim();
+    if (trimmedReason) {
+      body.reason = trimmedReason;
+    }
+  }
+  if (typeof payload.assigned_to === "string") {
+    if (UNSAFE_CONTROL_CHAR_RE.test(payload.assigned_to)) {
+      throw new Error("Assignee must not contain control characters");
+    }
+    if (payload.assigned_to.length > MAX_ASSIGNEE_LENGTH) {
+      throw new Error(`Assignee must not exceed ${MAX_ASSIGNEE_LENGTH} characters`);
+    }
+    const trimmedAssignee = payload.assigned_to.trim();
+    if (trimmedAssignee) {
+      body.assigned_to = trimmedAssignee;
+    }
+  }
+  if (typeof payload.notes === "string") {
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(payload.notes)) {
+      throw new Error("Notes must not contain unsafe control characters");
+    }
+    if (payload.notes.length > MAX_NOTES_LENGTH) {
+      throw new Error(`Notes must not exceed ${MAX_NOTES_LENGTH} characters`);
+    }
+    const trimmedNotes = payload.notes.trim();
+    if (trimmedNotes) {
+      body.notes = trimmedNotes;
+    }
+  }
+
+  const res = await ApiClient.patch<Record<string, unknown>>(
+    buildAlertStatusEndpoint(trimmedId),
+    body,
+    { signal: options.signal }
+  );
+  const candidateAlert =
+    isPlainJsonObject(res) && "alert" in res ? res.alert : res;
+  const mapped = normalizeProvisionalAlert(candidateAlert);
+  if (
+    !mapped ||
+    mapped.alert_id.toLowerCase() !== trimmedId.toLowerCase() ||
+    mapped.status !== body.status
+  ) {
+    throw new Error("Malformed response from alert status update endpoint");
+  }
+  return mapped;
+};
+
+/**
+ * Isolated Week 7 helper targeting GET /api/v1/incidents.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export const queryIncidentsProvisional = async (
+  params: IncidentQueryParams = {},
+  options: ProvisionalRequestOptions = {}
+): Promise<IncidentListResponse> => {
+  if (
+    typeof params.severity === "number" &&
+    typeof params.min_severity === "number" &&
+    params.min_severity > params.severity
+  ) {
+    throw new Error("min_severity must be less than or equal to severity");
+  }
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  const queryString = buildIncidentsQueryString({
+    ...params,
+    limit: safeLimit,
+    offset: safeOffset,
+  });
+
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${INCIDENTS_ENDPOINT}?${queryString}`,
+    { cache: "no-store", signal: options.signal }
+  );
+  return normalizePaginatedListPayload(
+    res,
+    "incidents endpoint",
+    safeLimit,
+    safeOffset,
+    normalizeProvisionalIncident
+  );
+};
+
+/**
+ * Isolated Week 7 helper targeting GET /api/v1/incidents/{incident_id}.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export const fetchIncidentByIdProvisional = async (
+  incidentId: string,
+  options: ProvisionalRequestOptions = {}
+): Promise<Incident> => {
+  const trimmedId = validatePathIdentifier(incidentId, "Incident");
+  const res = await ApiClient.get<Record<string, unknown>>(
+    buildIncidentDetailEndpoint(trimmedId),
+    { cache: "no-store", signal: options.signal }
+  );
+  const mapped = normalizeProvisionalIncident(res);
+  if (!mapped || mapped.incident_id.toLowerCase() !== trimmedId.toLowerCase()) {
+    throw new Error("Malformed response from incident detail endpoint");
+  }
+  return mapped;
+};
+
+/**
+ * Isolated Week 7 helper targeting GET /api/v1/stats/pipeline.
+ * @provisional Backend endpoint and metric schema not yet implemented.
+ */
+export const fetchPipelineStatsProvisional = async (
+  options: ProvisionalRequestOptions = {}
+): Promise<PipelineStatsResponse> => {
+  const res = await ApiClient.get<Record<string, unknown>>(PIPELINE_STATS_ENDPOINT, {
+    cache: "no-store",
+    signal: options.signal,
+  });
+  const mapped = normalizePipelineStatsResponse(res);
+  if (!mapped) {
+    throw new Error("Malformed response from pipeline stats endpoint");
+  }
+  return mapped;
 };

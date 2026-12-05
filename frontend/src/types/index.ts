@@ -704,6 +704,14 @@ export type ApiFailureCategory =
   | "http"
   | "unknown";
 
+/** Semantic context for HTTP 409 and operational failure formatting. */
+export type ApiErrorContext =
+  | "ingestion"
+  | "detection_lifecycle"
+  | "alert_lifecycle"
+  | "incident_lifecycle"
+  | "resource";
+
 /** Shaped state for any async request. */
 export interface AsyncState<T> {
   status: RequestStatus;
@@ -711,44 +719,359 @@ export interface AsyncState<T> {
   error: string | null;
   errorCategory?: ApiFailureCategory | null;
   errorCorrelationId?: string | null;
+  retryAfterSeconds?: number | null;
+  isConflict?: boolean;
   lastSuccessAt?: string | null;
 }
 
+/** High-level UI display state derived consistently across loading/error/empty/ready views. */
+export type AsyncUiViewState = "idle" | "loading" | "error" | "empty" | "ready";
+
 // ---------------------------------------------------------------------------
-// Security Domain Contracts
-// These define the SHAPE of data the frontend expects from future endpoints.
-// They are NOT connected to live APIs. No real data exists yet.
+// Security Domain Contracts (Day 43 Alignment)
 // ---------------------------------------------------------------------------
 
-/** Alert lifecycle status values. */
-export type AlertStatus = "open" | "investigating" | "resolved" | "false_positive";
+/**
+ * Canonical backend alert lifecycle statuses aligned with
+ * `backend/app/detection/schemas.py::AlertStatusEnum` and
+ * `docs/security/detection-pipeline.md` §3.6.
+ * Replaces retired Phase 1 draft values (`"investigating"`, `"resolved"`).
+ * Endpoint wiring (`/api/v1/alerts*`) remains pending backend implementation.
+ */
+export type AlertStatus = "open" | "acknowledged" | "closed" | "false_positive";
 
-/** Alert domain model — reflects planned backend Alert schema. */
+/** Alias emphasizing backend lifecycle transition equivalence for alerts. */
+export type AlertLifecycleStatus = AlertStatus;
+
+/**
+ * Alert domain wire contract aligned with `backend/app/detection/schemas.py::Alert`
+ * and `docs/security/detection-pipeline.md` §3.6 (`snake_case`, numeric severity `1..5`).
+ * @provisional REST API endpoints (`/api/v1/alerts*`) are not yet implemented on backend.
+ */
 export interface Alert {
-  id: string;
+  alert_id: string;
+  created_at: string;
+  rule_id: string | null;
+  model_id: string | null;
   title: string;
-  severity: SeverityLevel;
-  status: AlertStatus;
-  source: string;
+  description: string;
+  severity: number;
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  event_ids: string[];
   host: string;
-  createdAt: string;
-  mitreTactics?: string[];
-  mitreTechniques?: string[];
+  user: string | null;
+  source_ip: string | null;
+  destination_ip: string | null;
+  status: AlertStatus;
+  assigned_to: string | null;
+  explanation: string | null;
+  metadata: Record<string, unknown>;
 }
 
-/** Incident lifecycle status values. */
-export type IncidentStatus = "open" | "triaged" | "contained" | "resolved" | "closed";
+/** Allowlisted sortable fields proposed in `backend/app/alerts/schemas.py`. */
+export type AlertSortField =
+  | "created_at"
+  | "first_seen"
+  | "last_seen"
+  | "severity"
+  | "detection_count"
+  | "status";
 
-/** Incident domain model — reflects planned backend Incident schema. */
+/**
+ * Proposed canonical persisted Alert API response (`backend/app/alerts/schemas.py::AlertResponse`).
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`; routes not yet mounted.
+ */
+export interface AlertResponse {
+  alert_id: string;
+  detector_id: string;
+  detector_type: DetectorType;
+  rule_name: string;
+  rule_family: string | null;
+  severity: number;
+  status: AlertStatus;
+  host: string;
+  source_ip: string | null;
+  destination_ip: string | null;
+  user: string | null;
+  dedup_hash: string;
+  dedup_window_seconds: number;
+  detection_count: number;
+  first_seen: string;
+  last_seen: string;
+  incident_id: string | null;
+  assigned_to: string | null;
+  notes: string | null;
+  latest_detection_result_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * Proposed expanded Alert detail response (`backend/app/alerts/schemas.py::AlertDetailResponse`).
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`.
+ */
+export interface AlertDetailResponse extends AlertResponse {
+  evidence_summary: DetectionEvidenceItem[];
+  linked_detection_result_ids: string[];
+  status_history_count: number;
+}
+
+/**
+ * Validated query parameters planned for GET /api/v1/alerts.
+ * Combines DJ's `backend/app/alerts/schemas.py::AlertQueryParams` with planned realtime `since` cursor.
+ * @provisional Pending cross-developer contract lock and route wiring.
+ */
+export interface AlertQueryParams {
+  limit?: number;
+  offset?: number;
+  status?: AlertStatus;
+  severity?: number;
+  min_severity?: number;
+  host?: string;
+  source_ip?: string;
+  destination_ip?: string;
+  rule_id?: string;
+  detector_id?: string;
+  incident_id?: string;
+  assigned_to?: string;
+  since?: string;
+  start_time?: string;
+  end_time?: string;
+  search?: string;
+  sort_by?: AlertSortField;
+  sort_order?: "asc" | "desc";
+}
+
+/**
+ * Bounded paginated list envelope planned for GET /api/v1/alerts.
+ * Supports legacy Week 6 `Alert` or proposed Week 7 `AlertResponse` items cleanly.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export interface AlertListResponse<TAlert = Alert> {
+  items: TAlert[];
+  count: number;
+  total?: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+/**
+ * Request payload planned for alert lifecycle updates
+ * (`PATCH /api/v1/alerts/{alert_id}` or `/status`).
+ * @provisional Pending cross-developer sign-off on exact PATCH path and persistence.
+ */
+export interface AlertStatusUpdateRequest {
+  status: AlertLifecycleStatus;
+  expected_previous_status?: AlertLifecycleStatus | null;
+  reason?: string | null;
+  assigned_to?: string | null;
+  notes?: string | null;
+}
+
+/**
+ * Proposed response envelope (`backend/app/alerts/schemas.py::AlertStatusUpdateResponse`).
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`.
+ */
+export interface AlertStatusUpdateResponse {
+  alert: AlertResponse;
+  previous_status: AlertLifecycleStatus;
+  current_status: AlertLifecycleStatus;
+  transitioned: boolean;
+  idempotent: boolean;
+}
+
+/** Allowlisted sortable fields proposed in `backend/app/incidents/schemas.py`. */
+export type IncidentSortField =
+  | "created_at"
+  | "first_seen"
+  | "last_seen"
+  | "severity"
+  | "alert_count"
+  | "status";
+
+/**
+ * Proposed incident lifecycle statuses aligned with `backend/app/incidents/schemas.py::IncidentStatusEnum`
+ * and Week 7 transition FSM in `docs/security/phase2-implementation-plan.md`
+ * (`new -> investigating -> contained -> closed` and `investigating -> false_positive`).
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`.
+ */
+export type IncidentStatus =
+  | "new"
+  | "investigating"
+  | "contained"
+  | "closed"
+  | "false_positive";
+
+/**
+ * Earlier Week 7 Incident contract matching `docs/security/detection-pipeline.md` §3.7
+ * (`snake_case`, numeric severity `1..5`). Kept alongside `IncidentResponse` while ADR aligns fields.
+ * @provisional Backend REST routes are not yet implemented.
+ */
 export interface Incident {
-  id: string;
+  incident_id: string;
+  created_at: string;
   title: string;
-  severity: SeverityLevel;
+  summary: string;
+  severity: number;
   status: IncidentStatus;
-  alertCount: number;
-  assignedTo?: string;
-  createdAt: string;
-  updatedAt: string;
+  alert_ids: string[];
+  affected_hosts: string[];
+  affected_users: string[];
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  assigned_analyst: string | null;
+  llm_triage_summary: string | null;
+  llm_recommended_actions: string[];
+  timeline: Record<string, unknown>[];
+}
+
+/**
+ * Proposed canonical persisted Incident API response (`backend/app/incidents/schemas.py::IncidentResponse`).
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`; routes not yet mounted.
+ */
+export interface IncidentResponse {
+  incident_id: string;
+  title: string;
+  description: string | null;
+  rule_family: string | null;
+  primary_host: string | null;
+  affected_hosts: string[];
+  severity: number;
+  status: IncidentStatus;
+  alert_count: number;
+  first_seen: string;
+  last_seen: string;
+  grouping_window_seconds: number;
+  assigned_to: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * Proposed expanded Incident detail response (`backend/app/incidents/schemas.py::IncidentDetailResponse`).
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`.
+ */
+export interface IncidentDetailResponse extends IncidentResponse {
+  linked_alert_ids: string[];
+  alerts: AlertResponse[];
+}
+
+/**
+ * Validated query parameters planned for GET /api/v1/incidents.
+ * @provisional Pending cross-developer sign-off (`rule_family`, `assigned_to` vs `assigned_analyst`).
+ */
+export interface IncidentQueryParams {
+  limit?: number;
+  offset?: number;
+  status?: IncidentStatus;
+  severity?: number;
+  min_severity?: number;
+  rule_family?: string;
+  host?: string;
+  assigned_to?: string;
+  assigned_analyst?: string;
+  start_time?: string;
+  end_time?: string;
+  search?: string;
+  sort_by?: IncidentSortField;
+  sort_order?: "asc" | "desc";
+}
+
+/**
+ * Request payload planned for PATCH /api/v1/incidents/{incident_id}/status.
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`.
+ */
+export interface IncidentStatusUpdateRequest {
+  status: IncidentStatus;
+  expected_previous_status?: IncidentStatus | null;
+  reason?: string | null;
+  assigned_to?: string | null;
+  notes?: string | null;
+}
+
+/**
+ * Proposed response envelope (`backend/app/incidents/schemas.py::IncidentStatusUpdateResponse`).
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`.
+ */
+export interface IncidentStatusUpdateResponse {
+  incident: IncidentResponse;
+  previous_status: IncidentStatus;
+  current_status: IncidentStatus;
+  transitioned: boolean;
+  idempotent: boolean;
+}
+
+/**
+ * Bounded paginated list envelope planned for GET /api/v1/incidents.
+ * Supports `detection-pipeline.md` §3.7 `Incident` or proposed `IncidentResponse` items.
+ * @provisional Backend endpoint not yet implemented.
+ */
+export interface IncidentListResponse<TIncident = Incident> {
+  items: TIncident[];
+  count: number;
+  total?: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+/**
+ * Pipeline throughput statistics contract planned for GET /api/v1/stats/pipeline.
+ * Includes DJ's proposed fields (`backend/app/alerts/schemas.py::PipelineStatsResponse`)
+ * alongside bounded generic `metrics` without inventing unverified metrics.
+ * @provisional Contract status `PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF`; route not mounted.
+ */
+export interface PipelineStatsResponse {
+  raw_events_total?: number;
+  normalized_events_total?: number;
+  detection_results_total?: number;
+  alerts_total?: number;
+  open_alerts_total?: number;
+  incidents_total?: number;
+  open_incidents_total?: number;
+  sigma_enabled?: boolean;
+  generated_at?: string | null;
+  status?: string;
+  metrics?: Record<string, number>;
+}
+
+/**
+ * Canonical RBAC role names derived from `docs/security/security-baseline.md` §3.1.
+ * @provisional Backend `app/auth/` module is not yet implemented.
+ */
+export type AuthRole =
+  | "admin"
+  | "senior_analyst"
+  | "analyst"
+  | "read_only"
+  | "service"
+  | "agent";
+
+/**
+ * Provisional authenticated operator/service identity contract based on
+ * `docs/security/security-baseline.md` §3.1 & §8.2 and `docs/database/initial-data-model.md`.
+ * @provisional Backend auth endpoints and response schema not yet implemented.
+ */
+export interface AuthUser {
+  user_id: string;
+  username?: string | null;
+  email?: string | null;
+  role: AuthRole;
+  is_active?: boolean;
+}
+
+/**
+ * Week 7 search/filter query contract for event querying across current
+ * `GET /api/v1/events/normalized` (`source_type`, `search`) and upcoming
+ * `GET /api/v1/events` (`source`, FTS `command_line`/`domain` extensions).
+ * @provisional Root `/api/v1/events` route and `command_line` filter param await DJ confirmation.
+ */
+export interface Week7EventQueryParams extends NormalizedEventsQueryParams {
+  source?: SecurityEventSource | string;
+  command_line?: string;
 }
 
 /** Investigation lifecycle status values. */

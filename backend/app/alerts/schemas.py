@@ -1,40 +1,83 @@
 """
-AutoSOC - Week 7 Day 43 Canonical Alert Contracts, Normalization & Dedup Helpers
+AutoSOC Week 7 Day 43 - Canonical Alert Contracts & Unified Normalization Re-Exports
+===================================================================================
 
-Defines proposed Day 43 backend contracts, lifecycle transition policy, host and
-UTC timestamp normalization helpers, and deterministic Redis deduplication key
-computation aligned with docs/security/phase2-implementation-plan.md Week 7 and
-docs/security/detection-pipeline.md Section 3.6.
+Contract Status:
+  PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF
 
-Intentional Day 43 boundaries:
-  - Pure contract/helper layer only (no SQL migrations, no Redis/PG runtime
-    writes, no REST router registration, no speculative rule_family derivation).
-  - Unresolved cross-developer choices (rule_family extraction for Sigma UUIDs,
-    MIN_SEVERITY_TO_ALERT threshold, sentinel host quarantine vs rejection)
-    are explicitly isolated and documented in Week7_DJ_Daily_Plan.md.
+Reconciles both Day 43 integration streams cleanly without duplicate validators:
+  - Uses Stage-3 canonical wire contracts (`AlertResponse`, `AlertDetailResponse`,
+    `AlertSortFieldEnum`, `PipelineStatsResponse`) aligned 1:1 with
+    `frontend/src/types/index.ts`.
+  - Preserves Stage-2 contract DTOs (`AlertContractResponse`,
+    `AlertLinkedEventSummary`, `AlertLifecycleHistoryEntry`,
+    `PipelineThroughputStatsResponse`, `AlertSortField`) and helper signatures
+    (`parse_alert_utc_timestamp`, `resolve_alert_timestamp`,
+    `build_alert_dedup_hash`, `is_valid_alert_status_transition`, etc.) without
+    duplicating validation logic.
+  - Performs zero PostgreSQL, Redis, Kafka I/O and registers zero FastAPI routes.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 import hashlib
 import math
 import re
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.alerts._contract_utils import (
+    MAX_ALERT_TITLE_LENGTH,
+    MAX_ASSIGNEE_LENGTH,
+    MAX_NOTES_LENGTH,
+    MAX_RULE_FAMILY_LENGTH,
+    clean_bounded_text,
+    enforce_severity_filter_bounds,
+    is_valid_fsm_transition,
+    normalize_search_filter,
+    pre_normalize_query_dict,
+    reject_boolean_int_fields,
+    validate_dual_sort_enum,
+    validate_optional_uuid_v4,
+    validate_sort_enum,
+    validate_strict_canonical_status_payload,
+    validate_utc_time_range,
+)
+from app.alerts.dedup_contract import (
+    ALERT_DEDUP_REDIS_KEY_PREFIX,
+    ALERT_DEDUP_REDIS_PREFIX,
+    DEFAULT_ALERT_DEDUP_WINDOW_SECONDS,
+    MAX_ALERT_DEDUP_WINDOW_SECONDS,
+    MIN_ALERT_DEDUP_WINDOW_SECONDS,
+    SENTINEL_HOST_VALUES,
+    UNTRUSTED_HOST_SENTINELS,
+    AlertContractValidationError,
+    build_alert_dedup_redis_key,
+    compute_alert_dedup_bucket,
+    compute_alert_dedup_hash,
+    format_canonical_utc_iso,
+    normalize_alert_host,
+    normalize_canonical_detector_id,
+    parse_alert_utc_timestamp,
+    parse_utc_epoch_seconds,
+    resolve_alert_timestamp,
+    resolve_detection_timestamp_strict,
+)
 from app.detection.contracts import (
+    ALLOWED_STATUS_TRANSITIONS,
     MAX_DETECTOR_ID_LENGTH,
     MAX_LIFECYCLE_REASON_LENGTH,
     MAX_RULE_ID_LENGTH,
-    _DETECTOR_ID_PATTERN,
 )
 from app.detection.schemas import (
+    Alert,
     AlertStatusEnum,
     DetectorTypeEnum,
     EvidenceItem,
+    SourceEventRef,
 )
 from app.events.query_contract import (
     DEFAULT_QUERY_LIMIT,
@@ -51,229 +94,77 @@ from app.events.query_contract import (
     _validate_int_bound,
 )
 from app.events.schemas import SourceTypeEnum
-from app.events.validation import _SHA256_PATTERN, has_unsafe_control_chars
+from app.events.validation import has_unsafe_control_chars
 
-DEFAULT_ALERT_DEDUP_WINDOW_SECONDS = 300
-MIN_ALERT_DEDUP_WINDOW_SECONDS = 1
-MAX_ALERT_DEDUP_WINDOW_SECONDS = 86_400
-
-MAX_RULE_FAMILY_LENGTH = 64
-MAX_ALERT_TITLE_LENGTH = 255
+ALERT_CONTRACT_STATUS = "PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF"
+MAX_RULE_NAME_LENGTH = 255
 MAX_ALERT_DESCRIPTION_LENGTH = 2_048
+RULE_FAMILY_TOKEN_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 
-ALERT_DEDUP_REDIS_PREFIX = "autosoc:dedup:alert"
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-RULE_FAMILY_TOKEN_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
-
-SENTINEL_HOST_VALUES: FrozenSet[str] = frozenset(
-    {
-        "-",
-        "(empty)",
-        "null",
-        "none",
-        "n/a",
-        "unknown",
-    }
-)
-
-
-class AlertContractValidationError(ValueError):
-    """Raised when an Alert contract input violates Day 43 canonical constraints."""
-
-
-ALLOWED_ALERT_STATUS_TRANSITIONS: Dict[
-    AlertStatusEnum, FrozenSet[AlertStatusEnum]
-] = {
-    AlertStatusEnum.OPEN: frozenset(
-        {
-            AlertStatusEnum.ACKNOWLEDGED,
-            AlertStatusEnum.CLOSED,
-            AlertStatusEnum.FALSE_POSITIVE,
-        }
-    ),
-    AlertStatusEnum.ACKNOWLEDGED: frozenset(
-        {
-            AlertStatusEnum.CLOSED,
-            AlertStatusEnum.FALSE_POSITIVE,
-        }
-    ),
-    AlertStatusEnum.CLOSED: frozenset(),
-    AlertStatusEnum.FALSE_POSITIVE: frozenset(),
-}
-
-
-def is_valid_alert_status_transition(
-    current_status: AlertStatusEnum, target_status: AlertStatusEnum
-) -> bool:
-    """Return True when transitioning from `current_status` to `target_status` is valid."""
-    if current_status == target_status:
-        return True
-    return target_status in ALLOWED_ALERT_STATUS_TRANSITIONS.get(
-        current_status, frozenset()
+# Single-source transition table derived from `app.detection.contracts.ALLOWED_STATUS_TRANSITIONS`.
+ALERT_ALLOWED_TRANSITIONS: Dict[AlertStatusEnum, FrozenSet[AlertStatusEnum]] = {
+    AlertStatusEnum(src.value): frozenset(
+        AlertStatusEnum(dst.value) for dst in targets
     )
+    for src, targets in ALLOWED_STATUS_TRANSITIONS.items()
+}
+ALLOWED_ALERT_STATUS_TRANSITIONS: Mapping[
+    AlertStatusEnum, FrozenSet[AlertStatusEnum]
+] = ALERT_ALLOWED_TRANSITIONS
+
+
+def get_allowed_alert_next_statuses(
+    current_status: AlertStatusEnum,
+) -> FrozenSet[AlertStatusEnum]:
+    """Return allowed forward target statuses from `current_status`."""
+    if not isinstance(current_status, AlertStatusEnum):
+        return frozenset()
+    return ALERT_ALLOWED_TRANSITIONS.get(current_status, frozenset())
 
 
 def get_allowed_next_alert_statuses(
     current_status: AlertStatusEnum,
 ) -> List[AlertStatusEnum]:
-    """Return deterministic list of valid non-identity next Alert lifecycle statuses."""
-    allowed = ALLOWED_ALERT_STATUS_TRANSITIONS.get(current_status, frozenset())
-    return [s for s in AlertStatusEnum if s in allowed]
+    """Return deterministic ordered list of valid non-identity next Alert statuses."""
+    allowed = ALERT_ALLOWED_TRANSITIONS.get(current_status, frozenset())
+    return [status for status in AlertStatusEnum if status in allowed]
 
 
-def _normalize_single_host_candidate(value: Any, *, field_name: str) -> Optional[str]:
-    """Validate and canonicalize one optional host candidate, rejecting sentinels."""
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise AlertContractValidationError(f"{field_name} must be a string")
-    if has_unsafe_control_chars(value):
-        raise AlertContractValidationError(
-            f"{field_name} must not contain unsafe control characters"
-        )
-    cleaned = value.strip().lower()
-    if not cleaned:
-        return None
-    if len(cleaned) > MAX_HOST_LENGTH:
-        raise AlertContractValidationError(
-            f"{field_name} must not exceed {MAX_HOST_LENGTH} characters"
-        )
-    if cleaned in SENTINEL_HOST_VALUES:
-        return None
-    return cleaned
-
-
-def normalize_alert_host(
-    primary_host: Any = None,
-    *,
-    fallback_ref_host: Any = None,
-) -> str:
-    """
-    Resolve canonical lowercase host following precedence:
-      NormalizedEvent.host -> source_event_ref.host.
-
-    Rejects empty, sentinel ('unknown', '-', '(empty)', 'null', 'none', 'n/a'),
-    oversized, or control-character hostnames so unrelated unattributed events
-    never silently collapse into a shared dedup or incident bucket.
-    """
-    resolved = _normalize_single_host_candidate(primary_host, field_name="host")
-    if resolved is None:
-        resolved = _normalize_single_host_candidate(
-            fallback_ref_host, field_name="source_event_ref.host"
-        )
-    if resolved is None:
-        raise AlertContractValidationError(
-            "host is missing or sentinel; cannot safely derive canonical host identity"
-        )
-    return resolved
-
-
-def parse_alert_utc_timestamp(
-    value: Any, *, field_name: str = "timestamp"
-) -> Tuple[datetime, str, float]:
-    """
-    Parse an explicit-timezone ISO 8601 string or aware datetime into
-    `(utc_datetime, canonical_utc_iso_ms, utc_epoch_seconds)`.
-
-    Strictly rejects timezone-naive datetimes/strings, booleans, numbers,
-    blank strings, and malformed values rather than silently coercing to epoch 0.
-    """
-    if isinstance(value, bool):
-        raise AlertContractValidationError(f"{field_name} must not be a boolean")
-    if isinstance(value, datetime):
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise AlertContractValidationError(
-                f"{field_name} datetime must include explicit UTC/timezone info"
-            )
-        utc_dt = value.astimezone(timezone.utc)
-    elif isinstance(value, str):
-        if has_unsafe_control_chars(value):
-            raise AlertContractValidationError(
-                f"{field_name} must not contain unsafe control characters"
-            )
-        stripped = value.strip()
-        if not stripped:
-            raise AlertContractValidationError(f"{field_name} must not be empty")
-        normalized = stripped[:-1] + "+00:00" if stripped.endswith("Z") else stripped
-        try:
-            parsed = datetime.fromisoformat(normalized)
-        except ValueError as exc:
-            raise AlertContractValidationError(
-                f"{field_name} must be a valid ISO 8601 timestamp"
-            ) from exc
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise AlertContractValidationError(
-                f"{field_name} must include 'Z' or an explicit timezone offset"
-            )
-        utc_dt = parsed.astimezone(timezone.utc)
-    else:
-        raise AlertContractValidationError(
-            f"{field_name} must be an ISO 8601 string or aware datetime"
-        )
-
-    ms = utc_dt.microsecond // 1000
-    canonical_iso = utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
-    return utc_dt, canonical_iso, utc_dt.timestamp()
-
-
-def _has_present_timestamp_input(value: Any) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, str) and not value.strip():
-        return False
-    return True
-
-
-def resolve_alert_timestamp(
-    *,
-    event_timestamp: Any = None,
-    source_event_ref_timestamp: Any = None,
-    created_at: Any = None,
-) -> Tuple[datetime, str, float]:
-    """
-    Resolve effective Alert timestamp using agreed Week 7 precedence:
-      DetectionResultRecord.event_timestamp -> source_event_ref.timestamp -> created_at.
-
-    Blank or None higher-precedence fields fall through cleanly; explicit
-    malformed/naive strings fail loudly instead of masking corrupt inputs.
-    """
-    candidates = (
-        ("event_timestamp", event_timestamp),
-        ("source_event_ref.timestamp", source_event_ref_timestamp),
-        ("created_at", created_at),
+def is_valid_alert_transition(
+    current_status: AlertStatusEnum,
+    target_status: AlertStatusEnum,
+) -> bool:
+    """Validate an explicit forward alert status transition against `ALERT_ALLOWED_TRANSITIONS`."""
+    return is_valid_fsm_transition(
+        ALERT_ALLOWED_TRANSITIONS, current_status, target_status
     )
-    for field_name, candidate in candidates:
-        if _has_present_timestamp_input(candidate):
-            return parse_alert_utc_timestamp(candidate, field_name=field_name)
-    raise AlertContractValidationError(
-        "No valid timestamp available across event_timestamp, source_event_ref.timestamp, or created_at"
+
+
+def is_valid_alert_status_transition(
+    current_status: AlertStatusEnum,
+    target_status: AlertStatusEnum,
+) -> bool:
+    """Validate an Alert transition allowing explicit idempotent same-status no-ops."""
+    if not isinstance(current_status, AlertStatusEnum) or not isinstance(
+        target_status, AlertStatusEnum
+    ):
+        return False
+    if current_status == target_status:
+        return True
+    return target_status in ALERT_ALLOWED_TRANSITIONS.get(
+        current_status, frozenset()
     )
 
 
 def validate_detector_id_token(value: Any) -> str:
-    """Validate canonical detector identifier against Week 6 _DETECTOR_ID_PATTERN."""
-    if not isinstance(value, str):
-        raise AlertContractValidationError("detector_id must be a string")
-    if has_unsafe_control_chars(value):
-        raise AlertContractValidationError(
-            "detector_id must not contain unsafe control characters"
-        )
-    cleaned = value.strip()
-    if (
-        not cleaned
-        or len(cleaned) > MAX_DETECTOR_ID_LENGTH
-        or not _DETECTOR_ID_PATTERN.match(cleaned)
-    ):
-        raise AlertContractValidationError(
-            "detector_id must be 1-128 safe identifier characters"
-        )
-    return cleaned
+    """Validate canonical detector identifier using unified `normalize_canonical_detector_id`."""
+    return normalize_canonical_detector_id(value)
 
 
 def validate_rule_family_token(
     value: Any, *, field_name: str = "rule_family"
 ) -> Optional[str]:
-    """Validate normalized lowercase rule_family token when supplied."""
+    """Validate normalized lowercase `rule_family` token when supplied."""
     cleaned = _clean_optional_str(value, field_name)
     if cleaned is None:
         return None
@@ -292,32 +183,6 @@ def validate_rule_family_token(
     return lowered
 
 
-def compute_alert_dedup_bucket(
-    timestamp_epoch: float,
-    dedup_window_seconds: int = DEFAULT_ALERT_DEDUP_WINDOW_SECONDS,
-) -> int:
-    """Compute integer time bucket `floor(timestamp / dedup_window_seconds)`."""
-    if isinstance(timestamp_epoch, bool) or not isinstance(
-        timestamp_epoch, (int, float)
-    ):
-        raise AlertContractValidationError("timestamp_epoch must be a finite number")
-    epoch_val = float(timestamp_epoch)
-    if not math.isfinite(epoch_val):
-        raise AlertContractValidationError("timestamp_epoch must be finite")
-    if isinstance(dedup_window_seconds, bool) or not isinstance(
-        dedup_window_seconds, int
-    ):
-        raise AlertContractValidationError("dedup_window_seconds must be an integer")
-    if (
-        dedup_window_seconds < MIN_ALERT_DEDUP_WINDOW_SECONDS
-        or dedup_window_seconds > MAX_ALERT_DEDUP_WINDOW_SECONDS
-    ):
-        raise AlertContractValidationError(
-            f"dedup_window_seconds must be between {MIN_ALERT_DEDUP_WINDOW_SECONDS} and {MAX_ALERT_DEDUP_WINDOW_SECONDS}"
-        )
-    return math.floor(epoch_val / dedup_window_seconds)
-
-
 def build_alert_dedup_hash(
     detector_id: str,
     host: str,
@@ -326,19 +191,21 @@ def build_alert_dedup_hash(
     dedup_window_seconds: int = DEFAULT_ALERT_DEDUP_WINDOW_SECONDS,
 ) -> Tuple[str, int]:
     """
-    Compute the canonical Week 7 Alert deduplication key:
-      sha256(detector_id + host + floor(timestamp / dedup_window_seconds))
-
-    Returns `(sha256_hex_digest, dedup_bucket_index)`.
+    Compute `(sha256_hex_digest, dedup_bucket_index)` using literal concatenation
+    `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))`.
+    Note: Day 44 ADR will freeze concatenation vs `compute_alert_dedup_hash`'s
+    `|`-delimited digest prior to `010_create_alerts.sql` implementation.
     """
     clean_detector = validate_detector_id_token(detector_id)
     clean_host = normalize_alert_host(host)
     if isinstance(timestamp, (str, datetime)):
-        _, _, epoch_val = parse_alert_utc_timestamp(timestamp, field_name="timestamp")
+        epoch_val = parse_utc_epoch_seconds(timestamp, field_name="timestamp")
     elif isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool):
         epoch_val = float(timestamp)
-        if not math.isfinite(epoch_val):
-            raise AlertContractValidationError("timestamp epoch must be finite")
+        if not math.isfinite(epoch_val) or epoch_val < 0:
+            raise AlertContractValidationError(
+                "timestamp epoch must be finite and non-negative"
+            )
     else:
         raise AlertContractValidationError(
             "timestamp must be an ISO 8601 string, aware datetime, or finite UTC epoch"
@@ -352,91 +219,19 @@ def build_alert_dedup_hash(
     return digest, bucket
 
 
-def build_alert_dedup_redis_key(dedup_hash: str) -> str:
-    """
-    Build the canonical Redis dedup key `autosoc:dedup:alert:<sha256>`.
-    Matches RedisService key-safety discipline (no raw payload content).
-    """
-    if not isinstance(dedup_hash, str):
-        raise AlertContractValidationError("dedup_hash must be a string")
-    cleaned = dedup_hash.strip().lower()
-    if _SHA256_PATTERN.fullmatch(cleaned):
-        cleaned = cleaned.split(":", 1)[1]
-    if not _HEX64_RE.fullmatch(cleaned):
-        raise AlertContractValidationError(
-            "dedup_hash must be a 64-character lowercase hexadecimal SHA-256 digest"
-        )
-    return f"{ALERT_DEDUP_REDIS_PREFIX}:{cleaned}"
+class AlertSortFieldEnum(str, Enum):
+    """Canonical allowlisted sortable columns aligned with frontend `AlertSortField`."""
 
-
-def reject_non_canonical_lifecycle_payload(
-    data: Any,
-    *,
-    allowed_values: FrozenSet[str],
-    enum_label: str,
-) -> Any:
-    """Shared strict pre-validator blocking silent coercion on PATCH /status bodies."""
-    if not isinstance(data, dict):
-        return data
-    allowed_csv = ", ".join(sorted(allowed_values))
-    raw_status = data.get("status")
-    if isinstance(raw_status, str) and raw_status not in allowed_values:
-        raise ValueError(
-            f"status must be one of canonical lowercase values: {allowed_csv} ({enum_label})"
-        )
-    if "expected_previous_status" in data:
-        raw_expected = data.get("expected_previous_status")
-        if raw_expected is not None and (
-            isinstance(raw_expected, bool)
-            or not isinstance(raw_expected, str)
-            or raw_expected not in allowed_values
-        ):
-            raise ValueError(
-                f"expected_previous_status must be one of canonical lowercase values: {allowed_csv}"
-            )
-    raw_reason = data.get("reason")
-    if isinstance(raw_reason, str) and len(raw_reason) > MAX_LIFECYCLE_REASON_LENGTH:
-        raise ValueError(
-            f"reason must be at most {MAX_LIFECYCLE_REASON_LENGTH} characters"
-        )
-    return data
-
-
-def normalize_lifecycle_reason(reason: Optional[str]) -> Optional[str]:
-    """Validate and trim lifecycle audit reason strings without unsafe control chars."""
-    if reason is None:
-        return None
-    if has_unsafe_control_chars(reason):
-        raise ValueError("reason must not contain unsafe control characters")
-    stripped = reason.strip()
-    if not stripped:
-        return None
-    if len(stripped) > MAX_LIFECYCLE_REASON_LENGTH:
-        raise ValueError(
-            f"reason must be at most {MAX_LIFECYCLE_REASON_LENGTH} characters"
-        )
-    return stripped
-
-
-def validate_severity_and_range_inputs(
-    data: Any, *, int_fields: Tuple[str, ...], str_fields: Tuple[str, ...]
-) -> Any:
-    """Pre-normalize boolean-int rejection and blank-string coercion on query params."""
-    if not isinstance(data, dict):
-        return data
-    cleaned = dict(data)
-    for int_field in int_fields:
-        if int_field in cleaned and isinstance(cleaned[int_field], bool):
-            raise ValueError(f"{int_field} must be an integer")
-    for str_field in str_fields:
-        val = cleaned.get(str_field)
-        if isinstance(val, str) and not val.strip():
-            cleaned[str_field] = None
-    return cleaned
+    CREATED_AT = "created_at"
+    FIRST_SEEN = "first_seen"
+    LAST_SEEN = "last_seen"
+    SEVERITY = "severity"
+    DETECTION_COUNT = "detection_count"
+    STATUS = "status"
 
 
 class AlertSortField(str, Enum):
-    """Allowlisted sortable fields on proposed `alerts` endpoints."""
+    """Compatibility sort field aliases matching `AlertContractResponse` timestamp names."""
 
     CREATED_AT = "created_at"
     FIRST_SEEN_AT = "first_seen_at"
@@ -444,6 +239,61 @@ class AlertSortField(str, Enum):
     SEVERITY = "severity"
     COUNT = "count"
     STATUS = "status"
+
+
+ALERT_SORT_TO_COLUMN_NAME: Dict[AlertSortFieldEnum, str] = {
+    field: field.value for field in AlertSortFieldEnum
+}
+
+
+class AlertDedupInput(BaseModel):
+    """Validated input contract for computing deterministic alert deduplication keys."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    detector_id: str
+    host: str
+    timestamp: str
+    dedup_window_seconds: int = Field(
+        default=DEFAULT_ALERT_DEDUP_WINDOW_SECONDS,
+        ge=MIN_ALERT_DEDUP_WINDOW_SECONDS,
+        le=MAX_ALERT_DEDUP_WINDOW_SECONDS,
+    )
+    allow_unknown_sentinel: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_booleans(cls, data: Any) -> Any:
+        return reject_boolean_int_fields(data, ("dedup_window_seconds",))
+
+    @model_validator(mode="after")
+    def _normalize_and_validate(self) -> "AlertDedupInput":
+        self.detector_id = normalize_canonical_detector_id(self.detector_id)
+        self.host = normalize_alert_host(
+            self.host, allow_unknown_sentinel=self.allow_unknown_sentinel
+        )
+        normalized_ts = _parse_utc_query_timestamp(self.timestamp, "timestamp")
+        if normalized_ts is None:
+            raise ValueError("timestamp must not be empty")
+        parse_utc_epoch_seconds(normalized_ts, field_name="timestamp")
+        self.timestamp = normalized_ts
+        self.dedup_window_seconds = _validate_int_bound(
+            self.dedup_window_seconds,
+            "dedup_window_seconds",
+            min_val=MIN_ALERT_DEDUP_WINDOW_SECONDS,
+            max_val=MAX_ALERT_DEDUP_WINDOW_SECONDS,
+        )
+        return self
+
+    def compute_dedup_hash(self) -> str:
+        """Compute deterministic SHA-256 alert dedup key from validated fields."""
+        return compute_alert_dedup_hash(
+            detector_id=self.detector_id,
+            host=self.host,
+            timestamp=self.timestamp,
+            dedup_window_seconds=self.dedup_window_seconds,
+            allow_unknown_sentinel=self.allow_unknown_sentinel,
+        )
 
 
 class AlertLinkedEventSummary(BaseModel):
@@ -476,12 +326,60 @@ class AlertLifecycleHistoryEntry(BaseModel):
     reason: Optional[str] = None
 
 
+class AlertResponse(BaseModel):
+    """Canonical Week 7 Alert API DTO aligned with `frontend/src/types/index.ts`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    alert_id: str
+    detector_id: str
+    detector_type: DetectorTypeEnum
+    rule_name: str = Field(min_length=1, max_length=MAX_RULE_NAME_LENGTH)
+    rule_family: Optional[str] = Field(
+        default=None,
+        max_length=MAX_RULE_FAMILY_LENGTH,
+        description="Proposed incident grouping family key pending Day 43 team ADR sign-off",
+    )
+    severity: int = Field(ge=1, le=5)
+    status: AlertStatusEnum
+    host: str = Field(min_length=1, max_length=MAX_HOST_LENGTH)
+    source_ip: Optional[str] = None
+    destination_ip: Optional[str] = None
+    user: Optional[str] = None
+    dedup_hash: str = Field(min_length=64, max_length=64)
+    dedup_window_seconds: int = Field(
+        default=DEFAULT_ALERT_DEDUP_WINDOW_SECONDS,
+        ge=MIN_ALERT_DEDUP_WINDOW_SECONDS,
+        le=MAX_ALERT_DEDUP_WINDOW_SECONDS,
+    )
+    detection_count: int = Field(default=1, ge=1)
+    first_seen: str
+    last_seen: str
+    incident_id: Optional[str] = None
+    assigned_to: Optional[str] = Field(default=None, max_length=MAX_ASSIGNEE_LENGTH)
+    notes: Optional[str] = Field(default=None, max_length=MAX_NOTES_LENGTH)
+    latest_detection_result_id: Optional[str] = None
+    created_at: str
+    updated_at: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_booleans(cls, data: Any) -> Any:
+        return reject_boolean_int_fields(
+            data, ("severity", "dedup_window_seconds", "detection_count")
+        )
+
+
+class AlertDetailResponse(AlertResponse):
+    """Canonical expanded Alert detail DTO with provenance links without raw payloads."""
+
+    evidence_summary: List[EvidenceItem] = Field(default_factory=list)
+    linked_detection_result_ids: List[str] = Field(default_factory=list)
+    status_history_count: int = Field(default=0, ge=0)
+
+
 class AlertContractResponse(BaseModel):
-    """
-    Proposed canonical Week 7 Alert API DTO (snake_case).
-    Reconciles detection-pipeline.md §3.6, phase2-implementation-plan.md Week 7,
-    and Week 6 DetectionResultRecord outputs.
-    """
+    """Extended Week 7 Alert DTO preserving legacy `detection-pipeline.md` §3.6 fields."""
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
@@ -501,7 +399,7 @@ class AlertContractResponse(BaseModel):
     rule_family: Optional[str] = Field(
         default=None,
         max_length=MAX_RULE_FAMILY_LENGTH,
-        description="Proposed incident grouping family (pending Day 43 ADR for Sigma UUIDs)",
+        description="Proposed incident grouping family (pending Day 43 UUID ADR lock)",
     )
     rule_id: Optional[str] = Field(default=None, max_length=MAX_RULE_ID_LENGTH)
     model_id: Optional[str] = Field(default=None, max_length=MAX_DETECTOR_ID_LENGTH)
@@ -539,54 +437,55 @@ class AlertContractResponse(BaseModel):
 
 
 class AlertQueryParams(BaseModel):
-    """Validated query parameters for proposed `GET /api/v1/alerts`."""
+    """Unified bounded query contract for planned `GET /api/v1/alerts`."""
 
     model_config = ConfigDict(extra="forbid")
 
     status: Optional[AlertStatusEnum] = None
     severity: Optional[int] = Field(default=None, ge=1, le=5)
     min_severity: Optional[int] = Field(default=None, ge=1, le=5)
-    host: Optional[str] = None
     detector_id: Optional[str] = None
+    rule_id: Optional[str] = None
     rule_family: Optional[str] = None
-    start_time: Optional[str] = None
-    end_time: Optional[str] = None
+    host: Optional[str] = None
+    incident_id: Optional[str] = None
+    assigned_to: Optional[str] = None
     since: Optional[str] = Field(
         default=None,
         description="Incremental lower-bound UTC cursor for real-time alert retrieval",
     )
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
     search: Optional[str] = None
-    sort_by: AlertSortField = AlertSortField.LAST_SEEN_AT
+    sort_by: Union[AlertSortFieldEnum, AlertSortField] = AlertSortFieldEnum.CREATED_AT
     sort_order: SortOrderEnum = SortOrderEnum.DESC
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
 
     @model_validator(mode="before")
     @classmethod
-    def _pre_normalize(cls, data: Any) -> Any:
-        return validate_severity_and_range_inputs(
+    def _pre_normalize_inputs(cls, data: Any) -> Any:
+        return pre_normalize_query_dict(
             data,
             int_fields=("severity", "min_severity", "limit", "offset"),
-            str_fields=(
-                "status",
-                "host",
+            enum_fields=("status", "sort_by", "sort_order"),
+            opt_str_fields=(
                 "detector_id",
+                "rule_id",
                 "rule_family",
+                "host",
+                "incident_id",
+                "assigned_to",
+                "since",
                 "start_time",
                 "end_time",
-                "since",
                 "search",
-                "sort_by",
-                "sort_order",
             ),
         )
 
     @model_validator(mode="after")
     def _validate_all(self) -> "AlertQueryParams":
-        status_raw = (
-            self.status.lower() if isinstance(self.status, str) else self.status
-        )
-        self.status = _validate_enum_field(status_raw, AlertStatusEnum, "status")
+        self.status = _validate_enum_field(self.status, AlertStatusEnum, "status")
         if self.severity is not None:
             self.severity = _validate_int_bound(
                 self.severity, "severity", min_val=1, max_val=5
@@ -595,49 +494,37 @@ class AlertQueryParams(BaseModel):
             self.min_severity = _validate_int_bound(
                 self.min_severity, "min_severity", min_val=1, max_val=5
             )
-        if (
-            self.severity is not None
-            and self.min_severity is not None
-            and self.min_severity > self.severity
-        ):
-            raise ValueError("min_severity must be less than or equal to severity")
+        enforce_severity_filter_bounds(self.severity, self.min_severity)
+
+        if self.detector_id is not None:
+            self.detector_id = normalize_canonical_detector_id(self.detector_id)
+        if self.rule_id is not None:
+            self.rule_id = normalize_canonical_detector_id(self.rule_id)
+        if self.rule_family is not None:
+            self.rule_family = validate_rule_family_token(self.rule_family)
 
         cleaned_host = _clean_sanitized_filter_str(
             self.host, "host", max_length=MAX_HOST_LENGTH
         )
         self.host = cleaned_host.lower() if cleaned_host is not None else None
-
-        if self.detector_id is not None:
-            self.detector_id = validate_detector_id_token(self.detector_id)
-        if self.rule_family is not None:
-            self.rule_family = validate_rule_family_token(self.rule_family)
-
-        self.start_time = _parse_utc_query_timestamp(self.start_time, "start_time")
-        self.end_time = _parse_utc_query_timestamp(self.end_time, "end_time")
+        self.incident_id = validate_optional_uuid_v4(self.incident_id, "incident_id")
+        self.assigned_to = clean_bounded_text(
+            self.assigned_to, "assigned_to", max_length=MAX_ASSIGNEE_LENGTH
+        )
+        self.start_time, self.end_time = validate_utc_time_range(
+            self.start_time, self.end_time
+        )
         self.since = _parse_utc_query_timestamp(self.since, "since")
-        if self.start_time is not None and self.end_time is not None:
-            if self.start_time > self.end_time:
-                raise ValueError("start_time must be less than or equal to end_time")
-
-        self.search = _clean_sanitized_filter_str(
-            self.search, "search", max_length=MAX_SEARCH_LENGTH
+        self.search = normalize_search_filter(self.search, max_length=MAX_SEARCH_LENGTH)
+        self.sort_by = validate_dual_sort_enum(
+            self.sort_by,
+            AlertSortFieldEnum,
+            AlertSortField,
+            "sort_by",
+            AlertSortFieldEnum.CREATED_AT,
         )
-
-        sort_by_raw = (
-            self.sort_by.lower() if isinstance(self.sort_by, str) else self.sort_by
-        )
-        self.sort_by = (
-            _validate_enum_field(sort_by_raw, AlertSortField, "sort_by")
-            or AlertSortField.LAST_SEEN_AT
-        )
-        sort_order_raw = (
-            self.sort_order.lower()
-            if isinstance(self.sort_order, str)
-            else self.sort_order
-        )
-        self.sort_order = (
-            _validate_enum_field(sort_order_raw, SortOrderEnum, "sort_order")
-            or SortOrderEnum.DESC
+        self.sort_order = validate_sort_enum(
+            self.sort_order, SortOrderEnum, "sort_order", SortOrderEnum.DESC
         )
         self.limit = _validate_int_bound(
             self.limit, "limit", min_val=1, max_val=MAX_QUERY_LIMIT
@@ -649,11 +536,11 @@ class AlertQueryParams(BaseModel):
 
 
 class AlertListResponse(BaseModel):
-    """Bounded paginated response for proposed `GET /api/v1/alerts`."""
+    """Bounded, paginated list of alerts."""
 
     model_config = ConfigDict(extra="forbid")
 
-    items: List[AlertContractResponse]
+    items: List[Union[AlertResponse, AlertContractResponse]]
     count: int = Field(ge=0)
     total: int = Field(default=0, ge=0)
     limit: int = Field(ge=1, le=MAX_QUERY_LIMIT)
@@ -662,35 +549,48 @@ class AlertListResponse(BaseModel):
 
 
 class AlertStatusUpdateRequest(BaseModel):
-    """Validated payload for proposed `PATCH /api/v1/alerts/{alert_id}/status`."""
+    """Strict status update payload for `PATCH /api/v1/alerts/{alert_id}/status`."""
 
     model_config = ConfigDict(extra="forbid")
 
     status: AlertStatusEnum
-    reason: Optional[str] = Field(default=None, max_length=MAX_LIFECYCLE_REASON_LENGTH)
     expected_previous_status: Optional[AlertStatusEnum] = None
+    reason: Optional[str] = Field(default=None, max_length=MAX_LIFECYCLE_REASON_LENGTH)
+    assigned_to: Optional[str] = Field(default=None, max_length=MAX_ASSIGNEE_LENGTH)
+    notes: Optional[str] = Field(default=None, max_length=MAX_NOTES_LENGTH)
 
     @model_validator(mode="before")
     @classmethod
     def _reject_coercion(cls, data: Any) -> Any:
-        return reject_non_canonical_lifecycle_payload(
+        return validate_strict_canonical_status_payload(
             data,
-            allowed_values=frozenset(s.value for s in AlertStatusEnum),
-            enum_label="AlertStatusEnum",
+            AlertStatusEnum,
+            max_reason_length=MAX_LIFECYCLE_REASON_LENGTH,
         )
 
     @model_validator(mode="after")
-    def _validate_reason(self) -> "AlertStatusUpdateRequest":
-        self.reason = normalize_lifecycle_reason(self.reason)
+    def _validate_text_fields(self) -> "AlertStatusUpdateRequest":
+        self.reason = clean_bounded_text(
+            self.reason, "reason", max_length=MAX_LIFECYCLE_REASON_LENGTH
+        )
+        self.assigned_to = clean_bounded_text(
+            self.assigned_to, "assigned_to", max_length=MAX_ASSIGNEE_LENGTH
+        )
+        self.notes = clean_bounded_text(
+            self.notes,
+            "notes",
+            max_length=MAX_NOTES_LENGTH,
+            allow_multiline_tabs=True,
+        )
         return self
 
 
 class AlertStatusUpdateResponse(BaseModel):
-    """Response emitted after updating Alert triage status."""
+    """Response emitted after a validated alert status transition."""
 
     model_config = ConfigDict(extra="forbid")
 
-    alert: AlertContractResponse
+    alert: Union[AlertResponse, AlertContractResponse]
     previous_status: AlertStatusEnum
     current_status: AlertStatusEnum
     transitioned: bool
@@ -698,8 +598,40 @@ class AlertStatusUpdateResponse(BaseModel):
     history_entry: Optional[AlertLifecycleHistoryEntry] = None
 
 
+class PipelineStatsResponse(BaseModel):
+    """Canonical read-only telemetry pipeline summary metrics for `/api/v1/stats/pipeline`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raw_events_total: int = Field(ge=0)
+    normalized_events_total: int = Field(ge=0)
+    detection_results_total: int = Field(ge=0)
+    alerts_total: int = Field(ge=0)
+    open_alerts_total: int = Field(ge=0)
+    incidents_total: int = Field(ge=0)
+    open_incidents_total: int = Field(ge=0)
+    sigma_enabled: bool
+    generated_at: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_booleans(cls, data: Any) -> Any:
+        return reject_boolean_int_fields(
+            data,
+            (
+                "raw_events_total",
+                "normalized_events_total",
+                "detection_results_total",
+                "alerts_total",
+                "open_alerts_total",
+                "incidents_total",
+                "open_incidents_total",
+            ),
+        )
+
+
 class PipelineThroughputStatsResponse(BaseModel):
-    """Proposed read-only contract for `GET /api/v1/stats/pipeline`."""
+    """Extended throughput summary contract preserving per-status/severity breakdowns."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -719,3 +651,55 @@ class PipelineThroughputStatsResponse(BaseModel):
     )
     sigma_runtime_enabled: bool = False
     generated_at: str
+
+
+__all__ = [
+    "ALERT_ALLOWED_TRANSITIONS",
+    "ALERT_CONTRACT_STATUS",
+    "ALERT_DEDUP_REDIS_KEY_PREFIX",
+    "ALERT_DEDUP_REDIS_PREFIX",
+    "ALERT_SORT_TO_COLUMN_NAME",
+    "ALLOWED_ALERT_STATUS_TRANSITIONS",
+    "Alert",
+    "AlertContractResponse",
+    "AlertContractValidationError",
+    "AlertDedupInput",
+    "AlertDetailResponse",
+    "AlertLifecycleHistoryEntry",
+    "AlertLinkedEventSummary",
+    "AlertListResponse",
+    "AlertQueryParams",
+    "AlertResponse",
+    "AlertSortField",
+    "AlertSortFieldEnum",
+    "AlertStatusEnum",
+    "AlertStatusUpdateRequest",
+    "AlertStatusUpdateResponse",
+    "DEFAULT_ALERT_DEDUP_WINDOW_SECONDS",
+    "DetectorTypeEnum",
+    "EvidenceItem",
+    "MAX_ALERT_DEDUP_WINDOW_SECONDS",
+    "MIN_ALERT_DEDUP_WINDOW_SECONDS",
+    "PipelineStatsResponse",
+    "PipelineThroughputStatsResponse",
+    "SENTINEL_HOST_VALUES",
+    "SourceEventRef",
+    "UNTRUSTED_HOST_SENTINELS",
+    "build_alert_dedup_hash",
+    "build_alert_dedup_redis_key",
+    "compute_alert_dedup_bucket",
+    "compute_alert_dedup_hash",
+    "format_canonical_utc_iso",
+    "get_allowed_alert_next_statuses",
+    "get_allowed_next_alert_statuses",
+    "is_valid_alert_status_transition",
+    "is_valid_alert_transition",
+    "normalize_alert_host",
+    "normalize_canonical_detector_id",
+    "parse_alert_utc_timestamp",
+    "parse_utc_epoch_seconds",
+    "resolve_alert_timestamp",
+    "resolve_detection_timestamp_strict",
+    "validate_detector_id_token",
+    "validate_rule_family_token",
+]

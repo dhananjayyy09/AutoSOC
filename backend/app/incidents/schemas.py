@@ -1,37 +1,53 @@
 """
-AutoSOC - Week 7 Day 43 Canonical Incident Contracts & Lifecycle Validation Policy
+AutoSOC Week 7 Day 43 - Canonical Incident Contracts & FSM Helpers
+==================================================================
 
-Defines proposed Day 43 backend Incident contracts, lifecycle status enum and
-state-machine rules (`new -> investigating -> contained -> closed` plus
-`investigating -> false_positive`), and pure 15-minute window boundary helpers
-aligned with docs/security/phase2-implementation-plan.md Week 7 and
-docs/security/detection-pipeline.md Section 3.7.
+Contract Status:
+  PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF
 
-Intentional Day 43 boundaries:
-  - Pure contract and validation layer only (no SQL migrations, no ORM models,
-    no runtime incident grouping worker, no Phase 3 LLM triage execution).
-  - Incident grouping runtime remains deferred until DJ and Pranjal freeze
-    deterministic `rule_family` derivation for UUID Sigma `detector_id`s.
+Reconciles both Day 43 integration streams cleanly without duplicate validators:
+  - Uses Stage-3 canonical wire contracts (`IncidentResponse`,
+    `IncidentDetailResponse`, `IncidentSortFieldEnum`) aligned 1:1 with
+    `frontend/src/types/index.ts`.
+  - Preserves Stage-2 contract DTOs (`IncidentContractResponse` with reserved
+    `llm_triage_summary=None` & `llm_recommended_actions=[]` fields,
+    `IncidentContractDetailResponse`, `IncidentLifecycleHistoryEntry`,
+    `IncidentSortField`) and 15m (`900s`) grouping window helper.
+  - Performs zero clustering/grouping runtime, DB writes, or route registration.
 """
 
 from __future__ import annotations
 
 from enum import Enum
 import math
-from typing import Any, Dict, FrozenSet, List, Optional
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.alerts.schemas import (
+from app.alerts._contract_utils import (
+    MAX_ALERT_TITLE_LENGTH,
+    MAX_ASSIGNEE_LENGTH,
+    MAX_NOTES_LENGTH,
     MAX_RULE_FAMILY_LENGTH,
-    AlertContractResponse,
+    clean_bounded_text,
+    enforce_severity_filter_bounds,
+    normalize_search_filter,
+    pre_normalize_query_dict,
+    reject_boolean_int_fields,
+    validate_dual_sort_enum,
+    validate_sort_enum,
+    validate_strict_canonical_status_payload,
+    validate_utc_time_range,
+)
+from app.alerts.dedup_contract import (
     AlertContractValidationError,
+    parse_utc_epoch_seconds,
+)
+from app.alerts.schemas import (
+    AlertContractResponse,
     AlertLinkedEventSummary,
-    normalize_lifecycle_reason,
-    parse_alert_utc_timestamp,
-    reject_non_canonical_lifecycle_payload,
+    AlertResponse,
     validate_rule_family_token,
-    validate_severity_and_range_inputs,
 )
 from app.detection.contracts import MAX_LIFECYCLE_REASON_LENGTH
 from app.events.query_contract import (
@@ -40,20 +56,22 @@ from app.events.query_contract import (
     MAX_HOST_LENGTH,
     MAX_QUERY_LIMIT,
     MAX_QUERY_OFFSET,
+    MAX_SEARCH_LENGTH,
     SortOrderEnum,
     _clean_sanitized_filter_str,
-    _parse_utc_query_timestamp,
     _validate_enum_field,
     _validate_int_bound,
 )
 
-INCIDENT_GROUPING_WINDOW_SECONDS = 900  # 15 minutes per phase2-implementation-plan.md
-MAX_INCIDENT_TITLE_LENGTH = 255
+INCIDENT_CONTRACT_STATUS = "PROPOSED_PENDING_CROSS_DEVELOPER_SIGN_OFF"
+INCIDENT_GROUPING_WINDOW_SECONDS = 900
+MAX_INCIDENT_TITLE_LENGTH = MAX_ALERT_TITLE_LENGTH
+MAX_INCIDENT_DESCRIPTION_LENGTH = 2_000
 MAX_INCIDENT_SUMMARY_LENGTH = 4_096
 
 
 class IncidentStatusEnum(str, Enum):
-    """Canonical Week 7 Incident lifecycle states per phase2-implementation-plan.md."""
+    """Canonical Week 7 incident investigation lifecycle states."""
 
     NEW = "new"
     INVESTIGATING = "investigating"
@@ -62,43 +80,63 @@ class IncidentStatusEnum(str, Enum):
     FALSE_POSITIVE = "false_positive"
 
 
-ALLOWED_INCIDENT_STATUS_TRANSITIONS: Dict[
+INCIDENT_ALLOWED_TRANSITIONS: Dict[
     IncidentStatusEnum, FrozenSet[IncidentStatusEnum]
 ] = {
     IncidentStatusEnum.NEW: frozenset({IncidentStatusEnum.INVESTIGATING}),
     IncidentStatusEnum.INVESTIGATING: frozenset(
-        {IncidentStatusEnum.CONTAINED, IncidentStatusEnum.FALSE_POSITIVE}
+        {
+            IncidentStatusEnum.CONTAINED,
+            IncidentStatusEnum.FALSE_POSITIVE,
+        }
     ),
     IncidentStatusEnum.CONTAINED: frozenset({IncidentStatusEnum.CLOSED}),
     IncidentStatusEnum.CLOSED: frozenset(),
     IncidentStatusEnum.FALSE_POSITIVE: frozenset(),
 }
+ALLOWED_INCIDENT_STATUS_TRANSITIONS: Mapping[
+    IncidentStatusEnum, FrozenSet[IncidentStatusEnum]
+] = INCIDENT_ALLOWED_TRANSITIONS
+
+
+def get_allowed_incident_next_statuses(
+    current_status: IncidentStatusEnum,
+) -> FrozenSet[IncidentStatusEnum]:
+    """Return allowed forward target statuses from `current_status`."""
+    if not isinstance(current_status, IncidentStatusEnum):
+        return frozenset()
+    return INCIDENT_ALLOWED_TRANSITIONS.get(current_status, frozenset())
+
+
+def get_allowed_next_incident_statuses(
+    current_status: IncidentStatusEnum,
+) -> List[IncidentStatusEnum]:
+    """Return ordered list of valid non-identity next Incident statuses."""
+    allowed = INCIDENT_ALLOWED_TRANSITIONS.get(current_status, frozenset())
+    return [status for status in IncidentStatusEnum if status in allowed]
 
 
 def is_valid_incident_transition(
     current_status: IncidentStatusEnum,
     target_status: IncidentStatusEnum,
     *,
-    allow_idempotent: bool = True,
+    allow_idempotent: bool = False,
 ) -> bool:
     """
     Validate permitted Week 7 incident transitions:
-      new -> investigating -> contained -> closed
-      investigating -> false_positive
+      `new -> investigating -> contained -> closed` and `investigating -> false_positive`.
+    Defaults to forward-only strict FSM; callers performing idempotent PATCH checks
+    may pass `allow_idempotent=True`.
     """
+    if not isinstance(current_status, IncidentStatusEnum) or not isinstance(
+        target_status, IncidentStatusEnum
+    ):
+        return False
     if current_status == target_status:
         return allow_idempotent
-    return target_status in ALLOWED_INCIDENT_STATUS_TRANSITIONS.get(
+    return target_status in INCIDENT_ALLOWED_TRANSITIONS.get(
         current_status, frozenset()
     )
-
-
-def get_allowed_next_incident_statuses(
-    current_status: IncidentStatusEnum,
-) -> List[IncidentStatusEnum]:
-    """Return ordered list of valid next non-identity Incident statuses."""
-    allowed = ALLOWED_INCIDENT_STATUS_TRANSITIONS.get(current_status, frozenset())
-    return [s for s in IncidentStatusEnum if s in allowed]
 
 
 def is_within_incident_grouping_window(
@@ -121,19 +159,29 @@ def is_within_incident_grouping_window(
     def _to_epoch(val: Any, name: str) -> float:
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             num = float(val)
-            if not math.isfinite(num):
-                raise AlertContractValidationError(f"{name} must be finite")
+            if not math.isfinite(num) or num < 0:
+                raise AlertContractValidationError(f"{name} must be finite and non-negative")
             return num
-        _, _, parsed_epoch = parse_alert_utc_timestamp(val, field_name=name)
-        return parsed_epoch
+        return parse_utc_epoch_seconds(val, field_name=name)
 
     anchor_epoch = _to_epoch(anchor_timestamp, "anchor_timestamp")
     candidate_epoch = _to_epoch(candidate_timestamp, "candidate_timestamp")
     return abs(candidate_epoch - anchor_epoch) <= float(window_seconds)
 
 
+class IncidentSortFieldEnum(str, Enum):
+    """Canonical allowlisted sortable columns aligned with frontend `IncidentSortField`."""
+
+    CREATED_AT = "created_at"
+    FIRST_SEEN = "first_seen"
+    LAST_SEEN = "last_seen"
+    SEVERITY = "severity"
+    ALERT_COUNT = "alert_count"
+    STATUS = "status"
+
+
 class IncidentSortField(str, Enum):
-    """Allowlisted sortable fields on proposed `incidents` endpoints."""
+    """Compatibility sort field aliases matching `IncidentContractResponse` timestamp names."""
 
     CREATED_AT = "created_at"
     FIRST_SEEN_AT = "first_seen_at"
@@ -141,6 +189,11 @@ class IncidentSortField(str, Enum):
     SEVERITY = "severity"
     STATUS = "status"
     ALERT_COUNT = "alert_count"
+
+
+INCIDENT_SORT_TO_COLUMN_NAME: Dict[IncidentSortFieldEnum, str] = {
+    field: field.value for field in IncidentSortFieldEnum
+}
 
 
 class IncidentLifecycleHistoryEntry(BaseModel):
@@ -157,12 +210,53 @@ class IncidentLifecycleHistoryEntry(BaseModel):
     reason: Optional[str] = None
 
 
+class IncidentResponse(BaseModel):
+    """Canonical Week 7 Incident API DTO aligned with `frontend/src/types/index.ts`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    incident_id: str
+    title: str = Field(min_length=1, max_length=MAX_INCIDENT_TITLE_LENGTH)
+    description: Optional[str] = Field(
+        default=None, max_length=MAX_INCIDENT_DESCRIPTION_LENGTH
+    )
+    rule_family: Optional[str] = Field(
+        default=None,
+        max_length=MAX_RULE_FAMILY_LENGTH,
+        description="Proposed rule family grouping key pending Day 43 ADR sign-off",
+    )
+    primary_host: Optional[str] = Field(default=None, max_length=MAX_HOST_LENGTH)
+    affected_hosts: List[str] = Field(default_factory=list)
+    severity: int = Field(ge=1, le=5)
+    status: IncidentStatusEnum = IncidentStatusEnum.NEW
+    alert_count: int = Field(default=1, ge=1)
+    first_seen: str
+    last_seen: str
+    grouping_window_seconds: int = Field(
+        default=INCIDENT_GROUPING_WINDOW_SECONDS, ge=1
+    )
+    assigned_to: Optional[str] = Field(default=None, max_length=MAX_ASSIGNEE_LENGTH)
+    notes: Optional[str] = Field(default=None, max_length=MAX_NOTES_LENGTH)
+    created_at: str
+    updated_at: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_booleans(cls, data: Any) -> Any:
+        return reject_boolean_int_fields(
+            data, ("severity", "alert_count", "grouping_window_seconds")
+        )
+
+
+class IncidentDetailResponse(IncidentResponse):
+    """Canonical expanded Incident detail view aligned with `frontend/src/types/index.ts`."""
+
+    linked_alert_ids: List[str] = Field(default_factory=list)
+    alerts: List[Union[AlertResponse, AlertContractResponse]] = Field(default_factory=list)
+
+
 class IncidentContractResponse(BaseModel):
-    """
-    Proposed canonical Week 7 Incident summary DTO (snake_case).
-    Reserves Phase 3 LLM fields as read-only defaults (`None` / `[]`) without
-    enabling or implementing Phase 3 triage.
-    """
+    """Extended Week 7 Incident DTO preserving reserved Phase 3 nullable fields."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -210,57 +304,62 @@ class IncidentContractResponse(BaseModel):
     updated_at: str
 
 
-class IncidentDetailResponse(BaseModel):
-    """Proposed detail DTO for `GET /api/v1/incidents/{incident_id}` with linked alerts/events."""
+class IncidentContractDetailResponse(BaseModel):
+    """Wrapper detail DTO pairing `IncidentContractResponse` with linked alerts/events."""
 
     model_config = ConfigDict(extra="forbid")
 
     incident: IncidentContractResponse
-    alerts: List[AlertContractResponse] = Field(default_factory=list)
+    alerts: List[Union[AlertResponse, AlertContractResponse]] = Field(default_factory=list)
     linked_events: List[AlertLinkedEventSummary] = Field(default_factory=list)
     lifecycle_history: List[IncidentLifecycleHistoryEntry] = Field(default_factory=list)
 
 
 class IncidentQueryParams(BaseModel):
-    """Validated query parameters for proposed `GET /api/v1/incidents`."""
+    """Unified bounded query contract for planned `GET /api/v1/incidents`."""
 
     model_config = ConfigDict(extra="forbid")
 
     status: Optional[IncidentStatusEnum] = None
     severity: Optional[int] = Field(default=None, ge=1, le=5)
     min_severity: Optional[int] = Field(default=None, ge=1, le=5)
-    host: Optional[str] = None
     rule_family: Optional[str] = None
+    host: Optional[str] = None
+    assigned_to: Optional[str] = None
+    assigned_analyst: Optional[str] = None
     start_time: Optional[str] = None
     end_time: Optional[str] = None
-    sort_by: IncidentSortField = IncidentSortField.LAST_SEEN_AT
+    search: Optional[str] = None
+    sort_by: Union[IncidentSortFieldEnum, IncidentSortField] = (
+        IncidentSortFieldEnum.CREATED_AT
+    )
     sort_order: SortOrderEnum = SortOrderEnum.DESC
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
 
     @model_validator(mode="before")
     @classmethod
-    def _pre_normalize(cls, data: Any) -> Any:
-        return validate_severity_and_range_inputs(
+    def _pre_normalize_inputs(cls, data: Any) -> Any:
+        return pre_normalize_query_dict(
             data,
             int_fields=("severity", "min_severity", "limit", "offset"),
-            str_fields=(
-                "status",
-                "host",
+            enum_fields=("status", "sort_by", "sort_order"),
+            opt_str_fields=(
                 "rule_family",
+                "host",
+                "assigned_to",
+                "assigned_analyst",
                 "start_time",
                 "end_time",
-                "sort_by",
-                "sort_order",
+                "search",
             ),
         )
 
     @model_validator(mode="after")
     def _validate_all(self) -> "IncidentQueryParams":
-        status_raw = (
-            self.status.lower() if isinstance(self.status, str) else self.status
+        self.status = _validate_enum_field(
+            self.status, IncidentStatusEnum, "status"
         )
-        self.status = _validate_enum_field(status_raw, IncidentStatusEnum, "status")
         if self.severity is not None:
             self.severity = _validate_int_bound(
                 self.severity, "severity", min_val=1, max_val=5
@@ -269,42 +368,33 @@ class IncidentQueryParams(BaseModel):
             self.min_severity = _validate_int_bound(
                 self.min_severity, "min_severity", min_val=1, max_val=5
             )
-        if (
-            self.severity is not None
-            and self.min_severity is not None
-            and self.min_severity > self.severity
-        ):
-            raise ValueError("min_severity must be less than or equal to severity")
+        enforce_severity_filter_bounds(self.severity, self.min_severity)
 
+        if self.rule_family is not None:
+            self.rule_family = validate_rule_family_token(self.rule_family)
         cleaned_host = _clean_sanitized_filter_str(
             self.host, "host", max_length=MAX_HOST_LENGTH
         )
         self.host = cleaned_host.lower() if cleaned_host is not None else None
-
-        if self.rule_family is not None:
-            self.rule_family = validate_rule_family_token(self.rule_family)
-
-        self.start_time = _parse_utc_query_timestamp(self.start_time, "start_time")
-        self.end_time = _parse_utc_query_timestamp(self.end_time, "end_time")
-        if self.start_time is not None and self.end_time is not None:
-            if self.start_time > self.end_time:
-                raise ValueError("start_time must be less than or equal to end_time")
-
-        sort_by_raw = (
-            self.sort_by.lower() if isinstance(self.sort_by, str) else self.sort_by
+        self.assigned_to = clean_bounded_text(
+            self.assigned_to, "assigned_to", max_length=MAX_ASSIGNEE_LENGTH
         )
-        self.sort_by = (
-            _validate_enum_field(sort_by_raw, IncidentSortField, "sort_by")
-            or IncidentSortField.LAST_SEEN_AT
+        self.assigned_analyst = clean_bounded_text(
+            self.assigned_analyst, "assigned_analyst", max_length=MAX_ASSIGNEE_LENGTH
         )
-        sort_order_raw = (
-            self.sort_order.lower()
-            if isinstance(self.sort_order, str)
-            else self.sort_order
+        self.start_time, self.end_time = validate_utc_time_range(
+            self.start_time, self.end_time
         )
-        self.sort_order = (
-            _validate_enum_field(sort_order_raw, SortOrderEnum, "sort_order")
-            or SortOrderEnum.DESC
+        self.search = normalize_search_filter(self.search, max_length=MAX_SEARCH_LENGTH)
+        self.sort_by = validate_dual_sort_enum(
+            self.sort_by,
+            IncidentSortFieldEnum,
+            IncidentSortField,
+            "sort_by",
+            IncidentSortFieldEnum.CREATED_AT,
+        )
+        self.sort_order = validate_sort_enum(
+            self.sort_order, SortOrderEnum, "sort_order", SortOrderEnum.DESC
         )
         self.limit = _validate_int_bound(
             self.limit, "limit", min_val=1, max_val=MAX_QUERY_LIMIT
@@ -316,11 +406,11 @@ class IncidentQueryParams(BaseModel):
 
 
 class IncidentListResponse(BaseModel):
-    """Bounded paginated response for proposed `GET /api/v1/incidents`."""
+    """Bounded, paginated list of incidents."""
 
     model_config = ConfigDict(extra="forbid")
 
-    items: List[IncidentContractResponse]
+    items: List[Union[IncidentResponse, IncidentContractResponse]]
     count: int = Field(ge=0)
     total: int = Field(default=0, ge=0)
     limit: int = Field(ge=1, le=MAX_QUERY_LIMIT)
@@ -329,37 +419,75 @@ class IncidentListResponse(BaseModel):
 
 
 class IncidentStatusUpdateRequest(BaseModel):
-    """Validated payload for proposed `PATCH /api/v1/incidents/{incident_id}/status`."""
+    """Strict status transition payload for `PATCH /api/v1/incidents/{incident_id}/status`."""
 
     model_config = ConfigDict(extra="forbid")
 
     status: IncidentStatusEnum
-    reason: Optional[str] = Field(default=None, max_length=MAX_LIFECYCLE_REASON_LENGTH)
     expected_previous_status: Optional[IncidentStatusEnum] = None
+    reason: Optional[str] = Field(default=None, max_length=MAX_LIFECYCLE_REASON_LENGTH)
+    assigned_to: Optional[str] = Field(default=None, max_length=MAX_ASSIGNEE_LENGTH)
+    notes: Optional[str] = Field(default=None, max_length=MAX_NOTES_LENGTH)
 
     @model_validator(mode="before")
     @classmethod
     def _reject_coercion(cls, data: Any) -> Any:
-        return reject_non_canonical_lifecycle_payload(
+        return validate_strict_canonical_status_payload(
             data,
-            allowed_values=frozenset(s.value for s in IncidentStatusEnum),
-            enum_label="IncidentStatusEnum",
+            IncidentStatusEnum,
+            max_reason_length=MAX_LIFECYCLE_REASON_LENGTH,
         )
 
     @model_validator(mode="after")
-    def _validate_reason(self) -> "IncidentStatusUpdateRequest":
-        self.reason = normalize_lifecycle_reason(self.reason)
+    def _validate_text_fields(self) -> "IncidentStatusUpdateRequest":
+        self.reason = clean_bounded_text(
+            self.reason, "reason", max_length=MAX_LIFECYCLE_REASON_LENGTH
+        )
+        self.assigned_to = clean_bounded_text(
+            self.assigned_to, "assigned_to", max_length=MAX_ASSIGNEE_LENGTH
+        )
+        self.notes = clean_bounded_text(
+            self.notes,
+            "notes",
+            max_length=MAX_NOTES_LENGTH,
+            allow_multiline_tabs=True,
+        )
         return self
 
 
 class IncidentStatusUpdateResponse(BaseModel):
-    """Response emitted after updating Incident lifecycle status."""
+    """Response returned after a validated incident transition."""
 
     model_config = ConfigDict(extra="forbid")
 
-    incident: IncidentContractResponse
+    incident: Union[IncidentResponse, IncidentContractResponse]
     previous_status: IncidentStatusEnum
     current_status: IncidentStatusEnum
     transitioned: bool
     idempotent: bool
     history_entry: Optional[IncidentLifecycleHistoryEntry] = None
+
+
+__all__ = [
+    "ALLOWED_INCIDENT_STATUS_TRANSITIONS",
+    "INCIDENT_ALLOWED_TRANSITIONS",
+    "INCIDENT_CONTRACT_STATUS",
+    "INCIDENT_GROUPING_WINDOW_SECONDS",
+    "INCIDENT_SORT_TO_COLUMN_NAME",
+    "IncidentContractDetailResponse",
+    "IncidentContractResponse",
+    "IncidentDetailResponse",
+    "IncidentLifecycleHistoryEntry",
+    "IncidentListResponse",
+    "IncidentQueryParams",
+    "IncidentResponse",
+    "IncidentSortField",
+    "IncidentSortFieldEnum",
+    "IncidentStatusEnum",
+    "IncidentStatusUpdateRequest",
+    "IncidentStatusUpdateResponse",
+    "get_allowed_incident_next_statuses",
+    "get_allowed_next_incident_statuses",
+    "is_valid_incident_transition",
+    "is_within_incident_grouping_window",
+]
