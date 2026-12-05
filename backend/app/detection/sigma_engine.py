@@ -8,14 +8,17 @@ mutating input events, or rolling-window behavioral state. Produces canonical
 implements `DetectionEngineProtocol`.
 """
 
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import functools
 import ipaddress
 import logging
+import math
+from pathlib import Path
 import re
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -54,13 +57,20 @@ from app.detection.schemas import (
     EvidenceItem,
     SourceEventRef,
 )
-from app.detection.sigma_pipeline import LoadedSigmaRule, SigmaRuleMetadata
+from app.detection.sigma_pipeline import (
+    DEFAULT_SIGMA_RULES_DIR,
+    LoadedSigmaRule,
+    SigmaLoadReport,
+    SigmaRuleMetadata,
+    load_sigma_rules_from_directory,
+)
 from app.events.features import (
     DeterministicFeatureExtractor,
     FeatureExtractionError,
     _coerce_event_mapping,
 )
 from app.events.normalizer import redact_sensitive_text
+from app.events.protocols import FeatureExtractorProtocol
 
 logger = logging.getLogger("autosoc")
 
@@ -98,12 +108,31 @@ _ZEEK_SSL_HINT_FIELDS = frozenset(
 _ZEEK_NON_CONN_HINT_FIELDS = _ZEEK_SSL_HINT_FIELDS | frozenset(
     {"query", "method", "uri", "status_code", "fuid", "mime_type", "filename", "note"}
 )
+_EXPECTED_FEATURE_NAMESPACES: Tuple[str, ...] = (
+    "categorical",
+    "network",
+    "process",
+    "file",
+    "dns",
+    "temporal",
+)
 _COMPARE_OPS = {
     CompareOperators.LT: lambda a, b: a < b,
     CompareOperators.LTE: lambda a, b: a <= b,
     CompareOperators.GT: lambda a, b: a > b,
     CompareOperators.GTE: lambda a, b: a >= b,
 }
+
+
+class SigmaEventEvaluationOutcome(BaseModel):
+    """Unified single-event evaluation summary emitted by `SigmaDetectionEngine`."""
+
+    eligible: bool = True
+    ineligible_reason: Optional[str] = None
+    features_resolved: bool = False
+    rules_executed: int = 0
+    results: List[DetectionResult] = Field(default_factory=list)
+    rule_errors: List[DetectionRuleErrorSummary] = Field(default_factory=list)
 
 
 class SigmaBatchEvaluationOutcome(BaseModel):
@@ -121,6 +150,22 @@ class _EvalMatch:
     matched: bool
     evidence: Tuple[EvidenceItem, ...] = ()
     indicators: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _InvalidRuleEntry:
+    rule_id: str
+    error: str
+
+
+@dataclass(frozen=True)
+class _PreparedEvaluationInput:
+    eligible: bool
+    event: Optional[Dict[str, Any]] = None
+    features: Optional[Dict[str, Any]] = None
+    features_resolved: bool = False
+    ineligible_reason: Optional[str] = None
+    prep_errors: Tuple[DetectionRuleErrorSummary, ...] = ()
 
 
 @functools.lru_cache(maxsize=512)
@@ -154,10 +199,18 @@ def _extract_value_strings(value: Any) -> List[str]:
         for item in value:
             if isinstance(item, str):
                 out.append(item)
-            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+            elif (
+                isinstance(item, (int, float))
+                and not isinstance(item, bool)
+                and math.isfinite(float(item))
+            ):
                 out.append(str(item))
         return out
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    ):
         return [str(value)]
     return []
 
@@ -166,11 +219,13 @@ def _coerce_numeric(value: Any) -> Optional[float]:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        num = float(value)
+        return num if math.isfinite(num) else None
     if isinstance(value, str):
         stripped = value.strip()
         if re.fullmatch(r"-?\d+(?:\.\d+)?", stripped):
-            return float(stripped)
+            num = float(stripped)
+            return num if math.isfinite(num) else None
     return None
 
 
@@ -261,6 +316,24 @@ def _match_leaf_value(actual: Any, expected: Any, field_path: str) -> Optional[s
     return None
 
 
+def _collect_nested_source_targets(
+    mapping: Dict[str, Any], prefix: str, *, depth: int = 0
+) -> List[Tuple[str, Any]]:
+    if depth >= 8:
+        return []
+    out: List[Tuple[str, Any]] = []
+    for key in sorted(str(k) for k in mapping.keys()):
+        val = mapping.get(key)
+        if val is None:
+            continue
+        path = f"{prefix}.{key}"
+        if isinstance(val, dict):
+            out.extend(_collect_nested_source_targets(val, path, depth=depth + 1))
+        else:
+            out.append((path, val))
+    return out
+
+
 def _collect_keyword_targets(ctx: Dict[str, Any]) -> List[Tuple[str, Any]]:
     targets: List[Tuple[str, Any]] = []
     for key in (
@@ -277,20 +350,20 @@ def _collect_keyword_targets(ctx: Dict[str, Any]) -> List[Tuple[str, Any]]:
             targets.append((key, val))
     sf = _resolve_dotted_path(ctx, "metadata.source_fields")
     if isinstance(sf, dict):
-        for sf_key in sorted(sf.keys()):
-            targets.append((f"metadata.source_fields.{sf_key}", sf[sf_key]))
+        targets.extend(_collect_nested_source_targets(sf, "metadata.source_fields"))
     return targets
 
 
 def _sanitize_evidence_value(actual: Any, field_path: str) -> str:
     if actual is None:
         return "null"
+    short_p = field_path in _COMMAND_REDACT_FIELDS
     if isinstance(actual, str):
-        redacted = redact_sensitive_text(
-            actual, include_short_p_flag=field_path in _COMMAND_REDACT_FIELDS
-        )
+        redacted = redact_sensitive_text(actual, include_short_p_flag=short_p)
         return sanitize_log_text(redacted, max_length=256)
-    return sanitize_log_text(actual, max_length=256)
+    safe_raw = sanitize_log_text(actual, max_length=512)
+    redacted = redact_sensitive_text(safe_raw, include_short_p_flag=short_p)
+    return sanitize_log_text(redacted, max_length=256)
 
 
 def _evaluate_ast_node(node: ConditionItem, ctx: Dict[str, Any]) -> _EvalMatch:
@@ -530,135 +603,392 @@ def sigma_result_to_detection_candidate(
     )
 
 
+def _contains_nonfinite_float(node: Any, *, depth: int = 0) -> bool:
+    if depth > 16:
+        return True
+    if isinstance(node, float):
+        return not math.isfinite(node)
+    if isinstance(node, dict):
+        return any(
+            _contains_nonfinite_float(v, depth=depth + 1) for v in node.values()
+        )
+    if isinstance(node, (list, tuple)):
+        return any(
+            _contains_nonfinite_float(v, depth=depth + 1) for v in node
+        )
+    return False
+
+
+def _normalize_precomputed_features(
+    features: Any,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Validate and deep-copy canonical 6-namespace `EventFeatures` mappings passed
+    from upstream extractors without altering caller state or admitting forbidden/NaN data.
+    """
+    if features is None:
+        return None, None
+    if not isinstance(features, dict):
+        return None, "Precomputed features must be a dict mapping"
+    if len(features) == 0:
+        return None, None
+    for ns in _EXPECTED_FEATURE_NAMESPACES:
+        ns_val = features.get(ns)
+        if not isinstance(ns_val, dict):
+            return None, f"Precomputed features namespace '{ns}' missing or invalid"
+    if "behavioral" in features:
+        return None, "Precomputed features must not include unsupported 'behavioral' namespace"
+    temporal_ns = features.get("temporal")
+    if isinstance(temporal_ns, dict) and "time_since_last_event_from_host" in temporal_ns:
+        return None, "Precomputed features must not include 'time_since_last_event_from_host'"
+    canonical = {ns: dict(features[ns]) for ns in _EXPECTED_FEATURE_NAMESPACES}
+    if _contains_nonfinite_float(canonical):
+        return None, "Precomputed features contain non-finite floats"
+    return copy.deepcopy(canonical), None
+
+
 class SigmaDetectionEngine:
     """
     Deterministic, fault-isolated pySigma detection engine implementing `DetectionEngineProtocol`.
     Evaluates validated single events paired with extracted `EventFeatures` against
-    loaded Sigma rules and emits canonical `DetectionResult` objects.
+    loaded Sigma rules through one unified evaluation path across sync and async APIs,
+    without external calls, ML scoring, mutating input events, or rolling-window behavioral state.
     """
 
     def __init__(
         self,
-        rules: Sequence[LoadedSigmaRule],
+        rules: Sequence[Any],
         *,
-        feature_extractor: Optional[DeterministicFeatureExtractor] = None,
+        feature_extractor: Optional[FeatureExtractorProtocol] = None,
     ) -> None:
-        self._rules: Tuple[LoadedSigmaRule, ...] = tuple(rules)
-        self._feature_extractor = feature_extractor or DeterministicFeatureExtractor()
+        self._feature_extractor: FeatureExtractorProtocol = (
+            feature_extractor if feature_extractor is not None else DeterministicFeatureExtractor()
+        )
+        entries: List[Union[LoadedSigmaRule, _InvalidRuleEntry]] = []
+        valid_rules: List[LoadedSigmaRule] = []
+        catalog_cache: Dict[str, Dict[str, Any]] = {}
+        invalid_summaries: List[DetectionRuleErrorSummary] = []
+
+        for idx, item in enumerate(rules or ()):
+            cond = getattr(item, "parsed_condition", None)
+            if (
+                isinstance(item, LoadedSigmaRule)
+                and isinstance(getattr(item, "metadata", None), SigmaRuleMetadata)
+                and isinstance(
+                    cond,
+                    (
+                        ConditionItem,
+                        ConditionAND,
+                        ConditionOR,
+                        ConditionNOT,
+                        ConditionFieldEqualsValueExpression,
+                        ConditionValueExpression,
+                    ),
+                )
+                and bool(getattr(item.metadata, "rule_id", None))
+            ):
+                entries.append(item)
+                valid_rules.append(item)
+                catalog_cache[item.metadata.rule_id] = build_sigma_rule_metadata(
+                    item.metadata
+                )
+            else:
+                raw_meta = getattr(item, "metadata", None)
+                raw_rid = getattr(raw_meta, "rule_id", None) if raw_meta is not None else None
+                safe_rid = sanitize_log_text(
+                    str(raw_rid or f"sigma-invalid-{idx}"), max_length=64
+                ) or f"sigma-invalid-{idx}"
+                err_msg = "Invalid Sigma rule configuration (SchemaError)"
+                entries.append(_InvalidRuleEntry(rule_id=safe_rid, error=err_msg))
+                invalid_summaries.append(
+                    DetectionRuleErrorSummary(rule_id=safe_rid, error=err_msg)
+                )
+
+        self._rule_entries: Tuple[Union[LoadedSigmaRule, _InvalidRuleEntry], ...] = tuple(
+            entries
+        )
+        self._rules: Tuple[LoadedSigmaRule, ...] = tuple(valid_rules)
+        self._rule_catalog_cache: Dict[str, Dict[str, Any]] = catalog_cache
+        self._invalid_rule_errors: Tuple[DetectionRuleErrorSummary, ...] = tuple(
+            invalid_summaries
+        )
+
+    @classmethod
+    def from_directory(
+        cls,
+        directory: Optional[Union[Path, str]] = None,
+        *,
+        feature_extractor: Optional[FeatureExtractorProtocol] = None,
+    ) -> Tuple["SigmaDetectionEngine", SigmaLoadReport]:
+        """
+        Controlled read-only factory loading rules from `directory` (or `DEFAULT_SIGMA_RULES_DIR`)
+        without mutating global settings or activating runtime ingestion hooks automatically.
+        """
+        target_dir = Path(directory) if directory is not None else DEFAULT_SIGMA_RULES_DIR
+        report = load_sigma_rules_from_directory(target_dir)
+        engine = cls(report.rules, feature_extractor=feature_extractor)
+        return engine, report
 
     @property
     def rules(self) -> Tuple[LoadedSigmaRule, ...]:
         return self._rules
 
-    def _prepare_event(
-        self, normalized_event: Any, features: Optional[Dict[str, Any]] = None
-    ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
-        try:
-            ev = _coerce_event_mapping(normalized_event)
-        except FeatureExtractionError:
-            return None
+    @property
+    def invalid_rule_errors(self) -> Tuple[DetectionRuleErrorSummary, ...]:
+        return self._invalid_rule_errors
 
-        meta = ev.get("metadata") or {}
-        if meta.get("possible_duplicate") is True:
-            return None
-        ing_id = ev.get("ingestion_id")
-        if isinstance(ing_id, str) and ing_id.strip().lower() == ev["event_id"].strip().lower():
-            return None
-
-        if features is not None and isinstance(features, dict) and {
-            "categorical",
-            "network",
-            "process",
-            "file",
-            "dns",
-            "temporal",
-        }.issubset(features.keys()):
-            feat_snapshot = dict(features)
-        else:
-            feat_snapshot = self._feature_extractor.extract_features(ev)
-        return ev, feat_snapshot
-
-    def _evaluate_event_pairs(
+    def prepare_event(
         self,
         normalized_event: Any,
         *,
         features: Optional[Dict[str, Any]] = None,
-        rule_errors: Optional[List[DetectionRuleErrorSummary]] = None,
-    ) -> List[Tuple[LoadedSigmaRule, DetectionResult]]:
-        """Evaluate one event cleanly and pair each `DetectionResult` with its matched rule."""
-        prepared = self._prepare_event(normalized_event, features=features)
-        if prepared is None:
-            return []
+    ) -> _PreparedEvaluationInput:
+        """
+        Stage 1 (separate from rule matching): validate eligibility, coerce event
+        immutably, enforce duplicate guards, and resolve validated `EventFeatures`.
+        """
+        try:
+            ev = _coerce_event_mapping(normalized_event)
+        except FeatureExtractionError:
+            return _PreparedEvaluationInput(
+                eligible=False, ineligible_reason="ineligible_event"
+            )
+        except Exception as exc:
+            err_type = sanitize_log_text(type(exc).__name__, max_length=64)
+            logger.warning("Sigma event coercion failed safely (%s)", err_type)
+            return _PreparedEvaluationInput(
+                eligible=False, ineligible_reason="malformed_event"
+            )
 
-        ev, feat_snapshot = prepared
-        ctx = _build_eval_context(ev, feat_snapshot)
+        meta = ev.get("metadata") or {}
+        if meta.get("possible_duplicate") is True:
+            return _PreparedEvaluationInput(
+                eligible=False, ineligible_reason="possible_duplicate"
+            )
+        ing_id = ev.get("ingestion_id")
+        if (
+            isinstance(ing_id, str)
+            and ing_id.strip().lower() == ev["event_id"].strip().lower()
+        ):
+            return _PreparedEvaluationInput(
+                eligible=False, ineligible_reason="ingestion_id_equals_event_id"
+            )
+
+        prep_errors: List[DetectionRuleErrorSummary] = []
+        feat_snapshot, feat_err = _normalize_precomputed_features(features)
+        if feat_err is not None:
+            logger.warning(
+                "Precomputed features rejected cleanly for event_id=%s (%s); re-extracting.",
+                ev["event_id"],
+                sanitize_log_text(feat_err, max_length=96),
+            )
+            prep_errors.append(
+                DetectionRuleErrorSummary(
+                    rule_id="feature_snapshot",
+                    error=sanitize_log_text(feat_err, max_length=128),
+                )
+            )
+            feat_snapshot = None
+
+        features_resolved = feat_snapshot is not None
+        if feat_snapshot is None:
+            try:
+                extracted = self._feature_extractor.extract_features(ev)
+                validated_snapshot, ext_err = _normalize_precomputed_features(extracted)
+                if validated_snapshot is not None:
+                    feat_snapshot = validated_snapshot
+                    features_resolved = True
+                elif ext_err is not None:
+                    prep_errors.append(
+                        DetectionRuleErrorSummary(
+                            rule_id="feature_extractor",
+                            error=sanitize_log_text(ext_err, max_length=128),
+                        )
+                    )
+            except FeatureExtractionError:
+                return _PreparedEvaluationInput(
+                    eligible=False, ineligible_reason="feature_extraction_ineligible"
+                )
+            except Exception as exc:
+                err_type = sanitize_log_text(type(exc).__name__, max_length=64)
+                logger.warning(
+                    "Sigma feature extractor failed cleanly for event_id=%s (%s)",
+                    ev["event_id"],
+                    err_type,
+                )
+                prep_errors.append(
+                    DetectionRuleErrorSummary(
+                        rule_id="feature_extractor",
+                        error=f"Feature extraction error ({err_type})",
+                    )
+                )
+
+        return _PreparedEvaluationInput(
+            eligible=True,
+            event=ev,
+            features=feat_snapshot,
+            features_resolved=features_resolved,
+            prep_errors=tuple(prep_errors),
+        )
+
+    def _prepare_event(
+        self, normalized_event: Any, features: Optional[Dict[str, Any]] = None
+    ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        """Backward-compatible helper delegating to `prepare_event`."""
+        prepared = self.prepare_event(normalized_event, features=features)
+        if not prepared.eligible or prepared.event is None:
+            return None
+        return prepared.event, dict(prepared.features or {})
+
+    def _evaluate_prepared(
+        self, prepared: _PreparedEvaluationInput
+    ) -> SigmaEventEvaluationOutcome:
+        """
+        Stage 2 (pure rule evaluation): execute ordered Sigma rules against a
+        prepared event without mutating input or performing feature extraction.
+        """
+        if not prepared.eligible or prepared.event is None:
+            return SigmaEventEvaluationOutcome(
+                eligible=False,
+                ineligible_reason=prepared.ineligible_reason,
+                features_resolved=False,
+                rules_executed=0,
+                results=[],
+                rule_errors=list(prepared.prep_errors),
+            )
+
+        ev = prepared.event
+        feat_snapshot = (
+            copy.deepcopy(prepared.features)
+            if prepared.features is not None
+            else None
+        )
+        ctx = _build_eval_context(ev, feat_snapshot or {})
         ev_ts = format_utc_timestamp(ev["_parsed_ts"])
         created_at = format_utc_timestamp(datetime.now(timezone.utc))
-        paired_results: List[Tuple[LoadedSigmaRule, DetectionResult]] = []
+        results: List[DetectionResult] = []
+        rule_errors: List[DetectionRuleErrorSummary] = list(prepared.prep_errors)
 
-        for loaded_rule in self._rules:
-            if not _rule_matches_logsource(loaded_rule, ev):
+        for entry in self._rule_entries:
+            if isinstance(entry, _InvalidRuleEntry):
+                rule_errors.append(
+                    DetectionRuleErrorSummary(
+                        rule_id=entry.rule_id, error=entry.error
+                    )
+                )
                 continue
+
+            loaded_rule = entry
+            rule_id_safe = sanitize_log_text(
+                loaded_rule.metadata.rule_id, max_length=64
+            )
             try:
+                if not _rule_matches_logsource(loaded_rule, ev):
+                    continue
                 match = _evaluate_ast_node(loaded_rule.parsed_condition, ctx)
+                if not match.matched:
+                    continue
+
+                meta = loaded_rule.metadata
+                clean_ev, clean_ind = _dedupe_evidence(
+                    match.evidence, match.indicators
+                )
+                ind_preview = (
+                    ", ".join(clean_ind[:5]) if clean_ind else "rule condition matched"
+                )
+                explanation = sanitize_log_text(
+                    f"Sigma rule '{meta.title}' matched {ev['event_type']} on host={ev['host']} "
+                    f"({ind_preview})",
+                    max_length=512,
+                )
+                cached_meta = self._rule_catalog_cache.get(meta.rule_id)
+                rule_meta_payload = (
+                    copy.deepcopy(cached_meta)
+                    if cached_meta is not None
+                    else build_sigma_rule_metadata(meta)
+                )
+                det_res = DetectionResult(
+                    detection_id=str(uuid4()),
+                    created_at=created_at,
+                    source_event_id=ev["event_id"],
+                    source_event_ref=SourceEventRef(
+                        event_id=ev["event_id"],
+                        timestamp=ev_ts,
+                        host=ev["host"],
+                        event_type=ev["event_type"],
+                    ),
+                    detector_type=DetectorTypeEnum.RULE_SIGMA,
+                    detector_id=meta.rule_id[:128],
+                    detector_version=meta.rule_version[:64],
+                    severity=meta.severity,
+                    confidence=1.0,
+                    matched_indicators=clean_ind,
+                    evidence=clean_ev,
+                    mitre_tactics=list(meta.mitre_tactics),
+                    mitre_techniques=list(meta.mitre_techniques),
+                    explanation=explanation,
+                    explanation_data={
+                        "rule_title": meta.title,
+                        "matched_fields": [item.field for item in clean_ev],
+                        "indicator_count": len(clean_ind),
+                    },
+                    rule_metadata=rule_meta_payload,
+                    raw_score=None,
+                    feature_snapshot=(
+                        copy.deepcopy(feat_snapshot)
+                        if feat_snapshot is not None
+                        else None
+                    ),
+                )
+                results.append(det_res)
             except Exception as exc:
                 err_type = sanitize_log_text(type(exc).__name__, max_length=64)
                 logger.warning(
                     "Sigma rule %s failed safely during evaluation: %s",
-                    loaded_rule.metadata.rule_id,
+                    rule_id_safe,
                     err_type,
                 )
-                if rule_errors is not None:
-                    rule_errors.append(
-                        DetectionRuleErrorSummary(
-                            rule_id=loaded_rule.metadata.rule_id[:64],
-                            error=f"Sigma rule evaluation error ({err_type})",
-                        )
+                rule_errors.append(
+                    DetectionRuleErrorSummary(
+                        rule_id=rule_id_safe,
+                        error=f"Sigma rule evaluation error ({err_type})",
                     )
+                )
                 continue
 
-            if not match.matched:
-                continue
+        return SigmaEventEvaluationOutcome(
+            eligible=True,
+            ineligible_reason=None,
+            features_resolved=prepared.features_resolved,
+            rules_executed=len(self._rules),
+            results=results,
+            rule_errors=rule_errors,
+        )
 
-            meta = loaded_rule.metadata
-            clean_ev, clean_ind = _dedupe_evidence(match.evidence, match.indicators)
-            ind_preview = ", ".join(clean_ind[:5]) if clean_ind else "rule condition matched"
-            explanation = sanitize_log_text(
-                f"Sigma rule '{meta.title}' matched {ev['event_type']} on host={ev['host']} "
-                f"({ind_preview})",
-                max_length=512,
-            )
-            det_res = DetectionResult(
-                detection_id=str(uuid4()),
-                created_at=created_at,
-                source_event_id=ev["event_id"],
-                source_event_ref=SourceEventRef(
-                    event_id=ev["event_id"],
-                    timestamp=ev_ts,
-                    host=ev["host"],
-                    event_type=ev["event_type"],
-                ),
-                detector_type=DetectorTypeEnum.RULE_SIGMA,
-                detector_id=meta.rule_id[:128],
-                detector_version=meta.rule_version[:64],
-                severity=meta.severity,
-                confidence=1.0,
-                matched_indicators=clean_ind,
-                evidence=clean_ev,
-                mitre_tactics=list(meta.mitre_tactics),
-                mitre_techniques=list(meta.mitre_techniques),
-                explanation=explanation,
-                explanation_data={
-                    "rule_title": meta.title,
-                    "matched_fields": [item.field for item in clean_ev],
-                    "indicator_count": len(clean_ind),
-                },
-                rule_metadata=build_sigma_rule_metadata(meta),
-                raw_score=None,
-                feature_snapshot=feat_snapshot,
-            )
-            paired_results.append((loaded_rule, det_res))
-        return paired_results
+    def evaluate_event_outcome(
+        self,
+        normalized_event: Any,
+        *,
+        features: Optional[Dict[str, Any]] = None,
+    ) -> SigmaEventEvaluationOutcome:
+        """
+        Unified canonical single-event evaluation contract returning `DetectionResult`
+        objects, structured `rule_errors`, eligibility metadata, and feature status.
+        """
+        prepared = self.prepare_event(normalized_event, features=features)
+        return self._evaluate_prepared(prepared)
+
+    async def evaluate_event_outcome_async(
+        self,
+        normalized_event: Any,
+        *,
+        features: Optional[Dict[str, Any]] = None,
+    ) -> SigmaEventEvaluationOutcome:
+        """
+        Async counterpart to `evaluate_event_outcome` executing the exact same
+        unified preparation and pure rule-evaluation path.
+        """
+        return self.evaluate_event_outcome(normalized_event, features=features)
 
     def evaluate_event(
         self,
@@ -668,17 +998,25 @@ class SigmaDetectionEngine:
         rule_errors: Optional[List[DetectionRuleErrorSummary]] = None,
     ) -> List[DetectionResult]:
         """Evaluate one event synchronously across loaded Sigma rules cleanly."""
-        return [
-            res
-            for _, res in self._evaluate_event_pairs(
-                normalized_event,
-                features=features,
-                rule_errors=rule_errors,
-            )
-        ]
+        outcome = self.evaluate_event_outcome(normalized_event, features=features)
+        if rule_errors is not None and outcome.rule_errors:
+            rule_errors.extend(outcome.rule_errors)
+        return outcome.results
 
     def evaluate_batch(self, events: Iterable[Any]) -> SigmaBatchEvaluationOutcome:
-        """Evaluate multiple normalized events with per-event dedup and fault isolation."""
+        """
+        Evaluate multiple normalized events via one pass of `prepare_event` -> `_evaluate_prepared`,
+        enforcing per-event deduplication and complete fault isolation.
+        """
+        if events is None:
+            return SigmaBatchEvaluationOutcome(
+                evaluated_events=0,
+                skipped_ineligible_events=0,
+                rules_executed=len(self._rules),
+                results=[],
+                rule_errors=[],
+            )
+
         evaluated = 0
         skipped = 0
         seen_event_ids: Set[str] = set()
@@ -686,24 +1024,22 @@ class SigmaDetectionEngine:
         rule_errors: List[DetectionRuleErrorSummary] = []
 
         for item in events:
-            prepared = self._prepare_event(item)
-            if prepared is None:
+            prepared = self.prepare_event(item)
+            if not prepared.eligible or prepared.event is None:
+                skipped += 1
+                if prepared.prep_errors:
+                    rule_errors.extend(prepared.prep_errors)
+                continue
+            ev_id_key = str(prepared.event["event_id"]).strip().lower()
+            if ev_id_key in seen_event_ids:
                 skipped += 1
                 continue
-            ev, feat_snapshot = prepared
-            ev_id = ev["event_id"]
-            if ev_id in seen_event_ids:
-                skipped += 1
-                continue
-            seen_event_ids.add(ev_id)
+            seen_event_ids.add(ev_id_key)
             evaluated += 1
-            results.extend(
-                self.evaluate_event(
-                    ev,
-                    features=feat_snapshot,
-                    rule_errors=rule_errors,
-                )
-            )
+            outcome = self._evaluate_prepared(prepared)
+            results.extend(outcome.results)
+            if outcome.rule_errors:
+                rule_errors.extend(outcome.rule_errors)
 
         return SigmaBatchEvaluationOutcome(
             evaluated_events=evaluated,
@@ -713,14 +1049,22 @@ class SigmaDetectionEngine:
             rule_errors=rule_errors,
         )
 
+    async def evaluate_batch_async(
+        self, events: Iterable[Any]
+    ) -> SigmaBatchEvaluationOutcome:
+        """Async counterpart to `evaluate_batch` preserving identical batch semantics."""
+        return self.evaluate_batch(events)
+
     async def evaluate(
-        self, normalized_event: Dict[str, Any], features: Dict[str, Any]
+        self,
+        normalized_event: Dict[str, Any],
+        features: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
-        `DetectionEngineProtocol` async entry point returning serialized `DetectionResult`
-        payloads paired with compact `rule_metadata` for `DetectionResultPipelineService`.
+        `DetectionEngineProtocol` async entry point delegating to `evaluate_event_outcome_async`
+        and returning serialized canonical `DetectionResult` dictionaries.
         """
-        return [
-            res.model_dump()
-            for _, res in self._evaluate_event_pairs(normalized_event, features=features)
-        ]
+        outcome = await self.evaluate_event_outcome_async(
+            normalized_event, features=features
+        )
+        return [res.model_dump() for res in outcome.results]

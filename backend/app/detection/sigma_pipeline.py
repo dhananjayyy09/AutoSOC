@@ -13,7 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 from sigma.conditions import (
@@ -61,6 +61,7 @@ MAX_SIGMA_YAML_BYTES = 65_536
 MAX_SIGMA_YAML_DEPTH = 16
 MAX_SIGMA_YAML_NODES = 4_096
 MAX_SIGMA_REGEX_LENGTH = 512
+DEFAULT_SIGMA_RULES_DIR: Path = Path(__file__).resolve().parent / "rules_sigma"
 
 SIGMA_LEVEL_TO_SEVERITY: Dict[str, int] = {
     "informational": 1,
@@ -835,7 +836,7 @@ def load_sigma_rule_file(
 
 
 def load_sigma_rules_from_directory(
-    directory: Path,
+    directory: Union[Path, str],
     *,
     pipeline: Optional[ProcessingPipeline] = None,
     trusted_root: Optional[Path] = None,
@@ -848,6 +849,20 @@ def load_sigma_rules_from_directory(
     Enforces containment against path traversal, UNC/drive escapes, and symlinks,
     bounds loaded rule count and byte size, and exposes structured load diagnostics.
     """
+    if not isinstance(directory, (Path, str)) or (
+        isinstance(directory, str) and not directory.strip()
+    ):
+        return SigmaLoadReport(
+            rules=(),
+            issues=(
+                SigmaLoadIssue(
+                    source_name=str(directory),
+                    error_type="directory_missing",
+                    message="Sigma rule directory path is invalid",
+                ),
+            ),
+        )
+
     try:
         allowed_exts = normalize_sigma_rule_extensions(allowed_extensions)
         effective_max_bytes = _validate_rule_size_limit(max_rule_bytes)
