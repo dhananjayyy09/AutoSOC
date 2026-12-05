@@ -1,0 +1,644 @@
+"use client"
+
+import * as React from "react"
+import { ChevronLeft, ChevronRight, Eye, FilterX, Layers, RefreshCw, Search } from "lucide-react"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
+import { SeverityBadge } from "@/components/ui/severity-badge"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { LoadingState } from "@/components/ui/loading-state"
+import { ErrorState } from "@/components/ui/error-state"
+import { EmptyState } from "@/components/ui/empty-state"
+import { mapDetectionSeverityLevel } from "./detection-status-badge"
+import {
+  ApiError,
+  DEFAULT_RECENT_EVENTS_LIMIT,
+  DETECTOR_ID_PATTERN,
+  MAX_DETECTOR_ID_LENGTH,
+  MAX_QUERY_LIMIT,
+  MAX_QUERY_OFFSET,
+  hasUnsafeControlChars,
+  isValidUuidV4,
+  queryDetectionResults,
+} from "@/lib/api"
+import { classifyApiFailure } from "@/hooks/error-classification"
+import type {
+  DetectionResult,
+  DetectionResultListResponse,
+  DetectionResultQueryParams,
+  DetectionResultSortField,
+  DetectorType,
+} from "@/types"
+
+export interface DetectionResultsFilterState {
+  detector_type: "" | DetectorType
+  detector_id: string
+  source_event_id: string
+  severity: string
+  min_severity: string
+  sort_by: DetectionResultSortField
+  sort_order: "asc" | "desc"
+  limit: number
+  offset: number
+}
+
+export const DEFAULT_DETECTION_RESULTS_FILTERS: DetectionResultsFilterState = {
+  detector_type: "",
+  detector_id: "",
+  source_event_id: "",
+  severity: "",
+  min_severity: "",
+  sort_by: "created_at",
+  sort_order: "desc",
+  limit: DEFAULT_RECENT_EVENTS_LIMIT,
+  offset: 0,
+}
+
+const DETECTOR_TYPE_OPTIONS: ReadonlyArray<{ value: "" | DetectorType; label: string }> = [
+  { value: "", label: "All detector types" },
+  { value: "rule_sigma", label: "Sigma Rule (rule_sigma)" },
+  { value: "ml_classification", label: "ML Classification" },
+  { value: "ml_anomaly", label: "ML Anomaly" },
+  { value: "correlation", label: "Correlation" },
+  { value: "threat_intel", label: "Threat Intelligence" },
+]
+
+const SORT_FIELD_OPTIONS: ReadonlyArray<{ value: DetectionResultSortField; label: string }> = [
+  { value: "created_at", label: "Created timestamp" },
+  { value: "event_timestamp", label: "Event timestamp" },
+  { value: "severity", label: "Severity" },
+  { value: "confidence", label: "Confidence" },
+  { value: "detector_id", label: "Detector ID" },
+  { value: "detector_type", label: "Detector type" },
+]
+
+function formatShortId(value: string, maxLen = 18): string {
+  if (value.length <= maxLen) return value
+  return `${value.slice(0, maxLen - 3)}...`
+}
+
+interface DetectionResultsPanelProps {
+  selectedResultId?: string | null
+  onSelectResult: (result: DetectionResult) => void
+  onResultsLoaded?: (response: DetectionResultListResponse | null, error: string | null) => void
+}
+
+export function DetectionResultsPanel({
+  selectedResultId = null,
+  onSelectResult,
+  onResultsLoaded,
+}: DetectionResultsPanelProps) {
+  const [detectorIdInput, setDetectorIdInput] = React.useState("")
+  const [sourceEventIdInput, setSourceEventIdInput] = React.useState("")
+  const [validationError, setValidationError] = React.useState<string | null>(null)
+  const [filters, setFilters] = React.useState<DetectionResultsFilterState>(
+    DEFAULT_DETECTION_RESULTS_FILTERS
+  )
+  const [response, setResponse] = React.useState<DetectionResultListResponse | null>(null)
+  const [isFetching, setIsFetching] = React.useState(true)
+  const [error, setError] = React.useState<string | null>(null)
+  const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
+  const [refreshTick, setRefreshTick] = React.useState(0)
+
+  const requestCounterRef = React.useRef(0)
+  const isMountedRef = React.useRef(true)
+
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  React.useEffect(() => {
+    onResultsLoaded?.(response, error)
+  }, [response, error, onResultsLoaded])
+
+  React.useEffect(() => {
+    let cancelled = false
+    const requestId = ++requestCounterRef.current
+
+    const parsedSeverity = filters.severity ? Number(filters.severity) : undefined
+    const parsedMinSeverity = filters.min_severity ? Number(filters.min_severity) : undefined
+    const queryParams: DetectionResultQueryParams = {
+      limit: filters.limit,
+      offset: filters.offset,
+      detector_type: filters.detector_type || undefined,
+      detector_id: filters.detector_id || undefined,
+      source_event_id: filters.source_event_id || undefined,
+      severity:
+        parsedSeverity && parsedSeverity >= 1 && parsedSeverity <= 5 ? parsedSeverity : undefined,
+      min_severity:
+        parsedMinSeverity && parsedMinSeverity >= 1 && parsedMinSeverity <= 5
+          ? parsedMinSeverity
+          : undefined,
+      sort_by: filters.sort_by,
+      sort_order: filters.sort_order,
+    }
+
+    queryDetectionResults(queryParams)
+      .then((res) => {
+        if (cancelled || !isMountedRef.current || requestCounterRef.current !== requestId) return
+        setResponse(res)
+        setError(null)
+        setErrorCorrelationId(null)
+      })
+      .catch((err) => {
+        if (cancelled || !isMountedRef.current || requestCounterRef.current !== requestId) return
+        setResponse(null)
+        const classified = classifyApiFailure(err, "Unable to query detection results.")
+        let detailMsg =
+          classified.category === "network"
+            ? "Unable to reach the backend detection results endpoint."
+            : classified.userMessage
+        if (err instanceof ApiError && err.validationErrors.length > 0) {
+          const summary = err.validationErrors
+            .slice(0, 2)
+            .map((v) => (v.field ? `${v.field}: ${v.message}` : v.message))
+            .join("; ")
+          if (summary) detailMsg = `${detailMsg} (${summary})`
+        }
+        setError(detailMsg)
+        setErrorCorrelationId(classified.correlationId ?? null)
+      })
+      .finally(() => {
+        if (!cancelled && isMountedRef.current && requestCounterRef.current === requestId) {
+          setIsFetching(false)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [filters, refreshTick])
+
+  const handleApplyFilters = (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmedDetector = detectorIdInput.trim()
+    const trimmedEventId = sourceEventIdInput.trim()
+
+    if (
+      trimmedDetector &&
+      (trimmedDetector.length > MAX_DETECTOR_ID_LENGTH ||
+        hasUnsafeControlChars(trimmedDetector) ||
+        !DETECTOR_ID_PATTERN.test(trimmedDetector))
+    ) {
+      setValidationError(
+        `detector_id must be 1-${MAX_DETECTOR_ID_LENGTH} alphanumeric/'.'/'_'/'-'/':' characters.`
+      )
+      return
+    }
+
+    if (trimmedEventId && !isValidUuidV4(trimmedEventId)) {
+      setValidationError("source_event_id filter must be a valid UUID v4.")
+      return
+    }
+
+    const sevNum = filters.severity ? Number(filters.severity) : null
+    const minSevNum = filters.min_severity ? Number(filters.min_severity) : null
+    if (sevNum !== null && minSevNum !== null && minSevNum > sevNum) {
+      setValidationError("Minimum severity cannot exceed exact severity filter.")
+      return
+    }
+
+    setValidationError(null)
+    setIsFetching(true)
+    setFilters((prev) => ({
+      ...prev,
+      detector_id: trimmedDetector,
+      source_event_id: trimmedEventId ? trimmedEventId.toLowerCase() : "",
+      offset: 0,
+    }))
+  }
+
+  const handleResetFilters = () => {
+    setDetectorIdInput("")
+    setSourceEventIdInput("")
+    setValidationError(null)
+    setIsFetching(true)
+    setFilters(DEFAULT_DETECTION_RESULTS_FILTERS)
+  }
+
+  const handleRefresh = () => {
+    setIsFetching(true)
+    setError(null)
+    setErrorCorrelationId(null)
+    setRefreshTick((t) => t + 1)
+  }
+
+  const handleSeveritySelect = (key: "severity" | "min_severity", value: string) => {
+    const nextSev = key === "severity" ? value : filters.severity
+    const nextMin = key === "min_severity" ? value : filters.min_severity
+    if (nextSev && nextMin && Number(nextMin) > Number(nextSev)) {
+      setValidationError("Minimum severity cannot exceed exact severity filter.")
+      return
+    }
+    setValidationError(null)
+    setIsFetching(true)
+    setFilters((prev) => ({ ...prev, [key]: value, offset: 0 }))
+  }
+
+  const items = response?.items ?? []
+  const total = response?.total ?? 0
+  const currentOffset = response?.offset ?? filters.offset
+  const currentLimit = response?.limit ?? filters.limit
+  const hasPrevious = currentOffset > 0
+  const hasNext = Boolean(response?.has_more) && currentOffset + currentLimit <= MAX_QUERY_OFFSET
+
+  const hasActiveFilters = Boolean(
+    filters.detector_type ||
+      filters.detector_id ||
+      filters.source_event_id ||
+      filters.severity ||
+      filters.min_severity ||
+      filters.sort_by !== DEFAULT_DETECTION_RESULTS_FILTERS.sort_by ||
+      filters.sort_order !== DEFAULT_DETECTION_RESULTS_FILTERS.sort_order ||
+      filters.limit !== DEFAULT_DETECTION_RESULTS_FILTERS.limit ||
+      filters.offset > 0
+  )
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
+            Per-Event Detection Results
+          </CardTitle>
+          <CardDescription>
+            Paginated findings stored in the Week 6 detection results table (`GET /api/v1/detections/results`).
+          </CardDescription>
+        </div>
+        <div className="flex items-center gap-2">
+          {response && !error && (
+            <Badge variant="outline" className="font-mono text-xs">
+              Total: {total}
+            </Badge>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleRefresh}
+            disabled={isFetching}
+            aria-label="Refresh per-event detection results"
+          >
+            <RefreshCw
+              className={`mr-1.5 h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </Button>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        <form
+          onSubmit={handleApplyFilters}
+          aria-label="Filter per-event detection results"
+          className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-4"
+        >
+          <div className="space-y-1">
+            <label htmlFor="dr-detector-type" className="text-xs font-medium text-muted-foreground">
+              Detector Type
+            </label>
+            <select
+              id="dr-detector-type"
+              aria-label="Filter by detector type"
+              value={filters.detector_type}
+              onChange={(e) => {
+                setIsFetching(true)
+                setFilters((prev) => ({
+                  ...prev,
+                  detector_type: e.target.value as "" | DetectorType,
+                  offset: 0,
+                }))
+              }}
+              className="w-full rounded-md border bg-background px-2.5 py-1.5 text-xs"
+            >
+              {DETECTOR_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value || "all"} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="dr-detector-id" className="text-xs font-medium text-muted-foreground">
+              Detector ID (max 128 chars)
+            </label>
+            <input
+              id="dr-detector-id"
+              aria-label="Filter by detector ID"
+              type="text"
+              maxLength={MAX_DETECTOR_ID_LENGTH}
+              value={detectorIdInput}
+              onChange={(e) => setDetectorIdInput(e.target.value)}
+              placeholder="Sigma UUID or model ID..."
+              className="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="dr-source-event-id" className="text-xs font-medium text-muted-foreground">
+              Source Event UUID
+            </label>
+            <input
+              id="dr-source-event-id"
+              aria-label="Filter by source event ID"
+              type="text"
+              maxLength={64}
+              value={sourceEventIdInput}
+              onChange={(e) => setSourceEventIdInput(e.target.value)}
+              placeholder="UUID v4..."
+              className="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label htmlFor="dr-severity" className="text-xs font-medium text-muted-foreground">
+                Exact Sev
+              </label>
+              <select
+                id="dr-severity"
+                aria-label="Filter results by exact severity"
+                value={filters.severity}
+                onChange={(e) => handleSeveritySelect("severity", e.target.value)}
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+              >
+                <option value="">Any</option>
+                {[5, 4, 3, 2, 1].map((s) => (
+                  <option key={s} value={String(s)}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="dr-min-severity" className="text-xs font-medium text-muted-foreground">
+                Min Sev
+              </label>
+              <select
+                id="dr-min-severity"
+                aria-label="Filter results by minimum severity"
+                value={filters.min_severity}
+                onChange={(e) => handleSeveritySelect("min_severity", e.target.value)}
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+              >
+                <option value="">Any</option>
+                {[5, 4, 3, 2, 1].map((s) => (
+                  <option key={s} value={String(s)}>
+                    {s}+
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:col-span-2">
+            <div className="space-y-1">
+              <label htmlFor="dr-sort-by" className="text-xs font-medium text-muted-foreground">
+                Sort By
+              </label>
+              <select
+                id="dr-sort-by"
+                aria-label="Sort detection results by"
+                value={filters.sort_by}
+                onChange={(e) => {
+                  setIsFetching(true)
+                  setFilters((prev) => ({
+                    ...prev,
+                    sort_by: e.target.value as DetectionResultSortField,
+                    offset: 0,
+                  }))
+                }}
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+              >
+                {SORT_FIELD_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="dr-sort-order" className="text-xs font-medium text-muted-foreground">
+                Order
+              </label>
+              <select
+                id="dr-sort-order"
+                aria-label="Detection results sort order"
+                value={filters.sort_order}
+                onChange={(e) => {
+                  setIsFetching(true)
+                  setFilters((prev) => ({
+                    ...prev,
+                    sort_order: e.target.value === "asc" ? "asc" : "desc",
+                    offset: 0,
+                  }))
+                }}
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+              >
+                <option value="desc">Descending</option>
+                <option value="asc">Ascending</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="dr-limit" className="text-xs font-medium text-muted-foreground">
+              Page Size (max {MAX_QUERY_LIMIT})
+            </label>
+            <select
+              id="dr-limit"
+              aria-label="Detection results page size"
+              value={String(filters.limit)}
+              onChange={(e) => {
+                const nextLimit = Math.min(Math.max(Number(e.target.value) || 20, 1), MAX_QUERY_LIMIT)
+                setIsFetching(true)
+                setFilters((prev) => ({ ...prev, limit: nextLimit, offset: 0 }))
+              }}
+              className="w-full rounded-md border bg-background px-2 py-1.5 text-xs"
+            >
+              {[10, 20, 50, 100].map((size) => (
+                <option key={size} value={String(size)}>
+                  {size} per page
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-end gap-2">
+            <Button type="submit" size="sm" variant="default" className="h-8">
+              <Search className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Apply Filters
+            </Button>
+            {hasActiveFilters && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleResetFilters}
+                className="h-8"
+              >
+                <FilterX className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                Reset
+              </Button>
+            )}
+          </div>
+        </form>
+
+        {validationError && (
+          <p role="alert" className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            {validationError}
+          </p>
+        )}
+
+        {isFetching && !response && (
+          <LoadingState text="Loading per-event detection results..." className="h-[220px]" />
+        )}
+
+        {!isFetching && error && (
+          <ErrorState
+            title="Unable to Query Detection Results"
+            description={error}
+            correlationId={errorCorrelationId}
+            onRetry={handleRefresh}
+            className="h-[220px]"
+          />
+        )}
+
+        {!isFetching && !error && items.length === 0 && (
+          <EmptyState
+            title="No per-event detection results yet"
+            description="No persisted detection_results records matched your query filters. Sigma runtime detection remains disabled by default until controlled activation."
+            className="h-[220px]"
+          />
+        )}
+
+        {!error && items.length > 0 && (
+          <div className="space-y-3">
+            <div className="overflow-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Detection ID</TableHead>
+                    <TableHead>Detector</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Severity</TableHead>
+                    <TableHead>Confidence</TableHead>
+                    <TableHead>Host / Event</TableHead>
+                    <TableHead>ATT&amp;CK</TableHead>
+                    <TableHead>Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item) => {
+                    const sevLevel = mapDetectionSeverityLevel(item.severity)
+                    const isSelected = selectedResultId === item.detection_id
+                    return (
+                      <TableRow
+                        key={item.detection_id}
+                        className={isSelected ? "bg-primary/10" : undefined}
+                      >
+                        <TableCell className="font-mono text-xs">
+                          {formatShortId(item.detection_id, 16)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs" title={item.detector_id}>
+                          {formatShortId(item.detector_id, 28)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {item.detector_type}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          {sevLevel ? (
+                            <SeverityBadge level={sevLevel} />
+                          ) : (
+                            <Badge variant="outline">Severity {item.severity}</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {item.confidence.toFixed(2)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          <div>{item.source_event_ref.host || "—"}</div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {item.source_event_ref.event_type || "—"}
+                          </div>
+                        </TableCell>
+                        <TableCell className="font-mono text-[11px]">
+                          {item.mitre_techniques.length > 0
+                            ? item.mitre_techniques.slice(0, 3).join(", ")
+                            : "—"}
+                        </TableCell>
+                        <TableCell>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onSelectResult(item)}
+                            aria-label={`Inspect detection result ${item.detection_id}`}
+                          >
+                            <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            Inspect
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                Showing {currentOffset + 1}–{currentOffset + items.length} of {total} results
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!hasPrevious || isFetching}
+                  onClick={() => {
+                    setIsFetching(true)
+                    setFilters((prev) => ({
+                      ...prev,
+                      offset: Math.max(0, currentOffset - currentLimit),
+                    }))
+                  }}
+                  aria-label="Previous detection results page"
+                >
+                  <ChevronLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!hasNext || isFetching}
+                  onClick={() => {
+                    setIsFetching(true)
+                    setFilters((prev) => ({
+                      ...prev,
+                      offset: Math.min(MAX_QUERY_OFFSET, currentOffset + currentLimit),
+                    }))
+                  }}
+                  aria-label="Next detection results page"
+                >
+                  Next
+                  <ChevronRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

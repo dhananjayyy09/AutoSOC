@@ -21,6 +21,9 @@ import type {
   DetectionQueryParams,
   DetectionResponse,
   DetectionResult,
+  DetectionResultListResponse,
+  DetectionResultQueryParams,
+  DetectionResultSortField,
   DetectionRuleErrorSummary,
   DetectionRuleListResponse,
   DetectionRuleSummary,
@@ -60,7 +63,14 @@ import type {
   SafeFeatureSnapshotEntry,
   SafeFeatureSnapshotGroup,
   SafeRuleProvenance,
+  SigmaDiagnosticIssueSummary,
+  SigmaEngineStatusResponse,
+  SigmaEngineStatusValue,
   SigmaLogsourceSpec,
+  SigmaRuleCatalogItem,
+  SigmaRuleCatalogListResponse,
+  SigmaRuleCatalogQueryParams,
+  SigmaRuleLevel,
   SystemInfoResponse,
   ThreatIntelContext,
   ThreatIntelProviderStatus,
@@ -548,6 +558,9 @@ export const EVENTS_LIST_ENDPOINT = "/api/v1/events/ingested";
 export const EVENTS_NORMALIZED_ENDPOINT = "/api/v1/events/normalized";
 export const DETECTIONS_ENDPOINT = "/api/v1/detections";
 export const DETECTION_RULES_ENDPOINT = "/api/v1/detections/rules";
+export const DETECTION_RESULTS_ENDPOINT = "/api/v1/detections/results";
+export const SIGMA_RULES_ENDPOINT = "/api/v1/detections/rules/sigma";
+export const SIGMA_STATUS_ENDPOINT = "/api/v1/detections/rules/sigma/status";
 export const DETECTION_EVALUATE_ENDPOINT = "/api/v1/detections/evaluate";
 export const DETECTION_STATUS_ENDPOINT_SUFFIX = "/status";
 export const DETECTION_HISTORY_ENDPOINT_SUFFIX = "/history";
@@ -560,7 +573,10 @@ export const MAX_QUERY_OFFSET = 10_000;
 export const MAX_SEARCH_LENGTH = 128;
 export const MAX_EVENT_TYPE_LENGTH = 64;
 export const MAX_RULE_ID_LENGTH = 64;
+export const MAX_SIGMA_FILTER_TOKEN_LENGTH = 64;
 export const RULE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+export const SIGMA_FILTER_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+export const DETECTOR_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 export const DEFAULT_DETECTIONS_EVALUATE_LIMIT = 500;
 export const MAX_DETECTIONS_EVALUATE_LIMIT = 2000;
 export const MAX_DETECTIONS_RULE_IDS = 32;
@@ -3433,3 +3449,395 @@ export function extractSafeFeatureSnapshotGroups(rawSnapshot: unknown): SafeFeat
   }
   return groups;
 }
+
+// ---------------------------------------------------------------------------
+// Day 39 Integrated Backend DetectionResult, Sigma Catalog & Status Clients
+// Connected strictly to DJ's verified endpoints in backend/app/api/v1/endpoints/detections.py.
+// Standalone EventFeatures HTTP endpoints remain deferred.
+// ---------------------------------------------------------------------------
+
+const VALID_DETECTION_RESULT_SORT_FIELDS: ReadonlySet<DetectionResultSortField> = new Set([
+  "created_at",
+  "event_timestamp",
+  "severity",
+  "confidence",
+  "detector_id",
+  "detector_type",
+]);
+
+const VALID_SIGMA_RULE_LEVELS: ReadonlySet<SigmaRuleLevel> = new Set([
+  "informational",
+  "low",
+  "medium",
+  "high",
+  "critical",
+]);
+
+const VALID_SIGMA_ENGINE_STATUSES: ReadonlySet<SigmaEngineStatusValue> = new Set([
+  "disabled",
+  "ready",
+  "degraded",
+  "unavailable",
+]);
+
+function normalizePaginatedMeta(
+  res: Record<string, unknown>,
+  safeLimit: number,
+  safeOffset: number,
+  itemsCount: number
+): { count: number; total: number; limit: number; offset: number; has_more: boolean } {
+  const resolvedOffset = sanitizeNonNegativeNumber(res.offset) ?? safeOffset;
+  const resolvedLimit = sanitizeNonNegativeNumber(res.limit) ?? safeLimit;
+  const resolvedTotal = sanitizeNonNegativeNumber(res.total) ?? itemsCount;
+  const resolvedHasMore =
+    typeof res.has_more === "boolean"
+      ? res.has_more
+      : resolvedOffset + itemsCount < resolvedTotal;
+
+  return {
+    count: sanitizeNonNegativeNumber(res.count) ?? itemsCount,
+    total: resolvedTotal,
+    limit: resolvedLimit,
+    offset: resolvedOffset,
+    has_more: resolvedHasMore,
+  };
+}
+
+/**
+ * Builds a validated query string for GET /api/v1/detections/results using only
+ * parameters accepted by backend DetectionResultQueryParams.
+ */
+export function buildDetectionResultsQueryString(
+  params: DetectionResultQueryParams = {}
+): string {
+  const searchParams = new URLSearchParams();
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  searchParams.set("limit", String(safeLimit));
+
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  if (safeOffset > 0) {
+    searchParams.set("offset", String(safeOffset));
+  }
+
+  const rawEventId = params.source_event_id?.trim();
+  if (rawEventId && isValidUuidV4(rawEventId)) {
+    searchParams.set("source_event_id", rawEventId.toLowerCase());
+  }
+
+  const rawDetectorId = params.detector_id?.trim();
+  if (
+    rawDetectorId &&
+    !UNSAFE_CONTROL_CHAR_RE.test(rawDetectorId) &&
+    DETECTOR_ID_PATTERN.test(rawDetectorId)
+  ) {
+    searchParams.set("detector_id", rawDetectorId);
+  }
+
+  const rawDetectorType = params.detector_type?.trim() as DetectorType | undefined;
+  if (rawDetectorType && VALID_DETECTOR_TYPES.has(rawDetectorType)) {
+    searchParams.set("detector_type", rawDetectorType);
+  }
+
+  if (
+    typeof params.severity === "number" &&
+    Number.isInteger(params.severity) &&
+    params.severity >= 1 &&
+    params.severity <= 5
+  ) {
+    searchParams.set("severity", String(params.severity));
+  }
+
+  if (
+    typeof params.min_severity === "number" &&
+    Number.isInteger(params.min_severity) &&
+    params.min_severity >= 1 &&
+    params.min_severity <= 5
+  ) {
+    searchParams.set("min_severity", String(params.min_severity));
+  }
+
+  const trimmedStart = params.start_time?.trim();
+  if (trimmedStart && !UNSAFE_CONTROL_CHAR_RE.test(trimmedStart)) {
+    searchParams.set("start_time", trimmedStart);
+  }
+
+  const trimmedEnd = params.end_time?.trim();
+  if (trimmedEnd && !UNSAFE_CONTROL_CHAR_RE.test(trimmedEnd)) {
+    searchParams.set("end_time", trimmedEnd);
+  }
+
+  if (params.sort_by && VALID_DETECTION_RESULT_SORT_FIELDS.has(params.sort_by)) {
+    searchParams.set("sort_by", params.sort_by);
+  }
+
+  if (params.sort_order === "asc" || params.sort_order === "desc") {
+    searchParams.set("sort_order", params.sort_order);
+  }
+
+  return searchParams.toString();
+}
+
+/**
+ * Queries persisted per-event detection results from GET /api/v1/detections/results.
+ */
+export const queryDetectionResults = async (
+  params: DetectionResultQueryParams = {}
+): Promise<DetectionResultListResponse> => {
+  if (
+    typeof params.severity === "number" &&
+    typeof params.min_severity === "number" &&
+    params.min_severity > params.severity
+  ) {
+    throw new Error("min_severity must be less than or equal to severity");
+  }
+
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  const queryString = buildDetectionResultsQueryString({
+    ...params,
+    limit: safeLimit,
+    offset: safeOffset,
+  });
+
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${DETECTION_RESULTS_ENDPOINT}?${queryString}`,
+    { cache: "no-store" }
+  );
+
+  if (!res || typeof res !== "object" || Array.isArray(res) || !Array.isArray(res.items)) {
+    throw new Error("Malformed response from detection results endpoint");
+  }
+
+  const items = res.items
+    .map(normalizeDetectionResult)
+    .filter((item): item is DetectionResult => item !== null);
+
+  if (items.length !== res.items.length) {
+    throw new Error("Malformed response from detection results endpoint");
+  }
+
+  return {
+    items,
+    ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
+  };
+};
+
+/**
+ * Retrieves a single persisted per-event DetectionResult from
+ * GET /api/v1/detections/results/{detection_id}.
+ */
+export const fetchDetectionResultById = async (
+  detectionId: string
+): Promise<DetectionResult> => {
+  const trimmedId = validateResourceIdentifier(
+    detectionId,
+    "Detection result ID is required",
+    "Invalid detection result ID"
+  );
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${DETECTION_RESULTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
+    { cache: "no-store" }
+  );
+  const mapped = normalizeDetectionResult(res);
+  if (!mapped || mapped.detection_id.toLowerCase() !== trimmedId.toLowerCase()) {
+    throw new Error("Malformed response from detection result detail endpoint");
+  }
+  return mapped;
+};
+
+/**
+ * Builds a validated query string for GET /api/v1/detections/rules/sigma.
+ */
+export function buildSigmaCatalogQueryString(
+  params: SigmaRuleCatalogQueryParams = {}
+): string {
+  const searchParams = new URLSearchParams();
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  searchParams.set("limit", String(safeLimit));
+
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  if (safeOffset > 0) {
+    searchParams.set("offset", String(safeOffset));
+  }
+
+  const trimmedLevel = params.level?.trim().toLowerCase() as SigmaRuleLevel | undefined;
+  if (trimmedLevel && VALID_SIGMA_RULE_LEVELS.has(trimmedLevel)) {
+    searchParams.set("level", trimmedLevel);
+  }
+
+  for (const key of ["status", "product", "category", "service"] as const) {
+    const rawVal = params[key];
+    if (typeof rawVal !== "string") continue;
+    const cleaned = rawVal.trim().toLowerCase();
+    if (
+      cleaned &&
+      cleaned.length <= MAX_SIGMA_FILTER_TOKEN_LENGTH &&
+      !UNSAFE_CONTROL_CHAR_RE.test(cleaned) &&
+      SIGMA_FILTER_TOKEN_PATTERN.test(cleaned)
+    ) {
+      searchParams.set(key, cleaned);
+    }
+  }
+
+  return searchParams.toString();
+}
+
+/**
+ * Validates and sanitizes a `SigmaRuleCatalogItem`, intentionally omitting any
+ * filesystem `source_path` or raw YAML fields even if injected upstream.
+ */
+export function normalizeSigmaRuleCatalogItem(raw: unknown): SigmaRuleCatalogItem | null {
+  if (!isPlainJsonObject(raw)) return null;
+
+  const ruleId = sanitizeSafeIdentifierField(raw.rule_id, MAX_DETECTOR_ID_LENGTH);
+  const title = sanitizeSafeDisplayText(raw.title, 255);
+  const severity = asValidSeverityRating(raw.severity);
+  const status = sanitizeSafeIdentifierField(raw.status, 64) ?? "experimental";
+  const level = sanitizeSafeIdentifierField(raw.level, 32) ?? "medium";
+  const ruleVersion = sanitizeSafeIdentifierField(raw.rule_version, 64) ?? "1.0.0";
+  const ruleHash = sanitizeSafeIdentifierField(raw.rule_hash, 128);
+
+  if (!ruleId || !isValidDetectorId(ruleId) || !title || severity === null || !ruleHash) {
+    return null;
+  }
+
+  const description = sanitizeSafeDisplayText(raw.description, 512) ?? title;
+  const author =
+    raw.author === null || raw.author === undefined
+      ? null
+      : sanitizeSafeDisplayText(raw.author, 128) ?? null;
+
+  const logsource = sanitizeSafeLogsource(raw.logsource) ?? {};
+
+  return {
+    rule_id: ruleId,
+    title,
+    description,
+    author,
+    status,
+    level,
+    severity,
+    logsource,
+    target_event_types: sanitizeBoundedDisplayStringList(raw.target_event_types, 64, 64),
+    mitre_tactics: sanitizeBoundedDisplayStringList(raw.mitre_tactics, 64, 64),
+    mitre_techniques: sanitizeBoundedDisplayStringList(raw.mitre_techniques, 64, 64),
+    tags: sanitizeBoundedDisplayStringList(raw.tags, 64, 128),
+    rule_version: ruleVersion,
+    rule_hash: ruleHash,
+  };
+}
+
+/**
+ * Retrieves sanitized read-only Sigma rule catalog metadata from
+ * GET /api/v1/detections/rules/sigma.
+ */
+export const fetchSigmaRules = async (
+  params: SigmaRuleCatalogQueryParams = {}
+): Promise<SigmaRuleCatalogListResponse> => {
+  const safeLimit = sanitizeQueryLimit(params.limit);
+  const safeOffset = sanitizeQueryOffset(params.offset);
+  const queryString = buildSigmaCatalogQueryString({
+    ...params,
+    limit: safeLimit,
+    offset: safeOffset,
+  });
+
+  const res = await ApiClient.get<Record<string, unknown>>(
+    `${SIGMA_RULES_ENDPOINT}?${queryString}`,
+    { cache: "no-store" }
+  );
+
+  if (!res || typeof res !== "object" || Array.isArray(res) || !Array.isArray(res.items)) {
+    throw new Error("Malformed response from Sigma catalog endpoint");
+  }
+
+  const items = res.items
+    .map(normalizeSigmaRuleCatalogItem)
+    .filter((item): item is SigmaRuleCatalogItem => item !== null);
+
+  if (items.length !== res.items.length) {
+    throw new Error("Malformed response from Sigma catalog endpoint");
+  }
+
+  return {
+    items,
+    ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
+    runtime_enabled: res.runtime_enabled === true,
+    engine_available: res.engine_available === true,
+    catalog_available: res.catalog_available === true,
+  };
+};
+
+/**
+ * Retrieves sanitized read-only Sigma engine operational diagnostics from
+ * GET /api/v1/detections/rules/sigma/status without activating runtime hooks.
+ */
+export const fetchSigmaEngineStatus = async (): Promise<SigmaEngineStatusResponse> => {
+  const res = await ApiClient.get<Record<string, unknown>>(SIGMA_STATUS_ENDPOINT, {
+    cache: "no-store",
+  });
+
+  if (!isPlainJsonObject(res)) {
+    throw new Error("Malformed response from Sigma status endpoint");
+  }
+
+  if (
+    typeof res.configured !== "boolean" ||
+    typeof res.engine_available !== "boolean" ||
+    typeof res.catalog_available !== "boolean" ||
+    typeof res.runtime_enabled !== "boolean" ||
+    typeof res.http_ingestion_hook_active !== "boolean" ||
+    typeof res.kafka_ingestion_hook_active !== "boolean"
+  ) {
+    throw new Error("Malformed response from Sigma status endpoint");
+  }
+
+  const rawStatus =
+    typeof res.status === "string" ? res.status.trim().toLowerCase() : "";
+  const loadedCount = sanitizeNonNegativeNumber(res.loaded_rules_count);
+  const invalidCount = sanitizeNonNegativeNumber(res.invalid_rules_count);
+  const checkedAt = asSafeTimestampString(res.checked_at);
+
+  if (
+    !VALID_SIGMA_ENGINE_STATUSES.has(rawStatus as SigmaEngineStatusValue) ||
+    loadedCount === null ||
+    invalidCount === null ||
+    !checkedAt
+  ) {
+    throw new Error("Malformed response from Sigma status endpoint");
+  }
+
+  const rawDiagnostics = Array.isArray(res.diagnostics) ? res.diagnostics : [];
+  const diagnostics: SigmaDiagnosticIssueSummary[] = [];
+  for (const entry of rawDiagnostics.slice(0, 64)) {
+    if (!isPlainJsonObject(entry)) continue;
+    const sourceName = sanitizeSafeDisplayText(entry.source_name, 128) ?? "rule_file";
+    const errorType = sanitizeSafeDisplayText(entry.error_type, 64) ?? "load_error";
+    const message = sanitizeSafeDisplayText(entry.message, 256) ?? "Sigma rule loading issue";
+    diagnostics.push({
+      source_name: sourceName,
+      error_type: errorType,
+      message,
+    });
+  }
+
+  const diagnosticMessage =
+    res.diagnostic_message === null || res.diagnostic_message === undefined
+      ? null
+      : sanitizeSafeDisplayText(res.diagnostic_message, 256);
+
+  return {
+    configured: res.configured,
+    engine_available: res.engine_available,
+    catalog_available: res.catalog_available,
+    runtime_enabled: res.runtime_enabled,
+    status: rawStatus as SigmaEngineStatusValue,
+    loaded_rules_count: loadedCount,
+    invalid_rules_count: invalidCount,
+    http_ingestion_hook_active: res.http_ingestion_hook_active,
+    kafka_ingestion_hook_active: res.kafka_ingestion_hook_active,
+    diagnostics,
+    diagnostic_message: diagnosticMessage,
+    checked_at: checkedAt,
+  };
+};

@@ -1194,6 +1194,131 @@ export interface SafeFeatureSnapshotEntry {
   value: string;
 }
 
+  // ---------------------------------------------------------------------------
+  // Day 39 Read-Only DetectionResult List, Sigma Catalog & Status API Contracts
+  // Aligned strictly with backend/app/detection/contracts.py
+  // ---------------------------------------------------------------------------
+
+/** Allowlisted sortable columns on GET /api/v1/detections/results. */
+export type DetectionResultSortField =
+  | "created_at"
+  | "event_timestamp"
+  | "severity"
+  | "confidence"
+  | "detector_id"
+  | "detector_type";
+
+/** Validated query parameters accepted by GET /api/v1/detections/results. */
+export interface DetectionResultQueryParams {
+  limit?: number;
+  offset?: number;
+  source_event_id?: string;
+  detector_id?: string;
+  detector_type?: DetectorType;
+  severity?: number;
+  min_severity?: number;
+  start_time?: string;
+  end_time?: string;
+  sort_by?: DetectionResultSortField;
+  sort_order?: "asc" | "desc";
+}
+
+/** Bounded, paginated list returned by GET /api/v1/detections/results. */
+export interface DetectionResultListResponse {
+  items: DetectionResult[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+/** Canonical Sigma severity levels accepted by GET /api/v1/detections/rules/sigma. */
+export type SigmaRuleLevel =
+  | "informational"
+  | "low"
+  | "medium"
+  | "high"
+  | "critical";
+
+/** Validated query parameters accepted by GET /api/v1/detections/rules/sigma. */
+export interface SigmaRuleCatalogQueryParams {
+  level?: SigmaRuleLevel | string;
+  status?: string;
+  product?: string;
+  category?: string;
+  service?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Sanitized, read-only Sigma rule catalog entry returned by
+ * GET /api/v1/detections/rules/sigma (omits source_path and raw YAML).
+ */
+export interface SigmaRuleCatalogItem {
+  rule_id: string;
+  title: string;
+  description: string;
+  author?: string | null;
+  status: string;
+  level: string;
+  severity: number;
+  logsource: SigmaLogsourceSpec;
+  target_event_types: string[];
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  tags: string[];
+  rule_version: string;
+  rule_hash: string;
+}
+
+/** Bounded, paginated catalog envelope returned by GET /api/v1/detections/rules/sigma. */
+export interface SigmaRuleCatalogListResponse {
+  items: SigmaRuleCatalogItem[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  runtime_enabled: boolean;
+  engine_available: boolean;
+  catalog_available: boolean;
+}
+
+/** Operational status enum returned by GET /api/v1/detections/rules/sigma/status. */
+export type SigmaEngineStatusValue =
+  | "disabled"
+  | "ready"
+  | "degraded"
+  | "unavailable";
+
+/** Sanitized Sigma rule load diagnostic without internal paths or secrets. */
+export interface SigmaDiagnosticIssueSummary {
+  source_name: string;
+  error_type: string;
+  message: string;
+}
+
+/**
+ * Read-only operational status snapshot returned by
+ * GET /api/v1/detections/rules/sigma/status.
+ */
+export interface SigmaEngineStatusResponse {
+  configured: boolean;
+  engine_available: boolean;
+  catalog_available: boolean;
+  runtime_enabled: boolean;
+  status: SigmaEngineStatusValue | (string & {});
+  loaded_rules_count: number;
+  invalid_rules_count: number;
+  http_ingestion_hook_active: boolean;
+  kafka_ingestion_hook_active: boolean;
+  diagnostics: SigmaDiagnosticIssueSummary[];
+  diagnostic_message?: string | null;
+  checked_at: string;
+}
+
 /** Grouped safe display projection of a validated `EventFeatures` snapshot namespace. */
 export interface SafeFeatureSnapshotGroup {
   namespace: EventFeatureNamespace;

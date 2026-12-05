@@ -14,6 +14,9 @@ import {
 import { DetectionDetailPanel } from "./detection-detail-panel"
 import { DetectionRulesPanel } from "./detection-rules-panel"
 import { DetectionEvaluateControl } from "./detection-evaluate-control"
+import { DetectionResultsPanel } from "./detection-results-panel"
+import { DetectionResultDetailPanel } from "./detection-result-detail-panel"
+import { SigmaCatalogPanel } from "./sigma-catalog-panel"
 import {
   classifyLifecycleSubmitError,
   type LifecycleStatusErrorState,
@@ -28,6 +31,7 @@ import {
   deduplicateLifecycleHistoryEntries,
   fetchDetectionById,
   fetchDetectionLifecycleHistory,
+  fetchDetectionResultById,
   fetchDetectionRules,
   updateDetectionStatus,
 } from "@/lib/api"
@@ -35,9 +39,12 @@ import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
   DetectionLifecycleHistoryEntry,
   DetectionResponse,
+  DetectionResult,
   DetectionRuleSummary,
   DetectionStatusUpdateRequest,
 } from "@/types"
+
+type DetectionWorkspaceTab = "legacy" | "results" | "sigma"
 
 const INITIAL_LIST_SNAPSHOT: DetectionListSnapshot = {
   result: null,
@@ -78,6 +85,7 @@ function parseTimestampMs(raw?: string | null): number | null {
 }
 
 export function DetectionDashboard() {
+  const [activeTab, setActiveTab] = React.useState<DetectionWorkspaceTab>("legacy")
   const [listSnapshot, setListSnapshot] = React.useState<DetectionListSnapshot>(INITIAL_LIST_SNAPSHOT)
   const [listFilters, setListFilters] = React.useState<DetectionListFilterState>(
     DEFAULT_DETECTION_LIST_FILTERS
@@ -119,10 +127,20 @@ export function DetectionDashboard() {
     Record<string, ScopedLifecycleSuccessEntry>
   >({})
 
+  const [selectedResultId, setSelectedResultId] = React.useState<string | null>(null)
+  const [selectedResult, setSelectedResult] = React.useState<DetectionResult | null>(null)
+  const [isResultDetailLoading, setIsResultDetailLoading] = React.useState(false)
+  const [resultDetailError, setResultDetailError] = React.useState<string | null>(null)
+  const [resultDetailErrorCorrelationId, setResultDetailErrorCorrelationId] = React.useState<
+    string | null
+  >(null)
+
   const isMountedRef = React.useRef(true)
   const rulesRequestCounterRef = React.useRef(0)
   const detailRequestCounterRef = React.useRef(0)
   const historyRequestCounterRef = React.useRef(0)
+  const resultDetailRequestCounterRef = React.useRef(0)
+  const activeResultIdRef = React.useRef<string | null>(null)
   const activeDetectionIdRef = React.useRef<string | null>(null)
   const selectedDetectionRef = React.useRef<DetectionResponse | null>(null)
   const historyPaginationRef = React.useRef<HistoryPaginationState>(INITIAL_HISTORY_PAGINATION)
@@ -563,6 +581,66 @@ export function DetectionDashboard() {
     setListSnapshot(snapshot)
   }, [])
 
+  const loadDetectionResultDetail = React.useCallback(async (detectionId: string) => {
+    const reqId = ++resultDetailRequestCounterRef.current
+    activeResultIdRef.current = detectionId
+    setSelectedResultId(detectionId)
+    setSelectedResult(null)
+    setIsResultDetailLoading(true)
+    setResultDetailError(null)
+    setResultDetailErrorCorrelationId(null)
+
+    try {
+      const detail = await fetchDetectionResultById(detectionId)
+      if (
+        !isMountedRef.current ||
+        resultDetailRequestCounterRef.current !== reqId ||
+        activeResultIdRef.current !== detectionId
+      ) {
+        return
+      }
+      setSelectedResult(detail)
+      setResultDetailError(null)
+      setResultDetailErrorCorrelationId(null)
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        resultDetailRequestCounterRef.current !== reqId ||
+        activeResultIdRef.current !== detectionId
+      ) {
+        return
+      }
+      const classified = classifyApiFailure(err, "Unable to load detection result detail.")
+      setSelectedResult(null)
+      setResultDetailError(
+        err instanceof ApiError && err.status === 404
+          ? "Detection result not found (HTTP 404)."
+          : classified.category === "network"
+            ? "Unable to reach the backend detection result detail endpoint."
+            : classified.userMessage
+      )
+      setResultDetailErrorCorrelationId(classified.correlationId ?? null)
+    } finally {
+      if (
+        isMountedRef.current &&
+        resultDetailRequestCounterRef.current === reqId &&
+        activeResultIdRef.current === detectionId
+      ) {
+        setIsResultDetailLoading(false)
+      }
+    }
+  }, [])
+
+  const handleBackToResults = React.useCallback(() => {
+    resultDetailRequestCounterRef.current += 1
+    activeResultIdRef.current = null
+    setSelectedResultId(null)
+    setSelectedResult(null)
+    setIsResultDetailLoading(false)
+    setResultDetailError(null)
+    setResultDetailErrorCorrelationId(null)
+  }, [])
+
   const kpiMetrics = React.useMemo(() => {
     const res = listSnapshot.result
     if (listSnapshot.error || !res) {
@@ -648,18 +726,98 @@ export function DetectionDashboard() {
       description="Inspect persisted deterministic detection findings, manage analyst triage lifecycle states, review registered rules, and run controlled evaluation."
     >
       <div
-        role="note"
-        aria-label="Deterministic detection scope notice"
-        className="flex items-start gap-2.5 rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-3 text-xs text-muted-foreground"
+        role="tablist"
+        aria-label="Detection workspace sections"
+        className="flex flex-wrap gap-2 border-b pb-3"
       >
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" aria-hidden="true" />
-        <p>
-          <span className="font-medium text-foreground">Deterministic rule matches only:</span>{" "}
-          Findings shown here are produced by deterministic backend rules over persisted normalized
-          events. They represent matched telemetry patterns rather than confirmed compromise or
-          AI-assisted investigation verdicts.
-        </p>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "legacy"}
+          onClick={() => setActiveTab("legacy")}
+          className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "legacy"
+              ? "border-primary bg-primary/15 text-primary"
+              : "border-border bg-muted/20 text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Deterministic Detections (Day 28–29)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "results"}
+          onClick={() => setActiveTab("results")}
+          className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "results"
+              ? "border-primary bg-primary/15 text-primary"
+              : "border-border bg-muted/20 text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Per-Event Results (Sigma / ML)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "sigma"}
+          onClick={() => setActiveTab("sigma")}
+          className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+            activeTab === "sigma"
+              ? "border-primary bg-primary/15 text-primary"
+              : "border-border bg-muted/20 text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Sigma Rule Catalog &amp; Status
+        </button>
       </div>
+
+      {activeTab === "results" && (
+        <div role="tabpanel" aria-label="Per-Event Results (Sigma / ML)" className="space-y-6">
+          {selectedResultId ? (
+            <DetectionResultDetailPanel
+              result={selectedResult}
+              isLoading={isResultDetailLoading}
+              error={resultDetailError}
+              errorCorrelationId={resultDetailErrorCorrelationId}
+              onBack={handleBackToResults}
+              onRetry={() => {
+                if (selectedResultId) {
+                  void loadDetectionResultDetail(selectedResultId)
+                }
+              }}
+            />
+          ) : (
+            <DetectionResultsPanel
+              selectedResultId={selectedResultId}
+              onSelectResult={(item) => {
+                void loadDetectionResultDetail(item.detection_id)
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {activeTab === "sigma" && (
+        <div role="tabpanel" aria-label="Sigma Rule Catalog and Status">
+          <SigmaCatalogPanel />
+        </div>
+      )}
+
+      {activeTab === "legacy" && (
+        <>
+          <div
+            role="note"
+            aria-label="Deterministic detection scope notice"
+            className="flex items-start gap-2.5 rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-3 text-xs text-muted-foreground"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" aria-hidden="true" />
+            <p>
+              <span className="font-medium text-foreground">Deterministic rule matches only:</span>{" "}
+              Findings shown here are produced by deterministic backend rules over persisted normalized
+              events. They represent matched telemetry patterns rather than confirmed compromise or
+              AI-assisted investigation verdicts.
+            </p>
+          </div>
 
       {/* Summary KPI Cards */}
       <section
@@ -852,6 +1010,8 @@ export function DetectionDashboard() {
             onRefresh={handleRefreshRules}
           />
         </div>
+      )}
+        </>
       )}
     </PageContainer>
   )

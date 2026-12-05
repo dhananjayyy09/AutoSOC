@@ -68,6 +68,7 @@ from app.detection.sigma_pipeline import (  # noqa: E402
     SigmaLogsourceSpec,
     SigmaRuleMetadata,
     LoadedSigmaRule,
+    load_sigma_rules_from_directory,
 )
 from app.events.ingestion_service import IngestionService  # noqa: E402
 from app.events.kafka_bridge import kafka_ingestion_bridge  # noqa: E402
@@ -707,20 +708,35 @@ def test_day39_sigma_catalog_and_status_default_disabled_and_sanitized() -> None
     assert settings.SIGMA_DETECTION_ENABLED is False
     assert Settings(_env_file=None).SIGMA_DETECTION_ENABLED is False
 
+    expected_catalog = load_sigma_rules_from_directory(
+        DEFAULT_RULES_DIR, trusted_root=DEFAULT_TRUSTED_ROOT
+    )
+    assert expected_catalog.issue_count == 0
+    assert expected_catalog.loaded_count >= 21
+    expected_total = expected_catalog.loaded_count
+
     session = InMemoryDetectionResultAPISession()
     client = _client_with_session(session)
     # 15. Sigma catalog response
     r_cat = client.get("/api/v1/detections/rules/sigma")
     assert r_cat.status_code == 200
     cat = r_cat.json()
-    assert cat["total"] == 9
-    assert cat["count"] == 9
+    assert cat["total"] == expected_total
+    assert cat["count"] == min(cat["limit"], expected_total)
     assert cat["limit"] == 20
     assert cat["offset"] == 0
-    assert cat["has_more"] is False
+    assert cat["has_more"] is (expected_total > cat["limit"])
     assert cat["runtime_enabled"] is False
     assert cat["engine_available"] is False
     assert cat["catalog_available"] is True
+
+    r_cat_tail = client.get(
+        "/api/v1/detections/rules/sigma", params={"limit": 20, "offset": 20}
+    )
+    assert r_cat_tail.status_code == 200
+    assert r_cat_tail.json()["count"] == max(0, expected_total - 20)
+    assert r_cat_tail.json()["total"] == expected_total
+    assert r_cat_tail.json()["has_more"] is False
 
     cat_text = json.dumps(cat)
     assert str(DEFAULT_RULES_DIR) not in cat_text
@@ -743,7 +759,7 @@ def test_day39_sigma_catalog_and_status_default_disabled_and_sanitized() -> None
     )
     assert r_page.status_code == 200
     assert r_page.json()["count"] == 3
-    assert r_page.json()["total"] == 9
+    assert r_page.json()["total"] == expected_total
     assert r_page.json()["has_more"] is True
 
     r_filt = client.get(
@@ -763,7 +779,7 @@ def test_day39_sigma_catalog_and_status_default_disabled_and_sanitized() -> None
     assert st["engine_available"] is False
     assert st["catalog_available"] is True
     assert st["status"] == "disabled"
-    assert st["loaded_rules_count"] == 9
+    assert st["loaded_rules_count"] == expected_total
     assert st["invalid_rules_count"] == 0
     assert st["http_ingestion_hook_active"] is False
     assert st["kafka_ingestion_hook_active"] is False
@@ -979,7 +995,13 @@ def test_day39_preserves_day28_endpoints_and_route_precedence() -> None:
 
     r_sigma = client.get("/api/v1/detections/rules/sigma")
     assert r_sigma.status_code == 200
-    assert r_sigma.json()["total"] == 9
+    assert r_sigma.json()["total"] >= 21
+    assert (
+        r_sigma.json()["total"]
+        == load_sigma_rules_from_directory(
+            DEFAULT_RULES_DIR, trusted_root=DEFAULT_TRUSTED_ROOT
+        ).loaded_count
+    )
 
     r_status = client.get("/api/v1/detections/rules/sigma/status")
     assert r_status.status_code == 200

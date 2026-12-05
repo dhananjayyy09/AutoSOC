@@ -67,18 +67,13 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 ---
 
-## 4. Day 39 (Week 6, Day 4) — Backend Contract Audit & Safe Domain Preparation *(HTTP/UI Blocked on Unfrozen Backend; Domain Prep Completed)*
+## 4. Day 39 (Week 6, Day 4) — Backend Contract Audit, Safe Domain Preparation & Central UI Integration *(Integrated on `integration/day39`)*
 
-- **Verified Baseline:** `develop` / `origin/develop` at `e332d62` (promoting `integration/day38` `249e43c`); active branch `feature/shreyash/day39`.
-- **Backend Dependency Preflight Result (Blocked):**
-  - Inspected `backend/app/api/v1/endpoints/detections.py`, local/remote Git branches (`feature/dj/day39` and `feature/pranjal/day39` absent), and `backend/app/detection/rules_sigma/` (unchanged 9 curated rules).
-  - Confirmed DJ's read-only detection result and Sigma catalog HTTP endpoints (`GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`) and Pranjal's expanded Day 39 Sigma rule batch are **not yet implemented or frozen**.
-  - Per strict non-invention policy, Day 39 HTTP fetchers (`fetchDetectionResults`, `fetchDetectionResultById`, `fetchSigmaRules`), pagination/catalog DTOs, and unbacked `/detections` Sigma UI panels were intentionally withheld.
-- **Safe Preparatory Work Completed:**
-  - Added typed UI-ready safety projections in [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts): `EventFeatureNamespace`, `SafeRuleProvenance`, `SafeExplanationSummary`, `SafeFeatureSnapshotEntry`, and `SafeFeatureSnapshotGroup`.
-  - Implemented pure domain-only presentation helpers in [api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) strictly atop Day 38 domain contracts: `extractSafeRuleProvenance` (strips internal `source_path`, enforces `64`-char `rule_id`, keeps `rule_metadata` separate from `explanation_data`), `extractSafeExplanationSummary`, `formatSafeDetectionEvidenceValue` (secret/token redaction and structured JSON fallback preventing `[object Object]`), and `extractSafeFeatureSnapshotGroups` (approved 6 deterministic namespaces only, rejecting deferred `behavioral.*` keys, cycles, non-finite numbers, and nesting depth `> 16`).
-  - Added [day39-contract-dependency-readiness.test.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day39-contract-dependency-readiness.test.ts) verifying anti-drift absence of speculative Day 39 endpoints, live Day 28 endpoint/UI regression, and Day 39 domain helper safety guarantees.
-  - Updated [frontend-architecture.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/frontend/frontend-architecture.md) documenting verified endpoints vs backend-blocked Day 39 items.
+- **Verified Baseline:** `develop` / `origin/develop` at `e332d62` -> integrated on `integration/day39` alongside DJ (`1fbf22a`) and Pranjal (`26ce820`).
+- **Two-Stage Day 39 Progression:**
+  - **Stage A (Shreyash feature branch `feature/shreyash/day39`, `23efbe2`):** Audited `e332d62` prior to DJ's backend merge, intentionally withheld speculative HTTP calls, and delivered pure domain safety types (`EventFeatureNamespace`, `SafeRuleProvenance`, `SafeExplanationSummary`, `SafeFeatureSnapshotEntry`, `SafeFeatureSnapshotGroup`) and sanitization/extraction helpers (`extractSafeRuleProvenance`, `extractSafeExplanationSummary`, `formatSafeDetectionEvidenceValue`, `extractSafeFeatureSnapshotGroups`) in [types/index.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/types/index.ts) and [api.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/lib/api.ts).
+  - **Stage B (Central Integration Reconciliation on `integration/day39`):** Now that DJ's 4 read-only endpoints and Pranjal's `21`-rule Sigma pack landed, reconciled route/redaction conflicts cleanly (preserving `GET /api/v1/detections/rules/sigma/status` and `matched_indicators` secret redaction), added verified TypeScript DTOs and client functions (`queryDetectionResults`, `fetchDetectionResultById`, `fetchSigmaRules`, `fetchSigmaEngineStatus`), and integrated `DetectionResultsPanel`, `DetectionResultDetailPanel`, and `SigmaCatalogPanel` into tabbed `DetectionDashboard` views without disrupting Day 28–32 mount behavior or introducing standalone `EventFeatures` endpoints.
+- **Verification Coverage:** Updated [day38-week6-alignment.test.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/__tests__/day38-week6-alignment.test.ts), [day39-contract-dependency-readiness.test.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/__tests__/day39-contract-dependency-readiness.test.ts), and added [day39-central-integration.test.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/__tests__/day39-central-integration.test.tsx) alongside [frontend-architecture.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/frontend/frontend-architecture.md).
 
 ---
 
@@ -86,14 +81,10 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 > **Advisory Notice:** Tasks below (including deferred Day 39 HTTP/UI integration of `DetectionResult` & Sigma Catalog panels) remain gated on DJ and Pranjal freezing backend HTTP API routes/DTOs for `GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`, `EventFeatures`, `detector_id` (`128`-char) vs `rule_id` (`64`-char) filter rules, and expanded Sigma rules. Do not implement speculative fields or endpoints prior to backend agreement.
 
-### Deferred Day 39 Integration Carryover / Day 40 Target — Sigma Rule Registry, Detection Result UI & Scale `[BLOCKED UNTIL BACKEND FREEZE]`
-- **Objective:** Once DJ and Pranjal freeze the read-only detection result and Sigma catalog HTTP endpoints, wire [api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) to the frozen response DTOs and surface `SafeRuleProvenance`, `SafeExplanationSummary`, `formatSafeDetectionEvidenceValue`, and `SafeFeatureSnapshotGroup` inside `/detections` without cluttering Day 29 lifecycle controls.
-- **Tasks:** Add frozen DTO mappers, update `DetectionRulesPanel`, `DetectionList`, and `DetectionDetailPanel`, verify `/events?search=<event_id>` cross-links, and confirm responsive desktop/tablet/mobile behavior across 20–50+ Sigma rules.
-- **Expected Targets:** `frontend/src/types/index.ts`, `frontend/src/lib/api.ts`, `frontend/src/features/detections/*.tsx`.
-- **Dependencies:** DJ's Day 39 backend HTTP routes/schemas and Pranjal's expanded Sigma rule catalog merged or frozen on `develop`.
-- **Acceptance Criteria:** Clean rendering for both legacy Day 28 deterministic rules and Week 6 Sigma rules; secret/control-char safety maintained; zero horizontal overflow at `1440×900`, `768×1024`, `390×844`.
-- **Verification:** Component RTL Jest tests + `npm run build` + keyboard/responsive inspection.
-- **Out of Scope:** Alert generation workflow (`/alerts`, Week 7), AI agent triage views (Phase 3+), custom Sigma rule YAML authoring unless explicitly added to backend scope.
+### Day 40 Target `[PLANNED — NOT STARTED]` — Controlled Live Activation & End-to-End Ingestion Verification
+- **Objective:** Coordinate with DJ and Pranjal on controlled opt-in runtime activation (`SIGMA_DETECTION_ENABLED`), verify live populated `detection_results` / catalog telemetry end-to-end across `/detections` and `/events?search=<event_id>`, and validate responsive UI behavior (`1440×900`, `768×1024`, `390×844`) across Batch 2 rules.
+- **Dependencies:** DJ's Day 40 opt-in ingestion wiring, Pranjal's Day 40 Batch 2 rule pack (`T1055`/`T1003`/Persistence), and live PostgreSQL/Kafka verification.
+- **Out of Scope:** Alert generation workflow (`/alerts`, Week 7), AI agent triage views (Phase 3+), or standalone `EventFeatures` HTTP endpoints unless explicitly approved.
 
 ### Day 41 (Week 6, Day 6) — Week 6 Security, Failure-State & Adversarial Browser Testing `[PLANNED]`
 - **Objective:** Stress-test Week 6 Sigma/feature-snapshot frontend paths against hostile strings, oversized evidence arrays, 422/429/503 API errors, and concurrent lifecycle updates.

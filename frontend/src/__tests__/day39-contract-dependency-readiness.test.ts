@@ -138,23 +138,29 @@ describe("Day 39 Backend Contract Readiness & Anti-Drift Guards", () => {
     jest.restoreAllMocks();
   });
 
-  it("does not expose speculative Day 39 backend endpoints or DTO clients while backend is unfrozen", () => {
+  it("exposes verified Day 39 backend endpoints while keeping standalone EventFeatures endpoints deferred", () => {
     expect(DETECTIONS_ENDPOINT).toBe("/api/v1/detections");
     expect(DETECTION_RULES_ENDPOINT).toBe("/api/v1/detections/rules");
     expect(EVENTS_NORMALIZED_ENDPOINT).toBe("/api/v1/events/normalized");
 
     const record = apiModule as Record<string, unknown>;
-    expect(record.fetchDetectionResults).toBeUndefined();
-    expect(record.fetchDetectionResultById).toBeUndefined();
-    expect(record.fetchSigmaRules).toBeUndefined();
+    expect(record.DETECTION_RESULTS_ENDPOINT).toBe("/api/v1/detections/results");
+    expect(record.SIGMA_RULES_ENDPOINT).toBe("/api/v1/detections/rules/sigma");
+    expect(record.SIGMA_STATUS_ENDPOINT).toBe("/api/v1/detections/rules/sigma/status");
+    expect(typeof record.queryDetectionResults).toBe("function");
+    expect(typeof record.fetchDetectionResultById).toBe("function");
+    expect(typeof record.fetchSigmaRules).toBe("function");
+    expect(typeof record.fetchSigmaEngineStatus).toBe("function");
+
+    // Standalone EventFeatures HTTP routes remain deferred (snapshot delivered via DetectionResult.feature_snapshot)
     expect(record.fetchEventFeatures).toBeUndefined();
-    expect(record.DETECTION_RESULTS_ENDPOINT).toBeUndefined();
-    expect(record.SIGMA_RULES_ENDPOINT).toBeUndefined();
     expect(record.EVENT_FEATURES_ENDPOINT).toBeUndefined();
+    expect(record.fetchDetectionResults).toBeUndefined();
 
     const uiRecord = detectionsFeature as Record<string, unknown>;
-    expect(uiRecord.DETECTION_RESULTS_ENDPOINT).toBeUndefined();
-    expect(uiRecord.SIGMA_RULES_ENDPOINT).toBeUndefined();
+    expect(uiRecord.DETECTION_RESULTS_ENDPOINT).toBe("/api/v1/detections/results");
+    expect(uiRecord.SIGMA_RULES_ENDPOINT).toBe("/api/v1/detections/rules/sigma");
+    expect(uiRecord.SIGMA_STATUS_ENDPOINT).toBe("/api/v1/detections/rules/sigma/status");
   });
 
   it("preserves frozen Day 28 detection query bounds and rejects invalid evaluation rule IDs", async () => {
