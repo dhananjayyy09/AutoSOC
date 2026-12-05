@@ -161,12 +161,9 @@ describe("Day 38 Backend Contract Alignment & Validators", () => {
     jest.restoreAllMocks();
   });
 
-  it("does not expose speculative HTTP endpoints for unimplemented Week 6 routes", () => {
+  it("keeps standalone EventFeatures HTTP endpoints deferred while exposing verified contracts", () => {
     const exportedKeys = Object.keys(apiModule);
-    expect(exportedKeys).not.toContain("fetchDetectionResults");
-    expect(exportedKeys).not.toContain("queryDetectionResults");
     expect(exportedKeys).not.toContain("fetchEventFeatures");
-    expect(exportedKeys).not.toContain("DETECTION_RESULTS_ENDPOINT");
     expect(exportedKeys).not.toContain("EVENT_FEATURES_ENDPOINT");
   });
 

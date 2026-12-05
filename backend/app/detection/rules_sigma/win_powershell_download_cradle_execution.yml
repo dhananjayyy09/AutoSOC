@@ -1,0 +1,42 @@
+title: PowerShell Web Download Cradle and In-Memory Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3001
+status: experimental
+description: Detects PowerShell or pwsh command lines downloading remote scripts or payloads via WebClient, Invoke-WebRequest, or BITS paired with execution or remote URL indicators.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1059/001/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  sel_web_client:
+    CommandLine|contains:
+      - 'Net.WebClient'
+      - 'DownloadString'
+      - 'DownloadFile'
+      - 'Start-BitsTransfer'
+      - 'Msxml2.XMLHTTP'
+  sel_iwr_cradle:
+    CommandLine|contains:
+      - 'Invoke-WebRequest'
+      - 'Invoke-RestMethod'
+  sel_short_cradle:
+    CommandLine|re: '(?i)(?:^|[\s"'';(])(?:iwr|irm)\s+https?://'
+  sel_url:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+  sel_iex:
+    CommandLine|re: '(?i)(?:\biex\b|invoke-expression)'
+  condition: sel_image and ((sel_web_client and (sel_url or sel_iex)) or ((sel_iwr_cradle or sel_short_cradle) and sel_iex and sel_url))
+falsepositives:
+  - Internal software deployment bootstrap scripts using remote download-and-execute cradles
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.001

@@ -67,27 +67,24 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 ---
 
-## 4. Advisory Week 6 Plan (Days 39–42 — Planned, Not Implemented)
+## 4. Day 39 (Week 6, Day 4) — Backend Contract Audit, Safe Domain Preparation & Central UI Integration *(Integrated on `integration/day39`)*
 
-> **Advisory Notice:** Tasks for Days 39–42 below remain gated on Pranjal and DJ freezing backend HTTP API routes/DTOs for `EventFeatures`, `DetectionResult`, `detector_id` (`128`-char) vs `rule_id` (`64`-char) filter rules, and Sigma rule summaries (`DetectionRuleSummary` vs `SigmaRuleMetadata`). Do not implement speculative fields or endpoints prior to backend agreement.
+- **Verified Baseline:** `develop` / `origin/develop` at `e332d62` -> integrated on `integration/day39` alongside DJ (`1fbf22a`) and Pranjal (`26ce820`).
+- **Two-Stage Day 39 Progression:**
+  - **Stage A (Shreyash feature branch `feature/shreyash/day39`, `23efbe2`):** Audited `e332d62` prior to DJ's backend merge, intentionally withheld speculative HTTP calls, and delivered pure domain safety types (`EventFeatureNamespace`, `SafeRuleProvenance`, `SafeExplanationSummary`, `SafeFeatureSnapshotEntry`, `SafeFeatureSnapshotGroup`) and sanitization/extraction helpers (`extractSafeRuleProvenance`, `extractSafeExplanationSummary`, `formatSafeDetectionEvidenceValue`, `extractSafeFeatureSnapshotGroups`) in [types/index.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/types/index.ts) and [api.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/lib/api.ts).
+  - **Stage B (Central Integration Reconciliation on `integration/day39`):** Now that DJ's 4 read-only endpoints and Pranjal's `21`-rule Sigma pack landed, reconciled route/redaction conflicts cleanly (preserving `GET /api/v1/detections/rules/sigma/status` and `matched_indicators` secret redaction), added verified TypeScript DTOs and client functions (`queryDetectionResults`, `fetchDetectionResultById`, `fetchSigmaRules`, `fetchSigmaEngineStatus`), and integrated `DetectionResultsPanel`, `DetectionResultDetailPanel`, and `SigmaCatalogPanel` into tabbed `DetectionDashboard` views without disrupting Day 28–32 mount behavior or introducing standalone `EventFeatures` endpoints.
+- **Verification Coverage:** Updated [day38-week6-alignment.test.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/__tests__/day38-week6-alignment.test.ts), [day39-contract-dependency-readiness.test.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/__tests__/day39-contract-dependency-readiness.test.ts), and added [day39-central-integration.test.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/__tests__/day39-central-integration.test.tsx) alongside [frontend-architecture.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/frontend/frontend-architecture.md).
 
-### Day 39 (Week 6, Day 4) — Sigma Rule Registry & Detection Result UI `[PLANNED]`
-- **Objective:** Surface verified Sigma rule metadata (`detector_type`, MITRE ATT&CK badges, `confidence`, structured `evidence[]`, read-only `explanation` & collapsible bounded `feature_snapshot`) inside `/detections` without cluttering Day 29 lifecycle controls.
-- **Tasks:** Update `DetectionRulesPanel`, `DetectionList`, and `DetectionDetailPanel` using existing dark-theme Card/Badge/Table primitives and bounded recursive renderers.
-- **Expected Targets:** `frontend/src/features/detections/*.tsx`.
-- **Dependencies:** Days 37–38 approved contracts & `api.ts` parsers.
-- **Acceptance Criteria:** Clean rendering for both legacy Day 28 deterministic rules and Week 6 Sigma rules; secret/control-char safety maintained.
-- **Verification:** Component RTL Jest tests + `npm run build` + keyboard/responsive inspection.
-- **Out of Scope:** Alert generation workflow (`/alerts`, Week 7), AI agent triage views (Phase 3+).
+---
 
-### Day 40 (Week 6, Day 5) — Multi-Rule Scale, Deep-Linking & Filter Polish `[PLANNED]`
-- **Objective:** Ensure `/detections` and `/events` remain responsive and ergonomic with 20–50+ Sigma rules and cross-linked normalized event evidence.
-- **Tasks:** Verify filter/pagination behavior across 20–50 rules; refine target-rule selection UX in `DetectionEvaluateControl` (still enforcing backend `MAX_EVALUATION_RULE_IDS` cleanly); verify evidence cross-links `/events?search=<event_id>` with desktop/tablet/mobile viewports.
-- **Expected Targets:** `frontend/src/features/detections/detection-evaluate-control.tsx`, `detection-list.tsx`, layout tests.
-- **Dependencies:** Seeded multi-rule Sigma registry from Pranjal/DJ.
-- **Acceptance Criteria:** Zero horizontal overflow at `1440×900`, `768×1024`, `390×844`; all filters remain keyboard accessible.
-- **Verification:** Serial/parallel Jest + viewport DOM measurements.
-- **Out of Scope:** Custom Sigma rule YAML authoring/editing UI unless explicitly added to backend scope.
+## 5. Advisory Week 6 Plan (Days 40–42 — Planned, Not Implemented)
+
+> **Advisory Notice:** Tasks below (including deferred Day 39 HTTP/UI integration of `DetectionResult` & Sigma Catalog panels) remain gated on DJ and Pranjal freezing backend HTTP API routes/DTOs for `GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`, `EventFeatures`, `detector_id` (`128`-char) vs `rule_id` (`64`-char) filter rules, and expanded Sigma rules. Do not implement speculative fields or endpoints prior to backend agreement.
+
+### Day 40 Target `[PLANNED — NOT STARTED]` — Controlled Live Activation & End-to-End Ingestion Verification
+- **Objective:** Coordinate with DJ and Pranjal on controlled opt-in runtime activation (`SIGMA_DETECTION_ENABLED`), verify live populated `detection_results` / catalog telemetry end-to-end across `/detections` and `/events?search=<event_id>`, and validate responsive UI behavior (`1440×900`, `768×1024`, `390×844`) across Batch 2 rules.
+- **Dependencies:** DJ's Day 40 opt-in ingestion wiring, Pranjal's Day 40 Batch 2 rule pack (`T1055`/`T1003`/Persistence), and live PostgreSQL/Kafka verification.
+- **Out of Scope:** Alert generation workflow (`/alerts`, Week 7), AI agent triage views (Phase 3+), or standalone `EventFeatures` HTTP endpoints unless explicitly approved.
 
 ### Day 41 (Week 6, Day 6) — Week 6 Security, Failure-State & Adversarial Browser Testing `[PLANNED]`
 - **Objective:** Stress-test Week 6 Sigma/feature-snapshot frontend paths against hostile strings, oversized evidence arrays, 422/429/503 API errors, and concurrent lifecycle updates.

@@ -1,0 +1,25 @@
+title: CMSTP Silent INF Profile Proxy Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3008
+status: experimental
+description: Detects cmstp.exe invoked with silent/install flags (/s, /ni, /au) against an .inf file to proxy code execution and bypass AppLocker.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1218/003/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith: '\cmstp.exe'
+  sel_switch:
+    CommandLine|re: '(?i)(?:^|\s)[-/](?:s|ni|au)(?:\s|$)'
+  sel_inf:
+    CommandLine|contains: '.inf'
+  condition: sel_image and sel_switch and sel_inf
+falsepositives:
+  - Sanctioned unattended enterprise VPN profile deployments via signed .inf scripts
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1218.003

@@ -1,0 +1,35 @@
+title: InstallUtil Proxy Execution via Stealth Uninstall Switches
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3009
+status: experimental
+description: Detects InstallUtil.exe executing .NET assemblies with suppressed logging (/logfile= /LogToConsole=false) or uninstall proxy switches from user-writable staging directories.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1218/004/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith: '\installutil.exe'
+  sel_stealth_log:
+    CommandLine|contains|all:
+      - '/logfile='
+      - '/logtoconsole=false'
+  sel_uninstall:
+    CommandLine|re: '(?i)(?:^|\s)[-/]u(?:\s|$)'
+  sel_staging:
+    CommandLine|contains:
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\AppData\Roaming\'
+      - '\ProgramData\'
+      - 'C:\Temp\'
+      - '\Downloads\'
+  condition: sel_image and (sel_stealth_log or (sel_uninstall and sel_staging))
+falsepositives:
+  - Rare developer service installers disabling console output cleanly in non-production environments
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1218.004

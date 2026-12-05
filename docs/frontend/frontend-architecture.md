@@ -36,3 +36,19 @@ The UI utilizes a professional, dark-mode-first aesthetic suited for a SOC envir
 ## 5. Future Real-Time Strategy
 - Future updates will migrate standard polling to WebSockets or Server-Sent Events (SSE) for instant alert delivery.
 - State management will likely involve a lightweight global store (like Zustand) to handle real-time AI agent status updates and live attack graphs without prop-drilling.
+
+## 6. Verified Backend HTTP Boundaries & Day 39 Dependency Status
+- **Verified Live Detection Endpoints (Day 28–29 Baseline):**
+  - `GET /api/v1/detections/rules` (`fetchDetectionRules`): optional `enabled_only` query parameter; returns `{ items, count }`.
+  - `POST /api/v1/detections/evaluate` (`evaluateDetections`): enforces client-side pre-validation matching backend limits (`MAX_DETECTIONS_RULE_IDS = 32`, `MAX_RULE_ID_LENGTH = 64` via `isValidRuleId()`, `MAX_DETECTIONS_EVALUATE_LIMIT = 2000`).
+  - `GET /api/v1/detections` (`queryDetections`): validated query parameters (`limit <= 100`, `offset <= 10000`, `rule_id <= 64`, `severity`, `status`, `start_time`, `end_time`, `sort_by`, `sort_order`).
+  - `GET /api/v1/detections/{detection_id}` (`fetchDetectionById`), `PATCH /api/v1/detections/{detection_id}/status`, and `GET /api/v1/detections/{detection_id}/history`.
+- **Verified Normalization & Ingestion Endpoints:** `POST /api/v1/events/ingest`, `GET /api/v1/events/ingested`, `GET /api/v1/events/normalized`.
+- **Client Normalization, Safety & Provenance Adapters (`src/lib/api.ts`):**
+  - Network/HTTP failures map through `ApiError` and `classifyApiFailure` while masking credentials and multiline stack traces via `redactSensitiveText` and `sanitizeOperationalText`.
+  - Pure Week 6 domain adapters (`sanitizeBoundedDetectionJson`, `normalizeEventFeatures`, `normalizeDetectionEvidenceItem`, `normalizeDetectionResult`, `extractSafeRuleProvenance`, `extractSafeExplanationSummary`, `formatSafeDetectionEvidenceValue`, `extractSafeFeatureSnapshotGroups`) validate depth bounds (`16`), enforce `MAX_RULE_ID_LENGTH = 64` vs `MAX_DETECTOR_ID_LENGTH = 128`, strip internal `source_path`, separate `rule_metadata` from `explanation_data`, and restrict snapshots to the 6 approved deterministic namespaces (`categorical`, `network`, `process`, `file`, `dns`, `temporal`).
+- **Verified Day 39 Read-Only Results & Sigma Contracts (`integration/day39`):**
+  - `GET /api/v1/detections/results` (`queryDetectionResults`) & `GET /api/v1/detections/results/{detection_id}` (`fetchDetectionResultById`): bounded pagination (`limit <= 100`, `offset <= 10000`), allowlisted filters (`detector_type`, `detector_id <= 128` distinct from `rule_id <= 64`, `source_event_id`, `severity`, `min_severity`, `sort_by`, `sort_order`), surfaced via `DetectionResultsPanel` and `DetectionResultDetailPanel` on `/detections`.
+  - `GET /api/v1/detections/rules/sigma` (`fetchSigmaRules`) & `GET /api/v1/detections/rules/sigma/status` (`fetchSigmaEngineStatus`): paginated, sanitized Sigma catalog (`21` curated experimental rules) and non-activating operational status (`disabled` by default), surfaced via `SigmaCatalogPanel` inside the tabbed `DetectionDashboard` without altering initial Day 28–29 mount behavior.
+- **Deferred Scope / Limitations:**
+  - Standalone `EventFeatures` HTTP endpoints (`/api/v1/events/features`, `/api/v1/detections/features`) remain intentionally deferred; approved deterministic features across the 6 namespaces (`categorical`, `network`, `process`, `file`, `dns`, `temporal`) are consumed exclusively via `DetectionResult.feature_snapshot`. User authentication, RBAC, tenant isolation, and HTTP rate limiting remain unimplemented project-level limitations.

@@ -109,7 +109,7 @@ Expose persisted `detection_results` and sanitized Sigma rule catalog / engine s
 - `backend/app/detection/contracts.py`, `backend/app/detection/results_repository.py`, `backend/app/detection/result_service.py`, `backend/app/detection/sigma_catalog.py`, `backend/app/api/v1/endpoints/detections.py`, `backend/main.py`, `backend/tests/test_day39_detection_results_sigma_api.py`, `backend/tests/test_day38_central_integration.py`, `docs/architecture/system-architecture.md`
 
 ### Dependencies & Coordination
-- Frozen Day 39 HTTP contracts handed off to Shreyash in `docs/architecture/system-architecture.md` (§8); Day 40 ingestion activation remains deferred.
+- Frozen Day 39 HTTP contracts integrated with Pranjal's curated `21`-rule Sigma catalog (`9` Day 38 baseline + `6` `T1059.*` + `6` `T1218.*`) and Shreyash's frontend `/detections` integration on `integration/day39`; `backend/tests/test_day39_detection_results_sigma_api.py` reconciled to verify `total == 21` and `loaded_rules_count == 21` with `SIGMA_DETECTION_ENABLED = False`. Day 40 ingestion activation remains deferred.
 
 ### Acceptance Criteria & Verification Approach
 - Read-only endpoints enforce strict parameter allowlists, bounded pagination, secret/path redaction, zero raw payload leakage, clean 404/405/422/500 handling, verified `runtime_enabled: false` default state, and zero regression across the full backend suite.

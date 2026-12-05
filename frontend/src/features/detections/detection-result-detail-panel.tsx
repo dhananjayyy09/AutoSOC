@@ -1,0 +1,393 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import { ArrowLeft, Cpu, ExternalLink, FileCode2, ShieldCheck } from "lucide-react"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
+import { SeverityBadge } from "@/components/ui/severity-badge"
+import { LoadingState } from "@/components/ui/loading-state"
+import { ErrorState } from "@/components/ui/error-state"
+import { EmptyState } from "@/components/ui/empty-state"
+import { mapDetectionSeverityLevel } from "./detection-status-badge"
+import {
+  extractSafeExplanationSummary,
+  extractSafeFeatureSnapshotGroups,
+  extractSafeRuleProvenance,
+  formatSafeDetectionEvidenceValue,
+} from "@/lib/api"
+import type { DetectionResult } from "@/types"
+
+interface DetectionResultDetailPanelProps {
+  result: DetectionResult | null
+  isLoading: boolean
+  error: string | null
+  errorCorrelationId?: string | null
+  onBack: () => void
+  onRetry?: () => void
+}
+
+export function DetectionResultDetailPanel({
+  result,
+  isLoading,
+  error,
+  errorCorrelationId = null,
+  onBack,
+  onRetry,
+}: DetectionResultDetailPanelProps) {
+  const provenance = React.useMemo(
+    () => (result ? extractSafeRuleProvenance(result.rule_metadata) : null),
+    [result]
+  )
+  const explanation = React.useMemo(
+    () => (result ? extractSafeExplanationSummary(result) : null),
+    [result]
+  )
+  const snapshotGroups = React.useMemo(
+    () => (result ? extractSafeFeatureSnapshotGroups(result.feature_snapshot) : []),
+    [result]
+  )
+
+  const sevLevel = mapDetectionSeverityLevel(result?.severity)
+
+  return (
+    <Card aria-label="Detection result detail view">
+      <CardHeader className="flex flex-col gap-3 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onBack}
+              aria-label="Back to detection results list"
+            >
+              <ArrowLeft className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Back to Results
+            </Button>
+            <CardTitle className="text-lg">
+              {provenance?.title || result?.detector_id || "Detection Result Detail"}
+            </CardTitle>
+          </div>
+          <CardDescription>
+            Sanitized per-event DetectionResult record showing separate rule provenance, match explanation, and deterministic feature snapshot.
+          </CardDescription>
+        </div>
+        {result && (
+          <div className="flex flex-wrap items-center gap-2">
+            {sevLevel ? (
+              <SeverityBadge level={sevLevel} />
+            ) : (
+              <Badge variant="outline">Severity {result.severity}</Badge>
+            )}
+            <Badge variant="outline" className="font-mono text-xs">
+              {result.detector_type}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              Confidence {result.confidence.toFixed(2)}
+            </Badge>
+          </div>
+        )}
+      </CardHeader>
+
+      <CardContent className="space-y-6 pt-6">
+        {isLoading && !result && (
+          <LoadingState text="Loading detection result detail..." className="h-[220px]" />
+        )}
+
+        {!isLoading && error && !result && (
+          <ErrorState
+            title="Unable to Load Detection Result"
+            description={error}
+            correlationId={errorCorrelationId}
+            onRetry={onRetry}
+            className="h-[220px]"
+          />
+        )}
+
+        {!isLoading && !error && !result && (
+          <EmptyState
+            title="Detection result unavailable"
+            description="No DetectionResult payload was returned for the selected detection ID."
+            actionLabel="Back to Results"
+            onAction={onBack}
+            className="h-[220px]"
+          />
+        )}
+
+        {result && (
+          <div className="space-y-6">
+            {/* Core Result & Source Event Context */}
+            <section
+              aria-label="Detection result summary metadata"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                <h3 className="text-sm font-semibold">Result Identity &amp; Source Event</h3>
+                <Link
+                  href={`/events?search=${encodeURIComponent(result.source_event_id)}`}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <span>Inspect Source Event</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              </div>
+              <dl className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                <div className="sm:col-span-2">
+                  <dt className="font-medium text-muted-foreground">Detection ID</dt>
+                  <dd className="break-all font-mono">{result.detection_id}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">Detector ID</dt>
+                  <dd className="break-all font-mono">{result.detector_id}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">Detector Version</dt>
+                  <dd className="font-mono">{result.detector_version || "—"}</dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="font-medium text-muted-foreground">Source Event ID</dt>
+                  <dd className="break-all font-mono">{result.source_event_id}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">Host</dt>
+                  <dd className="font-mono">{result.source_event_ref.host || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">Event Type</dt>
+                  <dd className="font-mono">{result.source_event_ref.event_type || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">Event Timestamp</dt>
+                  <dd className="font-mono">{result.source_event_ref.timestamp || "—"}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">Created At</dt>
+                  <dd className="font-mono">{result.created_at}</dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">MITRE Tactics</dt>
+                  <dd className="font-mono">
+                    {result.mitre_tactics.length > 0 ? result.mitre_tactics.join(", ") : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="font-medium text-muted-foreground">MITRE Techniques</dt>
+                  <dd className="font-mono">
+                    {result.mitre_techniques.length > 0 ? result.mitre_techniques.join(", ") : "—"}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+
+            {/* Strict Separation: Catalog Rule Provenance vs Event Match Explanation */}
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section
+                aria-label="Rule catalog provenance"
+                className="space-y-3 rounded-md border bg-muted/20 p-4"
+              >
+                <div className="flex items-center gap-2 border-b pb-2">
+                  <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+                  <h3 className="text-sm font-semibold">Rule Provenance</h3>
+                </div>
+                {provenance ? (
+                  <dl className="grid gap-2 text-xs">
+                    <div>
+                      <dt className="font-medium text-muted-foreground">Rule Title</dt>
+                      <dd>{provenance.title}</dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium text-muted-foreground">Rule ID</dt>
+                      <dd className="break-all font-mono">{provenance.rule_id}</dd>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Version</dt>
+                        <dd className="font-mono">{provenance.rule_version ?? "—"}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Status / Level</dt>
+                        <dd className="font-mono">
+                          {provenance.status ?? "—"} / {provenance.level ?? "—"}
+                        </dd>
+                      </div>
+                    </div>
+                    <div>
+                      <dt className="font-medium text-muted-foreground">Rule Hash</dt>
+                      <dd className="break-all font-mono text-[11px]">
+                        {provenance.rule_hash ?? "—"}
+                      </dd>
+                    </div>
+                    {provenance.logsource && (
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Logsource</dt>
+                        <dd className="font-mono">
+                          {[
+                            provenance.logsource.product,
+                            provenance.logsource.category,
+                            provenance.logsource.service,
+                          ]
+                            .filter(Boolean)
+                            .join(" / ") || "—"}
+                        </dd>
+                      </div>
+                    )}
+                    {provenance.author && (
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Author</dt>
+                        <dd>{provenance.author}</dd>
+                      </div>
+                    )}
+                    {provenance.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {provenance.tags.map((tag) => (
+                          <Badge key={tag} variant="outline" className="font-mono text-[11px]">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </dl>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No rule catalog provenance metadata attached to this result.
+                  </p>
+                )}
+              </section>
+
+              <section
+                aria-label="Per-event match explanation"
+                className="space-y-3 rounded-md border bg-muted/20 p-4"
+              >
+                <div className="flex items-center gap-2 border-b pb-2">
+                  <FileCode2 className="h-4 w-4 text-primary" aria-hidden="true" />
+                  <h3 className="text-sm font-semibold">Per-Event Explanation</h3>
+                </div>
+                {explanation ? (
+                  <dl className="space-y-2 text-xs">
+                    {explanation.summary_text && (
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Summary</dt>
+                        <dd className="rounded border bg-background p-2 font-mono text-[11px]">
+                          {explanation.summary_text}
+                        </dd>
+                      </div>
+                    )}
+                    {explanation.rule_title && (
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Matched Rule Title</dt>
+                        <dd>{explanation.rule_title}</dd>
+                      </div>
+                    )}
+                    <div>
+                      <dt className="font-medium text-muted-foreground">Matched Fields</dt>
+                      <dd className="font-mono">
+                        {explanation.matched_fields.length > 0
+                          ? explanation.matched_fields.join(", ")
+                          : "—"}
+                      </dd>
+                    </div>
+                    {typeof explanation.indicator_count === "number" && (
+                      <div>
+                        <dt className="font-medium text-muted-foreground">Indicator Count</dt>
+                        <dd className="font-mono">{explanation.indicator_count}</dd>
+                      </div>
+                    )}
+                  </dl>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No per-event explanation data was recorded for this detection result.
+                  </p>
+                )}
+              </section>
+            </div>
+
+            {/* Matched Indicators & Structured Evidence */}
+            <section
+              aria-label="Structured detection evidence"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <h3 className="border-b pb-2 text-sm font-semibold">
+                Evidence &amp; Matched Indicators ({result.evidence.length})
+              </h3>
+              {result.matched_indicators.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {result.matched_indicators.map((ind, idx) => (
+                    <Badge key={`${ind}-${idx}`} variant="outline" className="font-mono text-[11px]">
+                      {formatSafeDetectionEvidenceValue(ind, 180)}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {result.evidence.length > 0 ? (
+                <div className="overflow-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Field</th>
+                        <th className="py-2 pr-3 font-medium">Observed Value</th>
+                        <th className="py-2 font-medium">Indicator</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.evidence.map((item, idx) => (
+                        <tr key={`${item.field}-${idx}`} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">{item.field}</td>
+                          <td className="py-2 pr-3 font-mono break-all">
+                            {formatSafeDetectionEvidenceValue(item.value, 240)}
+                          </td>
+                          <td className="py-2 font-mono break-all">
+                            {item.indicator
+                              ? formatSafeDetectionEvidenceValue(item.indicator, 180)
+                              : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No structured field evidence attached to this finding.
+                </p>
+              )}
+            </section>
+
+            {/* Approved Deterministic Feature Snapshot */}
+            <section
+              aria-label="Approved feature snapshot"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex items-center gap-2 border-b pb-2">
+                <Cpu className="h-4 w-4 text-primary" aria-hidden="true" />
+                <h3 className="text-sm font-semibold">Feature Snapshot</h3>
+              </div>
+              {snapshotGroups.length > 0 ? (
+                <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                  {snapshotGroups.map((group) => (
+                    <div key={group.namespace} className="rounded-md border bg-background p-3">
+                      <p className="mb-2 text-xs font-semibold text-foreground">{group.label}</p>
+                      <dl className="space-y-1 text-[11px]">
+                        {group.entries.map((entry) => (
+                          <div key={entry.key} className="flex justify-between gap-2">
+                            <dt className="font-mono text-muted-foreground">{entry.key}</dt>
+                            <dd className="break-all font-mono text-foreground">{entry.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No approved deterministic feature snapshot groups available for this result.
+                </p>
+              )}
+            </section>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

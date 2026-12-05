@@ -3,8 +3,8 @@
 **Owner:** Pranjal (Cybersecurity Data Processing, Feature Extraction & Threat-Detection Engineering)  
 **Roadmap Position:** Phase 2 — Security Data Layer | Week 6: Feature Extraction and Detection  
 **Authoritative References:** [phase2-implementation-plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/phase2-implementation-plan.md#L203-L303), [security-data-contract.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/security-data-contract.md#L322-L478), [detection-pipeline.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/detection-pipeline.md#L199-L260), [Week5_Pranjal_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week5_Pranjal_Daily_Plan.md)  
-**Verified Baseline:** `develop` (`03f6d64`, integrating `origin/integration/day37` `697c95d`, `PIPELINE_VERSION == "0.2.1"`)
-**Branch:** `feature/pranjal/day38`
+**Verified Baseline:** `develop` (`e332d62`, integrating `origin/integration/day38` `249e43c`, `PIPELINE_VERSION == "0.2.1"`)
+**Branch:** `feature/pranjal/day39`
 **Scope Notice:** Tracks Pranjal's feature extraction, pySigma pipeline, curated Sigma rules, and `DetectionResult` logic only. DJ's database/API persistence and Shreyash's frontend rendering appear strictly as coordinated interface dependencies.
 
 ---
@@ -85,15 +85,78 @@
 
 ---
 
-## 4. Days 39–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
+## 4. Day 39 — High-Confidence Windows Sigma Rule Curation Batch 1: T1059 & T1218 *(Implemented)*
 
-### Day 39 (Week 6, Day 4) — High-Confidence Windows Sigma Rule Curation Batch 1: T1059 & T1218 *(Advisory)*
-- **Objective:** Expand high-confidence curated Sigma YAML rules toward the Week 6 target (20–50 rules), focusing on Execution (`T1059.*`: PowerShell download cradles, obfuscation, `cmd.exe`, `wscript`/`cscript`) and Defense Evasion / LOLBIN abuse (`T1218.*`: `mshta`, `certutil`, `regsvr32`, `rundll32`, `bitsadmin`, `msbuild`, `installutil`).
-- **Planned Files:** `backend/app/detection/rules_sigma/*.yml`, `backend/tests/test_day39_sigma_exec_lolbin_rules.py`.
-- **Dependencies / Coordination:** Confirm any rule metadata fields required by DJ's rule listing endpoint and Shreyash's detection detail views.
-- **Acceptance Criteria:** Every curated YAML rule has valid UUID `id`, MITRE tags, `level`, `falsepositives`, >=1 true-positive normalized fixture, and >=1 realistic benign negative control with zero false positives.
-- **Verification Approach:** Automated per-rule parameterized pytest matrix validating YAML parsing + positive/negative Sysmon replay.
-- **Out of Scope:** Behavioral/frequency alerts, uncurated bulk Sigma repo dumps without false-positive testing.
+- **Project Week / Day:** Week 6, Day 4 (Project Day 39).
+- **Objective:** Curate, calibrate, and validate the first controlled Sigma rule batch covering Windows command/scripting execution (`T1059.*`) and system binary proxy execution (`T1218.*`) on top of the Day 38 unified evaluation engine without changing runtime activation or weakening bounds.
+- **Collection Summary:** Expanded curated YAML rules in [rules_sigma](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma) from `9` baseline rules to `21` validated rules (`+12` new Day 39 rules: `6` under `T1059.*`, `6` under `T1218.*`), zero loader issues, `DEFAULT_SIGMA_MAX_RULES = 64` preserved, runtime `SIGMA_DETECTION_ENABLED = False` preserved.
+- **Day 39 Curated Rule Calibration Catalog (`rule_id` prefix `6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d`):**
+  1. `3001` — [win_powershell_download_cradle_execution.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_powershell_download_cradle_execution.yml) (`high`, `TA0002` / `T1059.001`):
+     - *Purpose & Match:* Detects `powershell.exe` / `pwsh.exe` web download cradles (`Net.WebClient`, `DownloadString`, `DownloadFile`, `Start-BitsTransfer`, `XMLHTTP`, or `Invoke-WebRequest`/`Invoke-RestMethod`/`iwr`/`irm` paired with `IEX`/`Invoke-Expression` + `http://`/`https://`).
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Benigns (`Get-Service`, plain `Invoke-WebRequest ... -OutFile` without execution) do not match; internal deployment bootstrap scripts using remote download-and-execute cradles may require path/host exceptions.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  2. `3002` — [win_powershell_amsi_bypass_or_hidden_exec.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_powershell_amsi_bypass_or_hidden_exec.yml) (`high`, `TA0002`, `TA0005` / `T1059.001`, `T1562.001`):
+     - *Purpose & Match:* Detects AMSI/Defender bypass constructs (`AmsiUtils`, `amsiInitFailed`, `AmsiScanBuffer`, `DisableRealtimeMonitoring`, `[Ref].Assembly.GetType`) or hidden window + execution-policy bypass combined with remote/staging payload indicators.
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Plain `-ExecutionPolicy Bypass -File "C:\Program Files\..."` or `-WindowStyle Hidden -Command Get-Date` without bypass/staging pairing stays clean; authorized security validation tools running from `ProgramData` can trigger.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  3. `3003` — [win_powershell_script_from_staging_dir.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_powershell_script_from_staging_dir.yml) (`medium`, `TA0002` / `T1059.001`):
+     - *Purpose & Match:* Detects `powershell.exe` / `pwsh.exe` executing `.ps1`/`.psm1` scripts from user-writable staging directories (`\Users\Public\`, `\AppData\Local\Temp\`, `\AppData\Roaming\`, `\ProgramData\`, `C:\Temp\`, `\Downloads\`).
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Scripts under `\Program Files\` or standard `-Command` admin tasks stay clean; temporary installer helpers unpacked to `Temp` can trigger.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  4. `3004` — [win_cmd_suspicious_interpreter_patterns.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_cmd_suspicious_interpreter_patterns.yml) (`medium`, `TA0002` / `T1059.003`):
+     - *Purpose & Match:* Detects `cmd.exe` chaining sub-execs/redirections with staging directories/URLs or using delayed environment-variable expansion (`/v:on` + `set ` + `!`).
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Standard `cmd.exe /c whoami` and `cmd.exe /c dir` stay clean; complex CI/developer batch wrappers using delayed expansion or temp redirections may trigger.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  5. `3005` — [win_vbscript_wscript_cscript_suspicious_exec.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_vbscript_wscript_cscript_suspicious_exec.yml) (`high`, `TA0002` / `T1059.005`):
+     - *Purpose & Match:* Detects `wscript.exe`/`cscript.exe` running `.vbs`/`.vbe`/`.wsf`/`.wsh` scripts in staging/UNC paths or via `//E:vbscript`.
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Standard `C:\Windows\System32\slmgr.vbs` or `\Program Files\` scripts stay clean; legacy enterprise UNC logon scripts may require share allowlisting.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  6. `3006` — [win_jscript_suspicious_execution.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_jscript_suspicious_execution.yml) (`high`, `TA0002` / `T1059.007`):
+     - *Purpose & Match:* Detects `wscript.exe`/`cscript.exe` executing `.js`/`.jse` payloads from staging/UNC directories or via `//E:jscript` engine flags.
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Scripts under `\Program Files\` stay clean; rare administrative JScript runners executed from Temp paths may trigger.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  7. `3007` — [win_lolbin_hh_chm_execution.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_lolbin_hh_chm_execution.yml) (`high`, `TA0005` / `T1218.001`):
+     - *Purpose & Match:* Detects `hh.exe` opening remote HTTP/HTTPS URLs (`http://`, `https://`, `mk:@MSITStore:http`) or `.chm` files from staging paths.
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Built-in Windows Help (`C:\Windows\Help\...`) and vendor Program Files manuals stay clean; user-opened `.chm` manuals from Downloads can trigger.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  8. `3008` — [win_lolbin_cmstp_inf_execution.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_lolbin_cmstp_inf_execution.yml) (`high`, `TA0005` / `T1218.003`):
+     - *Purpose & Match:* Detects `cmstp.exe` silent/install switches (`/s`, `/ni`, `/au`) targeting `.inf` scripts.
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Help/profile `.cmp` invocations stay clean; sanctioned unattended VPN `.inf` installs may require tuning.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  9. `3009` — [win_lolbin_installutil_bypass.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_lolbin_installutil_bypass.yml) (`high`, `TA0005` / `T1218.004`):
+     - *Purpose & Match:* Detects `InstallUtil.exe` invoking suppressed logging (`/logfile= /LogToConsole=false`) or `/u` uninstall proxy switches with staging paths.
+     - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+     - *Benign Exclusions & False Positives:* Standard service installations in `\Program Files\` stay clean; developer service installers suppressing console logs can trigger.
+     - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  10. `3010` — [win_lolbin_msiexec_remote_package.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_lolbin_msiexec_remote_package.yml) (`high`, `TA0005` / `T1218.007`):
+      - *Purpose & Match:* Detects `msiexec.exe` `/i`, `/package`, or `/a` installing packages from HTTP/HTTPS/FTP URLs or remote UNC paths.
+      - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+      - *Benign Exclusions & False Positives:* Local `.msi` installations and GUID `/x` uninstalls stay clean; enterprise distribution shares via UNC paths may require share allowlisting.
+      - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  11. `3011` — [win_lolbin_regasm_regsvcs_proxy.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_lolbin_regasm_regsvcs_proxy.yml) (`high`, `TA0005` / `T1218.009`):
+      - *Purpose & Match:* Detects `regasm.exe` / `regsvcs.exe` loading `.dll`/`.exe`/`.tlb` assemblies from staging directories while excluding `\Program Files\` and `\Windows\Microsoft.NET\`.
+      - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+      - *Benign Exclusions & False Positives:* Program Files / Framework `.NET` COM registrations stay clean; local developer builds registering COM assemblies inside Temp may trigger.
+      - *Calibration Status:* Calibrated (`2` positive, `2` benign-negative, sync/async parity verified).
+  12. `3012` — [win_lolbin_rundll32_suspicious_export.yml](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/detection/rules_sigma/win_lolbin_rundll32_suspicious_export.yml) (`high`, `TA0005` / `T1218.011`):
+      - *Purpose & Match:* Detects `rundll32.exe` invoking proxy exports (`url.dll,FileProtocolHandler`, `url.dll,OpenURL`, `pcwutl.dll,LaunchApplication`, `advpack.dll`/`ieadvpack.dll LaunchINFSection`, `shdocvw.dll,OpenURL`, `zipfldr.dll,RouteTheCall`) or staging `.dll` execution while excluding `Control_RunDLL` and Day 36 `comsvcs`/`javascript:`/`mshtml` overlaps.
+      - *Telemetry Required:* `category: process_creation`, `product: windows`; fields `Image`, `CommandLine`.
+      - *Benign Exclusions & False Positives:* Standard `Control_RunDLL`, `LockWorkStation`, and Day 36 `comsvcs`/`javascript:` fixtures stay isolated; Explorer protocol handlers can trigger.
+      - *Calibration Status:* Calibrated (`2` positive, `3` benign-negative, sync/async parity verified).
+- **Verification & Regression Guards:** Added [test_day39_sigma_exec_lolbin_rules.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day39_sigma_exec_lolbin_rules.py) (`14` test cases) and relaxed stale hardcoded `== 9` baseline assertions to `>= 9` across Day 37–38 test files while preserving Day 38 UUID subset checks and uniqueness guarantees.
+- **Explicit Out of Scope Preserved:** ML detection, behavioral/rolling-window features, `temporal.time_since_last_event_from_host`, runtime Sigma activation, HTTP/Kafka hook changes, DJ API endpoints, Shreyash UI, and `ChangeLog.md`/`Decisions.md`/`Flow.md`.
+
+---
+
+## 5. Days 40–42 — Advisory Week 6 Roadmap *(Planned — Not Implemented)*
 
 ### Day 40 (Week 6, Day 5) — Curated Sigma Rule Curation Batch 2: T1055, T1003 & Persistence *(Advisory)*
 - **Objective:** Curate high-confidence rules for Process Injection / Parent-Child anomalies (`T1055.*`, Sysmon EventID 8/10/1), Credential Access (`T1003.*`: LSASS access, SAM/NTDS dumping, Kerberoasting indicators), and Windows Persistence (`EventID 12/13` Run keys, scheduled tasks `schtasks.exe`).

@@ -1,0 +1,30 @@
+title: Msiexec Remote HTTP or UNC Package Proxy Execution
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3010
+status: experimental
+description: Detects msiexec.exe installing or administering MSI packages directly over HTTP/HTTPS/FTP URLs or remote UNC network paths.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1218/007/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith: '\msiexec.exe'
+  sel_action:
+    CommandLine|re: '(?i)(?:^|\s)[-/](?:i|package|a)(?:\s|$)'
+  sel_remote_url:
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+      - 'ftp://'
+  sel_remote_unc:
+    CommandLine|re: '(?i)(?:^|\s)\\\\[a-z0-9_.-]+\\'
+  condition: sel_image and sel_action and (sel_remote_url or sel_remote_unc)
+falsepositives:
+  - Approved enterprise software deployment tools pointing msiexec to internal UNC distribution shares
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1218.007

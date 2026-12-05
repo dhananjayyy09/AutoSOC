@@ -1,0 +1,41 @@
+title: Regasm or Regsvcs Assembly Execution from Staging Directory
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d3011
+status: experimental
+description: Detects regasm.exe or regsvcs.exe loading .NET DLL/EXE/TLB binaries from user-writable temp, public, or downloads paths outside Program Files or Windows directories.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1218/009/
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_image:
+    Image|endswith:
+      - '\regasm.exe'
+      - '\regsvcs.exe'
+  sel_staging:
+    CommandLine|contains:
+      - '\Users\Public\'
+      - '\AppData\Local\Temp\'
+      - '\AppData\Roaming\'
+      - '\ProgramData\'
+      - 'C:\Temp\'
+      - '\Downloads\'
+  sel_ext:
+    CommandLine|contains:
+      - '.dll'
+      - '.exe'
+      - '.tlb'
+  filter_program_files:
+    CommandLine|contains:
+      - '\Program Files\'
+      - '\Program Files (x86)\'
+      - '\Windows\Microsoft.NET\'
+  condition: sel_image and sel_staging and sel_ext and not filter_program_files
+falsepositives:
+  - Local developer builds registering unsigned .NET COM assemblies inside workspace or Temp paths
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1218.009

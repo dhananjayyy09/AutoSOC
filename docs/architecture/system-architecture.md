@@ -184,7 +184,7 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
   }
   ```
 
-  `GET /api/v1/detections/rules/sigma/status` (`200 OK`, default runtime disabled):
+  `GET /api/v1/detections/rules/sigma/status` (`200 OK`, default runtime disabled — integrated Day 39 `21`-rule catalog):
   ```json
   {
     "configured": true,
@@ -192,7 +192,7 @@ AutoSOC is an Explainable Multi-Agent AI Platform for Autonomous Security Operat
     "catalog_available": true,
     "runtime_enabled": false,
     "status": "disabled",
-    "loaded_rules_count": 9,
+    "loaded_rules_count": 21,
     "invalid_rules_count": 0,
     "http_ingestion_hook_active": false,
     "kafka_ingestion_hook_active": false,
