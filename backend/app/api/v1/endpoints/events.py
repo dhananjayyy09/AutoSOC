@@ -44,7 +44,9 @@ from app.events.ingestion_service import (
     format_utc_iso,
 )
 from app.events.models import EventEnrichment, NormalizedEvent
+from app.detection.sigma_factory import resolve_app_runtime_detection_hook
 from app.events.normalization_service import NormalizationService
+from app.events.protocols import NormalizedEventDetectionHookProtocol
 from app.events.query_contract import (
     DEFAULT_QUERY_LIMIT,
     DEFAULT_QUERY_OFFSET,
@@ -115,6 +117,18 @@ def get_normalization_service() -> NormalizationService:
 def get_enrichment_service() -> EnrichmentService:
     """FastAPI dependency provider returning the active EnrichmentService."""
     return _default_enrichment_service
+
+
+def get_detection_hook(
+    request: Request,
+) -> Optional[NormalizedEventDetectionHookProtocol]:
+    """
+    FastAPI dependency provider resolving the guarded runtime Sigma detection hook.
+
+    Returns `None` by default (`SIGMA_DETECTION_ENABLED=False`) or when Sigma config,
+    rule validation, or engine initialization fails safely.
+    """
+    return resolve_app_runtime_detection_hook(app=request.app, settings_obj=settings)
 
 
 def _format_utc_iso(dt: datetime) -> str:
@@ -235,11 +249,14 @@ async def ingest_event_envelope(
     ingestion_service: IngestionService = Depends(get_ingestion_service),
     normalization_service: NormalizationService = Depends(get_normalization_service),
     enrichment_service: EnrichmentService = Depends(get_enrichment_service),
+    detection_hook: Optional[NormalizedEventDetectionHookProtocol] = Depends(
+        get_detection_hook
+    ),
 ) -> Any:
     """
     Accept a raw security-event envelope conforming to the IngestionEnvelope contract,
     delegate validation and raw persistence to IngestionService, and trigger
-    fault-isolated post-persist normalization and enrichment.
+    fault-isolated post-persist normalization, enrichment, and optional detection.
     """
     rejected = reject_unknown_query_params(request, frozenset())
     if rejected is not None:
@@ -250,6 +267,7 @@ async def ingest_event_envelope(
             payload,
             normalization_service=normalization_service,
             enrichment_service=enrichment_service,
+            detection_hook=detection_hook,
         )
     except IngestionValidationFailedError as exc:
         return JSONResponse(

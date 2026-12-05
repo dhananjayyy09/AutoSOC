@@ -14,7 +14,11 @@ import {
 import { DetectionDetailPanel } from "./detection-detail-panel"
 import { DetectionRulesPanel } from "./detection-rules-panel"
 import { DetectionEvaluateControl } from "./detection-evaluate-control"
-import { DetectionResultsPanel } from "./detection-results-panel"
+import {
+  DEFAULT_DETECTION_RESULTS_FILTERS,
+  DetectionResultsPanel,
+  type DetectionResultsFilterState,
+} from "./detection-results-panel"
 import { DetectionResultDetailPanel } from "./detection-result-detail-panel"
 import { SigmaCatalogPanel } from "./sigma-catalog-panel"
 import {
@@ -134,6 +138,9 @@ export function DetectionDashboard() {
   const [resultDetailErrorCorrelationId, setResultDetailErrorCorrelationId] = React.useState<
     string | null
   >(null)
+  const [resultsFilters, setResultsFilters] = React.useState<DetectionResultsFilterState>(
+    DEFAULT_DETECTION_RESULTS_FILTERS
+  )
 
   const isMountedRef = React.useRef(true)
   const rulesRequestCounterRef = React.useRef(0)
@@ -720,6 +727,27 @@ export function DetectionDashboard() {
       ? activeScopedSuccess.message
       : null
 
+  const tabButtonRefs = React.useRef<Record<DetectionWorkspaceTab, HTMLButtonElement | null>>({
+    legacy: null,
+    results: null,
+    sigma: null,
+  })
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const order: DetectionWorkspaceTab[] = ["legacy", "results", "sigma"]
+    const currentIdx = order.indexOf(activeTab)
+    let nextTab: DetectionWorkspaceTab | null = null
+    if (e.key === "ArrowRight") nextTab = order[(currentIdx + 1) % order.length]
+    else if (e.key === "ArrowLeft") nextTab = order[(currentIdx - 1 + order.length) % order.length]
+    else if (e.key === "Home") nextTab = order[0]
+    else if (e.key === "End") nextTab = order[order.length - 1]
+    if (nextTab) {
+      e.preventDefault()
+      setActiveTab(nextTab)
+      tabButtonRefs.current[nextTab]?.focus()
+    }
+  }
+
   return (
     <PageContainer
       title="Deterministic Detections"
@@ -728,12 +756,18 @@ export function DetectionDashboard() {
       <div
         role="tablist"
         aria-label="Detection workspace sections"
+        onKeyDown={handleTabKeyDown}
         className="flex flex-wrap gap-2 border-b pb-3"
       >
         <button
+          id="detection-tab-legacy"
+          ref={(el) => {
+            tabButtonRefs.current.legacy = el
+          }}
           type="button"
           role="tab"
           aria-selected={activeTab === "legacy"}
+          aria-controls="detection-tabpanel-legacy"
           onClick={() => setActiveTab("legacy")}
           className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
             activeTab === "legacy"
@@ -744,9 +778,14 @@ export function DetectionDashboard() {
           Deterministic Detections (Day 28–29)
         </button>
         <button
+          id="detection-tab-results"
+          ref={(el) => {
+            tabButtonRefs.current.results = el
+          }}
           type="button"
           role="tab"
           aria-selected={activeTab === "results"}
+          aria-controls="detection-tabpanel-results"
           onClick={() => setActiveTab("results")}
           className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
             activeTab === "results"
@@ -757,9 +796,14 @@ export function DetectionDashboard() {
           Per-Event Results (Sigma / ML)
         </button>
         <button
+          id="detection-tab-sigma"
+          ref={(el) => {
+            tabButtonRefs.current.sigma = el
+          }}
           type="button"
           role="tab"
           aria-selected={activeTab === "sigma"}
+          aria-controls="detection-tabpanel-sigma"
           onClick={() => setActiveTab("sigma")}
           className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
             activeTab === "sigma"
@@ -772,7 +816,12 @@ export function DetectionDashboard() {
       </div>
 
       {activeTab === "results" && (
-        <div role="tabpanel" aria-label="Per-Event Results (Sigma / ML)" className="space-y-6">
+        <div
+          id="detection-tabpanel-results"
+          role="tabpanel"
+          aria-labelledby="detection-tab-results"
+          className="space-y-6"
+        >
           {selectedResultId ? (
             <DetectionResultDetailPanel
               result={selectedResult}
@@ -789,6 +838,8 @@ export function DetectionDashboard() {
           ) : (
             <DetectionResultsPanel
               selectedResultId={selectedResultId}
+              initialFilters={resultsFilters}
+              onFiltersChange={setResultsFilters}
               onSelectResult={(item) => {
                 void loadDetectionResultDetail(item.detection_id)
               }}
@@ -798,13 +849,22 @@ export function DetectionDashboard() {
       )}
 
       {activeTab === "sigma" && (
-        <div role="tabpanel" aria-label="Sigma Rule Catalog and Status">
+        <div
+          id="detection-tabpanel-sigma"
+          role="tabpanel"
+          aria-labelledby="detection-tab-sigma"
+        >
           <SigmaCatalogPanel />
         </div>
       )}
 
       {activeTab === "legacy" && (
-        <>
+        <div
+          id="detection-tabpanel-legacy"
+          role="tabpanel"
+          aria-labelledby="detection-tab-legacy"
+          className="space-y-6"
+        >
           <div
             role="note"
             aria-label="Deterministic detection scope notice"
@@ -1011,7 +1071,7 @@ export function DetectionDashboard() {
           />
         </div>
       )}
-        </>
+        </div>
       )}
     </PageContainer>
   )

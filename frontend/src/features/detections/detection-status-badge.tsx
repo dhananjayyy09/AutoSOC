@@ -93,6 +93,28 @@ export function mapDetectionSeverityLevel(severity: number | null | undefined): 
   }
 }
 
+export function formatDetectionUtcTimestamp(raw?: string | null): string {
+  if (!raw || typeof raw !== "string" || !raw.trim()) return "—"
+  const parsed = new Date(raw)
+  if (Number.isNaN(parsed.getTime())) return raw.trim()
+  return parsed.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC")
+}
+
+export function isoToDatetimeLocalInput(iso?: string): string {
+  if (!iso || typeof iso !== "string" || !iso.trim()) return ""
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return ""
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
+}
+
+export function parseDatetimeLocalToUtcIso(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
+}
+
 export function DetectionStatusBadge({
   status,
   className,

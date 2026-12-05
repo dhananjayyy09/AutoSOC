@@ -10,7 +10,7 @@ import { SeverityBadge } from "@/components/ui/severity-badge"
 import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
-import { mapDetectionSeverityLevel } from "./detection-status-badge"
+import { formatDetectionUtcTimestamp, mapDetectionSeverityLevel } from "./detection-status-badge"
 import {
   extractSafeExplanationSummary,
   extractSafeFeatureSnapshotGroups,
@@ -152,30 +152,49 @@ export function DetectionResultDetailPanel({
                 </div>
                 <div>
                   <dt className="font-medium text-muted-foreground">Host</dt>
-                  <dd className="font-mono">{result.source_event_ref.host || "—"}</dd>
+                  <dd className="break-words font-mono">
+                    {formatSafeDetectionEvidenceValue(result.source_event_ref.host || "—", 128)}
+                  </dd>
                 </div>
                 <div>
                   <dt className="font-medium text-muted-foreground">Event Type</dt>
-                  <dd className="font-mono">{result.source_event_ref.event_type || "—"}</dd>
+                  <dd className="break-words font-mono">
+                    {formatSafeDetectionEvidenceValue(
+                      result.source_event_ref.event_type || "—",
+                      64
+                    )}
+                  </dd>
                 </div>
                 <div>
-                  <dt className="font-medium text-muted-foreground">Event Timestamp</dt>
-                  <dd className="font-mono">{result.source_event_ref.timestamp || "—"}</dd>
+                  <dt className="font-medium text-muted-foreground">Event Timestamp (UTC)</dt>
+                  <dd className="font-mono" title={result.source_event_ref.timestamp || undefined}>
+                    {formatDetectionUtcTimestamp(result.source_event_ref.timestamp)}
+                  </dd>
                 </div>
                 <div>
-                  <dt className="font-medium text-muted-foreground">Created At</dt>
-                  <dd className="font-mono">{result.created_at}</dd>
+                  <dt className="font-medium text-muted-foreground">Created At (UTC)</dt>
+                  <dd className="font-mono" title={result.created_at}>
+                    {formatDetectionUtcTimestamp(result.created_at)}
+                  </dd>
                 </div>
                 <div>
                   <dt className="font-medium text-muted-foreground">MITRE Tactics</dt>
-                  <dd className="font-mono">
-                    {result.mitre_tactics.length > 0 ? result.mitre_tactics.join(", ") : "—"}
+                  <dd className="break-words font-mono">
+                    {result.mitre_tactics.length > 0
+                      ? result.mitre_tactics
+                          .map((t) => formatSafeDetectionEvidenceValue(t, 64))
+                          .join(", ")
+                      : "—"}
                   </dd>
                 </div>
                 <div>
                   <dt className="font-medium text-muted-foreground">MITRE Techniques</dt>
-                  <dd className="font-mono">
-                    {result.mitre_techniques.length > 0 ? result.mitre_techniques.join(", ") : "—"}
+                  <dd className="break-words font-mono">
+                    {result.mitre_techniques.length > 0
+                      ? result.mitre_techniques
+                          .map((t) => formatSafeDetectionEvidenceValue(t, 64))
+                          .join(", ")
+                      : "—"}
                   </dd>
                 </div>
               </dl>
@@ -321,23 +340,25 @@ export function DetectionResultDetailPanel({
                 </div>
               )}
               {result.evidence.length > 0 ? (
-                <div className="overflow-auto">
+                <div className="max-h-[420px] overflow-auto rounded-md border bg-background">
                   <table className="w-full text-left text-xs">
-                    <thead className="border-b text-muted-foreground">
+                    <thead className="sticky top-0 border-b bg-background text-muted-foreground">
                       <tr>
-                        <th className="py-2 pr-3 font-medium">Field</th>
-                        <th className="py-2 pr-3 font-medium">Observed Value</th>
-                        <th className="py-2 font-medium">Indicator</th>
+                        <th className="px-3 py-2 font-medium">Field</th>
+                        <th className="px-3 py-2 font-medium">Observed Value</th>
+                        <th className="px-3 py-2 font-medium">Indicator</th>
                       </tr>
                     </thead>
                     <tbody>
                       {result.evidence.map((item, idx) => (
                         <tr key={`${item.field}-${idx}`} className="border-b last:border-0">
-                          <td className="py-2 pr-3 font-mono">{item.field}</td>
-                          <td className="py-2 pr-3 font-mono break-all">
+                          <td className="px-3 py-2 font-mono break-all">
+                            {formatSafeDetectionEvidenceValue(item.field, 128)}
+                          </td>
+                          <td className="px-3 py-2 font-mono break-all">
                             {formatSafeDetectionEvidenceValue(item.value, 240)}
                           </td>
-                          <td className="py-2 font-mono break-all">
+                          <td className="px-3 py-2 font-mono break-all">
                             {item.indicator
                               ? formatSafeDetectionEvidenceValue(item.indicator, 180)
                               : "—"}

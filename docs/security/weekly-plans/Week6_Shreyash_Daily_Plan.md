@@ -77,16 +77,23 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 ---
 
-## 5. Advisory Week 6 Plan (Days 40–42 — Planned, Not Implemented)
+## 5. Day 40 (Week 6, Day 5) — Detection Results UX Hardening, Sigma Status Verification & Integration *(Completed on `feature/shreyash/day40`)*
 
-> **Advisory Notice:** Tasks below (including deferred Day 39 HTTP/UI integration of `DetectionResult` & Sigma Catalog panels) remain gated on DJ and Pranjal freezing backend HTTP API routes/DTOs for `GET /api/v1/detections/results`, `GET /api/v1/detections/results/{detection_id}`, `GET /api/v1/detections/rules/sigma`, `EventFeatures`, `detector_id` (`128`-char) vs `rule_id` (`64`-char) filter rules, and expanded Sigma rules. Do not implement speculative fields or endpoints prior to backend agreement.
+- **Verified Baseline:** `develop` / `origin/develop` at `0cc505b` (`merge: integrate AutoSOC Day 39`, promoting `integration/day39` `980fe16`); active branch `feature/shreyash/day40`.
+- **Shreyash Workstream Tasks Completed:**
+  - Consolidated timezone-aware UTC timestamp formatting and `datetime-local` conversion helpers (`formatDetectionUtcTimestamp`, `isoToDatetimeLocalInput`, `parseDatetimeLocalToUtcIso`) in [detection-status-badge.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-status-badge.tsx) and removed duplicates from [detection-list.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-list.tsx).
+  - Strengthened [detection-results-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-results-panel.tsx) with `start_time`/`end_time` filtering and range validation, UTC timestamp column, lifted `initialFilters`/`onFiltersChange` sync, refreshing status banner, out-of-range page `"Return to Page 1"` recovery, and table cell overflow truncation.
+  - Hardened [detection-result-detail-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-result-detail-panel.tsx) with UTC timestamp display, field-level secret/control-char redaction via `formatSafeDetectionEvidenceValue`, and bounded scrollable evidence tables (`max-h-[420px]`).
+  - Strengthened [sigma-catalog-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/sigma-catalog-panel.tsx) with an explicit disabled-runtime callout banner (`runtime_enabled === false`), hook standby indicators that never imply active detection when disabled, catalog/engine availability and checked-at badges, page size selection (`10/20/50/100`), out-of-range recovery, and `min-w-0 break-words` card overflow safety without adding any activation toggle.
+  - Updated [detection-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/detections/detection-dashboard.tsx) to preserve `Per-Event Results` filters and pagination across detail open/close and added WAI-ARIA `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation with `aria-controls` / `aria-labelledby`.
+  - Added [day40-detection-ux-sigma.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day40-detection-ux-sigma.test.tsx) and verified live backend contracts (`GET /api/v1/detections/rules/sigma`, `/rules/sigma/status`, `/results`, `/results/{id}`, `/events/normalized`, `/ready`) against Docker PostgreSQL/Redis/Kafka/Qdrant (`SIGMA_DETECTION_ENABLED=False`).
+- **Live Browser Check Limitation:** Interactive `chrome_devtools` browser verification could not connect because Google Chrome remote debugging (`DevToolsActivePort`) was not active on host; live API/PostgreSQL behavior and responsive (`1440`/`768`/`390`) React DOM rendering were verified separately.
 
-### Day 40 Target `[PLANNED — NOT STARTED]` — Controlled Live Activation & End-to-End Ingestion Verification
-- **Objective:** Coordinate with DJ and Pranjal on controlled opt-in runtime activation (`SIGMA_DETECTION_ENABLED`), verify live populated `detection_results` / catalog telemetry end-to-end across `/detections` and `/events?search=<event_id>`, and validate responsive UI behavior (`1440×900`, `768×1024`, `390×844`) across Batch 2 rules.
-- **Dependencies:** DJ's Day 40 opt-in ingestion wiring, Pranjal's Day 40 Batch 2 rule pack (`T1055`/`T1003`/Persistence), and live PostgreSQL/Kafka verification.
-- **Out of Scope:** Alert generation workflow (`/alerts`, Week 7), AI agent triage views (Phase 3+), or standalone `EventFeatures` HTTP endpoints unless explicitly approved.
+---
 
-### Day 41 (Week 6, Day 6) — Week 6 Security, Failure-State & Adversarial Browser Testing `[PLANNED]`
+## 6. Advisory Week 6 Plan (Days 41–42 — Planned, Not Implemented)
+
+### Day 41 (Week 6, Day 6) — Controlled Live Activation Verification, Security & Failure-State Browser Testing `[PLANNED]`
 - **Objective:** Stress-test Week 6 Sigma/feature-snapshot frontend paths against hostile strings, oversized evidence arrays, 422/429/503 API errors, and concurrent lifecycle updates.
 - **Tasks:** Add adversarial tests for XSS/control chars in Sigma titles/descriptions/MITRE IDs, malformed `feature_snapshot` nesting depth, rule-error partial results (`rule_errors[]`), and browser console/network hygiene.
 - **Expected Targets:** `frontend/src/__tests__/day41-*.test.tsx`, Edge/Chrome Playwright checks.
