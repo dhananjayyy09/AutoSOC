@@ -144,27 +144,29 @@ Implement explicit, disabled-by-default runtime Sigma activation (`SIGMA_DETECTI
 
 ---
 
-## Day 41 (Project Week 6, Day 6) — Concurrency, Failure Isolation & Security Hardening (`[PROPOSED] — Advisory`)
+## Day 41 (Project Week 6, Day 6) — Concurrency, Failure Isolation & Security Hardening (`VERIFIED`)
 
 ### Objective
-Harden `detection_results` concurrency, PostgreSQL transaction boundaries, input/size protections, and index performance under burst ingestion.
+Harden concurrent detection persistence, PostgreSQL transaction/foreign-key boundaries, secret redaction under concurrent load, HTTP/Kafka failure isolation, and multi-container Docker Compose readiness without altering Week 6 architecture or Day 40 default-off safety.
 
 ### Specific DJ Workstream Tasks
-- **`[PROPOSED]`** Run concurrent duplicate/burst evaluation tests against live PostgreSQL proving `uq_detection_results_event_detector` resolves cleanly without deadlocks or unhandled `IntegrityError` leaks.
-- **`[PROPOSED]`** Verify strict `ON DELETE RESTRICT` integrity, redacted evidence/command-line handling (no secrets copied into `evidence` or `explanation_data`), and bounded memory/latency profiles under batch evaluation.
-- **`[PROPOSED]`** Audit Docker Compose and `verify.py` / `/ready` diagnostics for any Week 6 config or read-only volume issues.
+- **Implemented & Verified:** Tightened `backend/app/detection/results_repository.py` (`_is_detection_result_unique_conflict` rejects non-`23505` SQLSTATEs and FK/CHECK/NOT-NULL errors so `ON DELETE RESTRICT` / `ForeignKeyViolationError` failures cannot be misclassified as duplicate conflicts; `persist_detection_results_batch` refreshes persisted ORM records across multi-rule per-item commits for `expire_on_commit=True` safety).
+- **Implemented & Verified:** Added `_APP_HOOK_RESOLVE_LOCK` (`threading.Lock`) in `backend/app/detection/sigma_factory.py` so concurrent requests hitting an uninitialized app initialize the reconciled 40-rule Sigma bundle (`31` baseline + `9` Pranjal Batch 3 rules on `integration/day41`) once instead of redundantly parsing YAML rules.
+- **Implemented & Verified:** Hardened secret sanitization in `backend/app/core/logging.py` (`_URI_CREDENTIALS_RE` supporting `@` in passwords, `_BEARER_TOKEN_RE` for Bearer/Basic + quoted tokens, expanded `_KV_SECRET_RE` keys + quoted values, extended `_SK_TOKEN_RE` provider prefixes/JWT, and `_PEM_PRIVATE_KEY_RE`).
+- **Implemented & Verified:** Added `backend/tests/test_day41_concurrency_hardening.py` exercising live PostgreSQL `uq_detection_results_event_detector` savepoint resolution across concurrent HTTP, Kafka, HTTP+Kafka cross-path, duplicate `ingestion_id`, duplicate `raw_hash` (with live Redis), partial rollback isolation, `ON DELETE RESTRICT` FK integrity (`fk_detection_results_norm_row` / `fk_detection_results_source_event`), concurrent secret redaction, Kafka DLQ/offset isolation, single-dependency `/ready` 503 degradation, and `docker-compose.yml` readiness.
+- **Verified & Remediated:** Inspected `docker-compose.yml` multi-container health (`postgres`, `redis`, `qdrant`, `zookeeper`, `kafka`), recreated drifting `autosoc_zookeeper` container via `docker compose up -d --wait` so all 5 stateful containers report `running` + `healthy` + `unless-stopped`, and verified live topic/probe checks via `backend/verify.py`.
 
-### Expected Files / Components
-- `backend/app/detection/results_repository.py`, `backend/app/detection/result_service.py`, `backend/tests/test_day41_*.py`
+### Verified Files / Components
+- `backend/app/detection/results_repository.py`, `backend/app/detection/sigma_factory.py`, `backend/app/core/logging.py`, `backend/tests/test_day41_concurrency_hardening.py`, `docs/architecture/system-architecture.md`
 
 ### Dependencies & Coordination
-- Coordinate with Pranjal on adversarial benign/malicious fixtures (`test_day41_*`).
+- Built strictly on verified Day 40 baseline (`develop` `1957973` / `origin/integration/day40` `a04cb62`, `31` baseline Sigma rules) and reconciled cleanly on `integration/day41` across Pranjal's `40`-rule Batch 3 catalog with `SIGMA_DETECTION_ENABLED=False` default preserved.
 
 ### Acceptance Criteria & Verification Approach
-- Concurrent ingestion bursts complete with zero unhandled SQLAlchemy errors, zero secret leaks in `detection_results` / logs, and stable PostgreSQL index usage.
+- Real PostgreSQL concurrency bursts, duplicate bursts, partial rollback isolation, FK `ON DELETE RESTRICT` checks, concurrent secret redaction assertions, Kafka failure/DLQ bursts, Docker Compose/dependency degradation checks, `compileall`, `verify.py`, and full backend regression suite pass with `SIGMA_DETECTION_ENABLED=False` default intact.
 
 ### Explicit Out-of-Scope Items
-- Week 7 alert lifecycle, Qdrant incident embeddings, and frontend alert triage views.
+- Week 7 alert lifecycle, Qdrant incident embeddings, ML inference, and frontend alert triage views.
 
 ---
 

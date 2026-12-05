@@ -535,8 +535,12 @@ def test_zeek_http_ssl_files_tsv_and_json_mappings_and_isolation() -> None:
     assert len(files_engine.evaluate_event(_normalize("zeek", files_tsv))) == 1
     assert len(files_engine.evaluate_event(_normalize("zeek", files_json))) == 1
     assert files_engine.evaluate_event(files_benign) == []
-    # HTTP rule should not match Zeek files event
-    assert curated_engine.evaluate_event(_normalize("zeek", files_json)) == []
+    # HTTP rule (2003) must not match Zeek files event (`dropper.exe` matches Zeek files rule 5006)
+    files_curated_hits = curated_engine.evaluate_event(_normalize("zeek", files_json))
+    assert not any(
+        r.detector_id == "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d2003"
+        for r in files_curated_hits
+    )
 
 
 def test_suricata_alert_mappings_edge_cases_and_isolation() -> None:

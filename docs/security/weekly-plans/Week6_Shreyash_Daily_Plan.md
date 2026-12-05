@@ -91,16 +91,20 @@ Audit and confirm frontend compatibility with existing Week 5 normalized event c
 
 ---
 
-## 6. Advisory Week 6 Plan (Days 41–42 — Planned, Not Implemented)
+## 6. Day 41 (Week 6, Day 6) — Adversarial Security, Controlled Live Opt-In Ingestion & Route Verification *(Completed on `feature/shreyash/day41`)*
 
-### Day 41 (Week 6, Day 6) — Controlled Live Activation Verification, Security & Failure-State Browser Testing `[PLANNED]`
-- **Objective:** Stress-test Week 6 Sigma/feature-snapshot frontend paths against hostile strings, oversized evidence arrays, 422/429/503 API errors, and concurrent lifecycle updates.
-- **Tasks:** Add adversarial tests for XSS/control chars in Sigma titles/descriptions/MITRE IDs, malformed `feature_snapshot` nesting depth, rule-error partial results (`rule_errors[]`), and browser console/network hygiene.
-- **Expected Targets:** `frontend/src/__tests__/day41-*.test.tsx`, Edge/Chrome Playwright checks.
-- **Dependencies:** Live or mock-verified Week 6 backend endpoints.
-- **Acceptance Criteria:** Zero unhandled exceptions, zero `[object Object]`, zero raw HTML/script execution, accurate error surfacing.
-- **Verification:** Full Jest (`--runInBand` & `--maxWorkers=2`) + Playwright failure-state checks.
-- **Out of Scope:** Penetration testing outside frontend boundary.
+- **Verified Baseline:** `develop` / `origin/develop` at `1957973` (`merge: integrate AutoSOC Day 40`, promoting `integration/day40` `a04cb62` / `42d3c5a`, `31` curated Sigma rules); active branch `feature/shreyash/day41`.
+- **Controlled Opt-In Live Verification (Isolated Localhost Environment Only):**
+  - Confirmed default disabled state (`SIGMA_DETECTION_ENABLED=False`, `status="disabled"`, `http_ingestion_hook_active=false`, `kafka_ingestion_hook_active=false`, `loaded_rules_count=31`).
+  - Verified temporary controlled opt-in startup (`SIGMA_DETECTION_ENABLED="true"` scoped to a single uvicorn test process without changing `.env`/defaults): `status="ready"`, both hooks active (`true`), ingested synthetic Sysmon encoded PowerShell event with embedded bearer secret (`POST /api/v1/events/ingest` -> `201`), verified persisted `DetectionResult` (`GET /api/v1/detections/results` & `/results/{detection_id}` with secret redacted and zero `raw_payload`/`source_path`/`behavioral` leaks), verified `/api/v1/events/normalized?search=<event_id>`, and confirmed live Next.js SSR HTTP `200` on `/`, `/dashboard`, `/detections`, `/events`, and `/events?search=<event_id>`.
+  - Restored `SIGMA_DETECTION_ENABLED=False`, restarted FastAPI normally, confirmed both ingestion hooks returned to `false` (`status="disabled"`), and cleanly stopped temporary servers.
+- **Adversarial & Deep-Link Test Coverage:**
+  - Added [day41-adversarial-e2e.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day41-adversarial-e2e.test.tsx) testing HTTP `400`/`404`/`422`/`500`/`AbortError`/network/malformed-HTML failures, secret/token/DSN redaction, internal path stripping, XSS escaping, bounded evidence scrolling, `/events?search=<event_id>` deep-link propagation, refresh, missing UUID, control-char rejection, and `/dashboard` rendering. Reconciled cleanly on `integration/day41` against Pranjal's `40`-rule Batch 3 catalog (`6163725`) and DJ's Day 41 concurrency hardening (`7294a5e`).
+- **Interactive Chrome Limitation:** Genuine `chrome_devtools` browser connection remained unavailable (`ENOENT ... DevToolsActivePort`); live API/SSR verification and mocked JSDOM/RTL tests are reported strictly separately.
+
+---
+
+## 7. Advisory Week 6 Plan (Day 42 — Planned, Not Implemented)
 
 ### Day 42 (Week 6, Day 7) — Final Week 6 Frontend Verification & Closeout `[PLANNED]`
 - **Objective:** Perform end-to-end Week 6 verification across `/`, `/dashboard`, `/events`, `/detections`, `/alerts` against the integrated Week 6 backend stack (`PostgreSQL`, `Redis`, `Qdrant`, `Kafka`, `FastAPI`).

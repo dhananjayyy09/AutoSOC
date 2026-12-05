@@ -1,0 +1,41 @@
+title: High-Entropy NXDOMAIN DNS Query with DGA-Like Lexical Label (Potential DGA)
+id: 6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d5002
+status: experimental
+description: Detects failed NXDOMAIN DNS resolutions for external multi-label domains exhibiting both high lexical Shannon entropy (>= 3.9) and long contiguous alphanumeric or consonant-heavy DGA-like labels, excluding internal/corporate domains. Entropy alone is never treated as proof; single NXDOMAIN events do not confirm infection without burst correlation.
+author: Pranjal (AutoSOC)
+date: 2026-12-05
+references:
+  - https://attack.mitre.org/techniques/T1071/004/
+  - https://attack.mitre.org/techniques/T1568/002/
+logsource:
+  product: zeek
+  service: dns
+detection:
+  sel_dga_nxdomain:
+    rcode_name: 'NXDOMAIN'
+    features.dns.domain_entropy|gte: 3.9
+    features.dns.domain_length|gte: 18
+    features.dns.subdomain_count|lte: 2
+    features.dns.tld|exists: true
+    query|re: '(?:^|\.)(?:[a-z0-9]{12,}|[a-z0-9]*[bcdfghjklmnpqrstvwxz]{5,}[a-z0-9]*)\.'
+  filter_internal_domains:
+    query|endswith:
+      - '.local'
+      - '.internal'
+      - '.corp'
+      - '.lan'
+      - '.home'
+      - '.arpa'
+  filter_local_probes:
+    query|startswith:
+      - 'localhost'
+      - 'wpad.'
+      - 'isatap.'
+  condition: sel_dga_nxdomain and not filter_internal_domains and not filter_local_probes
+falsepositives:
+  - Mistyped long SaaS URLs lacking hyphens or randomized cloud endpoint probes returning NXDOMAIN
+level: medium
+tags:
+  - attack.command_and_control
+  - attack.t1071.004
+  - attack.t1568.002

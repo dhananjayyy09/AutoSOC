@@ -9,6 +9,7 @@ HTTP/Kafka runtime Sigma detection unless explicitly enabled by configuration.
 from dataclasses import dataclass
 import logging
 from pathlib import Path
+import threading
 from typing import Any, Optional, Tuple
 
 from sigma.processing.pipeline import ProcessingPipeline
@@ -24,6 +25,7 @@ from app.detection.sigma_pipeline import (
 from app.events.features import DeterministicFeatureExtractor
 
 logger = logging.getLogger("autosoc")
+_APP_HOOK_RESOLVE_LOCK = threading.Lock()
 
 
 class SigmaStrictLoadError(SigmaRuleError, SigmaConfigurationError):
@@ -337,19 +339,20 @@ def resolve_app_runtime_detection_hook(
         return None
 
     cache_key = _build_runtime_cache_key(config)
-    if state is not None:
-        cached_key = getattr(state, "_sigma_runtime_cache_key", None)
-        cached_hook = getattr(state, "_sigma_runtime_hook", None)
-        if cached_key is not None and cached_key == cache_key and cached_hook is not None:
-            return cached_hook
+    with _APP_HOOK_RESOLVE_LOCK:
+        if state is not None:
+            cached_key = getattr(state, "_sigma_runtime_cache_key", None)
+            cached_hook = getattr(state, "_sigma_runtime_hook", None)
+            if cached_key is not None and cached_key == cache_key and cached_hook is not None:
+                return cached_hook
 
-    hook = resolve_safe_runtime_detection_hook(config=config, pipeline=pipeline)
-    if state is not None:
-        if hook is not None:
-            setattr(state, "_sigma_runtime_cache_key", cache_key)
-            setattr(state, "_sigma_runtime_hook", hook)
-            setattr(state, "_sigma_runtime_init_failed", False)
-        else:
-            clear_app_runtime_detection_hook(app)
-            setattr(state, "_sigma_runtime_init_failed", True)
-    return hook
+        hook = resolve_safe_runtime_detection_hook(config=config, pipeline=pipeline)
+        if state is not None:
+            if hook is not None:
+                setattr(state, "_sigma_runtime_cache_key", cache_key)
+                setattr(state, "_sigma_runtime_hook", hook)
+                setattr(state, "_sigma_runtime_init_failed", False)
+            else:
+                clear_app_runtime_detection_hook(app)
+                setattr(state, "_sigma_runtime_init_failed", True)
+        return hook
