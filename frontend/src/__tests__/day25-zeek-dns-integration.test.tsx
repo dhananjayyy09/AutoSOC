@@ -8,7 +8,7 @@ import {
   extractZeekConnectionDetails,
   extractZeekDnsDetails,
 } from "@/features/events"
-import { ApiError, ingestSecurityEvent, queryNormalizedEvents } from "@/lib/api"
+import { ApiError, ingestSecurityEvent, queryEvents } from "@/lib/api"
 import type {
   IngestedEventRecord,
   NormalizedEventListResult,
@@ -22,13 +22,13 @@ jest.mock("@/lib/api", () => {
   return {
     ...actual,
     ingestSecurityEvent: jest.fn(),
-    queryNormalizedEvents: jest.fn(),
+    queryEvents: jest.fn(),
   }
 })
 
 const mockedIngest = ingestSecurityEvent as jest.MockedFunction<typeof ingestSecurityEvent>
-const mockedQueryNormalized = queryNormalizedEvents as jest.MockedFunction<
-  typeof queryNormalizedEvents
+const mockedQueryNormalized = queryEvents as jest.MockedFunction<
+  typeof queryEvents
 >
 
 const SAMPLE_ZEEK_DNS_TSV = [
@@ -440,7 +440,8 @@ describe("Day 25 — Zeek DNS TSV Frontend Integration (Mocked HTTP)", () => {
     })
     await waitFor(() => {
       expect(mockedQueryNormalized).toHaveBeenLastCalledWith(
-        expect.objectContaining({ source_type: "zeek", offset: 0 })
+        expect.objectContaining({ source_type: "zeek", offset: 0 }),
+        expect.anything()
       )
     })
 
@@ -449,7 +450,8 @@ describe("Day 25 — Zeek DNS TSV Frontend Integration (Mocked HTTP)", () => {
     })
     await waitFor(() => {
       expect(mockedQueryNormalized).toHaveBeenLastCalledWith(
-        expect.objectContaining({ source_type: "zeek", event_category: "network", offset: 0 })
+        expect.objectContaining({ source_type: "zeek", event_category: "network", offset: 0 }),
+        expect.anything()
       )
     })
 
@@ -464,7 +466,8 @@ describe("Day 25 — Zeek DNS TSV Frontend Integration (Mocked HTTP)", () => {
           event_category: "network",
           event_type: "network.dns",
           offset: 0,
-        })
+        }),
+        expect.anything()
       )
     })
   })

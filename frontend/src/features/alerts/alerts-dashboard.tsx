@@ -229,6 +229,7 @@ export function AlertsDashboard({
   const [result, setResult] = React.useState<AlertListResponse | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [errorHttpStatus, setErrorHttpStatus] = React.useState<number | null>(null)
   const [errorTitle, setErrorTitle] = React.useState("Unable to Load Alerts")
   const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
@@ -311,6 +312,11 @@ export function AlertsDashboard({
     }, []),
   })
 
+  const upsertLocalAlertRef = React.useRef(realtime.upsertLocalAlert)
+  React.useEffect(() => {
+    upsertLocalAlertRef.current = realtime.upsertLocalAlert
+  }, [realtime.upsertLocalAlert])
+
   const buildApiParams = React.useCallback((state: AlertsFilterState): AlertQueryParams => {
     const parsedSeverity = state.severity ? Number(state.severity) : undefined
     const parsedMinSeverity = state.min_severity ? Number(state.min_severity) : undefined
@@ -350,6 +356,7 @@ export function AlertsDashboard({
         }
         setResult(res)
         setError(null)
+        setErrorHttpStatus(null)
         setErrorTitle("Unable to Load Alerts")
         setErrorCorrelationId(null)
         if (filters.offset === 0) {
@@ -361,6 +368,7 @@ export function AlertsDashboard({
           return
         }
         setResult(null)
+        setErrorHttpStatus(err instanceof ApiError ? err.status : null)
         if (err instanceof ApiError && err.status === 404) {
           setErrorTitle("Alerts Endpoint Not Mounted")
           setError(
@@ -369,8 +377,14 @@ export function AlertsDashboard({
           setErrorCorrelationId(err.correlationId ?? null)
           return
         }
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          setErrorTitle("Authorization Required")
+        if (err instanceof ApiError && err.status === 401) {
+          setErrorTitle("Authentication Required")
+          setError(err.userMessage)
+          setErrorCorrelationId(err.correlationId ?? null)
+          return
+        }
+        if (err instanceof ApiError && err.status === 403) {
+          setErrorTitle("Access Denied")
           setError(err.userMessage)
           setErrorCorrelationId(err.correlationId ?? null)
           return
@@ -432,6 +446,17 @@ export function AlertsDashboard({
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
         setSelectedAlert(detail)
         setDetailError(null)
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((item) =>
+                  item.alert_id === detail.alert_id ? { ...item, ...detail } : item
+                ),
+              }
+            : prev
+        )
+        upsertLocalAlertRef.current(detail)
       } catch (err) {
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
         if (err instanceof ApiError && err.status === 404) {
@@ -444,7 +469,13 @@ export function AlertsDashboard({
         }
         const classified = classifyApiFailure(err, "Unable to load alert detail.")
         setDetailErrorTitle(
-          classified.category === "network" ? "Alerts Service Unavailable" : "Unable to Load Alert Detail"
+          err instanceof ApiError && err.status === 401
+            ? "Authentication Required"
+            : err instanceof ApiError && err.status === 403
+              ? "Access Denied"
+              : classified.category === "network"
+                ? "Alerts Service Unavailable"
+                : "Unable to Load Alert Detail"
         )
         setDetailError(classified.userMessage)
         setDetailErrorCorrelationId(classified.correlationId ?? null)
@@ -493,6 +524,17 @@ export function AlertsDashboard({
         setLoadedDetailId(selectedAlertId)
         setDetailError(null)
         setIsDetailLoading(false)
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((item) =>
+                  item.alert_id === detail.alert_id ? { ...item, ...detail } : item
+                ),
+              }
+            : prev
+        )
+        upsertLocalAlertRef.current(detail)
       })
       .catch((err) => {
         if (controller.signal.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) {
@@ -522,7 +564,13 @@ export function AlertsDashboard({
         }
         const classified = classifyApiFailure(err, "Unable to load alert detail.")
         setDetailErrorTitle(
-          classified.category === "network" ? "Alerts Service Unavailable" : "Unable to Load Alert Detail"
+          err instanceof ApiError && err.status === 401
+            ? "Authentication Required"
+            : err instanceof ApiError && err.status === 403
+              ? "Access Denied"
+              : classified.category === "network"
+                ? "Alerts Service Unavailable"
+                : "Unable to Load Alert Detail"
         )
         setDetailError(classified.userMessage)
         setDetailErrorCorrelationId(classified.correlationId ?? null)
@@ -1056,13 +1104,25 @@ export function AlertsDashboard({
               )}
 
               {!isLoading && error && (
-                <ErrorState
-                  title={errorTitle}
-                  description={error}
-                  correlationId={errorCorrelationId}
-                  onRetry={handleRefresh}
-                  className="h-[260px]"
-                />
+                <div className="space-y-3">
+                  <ErrorState
+                    title={errorTitle}
+                    description={error}
+                    correlationId={errorCorrelationId}
+                    onRetry={handleRefresh}
+                    className="h-[260px]"
+                  />
+                  {errorHttpStatus === 401 && (
+                    <div className="flex justify-center">
+                      <Link
+                        href="/login?next=%2Falerts"
+                        className="text-xs font-medium text-primary hover:underline"
+                      >
+                        Sign In to View Alerts
+                      </Link>
+                    </div>
+                  )}
+                </div>
               )}
 
               {!isLoading && !error && items.length === 0 && filters.offset > 0 && (

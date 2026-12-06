@@ -11,7 +11,7 @@ import {
   fetchNormalizedEvents,
   fetchRecentEvents,
   fetchThreatIntelProvidersStatus,
-  queryNormalizedEvents,
+  queryEvents,
 } from "@/lib/api"
 import type { NormalizedEventListResult, NormalizedSecurityEvent } from "@/types"
 
@@ -21,7 +21,7 @@ jest.mock("@/lib/api", () => {
   const actual = jest.requireActual("@/lib/api")
   return {
     ...actual,
-    queryNormalizedEvents: jest.fn(),
+    queryEvents: jest.fn(),
     fetchNormalizedEventById: jest.fn(),
     fetchNormalizedEvents: jest.fn(),
     fetchRecentEvents: jest.fn(),
@@ -29,7 +29,7 @@ jest.mock("@/lib/api", () => {
   }
 })
 
-const mockedQuery = queryNormalizedEvents as jest.MockedFunction<typeof queryNormalizedEvents>
+const mockedQuery = queryEvents as jest.MockedFunction<typeof queryEvents>
 const mockedFetchById = fetchNormalizedEventById as jest.MockedFunction<
   typeof fetchNormalizedEventById
 >
@@ -198,7 +198,8 @@ describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mo
           severity: 4,
           limit: 50,
           offset: 0,
-        })
+        }),
+        expect.anything()
       )
     })
 
@@ -214,7 +215,8 @@ describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mo
           event_category: undefined,
           severity: undefined,
           event_type: undefined,
-        })
+        }),
+        expect.anything()
       )
     })
   })
@@ -260,7 +262,10 @@ describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mo
     fireEvent.click(screen.getByRole("button", { name: /return to page 1/i }))
 
     await waitFor(() => {
-      expect(mockedQuery).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0 }))
+      expect(mockedQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ offset: 0 }),
+        expect.anything()
+      )
     })
     expect(await screen.findByText("sensor-edge-01.corp.local")).toBeInTheDocument()
   })
@@ -388,7 +393,10 @@ describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mo
     // Move to page 2 (offset=20) so we can verify structured filter submission resets offset=0
     fireEvent.click(screen.getByRole("button", { name: /next page/i }))
     await waitFor(() => {
-      expect(mockedQuery).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 20 }))
+      expect(mockedQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ offset: 20 }),
+        expect.anything()
+      )
     })
 
     // Client-side validation rejects invalid domain, invalid IPv4/IPv6, and overlong host without calling API
@@ -469,7 +477,8 @@ describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mo
           destination_ip: "198.51.100.88",
           source_type: "suricata",
           offset: 0,
-        })
+        }),
+        expect.anything()
       )
     })
     expect(await screen.findByText("zeek-sensor-alpha")).toBeInTheDocument()
@@ -506,7 +515,8 @@ describe("Day 27 — NormalizedEventExplorer UX, Filters, Pagination, Errors (Mo
           destination_ip: undefined,
           source_type: undefined,
           offset: 0,
-        })
+        }),
+        expect.anything()
       )
     })
     expect(await screen.findByText("No normalized events yet")).toBeInTheDocument()

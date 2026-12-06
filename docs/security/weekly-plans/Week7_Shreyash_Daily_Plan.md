@@ -213,66 +213,51 @@ npm run build
 
 ---
 
-## Day 46 — Live Backend Integration & End-to-End Wiring Check *(Future — Do Not Start Before Day 46 Prompt)*
+## Day 46–47 — Auth/Session Hardening, RBAC UX, Event Explorer Alignment & Live Integration Verification *(Completed on `feature/shreyash/day46-47` — Pending Central Merge & Owner Auth Decisions)*
 
-### Daily Objectives
-1. **Build Alerts Feature Components (`frontend/src/features/alerts/`):**
-   - `AlertsDashboard` / `AlertsTable`: Server-paginated, filterable table (`status`, `severity`, `min_severity`, `host`, `rule_family`, `start_time`, `end_time`, `search`), displaying deduplicated `count` pill (e.g. `Ã—5`), `rule_family`, `severity` badge, `host`, `status` badge, MITRE badges, `first_seen_at` / `last_seen_at`, without horizontal desktop clipping (`px-2.5` / `overflow-x-auto` lessons from Day 42!).
-   - `AlertDetailPanel`: Shows full deduplicated alert context (`host`, `user`, `source_ip`, `destination_ip`, redacted `explanation`, MITRE tactics/techniques), clickable linked `event_ids` deep-linking straight to `/events?search=<event_id>`, detection result count, and `alert_lifecycle_history` audit trail (reusing `DetectionLifecycleControls` visual clarity).
-   - **RBAC-Aware Mutation Controls:** Allowed status buttons (`Acknowledge`, `Close`, `False Positive`) matching `open -> acknowledged -> closed|false_positive`, visibly disabled/hidden for `read_only` users with explanatory tooltip, plus conflict recovery (`409` reloads latest server status cleanly).
-2. **Wire `frontend/src/app/(dashboard)/alerts/page.tsx`:** Replace Day 1 `EmptyState` stub with full `AlertsDashboard` respecting loading, empty, degraded, unauthorized, and error states.
-3. **Jest Component Suite:** Full RTL/Jest tests for filters, pagination boundaries, dedup count rendering, deep-links, RBAC disabled states, and status update success/conflict failures.
+### Daily Objectives (Executed per Combined Day 46–47 Assignment)
+1. **Option A Authentication & Strict `401` vs. `403` Session Separation:**
+   - Retained Option A in-memory bearer token storage (`localStorage`/`sessionStorage` remain untouched) pending project-owner ratification of Decision `#1` / `#3` (`POST /api/v1/auth/*` + Option B HttpOnly cookie refresh).
+   - Added `UnauthorizedResponseEvent` / `subscribeToUnauthorizedResponses` in `frontend/src/lib/api.ts` triggered strictly on HTTP `401` to clear `inMemoryAuthAccessToken`; updated `AuthContext`, `Sidebar`, and `/login` to treat mid-session `401` as session expiry without leaking bearer secrets, while preserving `inMemoryAuthAccessToken` and authenticated sessions when the backend returns HTTP `403 Forbidden`.
+   - Enforced role-aware authorization UI matrix across `admin`, `senior_analyst`, `analyst`, `read_only`, `service`, `agent`, inactive, and unauthenticated sessions (`canUserPerformAlertOrIncidentMutation`) with distinct `401` (`Authentication Required` + `/login?next=...`) vs. `403` (`Access Denied`) banners across Alerts, Incidents, and Pipeline Stats.
+2. **Alerts OCC `409` Recovery & Incidents Read-Only Posture:**
+   - Wired `onConflictRefresh` in `AlertStatusControls` -> `AlertDetailPanel` -> `AlertsDashboard.loadAlertDetail`, decoupling `submitErrorState` from `draft.scopeKey` so `409 Conflict` auto-refreshes server state (`selectedAlert`, queue `result`, and `realtime` store) while keeping the `409` conflict banner visible.
+   - Kept `/incidents` strictly read-only (`enableStatusMutation = false`) with deep-links (`/alerts?alertId=...`, `/alerts?incident_id=...`, `/events?search=...`) and zero client-side mutation simulation while `PATCH /api/v1/incidents/{id}/status` remains unmounted (`404`, Decision `#2`).
+3. **Event Explorer Alignment to Mounted `GET /api/v1/events` & Realtime Hardening:**
+   - Exported canonical `queryEvents` and `fetchEventById` targeting `GET /api/v1/events` (`command_line=`, canonical `domain=`, simultaneous `search=`, `AbortController` cancellation) while preserving `queryNormalizedEvents` / `fetchNormalizedEventById` (`/api/v1/events/normalized*`) and legacy `V2Provisional` aliases.
+   - Fixed live-verified `useRealtimeAlerts` cursor preservation across detail/queue navigation (`cursorScopeKey` check instead of resetting cursor on `enabled` toggles) and restored `"Realtime Live"` badge state cleanly on queue return after `seedAlerts`, alongside `AlertDashboard` queue sync on `loadAlertDetail`.
 
-### Acceptance Criteria
-- `/alerts` passes Jest, `tsc`, and `eslint` with zero horizontal overflow issues or status enum mismatches.
-
----
-
-## Day 47 â€” `/incidents` Case Management, `/dashboard` Pipeline Stats & Live Alert Feed
-
-### Daily Objectives
-1. **Build Incidents Feature Components (`frontend/src/features/incidents/`, `app/(dashboard)/incidents/page.tsx`):**
-   - `IncidentsDashboard` & `IncidentDetailPanel`: Server-paginated incident queue filtered by `status` (`new | investigating | contained | closed | false_positive`), `severity`, `host`, `rule_family`.
-   - Detail view displays `affected_hosts`, `affected_users`, grouped `alert_ids` links (navigating/selecting linked Alerts cleanly), `mitre_tactics` / `mitre_techniques`, chronological `timeline`, Phase 3 placeholder notice where `llm_triage_summary` is `null` (*explicitly truthfulness-first â€” never fabricate AI summaries!*), and role-gated lifecycle buttons (`Start Investigation`, `Contain`, `Close`, `Mark False Positive`) per Day 43 FSM.
-2. **Real-Time Alert Subscription Hook (`frontend/src/hooks/use-realtime-alerts.ts`):**
-   - Implement transport confirmed on Day 43 (incremental `?since=` polling **or** WebSocket `/ws/alerts` via single-use `ws-ticket` + `?since=` reconnect catch-up), featuring live status pill (`Live`, `Polling`, `Reconnecting`, `Offline`), automatic tab-visibility pausing/catching up, zero duplicate alerts on reconnect, and clean unmount cleanup.
-3. **Upgrade `/dashboard` (`frontend/src/app/(dashboard)/dashboard/page.tsx`):**
-   - Keep `HealthCheck`, add `PipelineStatsPanel` (`GET /api/v1/stats/pipeline` â€” ingested, normalized, detections, active alerts, active incidents) and a bounded `Recent Live Alerts` widget linking straight into `/alerts` and `/incidents`.
-
-### Acceptance Criteria
-- `/incidents`, `/dashboard`, and real-time hook pass Jest tests covering live alert insertion, WS/poll drop recovery, `null` LLM triage truthfulness, and multi-status transitions.
+### Verification Summary (Post-Final-Edit)
+- **TypeScript / ESLint / Build:** `npx tsc --noEmit` (`0`), `npm run lint` (`0` errors/warnings), `npm run build` (Next.js `16.4.6` Turbopack, `17/17` static pages).
+- **Frontend Jest:** `43/43` suites, `469/469` tests passed (`83.724 s`); focused Day 43–47 `5/5` suites (`37/37` tests); standalone Day 46–47 `1/1` suite (`7/7` tests).
+- **Live Browser Verification (Edge Chromium `158.0.4370.61` CDP — Chrome binary unavailable on host):**
+  - **Mode A (Unmodified `uvicorn main:app` + `next start`):** Verified live HTTP `404` on `/api/v1/auth/login`, fail-closed `401` on `/alerts`, `/incidents`, `/stats/pipeline`, live `/health` `200`, responsive `1440`/`768`/`390` `0px` overflow, `Tab` focus ring, and zero runtime/React console errors.
+  - **Mode B (Scratch-only isolated FastAPI harness `day46_47_mode_b_harness.py` + `next start`, PG/Docker offline locally):** Verified full interactive sign-in (`analyst` / `read_only` / `expiring`), Option A empty Web Storage + hard-reload clear, `/dashboard` `PipelineStatsPanel`, `/alerts` `200` transition & `409` auto-refresh, `?since=` realtime polling, `/incidents` read-only + linked alert links, `/events` `command_line=` + `domain=` + XSS escaping + `AbortController`, `history.back()`, mid-session `401` `"Session Expired"`, mobile drawer + `Escape`, and keyboard `Tab` skip-link.
+- **Full Implementation Report:** `docs/security/integration/day46-47_shreyash_implementation_report.md`.
 
 ---
 
-## Day 48 â€” Adversarial UI Security, Accessibility (WCAG) & Responsive Layout Hardening
+## Day 48 — Adversarial UI Security, Edge-Case Hardening & Auth/DB Alignment *(Phase 2 Advisory Plan)*
 
 ### Daily Objectives
-1. **Adversarial Frontend Security Suite (`src/__tests__/day48-week7-adversarial.test.tsx`):**
-   - Verify XSS/HTML injection payloads inside alert `title`, `explanation`, incident `summary`, `command_line`, `domain`, and `user` render safely as escaped React text nodes (`querySelector('script') === null`).
-   - Verify aborted fetches (`AbortError`), stale race responses when switching alert/incident rows rapidly, `401` session expiration, `403` RBAC refusal, `429 + Retry-After` throttling banners, and malformed JSON payloads never crash the React tree.
-   - Verify secret tokens (`Bearer`, `sk-`, URLs with credentials) remain masked in UI operational alerts/errors.
-2. **Responsive & Accessibility Sweep:**
-   - Verify keyboard-only navigation (`Tab`, `Enter`, `Escape`, ARIA labels, `aria-live="polite"` on live alert feed updates, focus-visible outlines, contrasting status badges) across `/login`, `/dashboard`, `/events`, `/alerts`, `/incidents`.
-   - Fix any desktop (`1440Ã—900`), tablet (`768Ã—1024`), or mobile (`390Ã—844`) clipping/horizontal overflow regressions ahead of Day 49 browser E2E.
+1. **Owner Decision Unblock Integration (Only After `#1`–`#3` Backend Merge):**
+   - If `/api/v1/auth/login`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, `/api/v1/auth/me` (or `PATCH /api/v1/incidents/{id}/status` under Decision `#2`) land from backend, switch `/login` + `AuthContext` cleanly to the ratified Option A or Option B refresh flow without breaking fail-closed behavior.
+2. **Adversarial & Accessibility Regression Sweep:**
+   - Validate all multi-role RBAC transitions, `429 Retry-After` countdowns, rapid route cancellation races, and XSS sanitization across newly wired Alert/Incident/Event payloads (`day48-week7-adversarial.test.tsx`).
 
 ### Acceptance Criteria
-- Zero TypeScript/ESLint errors; production `next build` passes cleanly; adversarial & accessibility Jest suites 100% green.
+- Zero TypeScript/ESLint errors; full Jest + production build green; zero unratified mock endpoints or optimistic status lies.
 
 ---
 
-## Day 49 â€” Interactive Live Browser E2E & Week 7 Frontend Closeout
+## Day 49 — Interactive Live Stack Browser E2E & Week 7 / Phase 2 Closeout
 
 ### Daily Objectives
-1. **Full Live Stack Browser E2E Verification (`Chrome DevTools` / approved Chromium CDP per Day 42 gate resolution):**
-   - Start live Docker Compose (`Postgres`, `Redis`, `Kafka`, `Qdrant`), FastAPI backend (`SIGMA_DETECTION_ENABLED="true"` strictly scoped for synthetic E2E step, then restored to `"false"`), and Next.js server (`npm run build && npm run start`).
-   - Verify in a real browser session:
-     1. `/login` sign-in as `analyst` vs `read_only` (confirm `read_only` cannot mutate alerts/incidents).
-     2. `/events` full-text `command_line` & `domain` search + `/events?search=<event_id>` deep-link.
-     3. Ingest synthetic event matching Sigma rule -> observe real-time Alert appear on `/dashboard` & `/alerts` with incremented `count` on duplicate replay.
-     4. Acknowledge / triage Alert -> open grouped Incident on `/incidents` -> advance status `new -> investigating -> contained -> closed` -> refresh browser and verify PostgreSQL persistence.
-     5. Desktop (`1440Ã—900`), tablet (`768Ã—1024`), and mobile (`390Ã—844`) zero-page-overflow checks, browser Back/Forward history, offline recovery banner, and zero console errors / uncaught page errors.
-     6. Restore `SIGMA_DETECTION_ENABLED=False` and confirm `/detections` status banner returns accurately to `disabled`.
-2. **Closeout Checklist:** Deliver verified Jest totals, `tsc`/`eslint`/`next build` logs, and browser E2E screenshot/assertion evidence for `integration/day49`.
+1. **Full Live Stack Browser E2E Verification (Chrome/Chromium CDP against Live Postgres, Redis, Kafka):**
+   - Run full E2E verification against unmodified FastAPI + live PostgreSQL/Docker Stack (keeping `SIGMA_DETECTION_ENABLED="false"` by default outside bounded synthetic check, then restoring `"false"`).
+   - Verify end-to-end persistence across reload (`Postgres`), live Alert generation -> grouped Incident view -> Event Explorer GIN FTS `command_line`/`domain`, responsive `1440`/`768`/`390` viewports, and zero console/runtime errors.
+2. **Week 7 & Phase 2 Formal Closeout Package:**
+   - Deliver final verified Day 49 integration summary, Jest/build outputs, and live DB browser E2E evidence for `integration/day49` without beginning Phase 3 work.
 
 ### Acceptance Criteria
-- Live browser E2E passes cleanly across desktop/tablet/mobile and desktop RBAC/triage journeys; zero console/runtime errors; all Day 1â€“49 frontend Jest tests pass cleanly.
+- Full Week 7 Phase 2 closeout passes cleanly against live Postgres + backend services; zero console/runtime errors; all frontend checks 100% green.

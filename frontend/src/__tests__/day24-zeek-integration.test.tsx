@@ -7,7 +7,7 @@ import {
   buildIngestionEnvelope,
   extractZeekConnectionDetails,
 } from "@/features/events"
-import { ApiError, ingestSecurityEvent, queryNormalizedEvents } from "@/lib/api"
+import { ApiError, ingestSecurityEvent, queryEvents } from "@/lib/api"
 import type {
   IngestedEventRecord,
   NormalizedEventListResult,
@@ -20,13 +20,13 @@ jest.mock("@/lib/api", () => {
   return {
     ...actual,
     ingestSecurityEvent: jest.fn(),
-    queryNormalizedEvents: jest.fn(),
+    queryEvents: jest.fn(),
   }
 })
 
 const mockedIngest = ingestSecurityEvent as jest.MockedFunction<typeof ingestSecurityEvent>
-const mockedQueryNormalized = queryNormalizedEvents as jest.MockedFunction<
-  typeof queryNormalizedEvents
+const mockedQueryNormalized = queryEvents as jest.MockedFunction<
+  typeof queryEvents
 >
 
 const SAMPLE_ZEEK_TSV =
@@ -377,7 +377,8 @@ describe("Day 24 — Zeek conn.log Frontend Integration", () => {
     fireEvent.change(filterSelect, { target: { value: "zeek" } })
     await waitFor(() => {
       expect(mockedQueryNormalized).toHaveBeenLastCalledWith(
-        expect.objectContaining({ source_type: "zeek", offset: 0 })
+        expect.objectContaining({ source_type: "zeek", offset: 0 }),
+        expect.anything()
       )
     })
 
@@ -386,7 +387,8 @@ describe("Day 24 — Zeek conn.log Frontend Integration", () => {
     fireEvent.change(filterSelect, { target: { value: "auth" } })
     await waitFor(() => {
       expect(mockedQueryNormalized).toHaveBeenLastCalledWith(
-        expect.objectContaining({ source_type: "auth", offset: 0 })
+        expect.objectContaining({ source_type: "auth", offset: 0 }),
+        expect.anything()
       )
     })
     expect(await screen.findByText(/user\.login\.failed/i)).toBeInTheDocument()
@@ -409,7 +411,8 @@ describe("Day 24 — Zeek conn.log Frontend Integration", () => {
     fireEvent.click(screen.getByRole("button", { name: /next/i }))
     await waitFor(() => {
       expect(mockedQueryNormalized).toHaveBeenLastCalledWith(
-        expect.objectContaining({ offset: 20 })
+        expect.objectContaining({ offset: 20 }),
+        expect.anything()
       )
     })
   })

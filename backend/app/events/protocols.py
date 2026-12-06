@@ -5,7 +5,7 @@ These runtime-checkable protocols define the decoupled interfaces between
 pipeline stages (Ingestion, Parsing, Normalization, Validation, Detection, Alerting).
 """
 
-from typing import Protocol, runtime_checkable, Dict, Any, Tuple, Optional, List
+from typing import Protocol, runtime_checkable, Dict, Any, Tuple, Optional, List, Sequence
 
 
 @runtime_checkable
@@ -119,5 +119,25 @@ class NormalizedEventDetectionHookProtocol(Protocol):
         """
         Evaluate a persisted NormalizedEvent cleanly and persist any DetectionResults.
         Implementations must remain idempotent and never mutate normalized evidence.
+        """
+        ...
+
+
+@runtime_checkable
+class AlertOrchestrationHookProtocol(Protocol):
+    """
+    Fault-isolated downstream hook converting committed DetectionResult records
+    into deduplicated Alerts and grouped Incidents (Week 7 Day 47 foundation).
+    """
+
+    async def orchestrate_detection_results(
+        self,
+        session: Any,
+        detection_results: Sequence[Any],
+        normalized_event: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Process already-persisted DetectionResults through AlertService and
+        IncidentService without rolling back upstream raw/normalized/detection rows.
         """
         ...

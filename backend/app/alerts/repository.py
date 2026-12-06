@@ -240,6 +240,29 @@ async def _find_replayed_alert(
     )
 
 
+async def _warm_or_repair_redis_cache(
+    redis_cache: Optional[Any],
+    record: AlertRecord,
+    *,
+    log_warning: bool = True,
+) -> None:
+    """Safely populate Redis alert dedup cache only after PostgreSQL durability."""
+    if redis_cache is None:
+        return
+    try:
+        await redis_cache.set_alert_dedup_mapping(
+            record.dedup_hash,
+            record.alert_id,
+            ttl_seconds=record.dedup_window_seconds,
+        )
+    except Exception as exc:
+        if log_warning:
+            logger.warning(
+                "Post-commit Redis alert cache write failed (%s); PG durable.",
+                type(exc).__name__,
+            )
+
+
 async def upsert_alert_with_replay_protection(
     session: AsyncSession,
     candidate: AlertUpsertCandidate,
@@ -278,15 +301,7 @@ async def upsert_alert_with_replay_protection(
         # 1. Fast idempotent replay check before touching locks or writes
         replayed = await _find_replayed_alert(session, candidate.detection_result_id)
         if replayed is not None:
-            if redis_cache is not None:
-                try:
-                    await redis_cache.set_alert_dedup_mapping(
-                        replayed.dedup_hash,
-                        replayed.alert_id,
-                        ttl_seconds=replayed.dedup_window_seconds,
-                    )
-                except Exception:
-                    pass
+            await _warm_or_repair_redis_cache(redis_cache, replayed, log_warning=False)
             return replayed, "replayed"
 
         now_utc = datetime.now(timezone.utc)
@@ -448,18 +463,7 @@ async def upsert_alert_with_replay_protection(
         await session.commit()
         await session.refresh(target_record)
 
-        if redis_cache is not None:
-            try:
-                await redis_cache.set_alert_dedup_mapping(
-                    target_record.dedup_hash,
-                    target_record.alert_id,
-                    ttl_seconds=target_record.dedup_window_seconds,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Post-commit Redis alert cache write failed (%s); PG durable.",
-                    type(exc).__name__,
-                )
+        await _warm_or_repair_redis_cache(redis_cache, target_record, log_warning=True)
 
         return target_record, disposition
 
@@ -473,6 +477,9 @@ async def upsert_alert_with_replay_protection(
                 session, candidate.detection_result_id
             )
             if existing_replay is not None:
+                await _warm_or_repair_redis_cache(
+                    redis_cache, existing_replay, log_warning=False
+                )
                 return existing_replay, "replayed"
         # SQLite/non-PG race on UNIQUE (dedup_hash): retry update inside fresh txn
         if dialect_name != "postgresql" and _is_unique_violation(
@@ -497,6 +504,9 @@ async def upsert_alert_with_replay_protection(
                 )
                 await session.commit()
                 await session.refresh(existing_bucket)
+                await _warm_or_repair_redis_cache(
+                    redis_cache, existing_bucket, log_warning=False
+                )
                 return existing_bucket, "deduplicated"
         _log_db_error(
             "upsert_alert_with_replay_protection",

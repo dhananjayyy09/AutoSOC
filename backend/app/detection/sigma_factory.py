@@ -46,6 +46,7 @@ class SigmaEngineBundle:
     feature_extractor: Optional[DeterministicFeatureExtractor]
     engine: Optional[SigmaDetectionEngine]
     pipeline_service: Optional[DetectionResultPipelineService]
+    alert_orchestration_enabled: bool = False
 
     @property
     def loaded_rule_count(self) -> int:
@@ -93,25 +94,85 @@ def load_sigma_rules_from_config(
     return report
 
 
+def _resolve_orchestrator_settings(
+    settings_obj: Optional[Any],
+    enable_alert_orchestration: Optional[bool],
+) -> Tuple[bool, Any]:
+    cfg_obj = settings_obj
+    if cfg_obj is None:
+        from app.core.config import settings as global_settings
+
+        cfg_obj = global_settings
+    if enable_alert_orchestration is not None:
+        if not isinstance(enable_alert_orchestration, bool):
+            raise SigmaConfigurationError("enable_alert_orchestration must be a boolean")
+        orch_enabled = enable_alert_orchestration
+    else:
+        orch_enabled = bool(getattr(cfg_obj, "WEEK7_ALERT_ORCHESTRATION_ENABLED", False))
+    return orch_enabled, cfg_obj
+
+
+def _build_alert_orchestrator_from_settings(cfg_obj: Any):
+    from app.alerts.orchestrator import AlertIncidentOrchestrationService
+    from app.alerts.service import AlertService
+    from app.incidents.repository import IncidentGroupingAnchorPolicy
+    from app.incidents.service import IncidentService
+    from app.services.redis_client import redis_service
+
+    dedup_window = getattr(cfg_obj, "ALERT_DEDUP_WINDOW_SECONDS", None)
+    min_severity = getattr(cfg_obj, "ALERT_MIN_SEVERITY", None)
+    allow_sentinel = getattr(cfg_obj, "ALERT_ALLOW_UNKNOWN_HOST_SENTINEL", None)
+    inc_window = getattr(cfg_obj, "INCIDENT_GROUPING_WINDOW_SECONDS", None)
+    inc_anchor_raw = getattr(cfg_obj, "INCIDENT_GROUPING_ANCHOR_POLICY", None)
+    inc_anchor = (
+        IncidentGroupingAnchorPolicy(inc_anchor_raw)
+        if isinstance(inc_anchor_raw, str)
+        else None
+    )
+    use_redis = bool(getattr(cfg_obj, "DEDUP_REDIS_ENABLED", True))
+    alert_svc = AlertService(
+        dedup_window_seconds=dedup_window,
+        min_severity_to_alert=min_severity,
+        allow_unknown_sentinel=allow_sentinel,
+    )
+    incident_svc = IncidentService(
+        grouping_window_seconds=inc_window,
+        anchor_policy=inc_anchor,
+        allow_unknown_sentinel=allow_sentinel,
+    )
+    return AlertIncidentOrchestrationService(
+        alert_service=alert_svc,
+        incident_service=incident_svc,
+        redis_cache=redis_service if use_redis else None,
+    )
+
+
 def create_sigma_engine_bundle(
     settings_obj: Optional[Any] = None,
     *,
     config: Optional[SigmaConfig] = None,
     pipeline: Optional[ProcessingPipeline] = None,
+    enable_alert_orchestration: Optional[bool] = None,
+    _policy_settings: Optional[Any] = None,
 ) -> SigmaEngineBundle:
     """
-    Construct the Day 38 Sigma engine bundle cleanly without mutating live ingestion singletons.
+    Construct the Day 38+ Sigma engine bundle cleanly without mutating live ingestion singletons.
 
     - Validates configuration upfront even when disabled.
     - When `config.enabled` is False, skips rule loading and leaves runtime detection inert.
     - When `config.enabled` is True, loads rules under configured bounds and constructs
-      `SigmaDetectionEngine` and `DetectionResultPipelineService`.
+      `SigmaDetectionEngine` and `DetectionResultPipelineService`, attaching
+      `AlertIncidentOrchestrationService` ONLY when explicitly enabled.
     """
     if config is not None and settings_obj is not None:
         raise SigmaConfigurationError("Provide either settings_obj or config, not both")
 
+    orch_enabled, cfg_obj = _resolve_orchestrator_settings(
+        _policy_settings if _policy_settings is not None else settings_obj,
+        enable_alert_orchestration,
+    )
     effective_config = (
-        config if config is not None else build_sigma_config(settings_obj)
+        config if config is not None else build_sigma_config(cfg_obj)
     )
     if not isinstance(effective_config, SigmaConfig):
         raise SigmaConfigurationError("config must be a SigmaConfig instance")
@@ -124,6 +185,7 @@ def create_sigma_engine_bundle(
             feature_extractor=None,
             engine=None,
             pipeline_service=None,
+            alert_orchestration_enabled=False,
         )
 
     report = load_sigma_rules_from_config(effective_config, pipeline=pipeline)
@@ -139,14 +201,21 @@ def create_sigma_engine_bundle(
 
     feature_extractor = DeterministicFeatureExtractor()
     engine = SigmaDetectionEngine(report.rules, feature_extractor=feature_extractor)
+    alert_orchestrator = (
+        _build_alert_orchestrator_from_settings(cfg_obj)
+        if orch_enabled
+        else None
+    )
     pipeline_service = DetectionResultPipelineService(
         feature_extractor=feature_extractor,
         detector=engine,
+        alert_orchestrator=alert_orchestrator,
     )
     logger.info(
-        "Initialized Sigma engine bundle [loaded_rules=%d, issues=%d].",
+        "Initialized Sigma engine bundle [loaded_rules=%d, issues=%d, alert_orchestration=%s].",
         len(report.rules),
         len(report.issues),
+        orch_enabled,
     )
     return SigmaEngineBundle(
         config=effective_config,
@@ -155,6 +224,7 @@ def create_sigma_engine_bundle(
         feature_extractor=feature_extractor,
         engine=engine,
         pipeline_service=pipeline_service,
+        alert_orchestration_enabled=orch_enabled,
     )
 
 
@@ -163,6 +233,7 @@ def resolve_runtime_detection_hook(
     *,
     config: Optional[SigmaConfig] = None,
     pipeline: Optional[ProcessingPipeline] = None,
+    enable_alert_orchestration: Optional[bool] = None,
 ) -> Optional[DetectionResultPipelineService]:
     """
     Resolve an optional `NormalizedEventDetectionHookProtocol` implementation from configuration.
@@ -172,6 +243,7 @@ def resolve_runtime_detection_hook(
         settings_obj,
         config=config,
         pipeline=pipeline,
+        enable_alert_orchestration=enable_alert_orchestration,
     )
     return bundle.pipeline_service
 
@@ -195,7 +267,12 @@ def _build_rules_dir_signature(rules_dir: Path) -> Optional[Tuple[Any, ...]]:
         return None
 
 
-def _build_runtime_cache_key(config: SigmaConfig) -> Tuple[Any, ...]:
+def _build_runtime_cache_key(
+    config: SigmaConfig,
+    *,
+    cfg_obj: Optional[Any] = None,
+    orch_enabled: bool = False,
+) -> Tuple[Any, ...]:
     return (
         config.enabled,
         str(config.trusted_root),
@@ -205,6 +282,13 @@ def _build_runtime_cache_key(config: SigmaConfig) -> Tuple[Any, ...]:
         config.max_rule_bytes,
         config.fail_on_invalid_rules,
         _build_rules_dir_signature(config.rules_dir),
+        bool(orch_enabled),
+        getattr(cfg_obj, "ALERT_DEDUP_WINDOW_SECONDS", None),
+        getattr(cfg_obj, "ALERT_MIN_SEVERITY", None),
+        getattr(cfg_obj, "ALERT_ALLOW_UNKNOWN_HOST_SENTINEL", None),
+        getattr(cfg_obj, "INCIDENT_GROUPING_WINDOW_SECONDS", None),
+        getattr(cfg_obj, "INCIDENT_GROUPING_ANCHOR_POLICY", None),
+        getattr(cfg_obj, "DEDUP_REDIS_ENABLED", True),
     )
 
 
@@ -223,21 +307,22 @@ def resolve_safe_runtime_detection_hook(
     *,
     config: Optional[SigmaConfig] = None,
     pipeline: Optional[ProcessingPipeline] = None,
+    enable_alert_orchestration: Optional[bool] = None,
+    _policy_settings: Optional[Any] = None,
 ) -> Optional[DetectionResultPipelineService]:
     """
-    Fail-safe Day 40 runtime resolver returning an initialized detection hook ONLY
+    Fail-safe Day 40+ runtime resolver returning an initialized detection hook ONLY
     when Sigma detection is explicitly enabled and configuration/rules/engine checks pass.
 
     Any invalid config, strict-load violation, unavailable rule set, or engine init
     failure logs a sanitized diagnostic and returns `None` so ingestion stays operational.
     """
+    orch_enabled, policy_cfg = _resolve_orchestrator_settings(
+        _policy_settings if _policy_settings is not None else settings_obj,
+        enable_alert_orchestration,
+    )
     if config is None:
-        if settings_obj is None:
-            from app.core.config import settings as global_settings
-
-            cfg_obj = global_settings
-        else:
-            cfg_obj = settings_obj
+        cfg_obj = policy_cfg
         if getattr(cfg_obj, "SIGMA_DETECTION_ENABLED", False) is False:
             return None
         try:
@@ -260,6 +345,8 @@ def resolve_safe_runtime_detection_hook(
         bundle = create_sigma_engine_bundle(
             config=effective_config,
             pipeline=pipeline,
+            enable_alert_orchestration=orch_enabled,
+            _policy_settings=policy_cfg,
         )
     except SigmaStrictLoadError as exc:
         logger.warning(
@@ -299,23 +386,25 @@ def resolve_app_runtime_detection_hook(
     *,
     settings_obj: Optional[Any] = None,
     pipeline: Optional[ProcessingPipeline] = None,
+    enable_alert_orchestration: Optional[bool] = None,
 ) -> Optional[DetectionResultPipelineService]:
     """
     Resolve and cache the optional runtime detection hook on `app.state` keyed by
-    validated Sigma configuration and rules-directory stat signature.
+    validated Sigma + alert orchestration configuration and rules-directory stat signature.
 
     Immediately returns `None` and clears any cached hook when `SIGMA_DETECTION_ENABLED`
     is False so configuration-based rollback takes effect cleanly.
     """
     if app is None:
-        return resolve_safe_runtime_detection_hook(settings_obj, pipeline=pipeline)
+        return resolve_safe_runtime_detection_hook(
+            settings_obj,
+            pipeline=pipeline,
+            enable_alert_orchestration=enable_alert_orchestration,
+        )
 
-    if settings_obj is None:
-        from app.core.config import settings as global_settings
-
-        cfg_obj = global_settings
-    else:
-        cfg_obj = settings_obj
+    orch_enabled, cfg_obj = _resolve_orchestrator_settings(
+        settings_obj, enable_alert_orchestration
+    )
 
     if getattr(cfg_obj, "SIGMA_DETECTION_ENABLED", False) is False:
         clear_app_runtime_detection_hook(app)
@@ -338,7 +427,11 @@ def resolve_app_runtime_detection_hook(
         clear_app_runtime_detection_hook(app)
         return None
 
-    cache_key = _build_runtime_cache_key(config)
+    cache_key = _build_runtime_cache_key(
+        config,
+        cfg_obj=cfg_obj,
+        orch_enabled=orch_enabled,
+    )
     with _APP_HOOK_RESOLVE_LOCK:
         if state is not None:
             cached_key = getattr(state, "_sigma_runtime_cache_key", None)
@@ -346,7 +439,12 @@ def resolve_app_runtime_detection_hook(
             if cached_key is not None and cached_key == cache_key and cached_hook is not None:
                 return cached_hook
 
-        hook = resolve_safe_runtime_detection_hook(config=config, pipeline=pipeline)
+        hook = resolve_safe_runtime_detection_hook(
+            config=config,
+            pipeline=pipeline,
+            enable_alert_orchestration=orch_enabled,
+            _policy_settings=cfg_obj,
+        )
         if state is not None:
             if hook is not None:
                 setattr(state, "_sigma_runtime_cache_key", cache_key)

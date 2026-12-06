@@ -31,6 +31,7 @@ export interface AlertStatusControlsProps {
   canMutate: boolean
   authStatus?: AuthSessionStatus
   onAlertUpdated?: (updatedAlert: AlertResponse) => void
+  onConflictRefresh?: () => void
   onSubmitUpdate?: (
     alertId: string,
     payload: AlertStatusUpdateRequest
@@ -42,6 +43,7 @@ export function AlertStatusControls({
   canMutate,
   authStatus = "unauthenticated",
   onAlertUpdated,
+  onConflictRefresh,
   onSubmitUpdate,
 }: AlertStatusControlsProps) {
   const alertId = alert.alert_id
@@ -58,7 +60,6 @@ export function AlertStatusControls({
     assignedTo: string
     notes: string
     validationError: string | null
-    submitError: { message: string; correlationId?: string } | null
   }>({
     scopeKey: formScopeKey,
     target: "",
@@ -66,7 +67,13 @@ export function AlertStatusControls({
     assignedTo: alert.assigned_to ?? "",
     notes: alert.notes ?? "",
     validationError: null,
-    submitError: null,
+  })
+  const [submitErrorState, setSubmitErrorState] = React.useState<{
+    alertId: string
+    error: { message: string; correlationId?: string } | null
+  }>({
+    alertId,
+    error: null,
   })
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [successMessage, setSuccessMessage] = React.useState<string | null>(null)
@@ -79,7 +86,7 @@ export function AlertStatusControls({
     draft.scopeKey === formScopeKey ? draft.assignedTo : (alert.assigned_to ?? "")
   const notes = draft.scopeKey === formScopeKey ? draft.notes : (alert.notes ?? "")
   const validationError = draft.scopeKey === formScopeKey ? draft.validationError : null
-  const submitError = draft.scopeKey === formScopeKey ? draft.submitError : null
+  const submitError = submitErrorState.alertId === alertId ? submitErrorState.error : null
 
   const updateDraft = React.useCallback(
     (patch: Partial<Omit<typeof draft, "scopeKey">>) => {
@@ -94,7 +101,6 @@ export function AlertStatusControls({
                 assignedTo: alert.assigned_to ?? "",
                 notes: alert.notes ?? "",
                 validationError: null,
-                submitError: null,
               }
         return { ...base, ...patch }
       })
@@ -109,7 +115,7 @@ export function AlertStatusControls({
   const setValidationError = (nextErr: string | null) =>
     updateDraft({ validationError: nextErr })
   const setSubmitError = (nextErr: { message: string; correlationId?: string } | null) =>
-    updateDraft({ submitError: nextErr })
+    setSubmitErrorState({ alertId, error: nextErr })
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -186,6 +192,18 @@ export function AlertStatusControls({
             "Alert status update endpoint is not mounted on the backend yet (HTTP 404). Previous status preserved.",
           correlationId: err.correlationId,
         })
+      } else if (err instanceof ApiError && err.status === 401) {
+        setSubmitError({
+          message:
+            "Your session has expired or is unauthorized (HTTP 401). Sign in again to update alert status.",
+          correlationId: err.correlationId,
+        })
+      } else if (err instanceof ApiError && err.status === 403) {
+        setSubmitError({
+          message:
+            "Access denied (HTTP 403): your current role cannot modify alert triage status.",
+          correlationId: err.correlationId,
+        })
       } else {
         const classified = classifyContextualApiFailure(
           err,
@@ -196,6 +214,9 @@ export function AlertStatusControls({
           message: classified.userMessage,
           correlationId: classified.correlationId,
         })
+        if (err instanceof ApiError && err.status === 409) {
+          onConflictRefresh?.()
+        }
       }
     } finally {
       inFlightRef.current = false

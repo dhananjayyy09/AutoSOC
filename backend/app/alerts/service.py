@@ -46,7 +46,7 @@ from app.alerts.schemas import (
     AlertStatusUpdateRequest,
     AlertStatusUpdateResponse,
 )
-from app.audit.logger import emit_audit_event
+from app.audit.logger import emit_audit_event, safe_emit_audit_event
 from app.core.config import settings
 from app.core.logging import sanitize_log_text
 from app.detection.models import DetectionResultRecord
@@ -266,6 +266,11 @@ class AlertService:
                 disposition="skipped_invalid_input",
                 reason="Invalid detection severity type",
             )
+        if detection_result.severity < 1 or detection_result.severity > 5:
+            return AlertGenerationOutcome(
+                disposition="skipped_invalid_input",
+                reason=f"Detection severity {detection_result.severity} out of valid range 1..5",
+            )
         if detection_result.severity < self._min_severity_to_alert:
             return AlertGenerationOutcome(
                 disposition="skipped_below_severity",
@@ -353,7 +358,8 @@ class AlertService:
             else AlertStatusEnum(record.status)
         )
         if history_entry is not None:
-            emit_audit_event(
+            safe_emit_audit_event(
+                emitter=emit_audit_event,
                 event_type="data.update",
                 actor=actor,
                 resource_type="alert",

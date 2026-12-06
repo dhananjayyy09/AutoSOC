@@ -6,7 +6,7 @@ import {
   NormalizedEventExplorer,
   NormalizedEventView,
 } from '@/features/events'
-import { queryNormalizedEvents } from '@/lib/api'
+import { queryEvents } from '@/lib/api'
 import type { EventEnrichmentContext, NormalizedSecurityEvent } from '@/types'
 
 // Mocked API for Explorer table enrichment summary test
@@ -14,11 +14,11 @@ jest.mock('@/lib/api', () => {
   const actual = jest.requireActual('@/lib/api')
   return {
     ...actual,
-    queryNormalizedEvents: jest.fn(),
+    queryEvents: jest.fn(),
   }
 })
 
-const mockedQuery = queryNormalizedEvents as jest.MockedFunction<typeof queryNormalizedEvents>
+const mockedQuery = queryEvents as jest.MockedFunction<typeof queryEvents>
 
 beforeEach(() => {
   jest.clearAllMocks()

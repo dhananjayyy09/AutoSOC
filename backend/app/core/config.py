@@ -492,6 +492,9 @@ class Settings(BaseSettings):
     ALERT_POLLING_CURSOR_OVERLAP_SECONDS: int = Field(default=0, ge=0, le=60)
     WEEK7_RATE_LIMIT_ENABLED: bool = True
     WEEK7_RATE_LIMIT_PER_MINUTE: int = Field(default=1000, ge=1, le=100_000)
+    WEEK7_AUTH_RATE_LIMIT_PER_MINUTE: int = Field(default=10, ge=1, le=1000)
+    AUTH_ENFORCE_EVENT_ROUTES: bool = False
+    WEEK7_ALERT_ORCHESTRATION_ENABLED: bool = False
 
     @field_validator(
         "ALERT_DEDUP_WINDOW_SECONDS",
@@ -499,6 +502,7 @@ class Settings(BaseSettings):
         "INCIDENT_GROUPING_WINDOW_SECONDS",
         "ALERT_POLLING_CURSOR_OVERLAP_SECONDS",
         "WEEK7_RATE_LIMIT_PER_MINUTE",
+        "WEEK7_AUTH_RATE_LIMIT_PER_MINUTE",
         mode="before",
     )
     @classmethod
@@ -508,7 +512,11 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "ALERT_ALLOW_UNKNOWN_HOST_SENTINEL", "WEEK7_RATE_LIMIT_ENABLED", mode="before"
+        "ALERT_ALLOW_UNKNOWN_HOST_SENTINEL",
+        "WEEK7_RATE_LIMIT_ENABLED",
+        "AUTH_ENFORCE_EVENT_ROUTES",
+        "WEEK7_ALERT_ORCHESTRATION_ENABLED",
+        mode="before",
     )
     @classmethod
     def _validate_week7_bools(cls, value: object) -> bool:

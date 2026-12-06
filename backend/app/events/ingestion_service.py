@@ -231,6 +231,11 @@ class IngestionService:
             )
         ):
             try:
+                refresh_fn = getattr(session, "refresh", None)
+                if callable(refresh_fn):
+                    res = refresh_fn(norm_record)
+                    if inspect.isawaitable(res):
+                        await res
                 await detection_hook.process_normalized_event(session, norm_record)
             except Exception as exc:
                 rollback_fn = getattr(session, "rollback", None)
