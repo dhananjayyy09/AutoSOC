@@ -237,27 +237,30 @@ npm run build
 
 ---
 
-## Day 48 — Adversarial UI Security, Edge-Case Hardening & Auth/DB Alignment *(Phase 2 Advisory Plan)*
+## Day 48 — Frontend Stabilization & API Contract Verification *(Completed on `feature/shreyash/day48-49` — Conditionally Ready Pending Central Closure)*
 
-### Daily Objectives
-1. **Owner Decision Unblock Integration (Only After `#1`–`#3` Backend Merge):**
-   - If `/api/v1/auth/login`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, `/api/v1/auth/me` (or `PATCH /api/v1/incidents/{id}/status` under Decision `#2`) land from backend, switch `/login` + `AuthContext` cleanly to the ratified Option A or Option B refresh flow without breaking fail-closed behavior.
-2. **Adversarial & Accessibility Regression Sweep:**
-   - Validate all multi-role RBAC transitions, `429 Retry-After` countdowns, rapid route cancellation races, and XSS sanitization across newly wired Alert/Incident/Event payloads (`day48-week7-adversarial.test.tsx`).
-
-### Acceptance Criteria
-- Zero TypeScript/ESLint errors; full Jest + production build green; zero unratified mock endpoints or optimistic status lies.
+### Daily Objectives (Executed)
+1. **Verified Accepted Day 46–47 Baseline & Central Reconciliations (`4e2eec0` / `3fa503a`):**
+   - Confirmed both central reconciliation fixes (`prevCursorScopeRef` + `deferInitialPoll` `"live"` state restoration in `use-realtime-alerts.ts`, and `loadAlertDetail()` queue/cache sync after HTTP `409` refresh in `alerts-dashboard.tsx`) remain intact without regression.
+   - Preserved Option A in-memory bearer tokens, strict `401` session clearing vs. `403` session preservation, honest unmounted `/api/v1/auth/login` `404` handling, strictly read-only Incidents (`enableStatusMutation = false`), Event Explorer `GET /api/v1/events`, and REST `?since=` polling.
+2. **OpenAPI & Schema Contract Parity Audit + Minimal Fixes:**
+   - Compared `create_app().openapi()` endpoints and schemas against `frontend/src/types/index.ts` and `frontend/src/lib/api.ts`:
+     - Updated `normalizePipelineStatsResponse()` in `frontend/src/lib/api.ts` to validate and preserve `alerts_by_status`, `alerts_by_severity`, and `incidents_by_status` breakdown maps returned by `GET /api/v1/stats/pipeline` (rejecting non-object, negative, non-integer, control-char, and prototype keys).
+     - Added `VALID_EVENT_SORT_FIELDS` allowlist validation inside `buildWeek7EventsQueryString()` aligned 1:1 with `NormalizedEventSortField`.
+     - Aligned `sortAlertsByNewest()` in `frontend/src/hooks/use-realtime-alerts.ts` to sort deterministically by `(updated_at DESC, alert_id ASC)` via `resolveAlertCursorMs()`.
+   - Added [`frontend/src/__tests__/day48-49-closure-contracts.test.tsx`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day48-49-closure-contracts.test.tsx) (`4` regression tests covering breakdown preservation, OpenAPI query allowlists, `(updated_at, alert_id)` ordering + `429 Retry-After` backoff + `AbortController`, and inactive role / Alert `429` preservation).
 
 ---
 
-## Day 49 — Interactive Live Stack Browser E2E & Week 7 / Phase 2 Closeout
+## Day 49 — Full Frontend Regression, Live Browser E2E & Phase 2 Closure Readiness *(Completed on `feature/shreyash/day48-49` — `CONDITIONALLY_READY_FOR_PHASE2_CENTRAL_CLOSURE`)*
 
-### Daily Objectives
-1. **Full Live Stack Browser E2E Verification (Chrome/Chromium CDP against Live Postgres, Redis, Kafka):**
-   - Run full E2E verification against unmodified FastAPI + live PostgreSQL/Docker Stack (keeping `SIGMA_DETECTION_ENABLED="false"` by default outside bounded synthetic check, then restoring `"false"`).
-   - Verify end-to-end persistence across reload (`Postgres`), live Alert generation -> grouped Incident view -> Event Explorer GIN FTS `command_line`/`domain`, responsive `1440`/`768`/`390` viewports, and zero console/runtime errors.
-2. **Week 7 & Phase 2 Formal Closeout Package:**
-   - Deliver final verified Day 49 integration summary, Jest/build outputs, and live DB browser E2E evidence for `integration/day49` without beginning Phase 3 work.
-
-### Acceptance Criteria
-- Full Week 7 Phase 2 closeout passes cleanly against live Postgres + backend services; zero console/runtime errors; all frontend checks 100% green.
+### Daily Objectives (Executed)
+1. **Full Frontend Verification Suite (Post-Final-Edit):**
+   - `npx tsc --noEmit`: Exit `0`.
+   - `npm run lint`: Exit `0` (`0` errors, `0` warnings).
+   - `npx jest --runInBand --no-cache`: **`44/44` suites, `474/474` tests passed** (`68.372 s`, `0` skipped; pre-existing non-failing `act(...)` console warnings in `day36-week6-readiness.test.tsx` only).
+   - `npm run build`: Exit `0` (Next.js `16.4.6` Turbopack, `17/17` static pages compiled cleanly).
+2. **Live Browser CDP Verification (`Microsoft Edge 158.0.4370.61` — Chrome absent on workstation; PG/Redis/Qdrant/Kafka/Docker offline locally):**
+   - **Mode A (Unmodified `uvicorn main:app` + built `next start`):** Verified `GET /health -> 200`, `401` fail-closed `/alerts`, `/incidents`, `/stats/pipeline`, `404` honest unmounted notice on `/login`, `/events` DB-offline handling without frontend crash, `1440`/`768`/`390` `0px` overflow, `:focus-visible` `Tab` skip-link ring, `0` exceptions, `0` React console errors.
+   - **Mode B (Scratch-only isolated FastAPI harness `day46_47_mode_b_harness.py` + built `next start`):** `ALL_PASSED` (`48s`), including verified `409 -> Back to Alerts` immediate `"Realtime Live"` badge and `"Acknowledged"` queue row sync, `?since=` poll increment, read-only `/incidents`, filtered `/events` + XSS inertness, `history.back()`, `read_only` hidden controls, hard-reload Option A token clear, mid-session `401`, and mobile drawer `Escape`.
+3. **Full Closure Report:** [`docs/security/integration/day48-49_shreyash_implementation_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day48-49_shreyash_implementation_report.md) (`CONDITIONALLY_READY_FOR_PHASE2_CENTRAL_CLOSURE`).

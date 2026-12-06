@@ -198,6 +198,153 @@ async def _find_linked_incident(
     )
 
 
+async def _sync_linked_active_incident(
+    session: AsyncSession,
+    existing_incident: IncidentRecord,
+    alert: AlertRecord,
+    *,
+    canonical_host: str,
+    window_seconds: int,
+    anchor_policy: IncidentGroupingAnchorPolicy,
+    alert_first_dt: datetime,
+    alert_ts: datetime,
+    dialect_name: str,
+    use_advisory_lock: bool,
+) -> IncidentRecord:
+    """
+    Synchronize active (`new`/`investigating`) linked Incident metadata when an
+    already-linked Alert expands via out-of-order arrival or severity escalation,
+    without incrementing `alert_count` or mutating terminal incidents.
+    """
+    dirty = False
+    if alert.incident_id != existing_incident.incident_id:
+        alert.incident_id = existing_incident.incident_id
+        dirty = True
+
+    if existing_incident.status not in _ACTIVE_GROUPING_STATUSES:
+        if dirty:
+            await session.commit()
+            await session.refresh(existing_incident)
+        return existing_incident
+
+    inc_first = (
+        existing_incident.first_seen.replace(tzinfo=timezone.utc)
+        if existing_incident.first_seen.tzinfo is None
+        else existing_incident.first_seen.astimezone(timezone.utc)
+    )
+    inc_last = (
+        existing_incident.last_seen.replace(tzinfo=timezone.utc)
+        if existing_incident.last_seen.tzinfo is None
+        else existing_incident.last_seen.astimezone(timezone.utc)
+    )
+    next_sev = aggregate_incident_severity(
+        int(existing_incident.severity), int(alert.severity)
+    )
+    incoming_users = [alert.user_name] if alert.user_name else []
+    merged_hosts = _merge_unique_bounded(
+        existing_incident.affected_hosts or [], [canonical_host], limit=256
+    )
+    merged_users = _merge_unique_bounded(
+        existing_incident.affected_users or [], incoming_users, limit=256
+    )
+    merged_events = _merge_unique_bounded(
+        existing_incident.event_ids or [], list(alert.event_ids or [])
+    )
+    merged_tactics = _merge_unique_bounded(
+        existing_incident.mitre_tactics or [], list(alert.mitre_tactics or []), limit=64
+    )
+    merged_techs = _merge_unique_bounded(
+        existing_incident.mitre_techniques or [], list(alert.mitre_techniques or []), limit=128
+    )
+
+    candidate_first = min(inc_first, alert_first_dt)
+    candidate_last = max(inc_last, alert_ts)
+    if (
+        anchor_policy == IncidentGroupingAnchorPolicy.FIXED_FIRST_SEEN
+        and (candidate_last.timestamp() - candidate_first.timestamp()) > float(window_seconds)
+    ):
+        candidate_first = inc_first
+        candidate_last = inc_last
+
+    needs_inc_update = (
+        next_sev > int(existing_incident.severity)
+        or candidate_first < inc_first
+        or candidate_last > inc_last
+        or merged_hosts != list(existing_incident.affected_hosts or [])
+        or merged_users != list(existing_incident.affected_users or [])
+        or merged_events != list(existing_incident.event_ids or [])
+        or merged_tactics != list(existing_incident.mitre_tactics or [])
+        or merged_techs != list(existing_incident.mitre_techniques or [])
+    )
+
+    if needs_inc_update:
+        if use_advisory_lock and dialect_name == "postgresql":
+            lock_id = _signed_advisory_lock_key(
+                f"incident:{canonical_host}:{existing_incident.rule_family}"
+            )
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": lock_id},
+            )
+        locked_inc = await session.scalar(
+            select(IncidentRecord)
+            .where(IncidentRecord.incident_id == existing_incident.incident_id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+            if dialect_name == "postgresql"
+            else select(IncidentRecord)
+            .where(IncidentRecord.incident_id == existing_incident.incident_id)
+            .execution_options(populate_existing=True)
+        )
+        if locked_inc is not None and locked_inc.status in _ACTIVE_GROUPING_STATUSES:
+            existing_incident = locked_inc
+            existing_incident.severity = aggregate_incident_severity(
+                int(existing_incident.severity), int(alert.severity)
+            )
+            locked_first = (
+                existing_incident.first_seen.replace(tzinfo=timezone.utc)
+                if existing_incident.first_seen.tzinfo is None
+                else existing_incident.first_seen.astimezone(timezone.utc)
+            )
+            locked_last = (
+                existing_incident.last_seen.replace(tzinfo=timezone.utc)
+                if existing_incident.last_seen.tzinfo is None
+                else existing_incident.last_seen.astimezone(timezone.utc)
+            )
+            c_first = min(locked_first, alert_first_dt)
+            c_last = max(locked_last, alert_ts)
+            if (
+                anchor_policy != IncidentGroupingAnchorPolicy.FIXED_FIRST_SEEN
+                or (c_last.timestamp() - c_first.timestamp()) <= float(window_seconds)
+            ):
+                existing_incident.first_seen = c_first
+                existing_incident.last_seen = c_last
+            existing_incident.affected_hosts = _merge_unique_bounded(
+                existing_incident.affected_hosts or [], [canonical_host], limit=256
+            )
+            existing_incident.affected_users = _merge_unique_bounded(
+                existing_incident.affected_users or [], incoming_users, limit=256
+            )
+            existing_incident.event_ids = _merge_unique_bounded(
+                existing_incident.event_ids or [], list(alert.event_ids or [])
+            )
+            existing_incident.mitre_tactics = _merge_unique_bounded(
+                existing_incident.mitre_tactics or [], list(alert.mitre_tactics or []), limit=64
+            )
+            existing_incident.mitre_techniques = _merge_unique_bounded(
+                existing_incident.mitre_techniques or [],
+                list(alert.mitre_techniques or []),
+                limit=128,
+            )
+            existing_incident.updated_at = datetime.now(timezone.utc)
+            dirty = True
+
+    if dirty:
+        await session.commit()
+        await session.refresh(existing_incident)
+    return existing_incident
+
+
 async def group_alert_into_incident(
     session: AsyncSession,
     alert: AlertRecord,
@@ -243,14 +390,22 @@ async def group_alert_into_incident(
     )
 
     try:
-        # 1. Re-check idempotent alert link before locking cluster
+        # 1. Re-check idempotent alert link (and sync active out-of-order / severity updates)
         existing_incident = await _find_linked_incident(session, alert.alert_id)
         if existing_incident is not None:
-            if alert.incident_id != existing_incident.incident_id:
-                alert.incident_id = existing_incident.incident_id
-                await session.commit()
-                await session.refresh(existing_incident)
-            return existing_incident, "replayed"
+            synced = await _sync_linked_active_incident(
+                session,
+                existing_incident,
+                alert,
+                canonical_host=canonical_host,
+                window_seconds=window_seconds,
+                anchor_policy=anchor_policy,
+                alert_first_dt=alert_first_dt,
+                alert_ts=alert_ts,
+                dialect_name=dialect_name,
+                use_advisory_lock=True,
+            )
+            return synced, "replayed"
 
         # 2. Serialize concurrent incident-grouping races for identical (host, rule_family)
         if dialect_name == "postgresql":
@@ -263,7 +418,19 @@ async def group_alert_into_incident(
         # Refresh linked check inside cluster lock in case a concurrent caller just linked it
         existing_after_lock = await _find_linked_incident(session, alert.alert_id)
         if existing_after_lock is not None:
-            return existing_after_lock, "replayed"
+            synced = await _sync_linked_active_incident(
+                session,
+                existing_after_lock,
+                alert,
+                canonical_host=canonical_host,
+                window_seconds=window_seconds,
+                anchor_policy=anchor_policy,
+                alert_first_dt=alert_first_dt,
+                alert_ts=alert_ts,
+                dialect_name=dialect_name,
+                use_advisory_lock=False,
+            )
+            return synced, "replayed"
 
         # Load persisted AlertRecord in session for safe FK & incident_id update
         db_alert = await session.scalar(

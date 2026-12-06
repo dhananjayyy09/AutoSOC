@@ -59,8 +59,8 @@ function resolveAlertCursorMs(alert: AlertResponse): number | null {
 
 function sortAlertsByNewest(items: AlertResponse[]): AlertResponse[] {
   return [...items].sort((a, b) => {
-    const msA = parseIsoMs(a.created_at) ?? parseIsoMs(a.last_seen) ?? 0
-    const msB = parseIsoMs(b.created_at) ?? parseIsoMs(b.last_seen) ?? 0
+    const msA = resolveAlertCursorMs(a) ?? 0
+    const msB = resolveAlertCursorMs(b) ?? 0
     if (msB !== msA) return msB - msA
     return a.alert_id.localeCompare(b.alert_id)
   })
