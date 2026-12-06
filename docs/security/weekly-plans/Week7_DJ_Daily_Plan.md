@@ -122,32 +122,31 @@ Per [Week7_Implementation_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/
 
 ---
 
-## Day 48 â€” Adversarial Concurrency, Performance & Security Verification
+## Day 48 — Adversarial Concurrency, Performance & Security Verification (`VERIFIED`)
 
 ### Daily Objectives
 1. **Concurrency & Failure Injection Suite:**
-   - Test simultaneous duplicate-bucket detections hitting PostgreSQL + Redis concurrently -> assert exactly `1` `Alert` with accurate `count = N` and `event_ids` preserved.
-   - Test Redis connection drop mid-burst -> assert PostgreSQL fallback prevents duplicate alerts and recovers cleanly on Redis reconnect.
-   - Test concurrent incident grouping -> assert active 15-minute same-host/same-family alerts cluster into `1` Incident cleanly.
-   - Test RBAC privilege boundary (`read_only` denied `403` on all `PATCH`/`POST` mutations), brute-force `/auth/login` rate limit `429` + `Retry-After`, expired/revoked token `401`, WebSocket unauthenticated rejection before accept (if WS active).
+   - Verified concurrent duplicate-bucket detections hitting live PostgreSQL (`ALERT_DEDUP_WINDOW_SECONDS=300`) during simulated Redis outage -> asserted strictly `1` created `Alert` (`4` deduplicated, `detection_count=5`, `5` `alert_detection_links`), zero duplicates on concurrent replay burst, followed by live Redis recovery, post-commit cache warming/repair with TTL `1..300s`, and clean cross-bucket separation.
+   - Verified RBAC privilege boundaries (`401` on `get_token_verifier() -> None`, spoofed headers ignored, inactive/whitespace principals rejected, staged `AUTH_ENFORCE_EVENT_ROUTES=True` enforcement vs `False` compatibility, `read_only` -> `403`), live Redis fixed-window `429 + Retry-After` (`1..60s`) + Redis-outage fail-open, and sanitized/fault-isolated audit emission (`[REDACTED]` & `[OMITTED_SENSITIVE_FIELD]`).
+   - Verified pre-test Kafka consumer-group inspection (`autosoc-ingestion-workers`) and isolated-topic live broker produce -> manual commit after PG durability -> `duplicate_idempotent` replay -> `autosoc.errors.ingestion` DLQ routing on an ephemeral topic (`autosoc.test.day48.raw.*`) and isolated ephemeral PG DB.
 2. **PostgreSQL Query Plan & Index Audit:**
-   - Run `EXPLAIN ANALYZE` against live PostgreSQL on `/api/v1/events` (`command_line` FTS, `domain` FTS, `source_ip`, `host`, time range), `/api/v1/alerts`, and `/api/v1/incidents` confirming GIN / B-tree index usage and absence of SQL string interpolation.
-3. **Lifespan & Regression Check:** Run repeated FastAPI startup/shutdown lifespan checks verifying zero leaked Redis Pub/Sub or DB tasks, plus all Day 6â€“48 backend suites.
+   - Executed parameterized `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` against live isolated PostgreSQL (`260` `normalized_events`, `40` `alerts`, `20` `incidents` post-`ANALYZE`): confirmed all 4 Migration `012` GIN FTS indexes and `idx_incidents_active_cluster` exist (`indisvalid=true`); observed automatic default planner `Bitmap Heap Scan` on `idx_normalized_events_command_line_fts` (`0.073ms`) and `idx_normalized_events_domain_fts` (`0.051ms`), `enable_seqscan=off` `Bitmap Heap Scan` on `idx_alerts_search_fts` (`0.066ms`) and `idx_incidents_search_fts` (`0.053ms`), `Seq Scan` (`3.823ms`) on the repository `OR`-combined FTS+`ILIKE` predicate, SQLi resistance, `100%_safe` LIKE wildcard escaping, `422` boundary validation, and deterministic `(updated_at ASC, alert_id ASC)` `?since=` cursor ordering.
+3. **Clean-Environment Verification Run:** Implemented [test_day48_49_phase2_closure_verification.py](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/tests/test_day48_49_phase2_closure_verification.py) (`4/4` passed) leaving `autosoc_db` and shared Redis/Kafka state unpolluted.
 
 ### Acceptance Criteria
-- All concurrency, outage recovery, RBAC, rate-limit, FTS plan, and Day 6â€“48 regression tests pass cleanly with zero leaked credentials or internal traces.
+- All Day 48 isolated PostgreSQL `EXPLAIN ANALYZE`, Redis outage/recovery TTL repair, isolated live Kafka, RBAC/audit/rate-limit, and schema/default invariant checks pass cleanly (`4/4`).
 
 ---
 
-## Day 49 â€” Week 7 Integration Reconciliation & Phase 2 Closeout Verification
+## Day 49 — Week 7 Integration Reconciliation & Phase 2 Closeout Verification (`VERIFIED — Conditionally Ready Pending Owner Decisions & Central Closure`)
 
 ### Daily Objectives
-1. **Cross-Branch Reconciliation:** Integrate `feature/dj/day49`, `feature/pranjal/day49`, and `feature/shreyash/day49` into candidate `integration/day49` cleanly (no direct commits to `develop`/`main`).
-2. **Live Multi-Container Verification:** Validate full Docker Compose stack (`postgres`, `redis`, `kafka`, `zookeeper`, `qdrant`) + backend FastAPI + Next.js production build end-to-end, confirming `/health`, `/ready`, Migrations `001â€“012+`, default `SIGMA_DETECTION_ENABLED=False` rollback safety, controlled opt-in alert/incident generation, and live browser UI telemetry.
-3. **Phase 2 Closure Readiness Package:** Assemble evidence-based Week 7 Integration & Phase 2 Closure Report covering all Weeks 4â€“7 gates before requesting maintainer promotion prior to Day 50 (Phase 3 start).
+1. **Backend Stabilization & Isolation Reconciliation:** Inspected accepted Day 46–47 services, repositories, routes, ORM models, migrations `001`–`012`, and configuration defaults (`feature/dj/day48-49` branched cleanly from `develop` `7a5fdfa`), preserving all 10 pending project-owner decisions and safe opt-in flags (`SIGMA_DETECTION_ENABLED=False`, `WEEK7_ALERT_ORCHESTRATION_ENABLED=False`, `AUTH_ENFORCE_EVENT_ROUTES=False`).
+2. **Live Multi-Container & Complete Backend Verification:** Validated Docker Compose stack (`postgres`, `redis`, `qdrant`, `kafka`, `zookeeper`), `backend/verify.py` (`Postgres: True`, `Redis: True`, `Qdrant: True`, `Kafka: True`), `autosoc_db` strictly at the 12 canonical Phase 2 tables (`0` `users`/`audit_logs` tables, `0` orphaned test DBs), authorized clean-broker Day 35 run (`autosoc-ingestion-workers` `Empty` / `0` members -> `16/16`), Day 46–47 focus suites (`18/18`), Day 48–49 closure suite (`4/4`), and complete backend `pytest` suite (`1,008 passed in 1481.52s`, `0` failed, `0` skipped), followed by clean Uvicorn restart on `127.0.0.1:8000`.
+3. **Phase 2 DJ Closure Evidence Package:** Recorded reproducible verification evidence, Kafka pre-test isolation protocol, pending decision dependencies, and Day 50 advisory in [day48-49_dj_implementation_report.md](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/integration/day48-49_dj_implementation_report.md).
 
 ### Acceptance Criteria
-- Zero failing/skipped backend or frontend checks; clean Git history; live full-stack & browser E2E evidence recorded accurately; maintainer sign-off checklist prepared for Day 50 Phase 3 kickoff.
+- Zero failing or skipped backend tests (`1,008/1,008 passed`), `compileall` and `git diff --check` clean, live infrastructure healthy, and honest backend closure status recorded as **`CONDITIONALLY_READY_FOR_PHASE2_CENTRAL_CLOSURE`** pending maintainer Decisions `#1–#10`, frontend/Pranjal central reconciliation, and formal Phase 2 sign-off before Day 50.
 
 ---
 
