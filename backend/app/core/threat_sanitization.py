@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-from typing import Any, List, Optional, Tuple
+from typing import Any, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from app.alerts.dedup_contract import AlertContractValidationError, parse_alert_utc_timestamp
@@ -35,6 +35,20 @@ _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]{0,512}>")
 _EVENT_HANDLER_ATTR_RE = re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE)
 _JS_SCHEME_RE = re.compile(r"\b(?:javascript|vbscript|data)\s*:", re.IGNORECASE)
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
+_HORIZ_WHITESPACE_RUN_RE = re.compile(r"[ \t\f\v]+")
+_MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+_FENCED_CODE_BLOCK_RE = re.compile(
+    r"```([a-zA-Z0-9_+-]{0,24})[ \t]*\r?\n([\s\S]*?)```",
+    re.MULTILINE,
+)
+_SHELL_SUBST_RE = re.compile(r"\$\([^)\n]{1,256}\)")
+_INLINE_BACKTICK_CMD_RE = re.compile(
+    r"`((?:sudo|bash|sh|pwsh|powershell|cmd|curl|wget|Invoke-Expression|IEX|chmod|chown|rm\s+-rf)[^`\n]{0,256})`",
+    re.IGNORECASE,
+)
+_BIDI_AND_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_UNSAFE_DOC_BINARY_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_CURATED_URI_RE = re.compile(r"^curated://[a-z0-9][a-z0-9._:/-]{1,500}$", re.IGNORECASE)
 _SAFE_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_.:/-]{0,63}$")
 
 _PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -133,6 +147,32 @@ def validate_http_reference_url(
     return cleaned
 
 
+def validate_curated_reference_url(
+    url: Any, *, field_name: str = "reference_url"
+) -> str:
+    """
+    Validate required http/https or `curated://` provenance URI without credentials,
+    whitespace, or control characters.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError(f"{field_name} is required and must be a non-empty http(s) or curated:// URI")
+    cleaned = url.strip()
+    if (
+        len(cleaned) > MAX_REFERENCE_URL_LENGTH
+        or has_unsafe_control_chars(cleaned)
+        or any(ch.isspace() for ch in cleaned)
+    ):
+        raise ValueError(f"{field_name} exceeds bounds or contains whitespace/control characters")
+    if cleaned.lower().startswith("curated://"):
+        if not _CURATED_URI_RE.fullmatch(cleaned) or ".." in cleaned:
+            raise ValueError(f"{field_name} curated:// URI contains invalid syntax or path traversal")
+        return cleaned
+    checked = validate_http_reference_url(cleaned, field_name=field_name)
+    if not checked:
+        raise ValueError(f"{field_name} must be a valid http(s) or curated:// URI")
+    return checked
+
+
 def sanitize_untrusted_threat_text(
     raw_text: Any,
     *,
@@ -193,6 +233,120 @@ def sanitize_untrusted_threat_text(
     return redacted, flags
 
 
+_EXEC_FENCE_LANGS = frozenset(
+    {
+        "bash",
+        "sh",
+        "zsh",
+        "shell",
+        "powershell",
+        "pwsh",
+        "cmd",
+        "bat",
+        "python",
+        "py",
+        "js",
+        "javascript",
+        "vbscript",
+        "vbs",
+    }
+)
+
+
+def sanitize_untrusted_markdown_text(
+    raw_text: Any,
+    *,
+    field_name: str = "body",
+    max_length: int = 32_768,
+    allow_empty: bool = False,
+) -> Tuple[str, UntrustedTextFlags]:
+    """
+    Sanitize multiline Markdown threat reports and curated playbooks safely:
+      - Normalizes line endings (`CRLF`/`CR` -> `LF`) and collapses horizontal whitespace runs
+      - Strips NUL, C0/C1 control bytes, and Bidi/zero-width spoof chars
+      - Strips executable `<script>`/`<style>`/`<iframe>` blocks and inline HTML tags
+      - Neutralizes executable shell fences, `on*=` attributes, and `javascript:`/`vbscript:`/`data:` URIs
+      - Redacts embedded secrets/credentials line-by-line via `sanitize_log_text`
+      - Tags prompt-injection directives (`UntrustedTextFlags.prompt_injection_detected=True`)
+    """
+    if raw_text is None:
+        if allow_empty:
+            return "", UntrustedTextFlags()
+        raise ValueError(f"{field_name} must be a non-empty string")
+    if not isinstance(raw_text, str):
+        raise ValueError(f"{field_name} must be a string")
+
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    had_control = bool(
+        _UNSAFE_DOC_BINARY_RE.search(text) or _BIDI_AND_ZERO_WIDTH_RE.search(text)
+    )
+    text = _BIDI_AND_ZERO_WIDTH_RE.sub("", text)
+    text = _UNSAFE_DOC_BINARY_RE.sub(" ", text)
+
+    without_scripts, script_subs = _SCRIPT_BLOCK_RE.subn(" ", text)
+    without_html, html_subs = _HTML_TAG_RE.subn(" ", without_scripts)
+    if _EVENT_HANDLER_ATTR_RE.search(without_html):
+        without_html = _EVENT_HANDLER_ATTR_RE.sub("blocked_attr=", without_html)
+        script_subs += 1
+    if _JS_SCHEME_RE.search(without_html):
+        without_html = _JS_SCHEME_RE.sub("blocked_scheme:", without_html)
+        script_subs += 1
+
+    def _neutralize_fence(match: re.Match[str]) -> str:
+        nonlocal script_subs
+        lang = (match.group(1) or "").strip().lower()
+        body = match.group(2).strip()
+        if lang in _EXEC_FENCE_LANGS or not lang:
+            script_subs += 1
+            return f"[PASSIVE EVIDENCE BLOCK ({lang or 'text'})]\n{body}\n[END PASSIVE EVIDENCE BLOCK]"
+        return f"```{lang}\n{body}\n```"
+
+    neutralized = _FENCED_CODE_BLOCK_RE.sub(_neutralize_fence, without_html)
+    if _SHELL_SUBST_RE.search(neutralized):
+        neutralized = _SHELL_SUBST_RE.sub("[NEUTRALIZED_CMD_SUBST]", neutralized)
+        script_subs += 1
+    if _INLINE_BACKTICK_CMD_RE.search(neutralized):
+        neutralized = _INLINE_BACKTICK_CMD_RE.sub(
+            lambda m: f"[PASSIVE CMD TEXT: {m.group(1).strip()}]", neutralized
+        )
+        script_subs += 1
+
+    safe_lines: List[str] = []
+    secret_redacted = False
+    for raw_line in neutralized.split("\n"):
+        collapsed_line = _HORIZ_WHITESPACE_RUN_RE.sub(" ", raw_line).strip()
+        if not collapsed_line:
+            safe_lines.append("")
+            continue
+        redacted_line = sanitize_log_text(collapsed_line, max_length=max(1024, max_length))
+        if redacted_line != collapsed_line and "[REDACTED" in redacted_line:
+            secret_redacted = True
+        safe_lines.append(redacted_line)
+
+    rejoined = _MULTI_NEWLINE_RE.sub("\n\n", "\n".join(safe_lines)).strip()
+    if len(rejoined) > max_length:
+        rejoined = rejoined[: max(0, max_length - 3)].rstrip() + "..."
+
+    if not rejoined and not allow_empty:
+        raise ValueError(f"{field_name} is empty after sanitization")
+
+    injection_hits: List[str] = []
+    for label, pattern in _PROMPT_INJECTION_PATTERNS:
+        if pattern.search(rejoined):
+            injection_hits.append(label)
+
+    flags = UntrustedTextFlags(
+        is_untrusted_data=True,
+        html_tags_stripped=bool(html_subs > 0 or script_subs > 0),
+        script_content_stripped=bool(script_subs > 0),
+        control_chars_stripped=bool(had_control),
+        secret_redacted=bool(secret_redacted),
+        prompt_injection_detected=bool(injection_hits),
+        injection_indicators=injection_hits,
+    )
+    return rejoined, flags
+
+
 def normalize_tag_list(
     raw_tags: Any,
     *,
@@ -219,3 +373,83 @@ def normalize_tag_list(
             seen.add(tag)
             result.append(tag)
     return result
+
+
+FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
+    {
+        "raw_payload",
+        "raw_event",
+        "api_key",
+        "apikey",
+        "secret",
+        "secret_key",
+        "token",
+        "access_token",
+        "refresh_token",
+        "password",
+        "credentials",
+        "authorization",
+        "private_key",
+    }
+)
+
+
+def find_forbidden_knowledge_key(obj: Any) -> Optional[str]:
+    """
+    Recursively inspect dicts/lists/tuples/sets (case-insensitive keys) for forbidden
+    raw-telemetry or credential keys. Returns only the normalized offending key name
+    (never secret values), or None when clean.
+    """
+    if isinstance(obj, dict):
+        for raw_key, val in obj.items():
+            key_norm = str(raw_key).strip().lower()
+            if key_norm in FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS:
+                return key_norm
+            nested = find_forbidden_knowledge_key(val)
+            if nested is not None:
+                return nested
+    elif isinstance(obj, (list, tuple, set)):
+        for item in obj:
+            nested = find_forbidden_knowledge_key(item)
+            if nested is not None:
+                return nested
+    return None
+
+
+def contains_forbidden_knowledge_keys(obj: Any) -> bool:
+    """Return True when obj contains any forbidden raw-telemetry or credential key."""
+    return find_forbidden_knowledge_key(obj) is not None
+
+
+def evaluate_retrieved_chunk_operational_eligibility(
+    *,
+    is_expired: Optional[bool],
+    revoked: Optional[bool],
+    is_untrusted_data: Optional[bool],
+    source_id: Optional[str],
+    collected_at: Optional[str],
+) -> Tuple[bool, Optional[str]]:
+    """
+    Conservatively evaluate whether a retrieved knowledge chunk satisfies active
+    operational intelligence requirements. Missing (`None`) expiry/revocation flags
+    or missing/False `is_untrusted_data` are NEVER promoted to active eligibility.
+    """
+    if is_untrusted_data is not True:
+        return False, "Missing or tampered is_untrusted_data=True invariant"
+    if is_expired is True:
+        return False, "Historical expired IOC/knowledge evidence excluded from active intelligence"
+    if is_expired is not False:
+        return False, (
+            "Missing or unverified expiry metadata (is_expired) excludes entry "
+            "from active intelligence"
+        )
+    if revoked is True:
+        return False, "Revoked ATT&CK/knowledge entry excluded from active intelligence"
+    if revoked is not False:
+        return False, (
+            "Missing or unverified revocation metadata (revoked) excludes entry "
+            "from active intelligence"
+        )
+    if not source_id or not collected_at:
+        return False, "Missing required source attribution"
+    return True, None

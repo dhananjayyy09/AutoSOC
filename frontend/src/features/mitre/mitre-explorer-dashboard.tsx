@@ -30,7 +30,6 @@ import {
 import { useAuth } from "@/features/auth"
 import {
   classifyContextualApiFailure,
-  isAbortError,
   type ClassifiedApiError,
 } from "@/hooks/error-classification"
 import {
@@ -41,6 +40,7 @@ import {
   hasUnsafeControlChars,
   queryMitreTacticsProvisional,
   queryMitreTechniquesProvisional,
+  validateMitreTechniqueQueryParams,
   validateSafeExternalHttpUrl,
 } from "@/lib/api"
 import type {
@@ -117,10 +117,22 @@ export function MitreExplorerDashboard({
   const auth = useAuth()
   const effectiveAuthStatus: AuthSessionStatus = authStatusOverride ?? auth.status
 
+  const safeInitialSearch =
+    initialTechniqueId && !hasUnsafeControlChars(initialTechniqueId)
+      ? initialTechniqueId.trim().slice(0, MAX_SEARCH_LENGTH)
+      : ""
+
   const [selectedTactic, setSelectedTactic] = React.useState<string>("")
-  const [searchInput, setSearchInput] = React.useState<string>(initialTechniqueId ?? "")
-  const [appliedSearch, setAppliedSearch] = React.useState<string>(initialTechniqueId ?? "")
-  const [validationError, setValidationError] = React.useState<string | null>(null)
+  const [searchInput, setSearchInput] = React.useState<string>(safeInitialSearch)
+  const [appliedSearch, setAppliedSearch] = React.useState<string>(safeInitialSearch)
+  const [includeSubtechniques, setIncludeSubtechniques] = React.useState<boolean>(true)
+  const [sourceVersionInput, setSourceVersionInput] = React.useState<string>("")
+  const [appliedSourceVersion, setAppliedSourceVersion] = React.useState<string>("")
+  const [validationError, setValidationError] = React.useState<string | null>(
+    initialTechniqueId && hasUnsafeControlChars(initialTechniqueId)
+      ? "Ignored invalid control characters in URL technique filter."
+      : null
+  )
   const [offset, setOffset] = React.useState(0)
 
   const [tacticsResult, setTacticsResult] = React.useState<MitreTacticsListResult | null>(null)
@@ -139,6 +151,9 @@ export function MitreExplorerDashboard({
   const [selectedTechnique, setSelectedTechnique] =
     React.useState<MitreAttackTechniqueRecord | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
+  const listContainerRef = React.useRef<HTMLDivElement | null>(null)
+  const restoreFocusTechKeyRef = React.useRef<string | null>(null)
+  const shouldRestoreFocusRef = React.useRef(false)
 
   const isMountedRef = React.useRef(true)
   React.useEffect(() => {
@@ -157,7 +172,7 @@ export function MitreExplorerDashboard({
         setTacticsResult(res)
       })
       .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current || isAbortError(err)) return
+        if (controller.signal.aborted || !isMountedRef.current) return
         setTacticsError({
           classified: classifyContextualApiFailure(err, "resource"),
           httpStatus: err instanceof ApiError ? err.status : null,
@@ -177,7 +192,8 @@ export function MitreExplorerDashboard({
       {
         tactic: selectedTactic || undefined,
         search: appliedSearch || undefined,
-        include_subtechniques: true,
+        include_subtechniques: includeSubtechniques,
+        source_version: appliedSourceVersion || undefined,
         limit: DEFAULT_RECENT_EVENTS_LIMIT,
         offset,
       },
@@ -189,7 +205,7 @@ export function MitreExplorerDashboard({
         setTechniquesResult(res)
       })
       .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current || isAbortError(err)) return
+        if (controller.signal.aborted || !isMountedRef.current) return
         setTechniquesError({
           classified: classifyContextualApiFailure(err, "resource"),
           httpStatus: err instanceof ApiError ? err.status : null,
@@ -201,7 +217,7 @@ export function MitreExplorerDashboard({
         }
       })
     return () => controller.abort()
-  }, [selectedTactic, appliedSearch, offset, refreshTick])
+  }, [selectedTactic, appliedSearch, includeSubtechniques, appliedSourceVersion, offset, refreshTick])
 
   React.useEffect(() => {
     let cancelled = false
@@ -212,7 +228,7 @@ export function MitreExplorerDashboard({
         setSigmaCatalog(res)
       })
       .catch((err) => {
-        if (cancelled || !isMountedRef.current || isAbortError(err)) return
+        if (cancelled || !isMountedRef.current) return
         setSigmaError({
           classified: classifyContextualApiFailure(err, "resource"),
           httpStatus: err instanceof ApiError ? err.status : null,
@@ -263,27 +279,60 @@ export function MitreExplorerDashboard({
 
   const handleApplySearch = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (hasUnsafeControlChars(searchInput)) {
-      setValidationError("Search query must not contain control characters.")
+    if (hasUnsafeControlChars(searchInput) || hasUnsafeControlChars(sourceVersionInput)) {
+      setValidationError("Search and source version inputs must not contain control characters.")
+      return
+    }
+    const validation = validateMitreTechniqueQueryParams({
+      search: searchInput.trim() || undefined,
+      source_version: sourceVersionInput.trim() || undefined,
+      include_subtechniques: includeSubtechniques,
+    })
+    if (!validation.valid) {
+      setValidationError(validation.errors[0] ?? "Invalid MITRE query parameters.")
       return
     }
     setValidationError(null)
     setOffset(0)
     setAppliedSearch(searchInput.trim().slice(0, MAX_SEARCH_LENGTH))
+    setAppliedSourceVersion(sourceVersionInput.trim())
   }
 
   const handleResetFilters = () => {
     setSelectedTactic("")
     setSearchInput("")
     setAppliedSearch("")
+    setIncludeSubtechniques(true)
+    setSourceVersionInput("")
+    setAppliedSourceVersion("")
     setValidationError(null)
     setOffset(0)
   }
 
-  const isMitrePending = Boolean(
-    (!tacticsError && tacticsResult && !tacticsResult.supported) ||
-      (!techniquesError && techniquesResult && !techniquesResult.supported)
+  const handleCloseTechniqueDetail = () => {
+    shouldRestoreFocusRef.current = true
+    setSelectedTechnique(null)
+  }
+
+  React.useEffect(() => {
+    if (selectedTechnique !== null || !shouldRestoreFocusRef.current) return
+    shouldRestoreFocusRef.current = false
+    const key = restoreFocusTechKeyRef.current
+    if (!key) return
+    const target = Array.from(
+      listContainerRef.current?.querySelectorAll<HTMLButtonElement>("button[data-focus-restore-key]") ??
+        []
+    ).find((btn) => btn.dataset.focusRestoreKey === key)
+    if (target) {
+      target.focus()
+    }
+  }, [selectedTechnique])
+
+  const isTacticsPending = Boolean(!tacticsError && tacticsResult && !tacticsResult.supported)
+  const isTechniquesPending = Boolean(
+    !techniquesError && techniquesResult && !techniquesResult.supported
   )
+  const isMitrePending = isTacticsPending || isTechniquesPending
   const tactics: MitreAttackTacticRecord[] = tacticsResult?.items ?? []
   const techniques: MitreAttackTechniqueRecord[] = techniquesResult?.items ?? []
   const matrixVersion = techniquesResult?.source_version ?? tacticsResult?.source_version ?? null
@@ -307,7 +356,7 @@ export function MitreExplorerDashboard({
       title="MITRE ATT&CK"
       description="Tactics, techniques, sub-techniques, backend-attributed IOC links, and curated Sigma ATT&CK coverage."
     >
-      <div className="space-y-6">
+      <div ref={listContainerRef} className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
           <span>
             {effectiveAuthStatus === "authenticated" && auth.user
@@ -327,7 +376,7 @@ export function MitreExplorerDashboard({
           <MitreTechniqueDetailPanel
             technique={selectedTechnique}
             matchingSigmaRules={matchingRulesForSelected}
-            onBack={() => setSelectedTechnique(null)}
+            onBack={handleCloseTechniqueDetail}
           />
         ) : (
           <>
@@ -381,22 +430,37 @@ export function MitreExplorerDashboard({
               </CardHeader>
 
               <CardContent className="space-y-4">
-                {(tacticsError || techniquesError) && (
+                {tacticsError && (
                   <ErrorState
                     title={
-                      (tacticsError ?? techniquesError)?.httpStatus === 401
-                        ? "Authentication required for MITRE ATT&CK data"
-                        : (tacticsError ?? techniquesError)?.httpStatus === 403
-                          ? "Access denied viewing MITRE ATT&CK matrix"
-                          : "Unable to load MITRE ATT&CK API"
+                      tacticsError.httpStatus === 401
+                        ? "Authentication required for MITRE ATT&CK tactics"
+                        : tacticsError.httpStatus === 403
+                          ? "Access denied viewing MITRE ATT&CK tactics"
+                          : "Unable to load MITRE ATT&CK tactics"
                     }
-                    description={(tacticsError ?? techniquesError)!.classified.userMessage}
-                    correlationId={(tacticsError ?? techniquesError)!.classified.correlationId}
+                    description={tacticsError.classified.userMessage}
+                    correlationId={tacticsError.classified.correlationId}
                     onRetry={triggerMatrixRefresh}
                   />
                 )}
 
-                {!tacticsError && !techniquesError && isMitrePending && (
+                {techniquesError && (
+                  <ErrorState
+                    title={
+                      techniquesError.httpStatus === 401
+                        ? "Authentication required for MITRE ATT&CK techniques"
+                        : techniquesError.httpStatus === 403
+                          ? "Access denied viewing MITRE ATT&CK techniques"
+                          : "Unable to load MITRE ATT&CK techniques"
+                    }
+                    description={techniquesError.classified.userMessage}
+                    correlationId={techniquesError.classified.correlationId}
+                    onRetry={triggerMatrixRefresh}
+                  />
+                )}
+
+                {isMitrePending && (
                   <div
                     role="status"
                     aria-live="polite"
@@ -420,10 +484,10 @@ export function MitreExplorerDashboard({
 
                 <form
                   onSubmit={handleApplySearch}
-                  className="flex flex-wrap items-end gap-2 rounded-md border bg-muted/20 p-3"
+                  className="flex flex-wrap items-end gap-3 rounded-md border bg-muted/20 p-3"
                   aria-label="Filter MITRE ATT&CK techniques"
                 >
-                  <label className="min-w-[220px] flex-1 space-y-1 text-xs">
+                  <label className="min-w-[200px] flex-1 space-y-1 text-xs">
                     <span className="font-medium text-muted-foreground">
                       Search Technique ID or Name
                     </span>
@@ -443,6 +507,30 @@ export function MitreExplorerDashboard({
                         className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       />
                     </div>
+                  </label>
+                  <label className="w-36 space-y-1 text-xs">
+                    <span className="font-medium text-muted-foreground">Source Version</span>
+                    <input
+                      type="text"
+                      value={sourceVersionInput}
+                      onChange={(e) => setSourceVersionInput(e.target.value.slice(0, 32))}
+                      placeholder="e.g. 16.1"
+                      aria-label="Filter by MITRE source version"
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </label>
+                  <label className="flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={includeSubtechniques}
+                      onChange={(e) => {
+                        setIncludeSubtechniques(e.target.checked)
+                        setOffset(0)
+                      }}
+                      aria-label="Include sub-techniques"
+                      className="h-3.5 w-3.5"
+                    />
+                    <span>Include Sub-techniques</span>
                   </label>
                   <Button type="submit" size="sm" className="h-9">
                     Apply
@@ -558,9 +646,40 @@ export function MitreExplorerDashboard({
 
                             return (
                               <TableRow key={`${tech.technique_id}-${tech.sub_technique_id ?? "root"}`}>
-                                <TableCell className="font-mono text-xs">{displayId}</TableCell>
+                                <TableCell className="font-mono text-xs">
+                                  <div>{displayId}</div>
+                                  {tech.revoked === true && (
+                                    <Badge
+                                      variant="outline"
+                                      className="mt-1 border-red-500/40 bg-red-500/10 text-[10px] text-red-300"
+                                    >
+                                      Revoked
+                                    </Badge>
+                                  )}
+                                  {tech.deprecated === true && (
+                                    <Badge
+                                      variant="outline"
+                                      className="mt-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300"
+                                    >
+                                      Deprecated
+                                    </Badge>
+                                  )}
+                                  {(tech.revoked === null || tech.deprecated === null) && (
+                                    <Badge
+                                      variant="outline"
+                                      className="mt-1 border-slate-500/40 bg-slate-500/10 text-[10px] text-slate-300"
+                                    >
+                                      Lifecycle Status Unknown
+                                    </Badge>
+                                  )}
+                                </TableCell>
                                 <TableCell className="text-xs font-medium text-foreground">
-                                  {tech.name}
+                                  <div>{tech.name}</div>
+                                  {tech.platforms.length > 0 && (
+                                    <div className="mt-0.5 text-[11px] font-normal text-muted-foreground">
+                                      Platforms: {tech.platforms.slice(0, 3).join(", ")}
+                                    </div>
+                                  )}
                                 </TableCell>
                                 <TableCell className="text-xs">
                                   <div className="flex flex-wrap gap-1">
@@ -576,7 +695,7 @@ export function MitreExplorerDashboard({
                                   </div>
                                 </TableCell>
                                 <TableCell className="font-mono text-xs">
-                                  {tech.related_iocs.length}
+                                  {tech.related_ioc_count ?? tech.related_iocs.length}
                                 </TableCell>
                                 <TableCell className="text-xs">
                                   {safeRefUrl ? (
@@ -589,7 +708,7 @@ export function MitreExplorerDashboard({
                                       <span>{primaryRef.source_name}</span>
                                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
                                     </a>
-                                  ) : primaryRef?.url ? (
+                                  ) : primaryRef?.url || primaryRef?.unsafe_url_blocked ? (
                                     <span className="font-mono text-[11px] text-amber-300">
                                       [Unsafe URL blocked]
                                     </span>
@@ -602,7 +721,12 @@ export function MitreExplorerDashboard({
                                     type="button"
                                     variant="outline"
                                     size="sm"
-                                    onClick={() => setSelectedTechnique(tech)}
+                                    data-focus-restore-key={displayId}
+                                    onClick={() => {
+                                      restoreFocusTechKeyRef.current = displayId
+                                      shouldRestoreFocusRef.current = false
+                                      setSelectedTechnique(tech)
+                                    }}
                                   >
                                     Inspect
                                   </Button>

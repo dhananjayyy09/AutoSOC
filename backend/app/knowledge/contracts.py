@@ -22,9 +22,14 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.alerts.dedup_contract import parse_alert_utc_timestamp
+from app.core.threat_sanitization import (
+    FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS,
+    contains_forbidden_knowledge_keys,
+    evaluate_retrieved_chunk_operational_eligibility,
+    find_forbidden_knowledge_key,
+)
 from app.llm.schemas import sanitize_base_url
 from app.threat_intelligence.provider_contract import _scrub_secret_text
-from app.threat_intelligence.schemas import contains_forbidden_ti_keys
 
 KNOWLEDGE_CONTRACT_SCHEMA_VERSION = "1.0.0"
 DEFAULT_COLLECTION_VERSION = "1.0.0"
@@ -43,25 +48,6 @@ _UNSAFE_DOC_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufeff]")
 _UNSAFE_SINGLELINE_CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
-
-FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
-    {
-        "raw_payload",
-        "raw_event",
-        "api_key",
-        "apikey",
-        "secret",
-        "secret_key",
-        "token",
-        "access_token",
-        "refresh_token",
-        "password",
-        "credentials",
-        "authorization",
-        "private_key",
-    }
-)
-
 
 class KnowledgeError(Exception):
     """Base error for Phase 3 Knowledge Storage, Embedding, Ingestion, and RAG retrieval."""
@@ -341,11 +327,11 @@ class KnowledgeDocumentInput(BaseModel):
             raise ValueError(
                 f"Document content size {len(encoded)} bytes exceeds max_bytes={self.max_bytes}"
             )
-        if contains_forbidden_ti_keys(self.extra_metadata):
-            raise ValueError("Forbidden credential or raw telemetry key in extra_metadata")
-        for key in self.extra_metadata.keys():
-            if str(key).strip().lower() in FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS:
-                raise ValueError(f"Forbidden knowledge metadata key: {key!r}")
+        bad_key = find_forbidden_knowledge_key(self.extra_metadata)
+        if bad_key is not None:
+            raise ValueError(
+                f"Forbidden credential or raw telemetry key in extra_metadata: {bad_key!r}"
+            )
         return self
 
     def content_sha256(self) -> str:
@@ -685,12 +671,23 @@ class RAGRetrievedChunk(BaseModel):
     tags: List[str] = Field(default_factory=list)
     collected_at: str
     source_version: Optional[str] = None
-    is_expired: bool = False
-    revoked: bool = False
-    is_untrusted_data: bool = True
+    is_expired: Optional[bool] = None
+    revoked: Optional[bool] = None
+    is_untrusted_data: Optional[bool] = None
+    is_operational_eligible: bool = False
+    operational_status_reason: Optional[str] = None
     ioc_type: Optional[str] = None
     verdict: Optional[str] = None
     collection_version: str = DEFAULT_COLLECTION_VERSION
+
+    @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
+    @classmethod
+    def _validate_optional_bool(cls, value: Any) -> Optional[bool]:
+        if value is None:
+            return None
+        if not isinstance(value, bool):
+            raise ValueError("Operational metadata flag must be explicit boolean or None")
+        return value
 
     @field_validator("score", mode="before")
     @classmethod
@@ -701,6 +698,19 @@ class RAGRetrievedChunk(BaseModel):
         if math.isnan(fval) or math.isinf(fval):
             raise ValueError("Similarity score must be finite")
         return fval
+
+    @model_validator(mode="after")
+    def _compute_operational_status(self) -> "RAGRetrievedChunk":
+        eligible, reason = evaluate_retrieved_chunk_operational_eligibility(
+            is_expired=self.is_expired,
+            revoked=self.revoked,
+            is_untrusted_data=self.is_untrusted_data,
+            source_id=self.source_id,
+            collected_at=self.collected_at,
+        )
+        self.is_operational_eligible = eligible
+        self.operational_status_reason = reason
+        return self
 
 
 class RAGRetrievalResult(BaseModel):
@@ -722,3 +732,63 @@ class RAGRetrievalResult(BaseModel):
     error_message: Optional[str] = Field(default=None, max_length=256)
     duration_ms: float = Field(default=0.0, ge=0.0)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+
+
+class KnowledgeDiagnosticsStateEnum(str, Enum):
+    """Explicit operational states returned by read-only Qdrant diagnostics."""
+
+    DISABLED = "disabled"
+    UNCONFIGURED = "unconfigured"
+    HEALTHY = "healthy"
+    MISSING = "missing"
+    MISMATCH = "mismatch"
+    TIMEOUT = "timeout"
+    UNAVAILABLE = "unavailable"
+
+
+class KnowledgeCollectionDiagnostics(BaseModel):
+    """
+    Sanitized read-only collection status snapshot. Never mutates Qdrant state and never
+    exposes vector arrays, point payloads, or raw telemetry.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: KnowledgeDiagnosticsStateEnum
+    diagnostic_code: str = Field(min_length=1, max_length=64)
+    rag_enabled: bool
+    collection_name: str
+    exists: Optional[bool] = None
+    expected_vector_size: int = Field(ge=1, le=4096)
+    expected_distance: EmbeddingDistanceEnum
+    actual_vector_size: Optional[int] = None
+    actual_distance: Optional[str] = None
+    points_count: Optional[int] = Field(default=None, ge=0)
+    collection_version: str = DEFAULT_COLLECTION_VERSION
+    message: str = Field(max_length=256)
+    checked_at: str = Field(default_factory=_utc_now_iso)
+
+    @field_validator("message")
+    @classmethod
+    def _scrub_diag_message(cls, value: str) -> str:
+        return _scrub_secret_text(value)[:256]
+
+
+class KnowledgeCollectionsOverview(BaseModel):
+    """Read-only overview of Qdrant collections exposing sanitized names & statuses only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: KnowledgeDiagnosticsStateEnum
+    diagnostic_code: str = Field(min_length=1, max_length=64)
+    rag_enabled: bool
+    collection_names: List[str] = Field(default_factory=list)
+    collection_count: int = Field(default=0, ge=0)
+    collections: List[KnowledgeCollectionDiagnostics] = Field(default_factory=list)
+    message: str = Field(max_length=256)
+    checked_at: str = Field(default_factory=_utc_now_iso)
+
+    @field_validator("message")
+    @classmethod
+    def _scrub_overview_message(cls, value: str) -> str:
+        return _scrub_secret_text(value)[:256]
