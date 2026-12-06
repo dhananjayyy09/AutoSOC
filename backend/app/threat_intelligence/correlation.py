@@ -1,0 +1,1127 @@
+"""
+AutoSOC — Phase 3 Week 8 Day 54: Deterministic Read-Only Detection / Alert
+to Threat Intelligence, MITRE ATT&CK & Curated Knowledge Correlation Engine.
+
+Guarantees:
+  - Strictly read-only: NEVER mutates detections, alerts, incidents, DB, or Qdrant.
+  - Zero LLM inference, zero SOAR/playbook execution, zero live network calls.
+  - Reuses existing Phase 2 models (`DetectionResult`, `DetectionResponse`, `Alert`,
+    `AlertResponse`, `AlertDetailResponse`, `EnrichmentResult`) and Phase 3 models
+    (`IOCObservationRegistry`, `ThreatIntelKnowledgeIngestionService`,
+    `MitreAttackKnowledgeBase`, `CuratedPlaybookCorpusService`,
+    `KnowledgeDocumentInput`, `RAGRetrievedChunk`).
+  - Separates lifecycle validity (`is_expired`/`revoked`/timestamps) cleanly from
+    trust classification (`is_untrusted_data`) without fabricating confidence scores
+    or resolving conflicting sources arbitrarily.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+import hashlib
+import re
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+
+from app.core.logging import sanitize_log_text
+from app.core.threat_sanitization import (
+    UntrustedTextFlags,
+    find_forbidden_knowledge_key,
+    normalize_utc_timestamp_strict,
+    sanitize_untrusted_threat_text,
+    utc_now_canonical_iso,
+)
+from app.events.schemas import PYDANTIC_V2, BaseModel, Field
+from app.events.validation import has_unsafe_control_chars
+from app.mitre.knowledge import MitreAttackKnowledgeBase
+from app.threat_intelligence.feed_adapter import ThreatIntelKnowledgeIngestionService
+from app.threat_intelligence.ioc_lifecycle import (
+    IOCObservationRegistry,
+    IOCSourceObservation,
+    LifecycleStateEnum,
+    MultiSourceAgreementEnum,
+    MultiSourceIOCAssessment,
+    SourceConflictDetail,
+    TrustClassificationEnum,
+    classify_trust_metadata,
+    evaluate_ioc_observation_lifecycle,
+)
+from app.threat_intelligence.knowledge_contracts import (
+    IOCSourceProvenance,
+    IOCTypeEnum,
+    compute_canonical_ioc_id,
+    normalize_ioc_value,
+)
+from app.threat_intelligence.playbook_contracts import (
+    CuratedPlaybookCorpusService,
+    CuratedThreatPlaybookRecord,
+)
+from app.threat_intelligence.schemas import ObservableVerdictEnum
+
+if TYPE_CHECKING:
+    from app.alerts.schemas import AlertDetailResponse, AlertResponse
+    from app.detection.contracts import DetectionResponse
+    from app.detection.schemas import Alert as LegacyAlert, DetectionResult
+    from app.events.enrichment_contract import EnrichmentResult
+    from app.knowledge.contracts import KnowledgeDocumentInput, RAGRetrievedChunk
+
+if PYDANTIC_V2:
+    from pydantic import ConfigDict
+
+MAX_EXTRACTED_OBSERVABLES = 128
+MAX_EVIDENCE_ITEMS_INSPECTED = 128
+MAX_CORRELATION_BATCH_SIZE = 200
+MAX_KNOWLEDGE_REFS_CHECKED = 500
+
+_IP_EVIDENCE_FIELDS = frozenset(
+    {
+        "source_ip",
+        "destination_ip",
+        "src_ip",
+        "dst_ip",
+        "ip",
+        "client_ip",
+        "server_ip",
+        "id.orig_h",
+        "id.resp_h",
+    }
+)
+_DOMAIN_EVIDENCE_FIELDS = frozenset(
+    {"domain", "query", "dns.question.name", "http_host", "tls_sni", "server_name"}
+)
+_URL_EVIDENCE_FIELDS = frozenset({"url", "uri", "http.url", "request_url"})
+_HASH_EVIDENCE_FIELDS = frozenset(
+    {"file_hash", "hash", "sha256", "sha1", "md5", "process_hash", "hashes.sha256"}
+)
+_CVE_EVIDENCE_FIELDS = frozenset({"cve", "cve_id", "vulnerability_id"})
+_EMAIL_EVIDENCE_FIELDS = frozenset({"email", "sender_email", "recipient_email"})
+
+_PREF_HASH_RE = re.compile(r"^(?:sha256|sha1|md5):[0-9a-fA-F]{32,64}$")
+_RAW_HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{32}$|^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
+_CVE_TOKEN_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+_FQDN_LIKELY_RE = re.compile(r"^(?=.{3,253}$)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.?$")
+
+
+class MatchStrengthEnum(str, Enum):
+    """Distinguishes exact canonical IOC matches from weaker contextual associations."""
+
+    EXACT_IOC_MATCH = "exact_ioc_match"
+    WEAK_CONTEXTUAL_ASSOCIATION = "weak_contextual_association"
+
+
+class CorrelationSubjectTypeEnum(str, Enum):
+    """Supported Phase 2 subjects for read-only TI/knowledge correlation."""
+
+    DETECTION = "detection"
+    ALERT = "alert"
+
+
+class ExtractedObservableRef(BaseModel):
+    """Normalized observable extracted deterministically from detection/alert/enrichment."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    field_path: str
+    ioc_type: IOCTypeEnum
+    canonical_value: str
+    original_value: str
+    ioc_id: str
+    is_private_or_reserved: Optional[bool] = None
+    is_exact_ioc_candidate: bool = True
+
+
+class CorrelatedIOCEvidence(BaseModel):
+    """Explainable IOC correlation finding with full provenance, lifecycle, trust, and conflicts."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    ioc_id: str
+    ioc_type: IOCTypeEnum
+    canonical_value: str
+    match_strength: MatchStrengthEnum = MatchStrengthEnum.EXACT_IOC_MATCH
+    matched_fields: List[str] = Field(min_length=1)
+    matched_original_values: List[str] = Field(min_length=1)
+    source_ids: List[str] = Field(default_factory=list)
+    provenance: List[IOCSourceProvenance] = Field(default_factory=list)
+    source_observations: List[IOCSourceObservation] = Field(default_factory=list)
+    agreement_status: MultiSourceAgreementEnum
+    conflicts: List[SourceConflictDetail] = Field(default_factory=list)
+    effective_verdict: ObservableVerdictEnum = ObservableVerdictEnum.UNKNOWN
+    effective_confidence: Optional[float] = None
+    confidence_range: Optional[Tuple[float, float]] = None
+    is_private_or_reserved: Optional[bool] = None
+    reserved_guard_applied: bool = False
+    lifecycle_states: List[LifecycleStateEnum] = Field(default_factory=list)
+    is_expired: Optional[bool] = None
+    revoked: Optional[bool] = None
+    is_lifecycle_active: bool = False
+    is_historical: bool = False
+    trust_classifications: List[TrustClassificationEnum] = Field(default_factory=list)
+    trust_label: str
+    is_trusted_curated: bool = False
+    is_operationally_eligible: bool = False
+    eligibility_reasons: List[str] = Field(default_factory=list)
+    related_mitre_techniques: List[str] = Field(default_factory=list)
+
+
+class MitreCorrelationRef(BaseModel):
+    """Validated ATT&CK contextual reference linked to the detection/alert or matched IOCs."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    technique_id: str
+    parent_technique_id: str
+    name: str
+    tactics: List[str] = Field(default_factory=list)
+    match_strength: MatchStrengthEnum = MatchStrengthEnum.WEAK_CONTEXTUAL_ASSOCIATION
+    matched_fields: List[str] = Field(default_factory=list)
+    deprecated: Optional[bool] = None
+    revoked: Optional[bool] = None
+    is_untrusted_data: Optional[bool] = None
+    trust_classification: TrustClassificationEnum
+    trust_label: str
+    source_id: str
+    source_version: str
+    is_lifecycle_active: bool = False
+    is_operationally_eligible: bool = False
+    eligibility_reason: Optional[str] = None
+
+
+class KnowledgePlaybookCorrelationRef(BaseModel):
+    """Attributed reference to a curated playbook, knowledge document, or Qdrant chunk."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    reference_kind: str
+    document_id: str
+    chunk_id: Optional[str] = None
+    playbook_id: Optional[str] = None
+    title: str
+    domain: str
+    source_id: str
+    source_version: Optional[str] = None
+    source_uri: Optional[str] = None
+    match_strength: MatchStrengthEnum
+    matched_fields: List[str] = Field(default_factory=list)
+    matched_on: List[str] = Field(default_factory=list)
+    is_expired: Optional[bool] = None
+    revoked: Optional[bool] = None
+    lifecycle_state: LifecycleStateEnum
+    is_lifecycle_active: bool = False
+    is_untrusted_data: Optional[bool] = None
+    trust_classification: TrustClassificationEnum
+    trust_label: str
+    is_operationally_eligible: bool = False
+    eligibility_reason: Optional[str] = None
+
+
+class ReadOnlyCorrelationReport(BaseModel):
+    """Complete immutable, explainable, side-effect-free Day 54–55 correlation report."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    correlation_id: str
+    subject_type: CorrelationSubjectTypeEnum
+    subject_id: str
+    evaluated_at: str
+    read_only: bool = True
+    action_taken: str = "none_read_only"
+    extracted_observables: List[ExtractedObservableRef] = Field(default_factory=list)
+    operationally_eligible_matches: List[CorrelatedIOCEvidence] = Field(default_factory=list)
+    historical_or_ineligible_matches: List[CorrelatedIOCEvidence] = Field(default_factory=list)
+    all_ioc_matches: List[CorrelatedIOCEvidence] = Field(default_factory=list)
+    active_mitre_context: List[MitreCorrelationRef] = Field(default_factory=list)
+    historical_or_revoked_mitre_context: List[MitreCorrelationRef] = Field(default_factory=list)
+    rejected_mitre_ids: List[str] = Field(default_factory=list)
+    operationally_eligible_references: List[KnowledgePlaybookCorrelationRef] = Field(default_factory=list)
+    historical_or_ineligible_references: List[KnowledgePlaybookCorrelationRef] = Field(default_factory=list)
+    has_exact_ioc_match: bool = False
+    has_weak_contextual_only: bool = False
+    has_multi_source_conflicts: bool = False
+    has_historical_or_incomplete_evidence: bool = False
+    has_untrusted_or_unknown_trust_evidence: bool = False
+    trusted_operational_match_count: int = 0
+    untrusted_or_unknown_operational_match_count: int = 0
+    advisory_warnings: List[str] = Field(default_factory=list)
+    extraction_warnings: List[str] = Field(default_factory=list)
+
+
+def _infer_and_normalize_token(
+    raw_value: Any,
+    *,
+    explicit_type: Optional[IOCTypeEnum] = None,
+) -> Optional[Tuple[IOCTypeEnum, str, Optional[bool]]]:
+    """Deterministically normalize unambiguous observable strings without guessing keywords."""
+    if not isinstance(raw_value, str):
+        return None
+    cleaned = raw_value.strip()
+    if not cleaned or has_unsafe_control_chars(cleaned):
+        return None
+
+    candidates: List[Tuple[str, str]] = []
+    if explicit_type is not None:
+        candidates.append((explicit_type.value, cleaned))
+    else:
+        low = cleaned.lower()
+        if ":" in cleaned and low.split(":", 1)[0] in ("ip", "domain", "url", "file_hash", "hash", "cve", "email"):
+            prefix, rest = cleaned.split(":", 1)
+            if rest.strip():
+                candidates.append((prefix.lower(), rest.strip()))
+        elif _PREF_HASH_RE.fullmatch(cleaned) or _RAW_HEX_HASH_RE.fullmatch(cleaned):
+            candidates.append(("file_hash", cleaned))
+        elif low.startswith(("http://", "https://")):
+            candidates.append(("url", cleaned))
+        elif _CVE_TOKEN_RE.fullmatch(cleaned):
+            candidates.append(("cve", cleaned))
+        elif "@" in cleaned and " " not in cleaned:
+            candidates.append(("email", cleaned))
+        else:
+            candidates.append(("ip", cleaned))
+            if _FQDN_LIKELY_RE.fullmatch(cleaned):
+                candidates.append(("domain", cleaned))
+
+    for ioc_type_str, val in candidates:
+        try:
+            res = normalize_ioc_value(ioc_type_str, val)
+            return res.ioc_type, res.canonical_value, res.context.get("is_private_or_reserved")
+        except ValueError:
+            continue
+    return None
+
+
+def _combine_optional_bool(values: Sequence[Optional[bool]], *, target_bad: bool) -> Optional[bool]:
+    """Conservatively combine per-source nullable booleans without promoting None to active."""
+    if any(v is target_bad for v in values):
+        return target_bad
+    if any(v is None for v in values):
+        return None
+    if values and all(v is (not target_bad) for v in values):
+        return not target_bad
+    return None
+
+
+def _summarize_trust_label(trust_classes: Sequence[TrustClassificationEnum]) -> str:
+    parts = [tc.value for tc in sorted(set(trust_classes), key=lambda x: x.value)]
+    return ", ".join(parts) if parts else TrustClassificationEnum.UNKNOWN_TRUST.value
+
+
+def _sync_ti_service_into_registry(
+    ti_service: Optional[ThreatIntelKnowledgeIngestionService],
+    base_registry: IOCObservationRegistry,
+    *,
+    reference_now_iso: str,
+) -> IOCObservationRegistry:
+    """Create a read-only view merging caller registry + pre-merge TI service observations."""
+    snapshot = IOCObservationRegistry(known_mitre_techniques=base_registry._known_mitre)
+    for ioc_id in base_registry.ioc_ids:
+        for obs in base_registry.get_observations(ioc_id):
+            snapshot.add_observation(obs, reference_now_iso=reference_now_iso)
+
+    if ti_service is not None:
+        raw_observations = ti_service.list_all_source_observations()
+        if not raw_observations:
+            # Fallback if test manually populated private _iocs dict
+            raw_observations = list(getattr(ti_service, "_iocs", {}).values())
+        for canon in raw_observations:
+            snapshot.add_observation(canon, reference_now_iso=reference_now_iso)
+    return snapshot
+
+
+class ReadOnlyThreatCorrelationService:
+    """
+    Deterministic, read-only evaluator correlating Phase 2 detections/alerts against
+    Phase 3 IOC observations, MITRE ATT&CK knowledge, curated playbooks, and retrieved chunks.
+    """
+
+    def __init__(
+        self,
+        *,
+        ti_service: Optional[ThreatIntelKnowledgeIngestionService] = None,
+        observation_registry: Optional[IOCObservationRegistry] = None,
+        mitre_kb: Optional[MitreAttackKnowledgeBase] = None,
+        playbook_corpus: Optional[CuratedPlaybookCorpusService] = None,
+        knowledge_documents: Sequence[KnowledgeDocumentInput] = (),
+        retrieved_chunks: Sequence[RAGRetrievedChunk] = (),
+    ) -> None:
+        self._ti_service = ti_service
+        self._mitre_kb = mitre_kb or (
+            ti_service.mitre_kb if ti_service is not None else MitreAttackKnowledgeBase(load_defaults=True)
+        )
+        self._registry = (
+            observation_registry
+            if observation_registry is not None
+            else IOCObservationRegistry(known_mitre_techniques=self._mitre_kb.known_technique_ids)
+        )
+        self._playbook_corpus = playbook_corpus
+        self._knowledge_documents = list(knowledge_documents)[:MAX_KNOWLEDGE_REFS_CHECKED]
+        self._retrieved_chunks = list(retrieved_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]
+
+    def correlate_detection(
+        self,
+        detection: Union["DetectionResult", "DetectionResponse"],
+        *,
+        enrichment: Optional["EnrichmentResult"] = None,
+        retrieved_chunks: Sequence["RAGRetrievedChunk"] = (),
+        include_historical: bool = True,
+        reference_now_iso: Optional[str] = None,
+    ) -> ReadOnlyCorrelationReport:
+        """Correlate one Phase 2 `DetectionResult` or `DetectionResponse` strictly read-only."""
+        from app.detection.contracts import DetectionResponse
+        from app.detection.schemas import DetectionResult
+
+        if not isinstance(detection, (DetectionResult, DetectionResponse)):
+            raise TypeError("Expected DetectionResult or DetectionResponse")
+
+        bad_key = find_forbidden_knowledge_key(detection.model_dump(mode="python"))
+        if bad_key is not None:
+            raise ValueError(
+                f"Forbidden raw telemetry or credential key in detection input: {bad_key!r}"
+            )
+
+        extracted, warnings = self._extract_detection_observables(detection, enrichment=enrichment)
+        raw_mitre = list(getattr(detection, "mitre_techniques", ()) or ())
+        mitre_sources = {tid: "detection.mitre_techniques" for tid in raw_mitre}
+        subject_summary = getattr(detection, "explanation", None) or getattr(
+            detection, "matched_condition_summary", None
+        )
+        return self._evaluate_correlation(
+            subject_type=CorrelationSubjectTypeEnum.DETECTION,
+            subject_id=detection.detection_id,
+            subject_text=subject_summary,
+            extracted=extracted,
+            mitre_field_map=mitre_sources,
+            extra_chunks=retrieved_chunks,
+            include_historical=include_historical,
+            reference_now_iso=reference_now_iso,
+            extraction_warnings=warnings,
+        )
+
+    def correlate_alert(
+        self,
+        alert: Union["LegacyAlert", "AlertResponse", "AlertDetailResponse"],
+        *,
+        enrichment: Optional["EnrichmentResult"] = None,
+        retrieved_chunks: Sequence["RAGRetrievedChunk"] = (),
+        include_historical: bool = True,
+        reference_now_iso: Optional[str] = None,
+    ) -> ReadOnlyCorrelationReport:
+        """Correlate one Phase 2 `Alert`, `AlertResponse`, or `AlertDetailResponse` strictly read-only."""
+        from app.alerts.schemas import AlertDetailResponse, AlertResponse
+        from app.detection.schemas import Alert as LegacyAlert
+
+        if not isinstance(alert, (LegacyAlert, AlertResponse, AlertDetailResponse)):
+            raise TypeError("Expected Alert, AlertResponse, or AlertDetailResponse")
+
+        bad_key = find_forbidden_knowledge_key(alert.model_dump(mode="python"))
+        if bad_key is not None:
+            raise ValueError(
+                f"Forbidden raw telemetry or credential key in alert input: {bad_key!r}"
+            )
+
+        extracted, warnings = self._extract_alert_observables(alert, enrichment=enrichment)
+        raw_mitre = list(getattr(alert, "mitre_techniques", ()) or ())
+        mitre_sources = {tid: "alert.mitre_techniques" for tid in raw_mitre}
+        subject_summary = getattr(alert, "explanation", None) or getattr(
+            alert, "description", None
+        ) or getattr(alert, "title", None)
+        return self._evaluate_correlation(
+            subject_type=CorrelationSubjectTypeEnum.ALERT,
+            subject_id=alert.alert_id,
+            subject_text=subject_summary,
+            extracted=extracted,
+            mitre_field_map=mitre_sources,
+            extra_chunks=retrieved_chunks,
+            include_historical=include_historical,
+            reference_now_iso=reference_now_iso,
+            extraction_warnings=warnings,
+        )
+
+    def correlate_batch(
+        self,
+        subjects: Sequence[
+            Union[
+                "DetectionResult",
+                "DetectionResponse",
+                "LegacyAlert",
+                "AlertResponse",
+                "AlertDetailResponse",
+            ]
+        ],
+        *,
+        include_historical: bool = True,
+        reference_now_iso: Optional[str] = None,
+    ) -> List[ReadOnlyCorrelationReport]:
+        """Correlate a bounded batch of Phase 2 detections/alerts without mutating any item."""
+        from app.alerts.schemas import AlertDetailResponse, AlertResponse
+        from app.detection.contracts import DetectionResponse
+        from app.detection.schemas import Alert as LegacyAlert, DetectionResult
+
+        if len(subjects) > MAX_CORRELATION_BATCH_SIZE:
+            raise ValueError(
+                f"Batch size {len(subjects)} exceeds ceiling {MAX_CORRELATION_BATCH_SIZE}"
+            )
+        reports: List[ReadOnlyCorrelationReport] = []
+        for item in subjects:
+            if isinstance(item, (DetectionResult, DetectionResponse)):
+                reports.append(
+                    self.correlate_detection(
+                        item,
+                        include_historical=include_historical,
+                        reference_now_iso=reference_now_iso,
+                    )
+                )
+            elif isinstance(item, (LegacyAlert, AlertResponse, AlertDetailResponse)):
+                reports.append(
+                    self.correlate_alert(
+                        item,
+                        include_historical=include_historical,
+                        reference_now_iso=reference_now_iso,
+                    )
+                )
+            else:
+                raise TypeError(f"Unsupported correlation subject type: {type(item).__name__}")
+        return reports
+
+    def _collect_enrichment_observables(
+        self,
+        enrichment: Optional[EnrichmentResult],
+        add_obs: Any,
+        warnings: List[str],
+    ) -> None:
+        if enrichment is None:
+            return
+        bad_key = find_forbidden_knowledge_key(enrichment.model_dump(mode="python"))
+        if bad_key is not None:
+            warnings.append(
+                sanitize_log_text(f"Enrichment skipped due to forbidden key '{bad_key}'", max_length=160)
+            )
+            return
+        payload_obj = getattr(enrichment, "enrichment_data", None)
+        obs_seq = (
+            getattr(payload_obj, "observables", None)
+            if payload_obj is not None
+            else getattr(enrichment, "observables", ())
+        ) or ()
+        for idx, obs in enumerate(obs_seq):
+            try:
+                add_obs(
+                    f"enrichment.observables[{idx}].normalized_value",
+                    obs.normalized_value,
+                    explicit_type=IOCTypeEnum(obs.observable_type.value),
+                )
+            except Exception as exc:
+                warnings.append(
+                    sanitize_log_text(
+                        f"Skipped malformed enrichment observable[{idx}]: {exc}", max_length=160
+                    )
+                )
+
+    def _extract_common_evidence_and_indicators(
+        self,
+        *,
+        prefix: str,
+        evidence_items: Sequence[Any],
+        matched_indicators: Sequence[str],
+        add_obs: Any,
+        warnings: List[str],
+    ) -> None:
+        for idx, ev in enumerate(list(evidence_items)[:MAX_EVIDENCE_ITEMS_INSPECTED]):
+            field_name = str(getattr(ev, "field", "") or "").strip().lower()
+            raw_val = getattr(ev, "value", None)
+            raw_ind = getattr(ev, "indicator", None)
+            explicit: Optional[IOCTypeEnum] = None
+            if field_name in _IP_EVIDENCE_FIELDS:
+                explicit = IOCTypeEnum.IP
+            elif field_name in _DOMAIN_EVIDENCE_FIELDS:
+                explicit = IOCTypeEnum.DOMAIN
+            elif field_name in _URL_EVIDENCE_FIELDS:
+                explicit = IOCTypeEnum.URL
+            elif field_name in _HASH_EVIDENCE_FIELDS:
+                explicit = IOCTypeEnum.FILE_HASH
+            elif field_name in _CVE_EVIDENCE_FIELDS:
+                explicit = IOCTypeEnum.CVE
+            elif field_name in _EMAIL_EVIDENCE_FIELDS:
+                explicit = IOCTypeEnum.EMAIL
+
+            if isinstance(raw_val, str):
+                add_obs(f"{prefix}.evidence[{idx}].{field_name or 'value'}", raw_val, explicit_type=explicit)
+            if isinstance(raw_ind, str):
+                add_obs(f"{prefix}.evidence[{idx}].indicator", raw_ind, explicit_type=explicit)
+
+        for idx, ind in enumerate(list(matched_indicators)[:MAX_EXTRACTED_OBSERVABLES]):
+            if isinstance(ind, str) and ind.strip():
+                add_obs(f"{prefix}.matched_indicators[{idx}]", ind, explicit_type=None)
+
+    def _extract_detection_observables(
+        self,
+        detection: Union[DetectionResult, DetectionResponse],
+        *,
+        enrichment: Optional[EnrichmentResult],
+    ) -> Tuple[List[ExtractedObservableRef], List[str]]:
+        extracted: List[ExtractedObservableRef] = []
+        warnings: List[str] = []
+        seen_keys: Set[Tuple[str, str, str]] = set()
+
+        def _add(field_path: str, raw_val: Optional[str], *, explicit_type: Optional[IOCTypeEnum]) -> None:
+            if not raw_val or len(extracted) >= MAX_EXTRACTED_OBSERVABLES:
+                return
+            norm = _infer_and_normalize_token(raw_val, explicit_type=explicit_type)
+            if norm is None:
+                if explicit_type is not None and isinstance(raw_val, str) and raw_val.strip():
+                    warnings.append(
+                        sanitize_log_text(
+                            f"Rejected malformed {explicit_type.value} in '{field_path}'",
+                            max_length=160,
+                        )
+                    )
+                return
+            ioc_type, canon_val, is_priv = norm
+            ioc_id = compute_canonical_ioc_id(ioc_type, canon_val)
+            key = (field_path, ioc_type.value, canon_val)
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+            extracted.append(
+                ExtractedObservableRef(
+                    field_path=field_path,
+                    ioc_type=ioc_type,
+                    canonical_value=canon_val,
+                    original_value=raw_val.strip()[:512],
+                    ioc_id=ioc_id,
+                    is_private_or_reserved=is_priv,
+                )
+            )
+
+        _add("detection.source_ip", getattr(detection, "source_ip", None), explicit_type=IOCTypeEnum.IP)
+        _add("detection.destination_ip", getattr(detection, "destination_ip", None), explicit_type=IOCTypeEnum.IP)
+        _add("detection.domain", getattr(detection, "domain", None), explicit_type=IOCTypeEnum.DOMAIN)
+        host_val = getattr(detection, "host", None)
+        if isinstance(host_val, str) and host_val.strip():
+            # Only extract host as IP when it is actually a valid IP address (not hostname)
+            _add("detection.host", host_val, explicit_type=IOCTypeEnum.IP)
+
+        self._extract_common_evidence_and_indicators(
+            prefix="detection",
+            evidence_items=getattr(detection, "evidence", ()) or (),
+            matched_indicators=getattr(detection, "matched_indicators", ()) or (),
+            add_obs=_add,
+            warnings=warnings,
+        )
+        self._collect_enrichment_observables(enrichment, _add, warnings)
+        return extracted, warnings
+
+    def _extract_alert_observables(
+        self,
+        alert: Union[LegacyAlert, AlertResponse, AlertDetailResponse],
+        *,
+        enrichment: Optional[EnrichmentResult],
+    ) -> Tuple[List[ExtractedObservableRef], List[str]]:
+        extracted: List[ExtractedObservableRef] = []
+        warnings: List[str] = []
+        seen_keys: Set[Tuple[str, str, str]] = set()
+
+        def _add(field_path: str, raw_val: Optional[str], *, explicit_type: Optional[IOCTypeEnum]) -> None:
+            if not raw_val or len(extracted) >= MAX_EXTRACTED_OBSERVABLES:
+                return
+            norm = _infer_and_normalize_token(raw_val, explicit_type=explicit_type)
+            if norm is None:
+                if explicit_type is not None and isinstance(raw_val, str) and raw_val.strip():
+                    warnings.append(
+                        sanitize_log_text(
+                            f"Rejected malformed {explicit_type.value} in '{field_path}'",
+                            max_length=160,
+                        )
+                    )
+                return
+            ioc_type, canon_val, is_priv = norm
+            ioc_id = compute_canonical_ioc_id(ioc_type, canon_val)
+            key = (field_path, ioc_type.value, canon_val)
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+            extracted.append(
+                ExtractedObservableRef(
+                    field_path=field_path,
+                    ioc_type=ioc_type,
+                    canonical_value=canon_val,
+                    original_value=raw_val.strip()[:512],
+                    ioc_id=ioc_id,
+                    is_private_or_reserved=is_priv,
+                )
+            )
+
+        _add("alert.source_ip", getattr(alert, "source_ip", None), explicit_type=IOCTypeEnum.IP)
+        _add("alert.destination_ip", getattr(alert, "destination_ip", None), explicit_type=IOCTypeEnum.IP)
+        _add("alert.host", getattr(alert, "host", None), explicit_type=IOCTypeEnum.IP)
+        self._extract_common_evidence_and_indicators(
+            prefix="alert",
+            evidence_items=getattr(alert, "evidence", ()) or (),
+            matched_indicators=getattr(alert, "matched_indicators", ()) or (),
+            add_obs=_add,
+            warnings=warnings,
+        )
+        self._collect_enrichment_observables(enrichment, _add, warnings)
+        return extracted, warnings
+
+    def _evaluate_correlation(
+        self,
+        *,
+        subject_type: CorrelationSubjectTypeEnum,
+        subject_id: str,
+        subject_text: Optional[str],
+        extracted: List[ExtractedObservableRef],
+        mitre_field_map: Dict[str, str],
+        extra_chunks: Sequence[RAGRetrievedChunk],
+        include_historical: bool,
+        reference_now_iso: Optional[str],
+        extraction_warnings: List[str],
+    ) -> ReadOnlyCorrelationReport:
+        eval_ts = normalize_utc_timestamp_strict(
+            reference_now_iso or utc_now_canonical_iso(), field_name="reference_now_iso"
+        )
+        registry = _sync_ti_service_into_registry(
+            self._ti_service, self._registry, reference_now_iso=eval_ts
+        )
+        advisory_warnings: List[str] = []
+
+        if isinstance(subject_text, str) and subject_text.strip():
+            _, text_flags = sanitize_untrusted_threat_text(
+                subject_text, field_name=f"{subject_type.value}.text", allow_empty=True
+            )
+            if text_flags.prompt_injection_detected or text_flags.script_content_stripped:
+                advisory_warnings.append(
+                    "Subject summary contained untrusted markup/injection patterns (neutralized cleanly)"
+                )
+
+        # Group extracted observables by canonical ioc_id while preserving matched fields
+        obs_by_ioc_id: Dict[str, List[ExtractedObservableRef]] = {}
+        for ref in extracted:
+            obs_by_ioc_id.setdefault(ref.ioc_id, []).append(ref)
+
+        op_ioc_matches: List[CorrelatedIOCEvidence] = []
+        hist_ioc_matches: List[CorrelatedIOCEvidence] = []
+        all_ioc_matches: List[CorrelatedIOCEvidence] = []
+        matched_mitre_fields: Dict[str, Set[str]] = {
+            tid: {field} for tid, field in mitre_field_map.items()
+        }
+        matched_ioc_values: Set[str] = set()
+
+        for ioc_id in sorted(obs_by_ioc_id.keys()):
+            ext_refs = obs_by_ioc_id[ioc_id]
+            assessment = registry.assess_ioc(ioc_id, reference_now_iso=eval_ts)
+            if assessment is None:
+                continue
+
+            if not include_historical and not assessment.is_operationally_eligible:
+                continue
+
+            evidence = _build_correlated_ioc_evidence(assessment, ext_refs)
+            all_ioc_matches.append(evidence)
+            matched_ioc_values.add(evidence.canonical_value)
+
+            if evidence.is_private_or_reserved:
+                advisory_warnings.append(
+                    f"Matched private/reserved IP '{evidence.canonical_value}' retained conservatively "
+                    "(never auto-elevated to malicious by default)"
+                )
+            if evidence.conflicts:
+                advisory_warnings.append(
+                    f"Multi-source conflict exposed for {evidence.ioc_type.value} '{evidence.canonical_value}'"
+                )
+
+            if evidence.is_operationally_eligible:
+                op_ioc_matches.append(evidence)
+                for tid in evidence.related_mitre_techniques:
+                    matched_mitre_fields.setdefault(tid, set()).add(
+                        f"ioc:{evidence.canonical_value}"
+                    )
+            else:
+                hist_ioc_matches.append(evidence)
+                if include_historical:
+                    for tid in evidence.related_mitre_techniques:
+                        matched_mitre_fields.setdefault(tid, set()).add(
+                            f"historical_ioc:{evidence.canonical_value}"
+                        )
+
+        active_mitre, hist_mitre, rejected_mitre = self._correlate_mitre(matched_mitre_fields)
+        if rejected_mitre:
+            advisory_warnings.append(
+                f"Rejected unknown/malformed ATT&CK identifiers via REQ-OUTPUT-004: {', '.join(rejected_mitre)}"
+            )
+
+        valid_mitre_ids = {m.technique_id for m in active_mitre}
+        if include_historical:
+            valid_mitre_ids |= {m.technique_id for m in hist_mitre}
+
+        op_refs, hist_refs, ref_warnings = self._correlate_knowledge_and_playbooks(
+            matched_ioc_values=matched_ioc_values,
+            valid_mitre_ids=valid_mitre_ids,
+            extra_chunks=extra_chunks,
+            include_historical=include_historical,
+            eval_ts=eval_ts,
+        )
+        advisory_warnings.extend(ref_warnings)
+
+        has_exact_ioc = bool(all_ioc_matches)
+        has_weak_only = (not has_exact_ioc) and bool(active_mitre or op_refs or hist_refs)
+        has_conflicts = any(bool(m.conflicts) for m in all_ioc_matches)
+        has_hist_or_incomplete = bool(hist_ioc_matches or hist_mitre or hist_refs)
+        has_untrusted_or_unknown = (
+            any(
+                tc in (TrustClassificationEnum.UNTRUSTED_EXTERNAL, TrustClassificationEnum.UNKNOWN_TRUST)
+                for m in all_ioc_matches
+                for tc in m.trust_classifications
+            )
+            or any(r.trust_classification != TrustClassificationEnum.TRUST_FLAG_FALSE for r in (op_refs + hist_refs))
+            or any(m.trust_classification != TrustClassificationEnum.TRUST_FLAG_FALSE for m in (active_mitre + hist_mitre))
+        )
+
+        # Conservative trust counting: external/unknown/trust_flag_false are not counted as verified trusted
+        trusted_op_count = sum(1 for m in op_ioc_matches if m.is_trusted_curated)
+        untrusted_op_count = len(op_ioc_matches) - trusted_op_count
+
+        cid_seed = f"{subject_type.value}|{subject_id}|{eval_ts}|{len(all_ioc_matches)}|{len(op_refs)}"
+        correlation_id = "corr_" + hashlib.sha256(cid_seed.encode("utf-8")).hexdigest()[:24]
+
+        return ReadOnlyCorrelationReport(
+            correlation_id=correlation_id,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            evaluated_at=eval_ts,
+            read_only=True,
+            action_taken="none_read_only",
+            extracted_observables=extracted,
+            operationally_eligible_matches=op_ioc_matches,
+            historical_or_ineligible_matches=hist_ioc_matches,
+            all_ioc_matches=all_ioc_matches,
+            active_mitre_context=active_mitre,
+            historical_or_revoked_mitre_context=hist_mitre,
+            rejected_mitre_ids=rejected_mitre,
+            operationally_eligible_references=op_refs,
+            historical_or_ineligible_references=hist_refs,
+            has_exact_ioc_match=has_exact_ioc,
+            has_weak_contextual_only=has_weak_only,
+            has_multi_source_conflicts=has_conflicts,
+            has_historical_or_incomplete_evidence=has_hist_or_incomplete,
+            has_untrusted_or_unknown_trust_evidence=has_untrusted_or_unknown,
+            trusted_operational_match_count=trusted_op_count,
+            untrusted_or_unknown_operational_match_count=untrusted_op_count,
+            advisory_warnings=sorted(set(advisory_warnings))[:64],
+            extraction_warnings=extraction_warnings[:64],
+        )
+
+    def _correlate_mitre(
+        self,
+        matched_mitre_fields: Dict[str, Set[str]],
+    ) -> Tuple[List[MitreCorrelationRef], List[MitreCorrelationRef], List[str]]:
+        if not matched_mitre_fields:
+            return [], [], []
+        val_res = self._mitre_kb.validate_technique_ids(
+            sorted(matched_mitre_fields.keys()),
+            allow_deprecated=True,
+            allow_revoked=True,
+        )
+        active: List[MitreCorrelationRef] = []
+        historical: List[MitreCorrelationRef] = []
+
+        for tid in val_res.valid_technique_ids:
+            tech = self._mitre_kb.get_technique(tid)
+            if tech is None:
+                continue
+            fields: Set[str] = set()
+            for raw_k, src_fields in matched_mitre_fields.items():
+                if raw_k.strip().upper().removeprefix("ATTACK.") == tid:
+                    fields.update(src_fields)
+
+            trust = classify_trust_metadata(
+                tech.untrusted_data_flags.is_untrusted_data,
+                flags=tech.untrusted_data_flags,
+            )
+            # MITRE knowledge records carry strict boolean `revoked` & `deprecated`
+            is_revoked = tech.revoked
+            is_active = (is_revoked is False)
+            reason: Optional[str] = None
+            if is_revoked is True:
+                reason = "Revoked ATT&CK technique retained strictly as historical context"
+            elif tech.deprecated is True:
+                reason = "Deprecated ATT&CK technique retained with deprecation caution"
+
+            ref = MitreCorrelationRef(
+                technique_id=tech.technique_id,
+                parent_technique_id=tech.parent_technique_id,
+                name=tech.name,
+                tactics=list(tech.tactics),
+                match_strength=MatchStrengthEnum.WEAK_CONTEXTUAL_ASSOCIATION,
+                matched_fields=sorted(fields) or ["mitre_techniques"],
+                deprecated=tech.deprecated,
+                revoked=is_revoked,
+                is_untrusted_data=trust.is_untrusted_data,
+                trust_classification=trust.trust_classification,
+                trust_label=trust.trust_label,
+                source_id=tech.provenance.source_id,
+                source_version=tech.source_version,
+                is_lifecycle_active=is_active,
+                is_operationally_eligible=is_active,
+                eligibility_reason=reason,
+            )
+            if is_active:
+                active.append(ref)
+            else:
+                historical.append(ref)
+
+        rejected = sorted(
+            set(val_res.unknown_technique_ids) | set(val_res.malformed_technique_ids)
+        )
+        return active, historical, rejected
+
+    def _correlate_knowledge_and_playbooks(
+        self,
+        *,
+        matched_ioc_values: Set[str],
+        valid_mitre_ids: Set[str],
+        extra_chunks: Sequence[RAGRetrievedChunk],
+        include_historical: bool,
+        eval_ts: str,
+    ) -> Tuple[
+        List[KnowledgePlaybookCorrelationRef],
+        List[KnowledgePlaybookCorrelationRef],
+        List[str],
+    ]:
+        op_refs: List[KnowledgePlaybookCorrelationRef] = []
+        hist_refs: List[KnowledgePlaybookCorrelationRef] = []
+        warnings: List[str] = []
+
+        # 1. Curated Playbooks
+        if self._playbook_corpus is not None:
+            for pb in self._playbook_corpus.list_playbooks():
+                ioc_hits = sorted(
+                    {ioc.canonical_value for ioc in pb.referenced_iocs if ioc.canonical_value in matched_ioc_values}
+                )
+                mitre_hits = sorted(set(pb.mitre_techniques) & valid_mitre_ids)
+                if not ioc_hits and not mitre_hits:
+                    continue
+                strength = (
+                    MatchStrengthEnum.EXACT_IOC_MATCH
+                    if ioc_hits
+                    else MatchStrengthEnum.WEAK_CONTEXTUAL_ASSOCIATION
+                )
+                fields = (
+                    [f"playbook.referenced_iocs[{v}]" for v in ioc_hits]
+                    + [f"playbook.mitre_techniques[{m}]" for m in mitre_hits]
+                )
+                life = evaluate_ioc_observation_lifecycle(
+                    first_seen=pb.provenance.published_at,
+                    last_seen=pb.provenance.updated_at,
+                    is_expired=False,
+                    revoked=False,
+                    reference_now_iso=eval_ts,
+                )
+                trust = classify_trust_metadata(pb.is_untrusted_data, flags=pb.untrusted_data_flags)
+                ref = KnowledgePlaybookCorrelationRef(
+                    reference_kind="curated_playbook",
+                    document_id=pb.document_id,
+                    playbook_id=pb.playbook_id,
+                    title=pb.title,
+                    domain=pb.category.value,
+                    source_id=pb.source_id,
+                    source_version=pb.source_version,
+                    source_uri=pb.provenance.reference_url,
+                    match_strength=strength,
+                    matched_fields=fields,
+                    matched_on=ioc_hits or mitre_hits,
+                    is_expired=life.is_expired,
+                    revoked=life.revoked,
+                    lifecycle_state=life.lifecycle_state,
+                    is_lifecycle_active=life.is_lifecycle_active,
+                    is_untrusted_data=trust.is_untrusted_data,
+                    trust_classification=trust.trust_classification,
+                    trust_label=trust.trust_label,
+                    is_operationally_eligible=life.is_lifecycle_active,
+                    eligibility_reason=None if life.is_lifecycle_active else "; ".join(life.reasons),
+                )
+                if ref.is_operationally_eligible:
+                    op_refs.append(ref)
+                elif include_historical:
+                    hist_refs.append(ref)
+
+        # 2. KnowledgeDocumentInput items
+        for doc in self._knowledge_documents:
+            bad_key = find_forbidden_knowledge_key(doc.model_dump(mode="python"))
+            if bad_key is not None:
+                warnings.append(f"KnowledgeDocument skipped due to forbidden key '{bad_key}'")
+                continue
+            meta = doc.metadata
+            ioc_hits = sorted(set(meta.ioc_refs) & matched_ioc_values)
+            mitre_hits = sorted(set(meta.mitre_techniques) & valid_mitre_ids)
+            if not ioc_hits and not mitre_hits:
+                continue
+            life = evaluate_ioc_observation_lifecycle(
+                is_expired=meta.is_expired,
+                revoked=meta.revoked,
+                reference_now_iso=eval_ts,
+            )
+            trust = classify_trust_metadata(meta.is_untrusted_data)
+            ref = KnowledgePlaybookCorrelationRef(
+                reference_kind="knowledge_document",
+                document_id=doc.document_id(),
+                title=meta.title,
+                domain=meta.domain.value,
+                source_id=meta.source_id,
+                source_version=meta.source_version,
+                source_uri=meta.source_uri,
+                match_strength=(
+                    MatchStrengthEnum.EXACT_IOC_MATCH
+                    if ioc_hits
+                    else MatchStrengthEnum.WEAK_CONTEXTUAL_ASSOCIATION
+                ),
+                matched_fields=(
+                    [f"knowledge_document.ioc_refs[{v}]" for v in ioc_hits]
+                    + [f"knowledge_document.mitre_techniques[{m}]" for m in mitre_hits]
+                ),
+                matched_on=ioc_hits or mitre_hits,
+                is_expired=life.is_expired,
+                revoked=life.revoked,
+                lifecycle_state=life.lifecycle_state,
+                is_lifecycle_active=life.is_lifecycle_active,
+                is_untrusted_data=trust.is_untrusted_data,
+                trust_classification=trust.trust_classification,
+                trust_label=trust.trust_label,
+                is_operationally_eligible=life.is_lifecycle_active,
+                eligibility_reason=None if life.is_lifecycle_active else "; ".join(life.reasons),
+            )
+            if ref.is_operationally_eligible:
+                op_refs.append(ref)
+            elif include_historical:
+                hist_refs.append(ref)
+
+        # 3. RAGRetrievedChunk items (preserving unknown `None` expiry/revocation & never dropping solely on `is_untrusted_data=False`)
+        combined_chunks = [*self._retrieved_chunks, *list(extra_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]]
+        seen_chunk_ids: Set[str] = set()
+        for ch in combined_chunks:
+            if ch.chunk_id in seen_chunk_ids:
+                continue
+            seen_chunk_ids.add(ch.chunk_id)
+            bad_key = find_forbidden_knowledge_key(ch.model_dump(mode="python"))
+            if bad_key is not None:
+                warnings.append(f"Retrieved chunk skipped due to forbidden key '{bad_key}'")
+                continue
+
+            ioc_hits = sorted(set(ch.ioc_refs) & matched_ioc_values)
+            mitre_hits = sorted(set(ch.mitre_techniques) & valid_mitre_ids)
+            if not ioc_hits and not mitre_hits:
+                continue
+
+            life = evaluate_ioc_observation_lifecycle(
+                is_expired=ch.is_expired,
+                revoked=ch.revoked,
+                reference_now_iso=eval_ts,
+            )
+            trust = classify_trust_metadata(ch.is_untrusted_data)
+            ref = KnowledgePlaybookCorrelationRef(
+                reference_kind="qdrant_chunk",
+                document_id=ch.document_id,
+                chunk_id=ch.chunk_id,
+                title=ch.title,
+                domain=ch.domain.value,
+                source_id=ch.source_id,
+                source_version=ch.source_version,
+                source_uri=ch.source_uri,
+                match_strength=(
+                    MatchStrengthEnum.EXACT_IOC_MATCH
+                    if ioc_hits
+                    else MatchStrengthEnum.WEAK_CONTEXTUAL_ASSOCIATION
+                ),
+                matched_fields=(
+                    [f"qdrant_chunk.ioc_refs[{v}]" for v in ioc_hits]
+                    + [f"qdrant_chunk.mitre_techniques[{m}]" for m in mitre_hits]
+                ),
+                matched_on=ioc_hits or mitre_hits,
+                is_expired=life.is_expired,
+                revoked=life.revoked,
+                lifecycle_state=life.lifecycle_state,
+                is_lifecycle_active=life.is_lifecycle_active,
+                is_untrusted_data=trust.is_untrusted_data,
+                trust_classification=trust.trust_classification,
+                trust_label=trust.trust_label,
+                # Lifecycle eligibility follows strict expiry/revocation state without conflating `is_untrusted_data`
+                is_operationally_eligible=life.is_lifecycle_active,
+                eligibility_reason=None if life.is_lifecycle_active else "; ".join(life.reasons),
+            )
+            if ref.is_operationally_eligible:
+                op_refs.append(ref)
+            elif include_historical:
+                hist_refs.append(ref)
+
+        return op_refs, hist_refs, warnings
+
+
+def _build_correlated_ioc_evidence(
+    assessment: MultiSourceIOCAssessment,
+    extracted_refs: Sequence[ExtractedObservableRef],
+) -> CorrelatedIOCEvidence:
+    matched_fields = sorted({r.field_path for r in extracted_refs})
+    orig_vals: List[str] = []
+    for r in extracted_refs:
+        if r.original_value not in orig_vals:
+            orig_vals.append(r.original_value)
+
+    provenance: List[IOCSourceProvenance] = []
+    seen_prov = set()
+    mitre_set: Set[str] = set()
+    life_states: List[LifecycleStateEnum] = []
+
+    for obs in assessment.observations:
+        p = obs.provenance
+        pk = (p.source_id, p.feed_batch_id, p.external_record_id, p.evidence_hash)
+        if pk not in seen_prov and len(provenance) < 32:
+            seen_prov.add(pk)
+            provenance.append(p)
+        mitre_set.update(obs.related_mitre_techniques)
+        if obs.lifecycle.lifecycle_state not in life_states:
+            life_states.append(obs.lifecycle.lifecycle_state)
+
+    combined_expired = _combine_optional_bool(
+        [o.lifecycle.is_expired for o in assessment.observations], target_bad=True
+    )
+    combined_revoked = _combine_optional_bool(
+        [o.lifecycle.revoked for o in assessment.observations], target_bad=True
+    )
+    is_priv = any(o.is_private_or_reserved is True for o in assessment.observations) or any(
+        r.is_private_or_reserved is True for r in extracted_refs
+    )
+    reserved_guard = any(o.reserved_guard_applied for o in assessment.observations)
+
+    return CorrelatedIOCEvidence(
+        ioc_id=assessment.ioc_id,
+        ioc_type=assessment.ioc_type,
+        canonical_value=assessment.canonical_value,
+        match_strength=MatchStrengthEnum.EXACT_IOC_MATCH,
+        matched_fields=matched_fields,
+        matched_original_values=orig_vals,
+        source_ids=list(assessment.source_ids),
+        provenance=provenance,
+        source_observations=list(assessment.observations),
+        agreement_status=assessment.agreement_status,
+        conflicts=list(assessment.conflicts),
+        effective_verdict=assessment.effective_verdict,
+        effective_confidence=assessment.effective_confidence,
+        confidence_range=assessment.confidence_range,
+        is_private_or_reserved=is_priv,
+        reserved_guard_applied=reserved_guard,
+        lifecycle_states=life_states,
+        is_expired=combined_expired,
+        revoked=combined_revoked,
+        is_lifecycle_active=assessment.is_lifecycle_active,
+        is_historical=assessment.is_historical,
+        trust_classifications=list(assessment.trust_classifications),
+        trust_label=_summarize_trust_label(assessment.trust_classifications),
+        # Untrusted or unverified external evidence is never auto-certified as trusted curated intel
+        is_trusted_curated=False,
+        is_operationally_eligible=assessment.is_operationally_eligible,
+        eligibility_reasons=list(assessment.eligibility_reasons),
+        related_mitre_techniques=sorted(mitre_set)[:32],
+    )

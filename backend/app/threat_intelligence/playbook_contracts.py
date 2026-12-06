@@ -1121,6 +1121,13 @@ class CuratedPlaybookCorpusService:
                 return rec
         return None
 
+    def list_playbooks(self) -> List[CuratedThreatPlaybookRecord]:
+        """Return deterministically ordered validated playbooks indexed in the corpus."""
+        return sorted(
+            self._playbooks_by_doc_id.values(),
+            key=lambda rec: (rec.playbook_id, rec.document_id),
+        )
+
     def ingest_playbooks(
         self,
         raw_items: Sequence[Any],

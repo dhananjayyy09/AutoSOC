@@ -773,6 +773,7 @@ class ThreatIntelKnowledgeIngestionService:
             adapter if adapter is not None else JsonIOCFeedAdapter()
         )
         self._iocs: Dict[str, CanonicalIOCRecord] = {}
+        self._source_observations: Dict[str, List[CanonicalIOCRecord]] = {}
         self._seen_batch_hashes: Set[str] = set()
         self._source_statuses: Dict[str, ThreatIntelSourceStatusDTO] = {
             src.source_id: ThreatIntelSourceStatusDTO(
@@ -804,6 +805,41 @@ class ThreatIntelKnowledgeIngestionService:
 
     def get_ioc(self, ioc_id: str) -> Optional[CanonicalIOCRecord]:
         return self._iocs.get(ioc_id)
+
+    def get_source_observations(self, ioc_id: str) -> List[CanonicalIOCRecord]:
+        """Return un-merged per-source IOC observations preserved in ingestion order."""
+        return list(self._source_observations.get(ioc_id, ()))
+
+    def list_all_source_observations(self) -> List[CanonicalIOCRecord]:
+        """Return all un-merged per-source IOC observations ordered deterministically."""
+        ordered: List[CanonicalIOCRecord] = []
+        for ioc_id in sorted(self._source_observations.keys()):
+            ordered.extend(self._source_observations[ioc_id])
+        return ordered
+
+    def _record_source_observation(self, canon: CanonicalIOCRecord) -> None:
+        obs_list = self._source_observations.setdefault(canon.ioc_id, [])
+        key = (
+            canon.source_id,
+            canon.verdict.value,
+            canon.first_seen,
+            canon.last_seen,
+            canon.expires_at,
+            canon.provenance[0].evidence_hash if canon.provenance else "",
+        )
+        for existing in obs_list:
+            existing_key = (
+                existing.source_id,
+                existing.verdict.value,
+                existing.first_seen,
+                existing.last_seen,
+                existing.expires_at,
+                existing.provenance[0].evidence_hash if existing.provenance else "",
+            )
+            if existing_key == key:
+                return
+        if len(obs_list) < 64:
+            obs_list.append(canon)
 
     def _update_source_status(
         self,
@@ -1012,6 +1048,7 @@ class ThreatIntelKnowledgeIngestionService:
                 )
                 continue
 
+            self._record_source_observation(canon)
             if canon.ioc_id in self._iocs:
                 canon = merge_ioc_records(
                     self._iocs[canon.ioc_id],
