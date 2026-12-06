@@ -9,12 +9,14 @@ and local model inference (no OpenAI integration, no silent random vectors).
 from __future__ import annotations
 
 import asyncio
+from enum import Enum
 import hashlib
 import math
 import time
-from typing import Any, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import httpx
+from pydantic import BaseModel, ConfigDict
 
 from app.core.config import settings
 from app.knowledge.contracts import (
@@ -27,6 +29,44 @@ from app.knowledge.contracts import (
     EmbeddingUnavailableError,
 )
 from app.llm.schemas import sanitize_base_url
+from app.threat_intelligence.provider_contract import _scrub_secret_text
+
+# Documented reference target dimensions for optional local Ollama embedding models.
+# IMPORTANT: Runtime ingestion NEVER infers vector dimension solely from model name;
+# actual output dimensions must match QdrantCollectionConfig and pass validate_embedding_vectors().
+KNOWN_OLLAMA_EMBEDDING_DIMENSIONS: Dict[str, int] = {
+    "all-minilm": 384,
+    "nomic-embed-text": 768,
+}
+
+
+class EmbeddingCompatibilityStatusEnum(str, Enum):
+    """Explicit readiness and dimension verification status for embedding configuration."""
+
+    DISABLED = "disabled"
+    UNCONFIGURED = "unconfigured"
+    CONFIGURED_UNPROBED = "configured_unprobed"
+    COMPATIBLE = "compatible"
+    DIMENSION_MISMATCH = "dimension_mismatch"
+    TIMEOUT = "timeout"
+    UNAVAILABLE = "unavailable"
+    ERROR = "error"
+
+
+class EmbeddingCompatibilityReport(BaseModel):
+    """Evidence-based report summarizing configured vs verified embedding dimensions."""
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    status: EmbeddingCompatibilityStatusEnum
+    rag_enabled: bool
+    provider_id: str
+    model_name: str
+    configured_dimension: int
+    observed_dimension: Optional[int] = None
+    documented_reference_dimension: Optional[int] = None
+    verified_via_live_probe: bool = False
+    message: str
 
 
 def validate_embedding_vectors(
@@ -313,3 +353,145 @@ def build_embedding_adapter(
             max_batch_size=max_batch,
         )
     raise EmbeddingConfigurationError(f"Unsupported embedding provider: {provider!r}")
+
+
+def _lookup_documented_ollama_dimension(model_name: str) -> Optional[int]:
+    cleaned = str(model_name or "").strip().lower()
+    if not cleaned:
+        return None
+    base_name = cleaned.split(":", 1)[0]
+    return KNOWN_OLLAMA_EMBEDDING_DIMENSIONS.get(base_name)
+
+
+async def inspect_embedding_compatibility(
+    *,
+    settings_obj: Optional[Any] = None,
+    probe_live: bool = False,
+    probe_text: str = "autosoc embedding dimension verification",
+) -> EmbeddingCompatibilityReport:
+    """
+    Inspect configured embedding provider compatibility without assuming vector dimensions
+    solely from model name. Preserves disabled/unconfigured states with zero network calls.
+    """
+    cfg = settings_obj if settings_obj is not None else settings
+    rag_enabled = bool(getattr(cfg, "KNOWLEDGE_RAG_ENABLED", False))
+    provider = str(getattr(cfg, "KNOWLEDGE_EMBEDDING_PROVIDER", "unconfigured") or "unconfigured").strip().lower()
+    model = str(getattr(cfg, "KNOWLEDGE_EMBEDDING_MODEL", "") or "").strip()
+    configured_dim = int(getattr(cfg, "KNOWLEDGE_EMBEDDING_DIMENSION", 384))
+    doc_ref_dim = _lookup_documented_ollama_dimension(model) if provider == "local_ollama" else None
+
+    if not rag_enabled:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.DISABLED,
+            rag_enabled=False,
+            provider_id=provider,
+            model_name=model,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=False,
+            message="Knowledge RAG is disabled (KNOWLEDGE_RAG_ENABLED=False); no embedding calls permitted",
+        )
+
+    if provider == "unconfigured":
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.UNCONFIGURED,
+            rag_enabled=True,
+            provider_id="unconfigured",
+            model_name=model,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=None,
+            verified_via_live_probe=False,
+            message="Embedding provider is unconfigured (KNOWLEDGE_EMBEDDING_PROVIDER='unconfigured')",
+        )
+
+    try:
+        adapter = build_embedding_adapter(cfg, require_enabled=True)
+    except EmbeddingConfigurationError as exc:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.ERROR,
+            rag_enabled=True,
+            provider_id=provider,
+            model_name=model,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=False,
+            message=_scrub_secret_text(str(exc))[:256],
+        )
+
+    if adapter is None:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.UNCONFIGURED,
+            rag_enabled=True,
+            provider_id=provider,
+            model_name=model,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=False,
+            message="No embedding adapter could be built for current settings",
+        )
+
+    if not probe_live:
+        note = (
+            f"Documented reference for '{model}': {doc_ref_dim}d; live probe not run (dimension never assumed from name alone)"
+            if doc_ref_dim is not None
+            else "Adapter configured; live provider dimension probe not yet executed"
+        )
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.CONFIGURED_UNPROBED,
+            rag_enabled=True,
+            provider_id=adapter.provider_id,
+            model_name=adapter.model_name,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=False,
+            message=note,
+        )
+
+    try:
+        resp = await adapter.embed_texts([probe_text])
+    except EmbeddingDimensionMismatchError as exc:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.DIMENSION_MISMATCH,
+            rag_enabled=True,
+            provider_id=adapter.provider_id,
+            model_name=adapter.model_name,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=True,
+            message=_scrub_secret_text(str(exc))[:256],
+        )
+    except EmbeddingTimeoutError as exc:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.TIMEOUT,
+            rag_enabled=True,
+            provider_id=adapter.provider_id,
+            model_name=adapter.model_name,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=True,
+            message=_scrub_secret_text(str(exc))[:256],
+        )
+    except EmbeddingUnavailableError as exc:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.UNAVAILABLE,
+            rag_enabled=True,
+            provider_id=adapter.provider_id,
+            model_name=adapter.model_name,
+            configured_dimension=configured_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=True,
+            message=_scrub_secret_text(str(exc))[:256],
+        )
+
+    observed = len(resp.vectors[0]) if resp.vectors else 0
+    return EmbeddingCompatibilityReport(
+        status=EmbeddingCompatibilityStatusEnum.COMPATIBLE,
+        rag_enabled=True,
+        provider_id=resp.provider_id,
+        model_name=resp.model_name,
+        configured_dimension=configured_dim,
+        observed_dimension=observed,
+        documented_reference_dimension=doc_ref_dim,
+        verified_via_live_probe=not resp.is_deterministic_fixture,
+        message=f"Verified embedding dimension {observed} matches configured dimension {configured_dim}",
+    )

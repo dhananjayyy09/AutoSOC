@@ -228,30 +228,47 @@ try:
             "build_ti_cache_key",
         ]
     )
-    from app.threat_intelligence.feed_contracts import (
-        IOCRecord,
-        MITRETacticRef,
-        MITRETechniqueRef,
-        SourceProvenance,
-        ThreatIntelIngestionResult,
-        ThreatIntelIngestionStatusEnum,
-        ThreatIntelSourceMetadata,
-        ThreatIntelSourceTypeEnum,
-        ThreatIntelTrustLevelEnum,
-    )
-
-    __all__.extend(
-        [
-            "IOCRecord",
-            "MITRETacticRef",
-            "MITRETechniqueRef",
-            "SourceProvenance",
-            "ThreatIntelIngestionResult",
-            "ThreatIntelIngestionStatusEnum",
-            "ThreatIntelSourceMetadata",
-            "ThreatIntelSourceTypeEnum",
-            "ThreatIntelTrustLevelEnum",
-        ]
-    )
 except ImportError:
     pass
+
+from app.threat_intelligence.feed_contracts import (
+    IOCRecord,
+    MITRETacticRef,
+    MITRETechniqueRef,
+    SourceProvenance,
+    ThreatIntelIngestionResult,
+    ThreatIntelIngestionStatusEnum,
+    ThreatIntelSourceMetadata,
+    ThreatIntelSourceTypeEnum,
+    ThreatIntelTrustLevelEnum,
+)
+from app.threat_intelligence.staged_ingestion import (
+    CsvIOCFeedAdapter,
+    CuratedFeedFormatEnum,
+    LocalCuratedFeedAdapter,
+    MitreBundleFormatEnum,
+    StagedFeedOutcome,
+    StagedMitreIngestionOutcome,
+    StagedTIIngestionPipeline,
+)
+
+__all__.extend(
+    [
+        "CsvIOCFeedAdapter",
+        "CuratedFeedFormatEnum",
+        "IOCRecord",
+        "LocalCuratedFeedAdapter",
+        "MITRETacticRef",
+        "MITRETechniqueRef",
+        "MitreBundleFormatEnum",
+        "SourceProvenance",
+        "StagedFeedOutcome",
+        "StagedMitreIngestionOutcome",
+        "StagedTIIngestionPipeline",
+        "ThreatIntelIngestionResult",
+        "ThreatIntelIngestionStatusEnum",
+        "ThreatIntelSourceMetadata",
+        "ThreatIntelSourceTypeEnum",
+        "ThreatIntelTrustLevelEnum",
+    ]
+)

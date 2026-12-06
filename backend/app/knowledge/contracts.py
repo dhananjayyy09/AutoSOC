@@ -722,3 +722,63 @@ class RAGRetrievalResult(BaseModel):
     error_message: Optional[str] = Field(default=None, max_length=256)
     duration_ms: float = Field(default=0.0, ge=0.0)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+
+
+class KnowledgeDiagnosticsStateEnum(str, Enum):
+    """Explicit operational states returned by read-only Qdrant diagnostics."""
+
+    DISABLED = "disabled"
+    UNCONFIGURED = "unconfigured"
+    HEALTHY = "healthy"
+    MISSING = "missing"
+    MISMATCH = "mismatch"
+    TIMEOUT = "timeout"
+    UNAVAILABLE = "unavailable"
+
+
+class KnowledgeCollectionDiagnostics(BaseModel):
+    """
+    Sanitized read-only collection status snapshot. Never mutates Qdrant state and never
+    exposes vector arrays, point payloads, or raw telemetry.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: KnowledgeDiagnosticsStateEnum
+    diagnostic_code: str = Field(min_length=1, max_length=64)
+    rag_enabled: bool
+    collection_name: str
+    exists: Optional[bool] = None
+    expected_vector_size: int = Field(ge=1, le=4096)
+    expected_distance: EmbeddingDistanceEnum
+    actual_vector_size: Optional[int] = None
+    actual_distance: Optional[str] = None
+    points_count: Optional[int] = Field(default=None, ge=0)
+    collection_version: str = DEFAULT_COLLECTION_VERSION
+    message: str = Field(max_length=256)
+    checked_at: str = Field(default_factory=_utc_now_iso)
+
+    @field_validator("message")
+    @classmethod
+    def _scrub_diag_message(cls, value: str) -> str:
+        return _scrub_secret_text(value)[:256]
+
+
+class KnowledgeCollectionsOverview(BaseModel):
+    """Read-only overview of Qdrant collections exposing sanitized names & statuses only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: KnowledgeDiagnosticsStateEnum
+    diagnostic_code: str = Field(min_length=1, max_length=64)
+    rag_enabled: bool
+    collection_names: List[str] = Field(default_factory=list)
+    collection_count: int = Field(default=0, ge=0)
+    collections: List[KnowledgeCollectionDiagnostics] = Field(default_factory=list)
+    message: str = Field(max_length=256)
+    checked_at: str = Field(default_factory=_utc_now_iso)
+
+    @field_validator("message")
+    @classmethod
+    def _scrub_overview_message(cls, value: str) -> str:
+        return _scrub_secret_text(value)[:256]

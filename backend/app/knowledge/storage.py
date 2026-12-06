@@ -14,16 +14,20 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 import httpx
 from qdrant_client.http import models as qm
-from qdrant_client.http.exceptions import ResponseHandlingException
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from app.core.config import settings
+from app.events.validation import has_unsafe_control_chars
 from app.knowledge.contracts import (
     DEFAULT_COLLECTION_VERSION,
     DEFAULT_TENANT_ID,
     EmbeddingDistanceEnum,
     KnowledgeChunk,
+    KnowledgeCollectionDiagnostics,
     KnowledgeCollectionMismatchError,
     KnowledgeCollectionStatus,
+    KnowledgeCollectionsOverview,
+    KnowledgeDiagnosticsStateEnum,
     KnowledgeDomainEnum,
     KnowledgeStorageTimeoutError,
     KnowledgeStorageUnavailableError,
@@ -34,6 +38,7 @@ from app.knowledge.contracts import (
 )
 from app.knowledge.embeddings import validate_embedding_vectors
 from app.services.qdrant_client import QdrantService, qdrant_service
+from app.threat_intelligence.provider_contract import _scrub_secret_text
 from app.threat_intelligence.schemas import contains_forbidden_ti_keys
 
 _DISTANCE_MAP = {
@@ -43,38 +48,59 @@ _DISTANCE_MAP = {
 }
 
 
+def _parse_int_field(raw: Any, *, field_name: str, require_positive: bool = False) -> Optional[int]:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise KnowledgeValidationError(f"Malformed Qdrant {field_name}: boolean not allowed")
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise KnowledgeValidationError(f"Malformed Qdrant {field_name}: expected integer") from exc
+    if require_positive and val <= 0:
+        raise KnowledgeValidationError(f"Malformed Qdrant {field_name}: must be positive")
+    if not require_positive and val < 0:
+        raise KnowledgeValidationError(f"Malformed Qdrant {field_name}: must be non-negative")
+    return val
+
+
 def _extract_vector_params(collection_info: Any) -> Tuple[Optional[int], Optional[str], Optional[int]]:
     """Inspect Qdrant CollectionInfo vector size, distance, and points count across SDK/HTTP."""
     if isinstance(collection_info, dict):
-        res = collection_info.get("result") or {}
-        cfg = res.get("config") or {}
-        params = cfg.get("params") or {}
-        vectors = params.get("vectors") or {}
-        size = vectors.get("size") if isinstance(vectors, dict) else None
-        dist = vectors.get("distance") if isinstance(vectors, dict) else None
-        points_cnt = res.get("points_count")
-        return (
-            int(size) if size is not None else None,
-            str(dist) if dist is not None else None,
-            int(points_cnt) if points_cnt is not None else None,
-        )
+        res = collection_info.get("result")
+        if not isinstance(res, dict):
+            raise KnowledgeValidationError("Malformed Qdrant collection payload: missing 'result' object")
+        cfg = res.get("config")
+        params = cfg.get("params") if isinstance(cfg, dict) else None
+        vectors = params.get("vectors") if isinstance(params, dict) else None
+        if not isinstance(vectors, dict):
+            raise KnowledgeValidationError("Malformed Qdrant collection payload: invalid vectors schema")
+        size = _parse_int_field(vectors.get("size"), field_name="vector_size", require_positive=True)
+        raw_dist = vectors.get("distance")
+        dist = str(raw_dist) if isinstance(raw_dist, str) and raw_dist.strip() else None
+        if raw_dist is not None and dist is None:
+            raise KnowledgeValidationError("Malformed Qdrant distance value")
+        points_cnt = _parse_int_field(res.get("points_count"), field_name="points_count", require_positive=False)
+        return size, dist, points_cnt
     cfg = getattr(collection_info, "config", None)
     params = getattr(cfg, "params", None) if cfg is not None else None
     vectors = getattr(params, "vectors", None) if params is not None else None
     if vectors is None:
         return None, None, None
-    size = getattr(vectors, "size", None)
-    dist = getattr(vectors, "distance", None)
-    if size is None and isinstance(vectors, dict):
-        size = vectors.get("size")
-        dist = vectors.get("distance")
-    dist_val = getattr(dist, "value", dist)
-    points_raw = getattr(collection_info, "points_count", None)
-    return (
-        int(size) if size is not None else None,
-        str(dist_val) if dist_val is not None else None,
-        int(points_raw) if points_raw is not None else None,
+    size_raw = getattr(vectors, "size", None)
+    dist_raw = getattr(vectors, "distance", None)
+    if size_raw is None and isinstance(vectors, dict):
+        size_raw = vectors.get("size")
+        dist_raw = vectors.get("distance")
+    dist_val = getattr(dist_raw, "value", dist_raw)
+    size = _parse_int_field(size_raw, field_name="vector_size", require_positive=True)
+    dist = str(dist_val) if dist_val is not None and str(dist_val).strip() else None
+    points_cnt = _parse_int_field(
+        getattr(collection_info, "points_count", None),
+        field_name="points_count",
+        require_positive=False,
     )
+    return size, dist, points_cnt
 
 
 def _build_qdrant_filter(filters: Optional[RAGMetadataFilter]) -> Optional[qm.Filter]:
@@ -184,7 +210,363 @@ class QdrantKnowledgeStore:
             async with httpx.AsyncClient(timeout=timeout) as http_client:
                 resp = await http_client.get(f"{base_url}/collections/{collection_name}")
                 resp.raise_for_status()
-                return _extract_vector_params(resp.json())
+                try:
+                    payload = resp.json()
+                except ValueError as exc:
+                    raise KnowledgeValidationError("Malformed JSON returned by Qdrant /collections") from exc
+                return _extract_vector_params(payload)
+
+    def _resolve_read_only_client_state(
+        self,
+        *,
+        cfg_obj: Any,
+        enabled_override: Optional[bool],
+    ) -> Tuple[Optional[KnowledgeDiagnosticsStateEnum], str, str, Any, bool]:
+        """
+        Determine disabled / unconfigured / unavailable / ready state before touching Qdrant.
+        """
+        rag_enabled = (
+            bool(enabled_override)
+            if enabled_override is not None
+            else bool(getattr(cfg_obj, "KNOWLEDGE_RAG_ENABLED", False))
+        )
+        if not rag_enabled:
+            return (
+                KnowledgeDiagnosticsStateEnum.DISABLED,
+                "rag_disabled",
+                "Knowledge RAG diagnostics disabled (KNOWLEDGE_RAG_ENABLED=False)",
+                None,
+                False,
+            )
+        host = str(getattr(cfg_obj, "QDRANT_HOST", "") or "").strip()
+        port_raw = getattr(cfg_obj, "QDRANT_PORT", 0)
+        port = int(port_raw) if isinstance(port_raw, int) and not isinstance(port_raw, bool) else 0
+        if self._qdrant is None or not host or port <= 0 or port > 65535:
+            return (
+                KnowledgeDiagnosticsStateEnum.UNCONFIGURED,
+                "qdrant_unconfigured",
+                "Qdrant host or port is not configured",
+                None,
+                True,
+            )
+        client = getattr(self._qdrant, "client", None)
+        if client is None:
+            diag = getattr(self._qdrant, "diagnostics", None)
+            last_cat = diag.get("last_error_category") if isinstance(diag, dict) else None
+            consec = int(diag.get("consecutive_failures") or 0) if isinstance(diag, dict) else 0
+            if consec > 0 or last_cat in (
+                "dependency_connection_error",
+                "dependency_timeout",
+                "unexpected_internal_error",
+            ):
+                return (
+                    KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
+                    "qdrant_unavailable",
+                    "Qdrant client failed to connect or service is unreachable",
+                    None,
+                    True,
+                )
+            return (
+                KnowledgeDiagnosticsStateEnum.UNCONFIGURED,
+                "qdrant_client_uninitialized",
+                "Qdrant service client is uninitialized",
+                None,
+                True,
+            )
+        return None, "ok", "", client, True
+
+    async def get_collection_status(
+        self,
+        config: Optional[QdrantCollectionConfig] = None,
+        *,
+        settings_obj: Optional[Any] = None,
+        enabled: Optional[bool] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> KnowledgeCollectionDiagnostics:
+        """
+        Inspect one Qdrant collection cleanly without side effects (never creates,
+        upserts, or deletes collections or vectors; never returns vectors or payloads).
+        """
+        cfg_obj = settings_obj if settings_obj is not None else settings
+        target = config or QdrantCollectionConfig(
+            collection_name=str(getattr(cfg_obj, "KNOWLEDGE_QDRANT_COLLECTION", "autosoc_knowledge_v1")),
+            vector_size=int(getattr(cfg_obj, "KNOWLEDGE_EMBEDDING_DIMENSION", 384)),
+            collection_version=str(getattr(cfg_obj, "KNOWLEDGE_COLLECTION_VERSION", "1.0.0")),
+        )
+        pre_state, pre_code, pre_msg, client, rag_enabled = self._resolve_read_only_client_state(
+            cfg_obj=cfg_obj,
+            enabled_override=enabled,
+        )
+        if pre_state is not None:
+            return KnowledgeCollectionDiagnostics(
+                state=pre_state,
+                diagnostic_code=pre_code,
+                rag_enabled=rag_enabled,
+                collection_name=target.collection_name,
+                exists=None,
+                expected_vector_size=target.vector_size,
+                expected_distance=target.distance,
+                collection_version=target.collection_version,
+                message=pre_msg,
+            )
+
+        timeout = self._effective_timeout(timeout_seconds)
+        try:
+            collections_resp = await asyncio.wait_for(
+                client.get_collections(), timeout=timeout
+            )
+            collections_raw = getattr(collections_resp, "collections", None)
+            if not isinstance(collections_raw, (list, tuple)):
+                return KnowledgeCollectionDiagnostics(
+                    state=KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
+                    diagnostic_code="malformed_server_response",
+                    rag_enabled=True,
+                    collection_name=target.collection_name,
+                    exists=None,
+                    expected_vector_size=target.vector_size,
+                    expected_distance=target.distance,
+                    collection_version=target.collection_version,
+                    message="Malformed Qdrant get_collections response structure",
+                )
+            existing_names = {
+                getattr(c, "name", "")
+                for c in collections_raw
+                if isinstance(getattr(c, "name", None), str)
+            }
+            if target.collection_name not in existing_names:
+                return KnowledgeCollectionDiagnostics(
+                    state=KnowledgeDiagnosticsStateEnum.MISSING,
+                    diagnostic_code="collection_missing",
+                    rag_enabled=True,
+                    collection_name=target.collection_name,
+                    exists=False,
+                    expected_vector_size=target.vector_size,
+                    expected_distance=target.distance,
+                    collection_version=target.collection_version,
+                    message=f"Collection '{target.collection_name}' does not exist in Qdrant",
+                )
+
+            actual_size, actual_dist, points_cnt = await self._inspect_collection_info(
+                client, target.collection_name, timeout=timeout
+            )
+            valid_distances = {"cosine", "dot", "euclid"}
+            if (
+                actual_size is None
+                or actual_dist is None
+                or actual_dist.lower() not in valid_distances
+            ):
+                return KnowledgeCollectionDiagnostics(
+                    state=KnowledgeDiagnosticsStateEnum.MISMATCH,
+                    diagnostic_code="malformed_server_response",
+                    rag_enabled=True,
+                    collection_name=target.collection_name,
+                    exists=True,
+                    expected_vector_size=target.vector_size,
+                    expected_distance=target.distance,
+                    actual_vector_size=actual_size,
+                    actual_distance=actual_dist,
+                    points_count=points_cnt,
+                    collection_version=target.collection_version,
+                    message="Collection exists but server returned incomplete/malformed vector metadata",
+                )
+
+            if actual_size != target.vector_size:
+                return KnowledgeCollectionDiagnostics(
+                    state=KnowledgeDiagnosticsStateEnum.MISMATCH,
+                    diagnostic_code="vector_dimension_mismatch",
+                    rag_enabled=True,
+                    collection_name=target.collection_name,
+                    exists=True,
+                    expected_vector_size=target.vector_size,
+                    expected_distance=target.distance,
+                    actual_vector_size=actual_size,
+                    actual_distance=actual_dist,
+                    points_count=points_cnt,
+                    collection_version=target.collection_version,
+                    message=(
+                        f"Dimension mismatch: expected {target.vector_size}, found {actual_size}"
+                    ),
+                )
+
+            if actual_dist.lower() != target.distance.value.lower():
+                return KnowledgeCollectionDiagnostics(
+                    state=KnowledgeDiagnosticsStateEnum.MISMATCH,
+                    diagnostic_code="distance_metric_mismatch",
+                    rag_enabled=True,
+                    collection_name=target.collection_name,
+                    exists=True,
+                    expected_vector_size=target.vector_size,
+                    expected_distance=target.distance,
+                    actual_vector_size=actual_size,
+                    actual_distance=actual_dist,
+                    points_count=points_cnt,
+                    collection_version=target.collection_version,
+                    message=(
+                        f"Distance mismatch: expected {target.distance.value}, found {actual_dist}"
+                    ),
+                )
+
+            return KnowledgeCollectionDiagnostics(
+                state=KnowledgeDiagnosticsStateEnum.HEALTHY,
+                diagnostic_code="ok",
+                rag_enabled=True,
+                collection_name=target.collection_name,
+                exists=True,
+                expected_vector_size=target.vector_size,
+                expected_distance=target.distance,
+                actual_vector_size=actual_size,
+                actual_distance=actual_dist,
+                points_count=points_cnt,
+                collection_version=target.collection_version,
+                message="Collection healthy and vector parameters match configuration",
+            )
+        except (asyncio.TimeoutError, httpx.TimeoutException):
+            return KnowledgeCollectionDiagnostics(
+                state=KnowledgeDiagnosticsStateEnum.TIMEOUT,
+                diagnostic_code="qdrant_timeout",
+                rag_enabled=True,
+                collection_name=target.collection_name,
+                exists=None,
+                expected_vector_size=target.vector_size,
+                expected_distance=target.distance,
+                collection_version=target.collection_version,
+                message=f"Qdrant collection diagnostics timed out after {timeout:.1f}s",
+            )
+        except KnowledgeValidationError as exc:
+            return KnowledgeCollectionDiagnostics(
+                state=KnowledgeDiagnosticsStateEnum.MISMATCH,
+                diagnostic_code="malformed_server_response",
+                rag_enabled=True,
+                collection_name=target.collection_name,
+                exists=True,
+                expected_vector_size=target.vector_size,
+                expected_distance=target.distance,
+                collection_version=target.collection_version,
+                message=_scrub_secret_text(str(exc))[:256],
+            )
+        except (ResponseHandlingException, UnexpectedResponse, httpx.HTTPError, OSError, ConnectionError) as exc:
+            return KnowledgeCollectionDiagnostics(
+                state=KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
+                diagnostic_code="qdrant_unavailable",
+                rag_enabled=True,
+                collection_name=target.collection_name,
+                exists=None,
+                expected_vector_size=target.vector_size,
+                expected_distance=target.distance,
+                collection_version=target.collection_version,
+                message=_scrub_secret_text(f"Qdrant diagnostics unavailable ({type(exc).__name__})"),
+            )
+
+    async def list_knowledge_collections(
+        self,
+        *,
+        expected_configs: Sequence[QdrantCollectionConfig] = (),
+        settings_obj: Optional[Any] = None,
+        enabled: Optional[bool] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> KnowledgeCollectionsOverview:
+        """
+        List sanitized Qdrant collection names read-only and optionally check expected
+        collection configurations without ever creating collections or reading payloads.
+        """
+        cfg_obj = settings_obj if settings_obj is not None else settings
+        pre_state, pre_code, pre_msg, client, rag_enabled = self._resolve_read_only_client_state(
+            cfg_obj=cfg_obj,
+            enabled_override=enabled,
+        )
+        if pre_state is not None:
+            return KnowledgeCollectionsOverview(
+                state=pre_state,
+                diagnostic_code=pre_code,
+                rag_enabled=rag_enabled,
+                collection_names=[],
+                collection_count=0,
+                collections=[],
+                message=pre_msg,
+            )
+
+        timeout = self._effective_timeout(timeout_seconds)
+        try:
+            collections_resp = await asyncio.wait_for(
+                client.get_collections(), timeout=timeout
+            )
+            collections_raw = getattr(collections_resp, "collections", None)
+            if not isinstance(collections_raw, (list, tuple)):
+                return KnowledgeCollectionsOverview(
+                    state=KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
+                    diagnostic_code="malformed_server_response",
+                    rag_enabled=True,
+                    collection_names=[],
+                    collection_count=0,
+                    collections=[],
+                    message="Malformed Qdrant get_collections response structure",
+                )
+            names = sorted(
+                {
+                    str(getattr(c, "name", "")).strip()
+                    for c in collections_raw
+                    if isinstance(getattr(c, "name", None), str)
+                    and getattr(c, "name", "").strip()
+                    and not has_unsafe_control_chars(str(getattr(c, "name", "")))
+                }
+            )
+        except (asyncio.TimeoutError, httpx.TimeoutException):
+            return KnowledgeCollectionsOverview(
+                state=KnowledgeDiagnosticsStateEnum.TIMEOUT,
+                diagnostic_code="qdrant_timeout",
+                rag_enabled=True,
+                collection_names=[],
+                collection_count=0,
+                collections=[],
+                message=f"Qdrant list collections timed out after {timeout:.1f}s",
+            )
+        except (ResponseHandlingException, UnexpectedResponse, httpx.HTTPError, OSError, ConnectionError) as exc:
+            return KnowledgeCollectionsOverview(
+                state=KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
+                diagnostic_code="qdrant_unavailable",
+                rag_enabled=True,
+                collection_names=[],
+                collection_count=0,
+                collections=[],
+                message=_scrub_secret_text(f"Qdrant list collections unavailable ({type(exc).__name__})"),
+            )
+
+        statuses: List[KnowledgeCollectionDiagnostics] = []
+        for expected in expected_configs:
+            statuses.append(
+                await self.get_collection_status(
+                    expected,
+                    settings_obj=cfg_obj,
+                    enabled=True,
+                    timeout_seconds=timeout,
+                )
+            )
+
+        overall_state = KnowledgeDiagnosticsStateEnum.HEALTHY
+        overall_code = "ok"
+        if statuses:
+            priority = (
+                KnowledgeDiagnosticsStateEnum.TIMEOUT,
+                KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
+                KnowledgeDiagnosticsStateEnum.MISMATCH,
+                KnowledgeDiagnosticsStateEnum.MISSING,
+            )
+            for candidate_state in priority:
+                matched = next((s for s in statuses if s.state == candidate_state), None)
+                if matched is not None:
+                    overall_state = matched.state
+                    overall_code = matched.diagnostic_code
+                    break
+
+        return KnowledgeCollectionsOverview(
+            state=overall_state,
+            diagnostic_code=overall_code,
+            rag_enabled=True,
+            collection_names=names,
+            collection_count=len(names),
+            collections=statuses,
+            message=f"Found {len(names)} Qdrant collection(s) read-only",
+        )
 
     async def ensure_collection(
         self,

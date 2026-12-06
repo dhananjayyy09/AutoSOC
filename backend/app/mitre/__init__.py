@@ -40,6 +40,10 @@ from app.mitre.knowledge import (
     MitreValidationResult,
     build_default_tactic_fixtures,
 )
+from app.mitre.knowledge_adapter import (
+    MitreKnowledgeBatchIngestSummary,
+    MitreToKnowledgeAdapter,
+)
 
 __all__ = [
     "DEFAULT_FIXTURE_INGESTED_AT",
@@ -57,6 +61,7 @@ __all__ = [
     "MitreAttackKnowledgeBase",
     "MitreExternalReferenceDTO",
     "MitreIngestionReport",
+    "MitreKnowledgeBatchIngestSummary",
     "MitreKnowledgeChunkContract",
     "MitreKnowledgeProvenance",
     "MitreQuarantinedRecord",
@@ -65,6 +70,7 @@ __all__ = [
     "MitreTacticRecord",
     "MitreTechniqueDisplayDTO",
     "MitreTechniqueRecord",
+    "MitreToKnowledgeAdapter",
     "MitreValidationResult",
     "build_default_tactic_fixtures",
     "build_mitre_record_from_raw",

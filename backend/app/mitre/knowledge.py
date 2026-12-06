@@ -1404,42 +1404,17 @@ class MitreAttackKnowledgeBase:
         tenant_id: str = "default",
     ) -> Optional[Any]:
         """Convert validated ATT&CK record into DJ's `KnowledgeDocumentInput` for Qdrant RAG indexing."""
-        from app.knowledge.contracts import (
-            KnowledgeDomainEnum,
-            KnowledgeDocumentInput,
-            KnowledgeDocumentMetadata,
-        )
+        from app.mitre.knowledge_adapter import MitreToKnowledgeAdapter
 
-        rec = self.get_technique(technique_id)
-        if rec is None:
+        try:
+            canon_id = normalize_mitre_technique_id(technique_id)
+        except ValueError:
             return None
-        tactic_summary = ", ".join(
-            f"{tid} ({tname})" for tid, tname in zip(rec.tactics, rec.tactic_names)
-        )
-        body = (
-            f"MITRE ATT&CK {rec.technique_id}: {rec.name}\n\n"
-            f"Tactics: {tactic_summary}\n"
-            f"Description: {rec.description}"
-        )
-        return KnowledgeDocumentInput(
-            metadata=KnowledgeDocumentMetadata(
-                source_id=rec.provenance.source_id,
-                external_id=f"mitre:{rec.technique_id}:v{rec.source_version}",
-                title=f"MITRE ATT&CK {rec.technique_id}: {rec.name}",
-                domain=KnowledgeDomainEnum.MITRE_ATTACK,
-                source_uri=rec.external_reference,
-                tenant_id=tenant_id,
-                mitre_tactics=list(rec.tactics),
-                mitre_techniques=[rec.technique_id],
-                ioc_refs=list(rec.related_ioc_ids[:64]),
-                tags=list(rec.platforms[:16]),
-                collected_at=rec.provenance.ingested_at,
-                source_version=rec.source_version,
-                is_expired=False,
-                revoked=rec.revoked,
-                is_untrusted_data=True,
-            ),
-            content=body,
+        if self.get_technique(canon_id) is None:
+            return None
+        return MitreToKnowledgeAdapter(self).technique_to_knowledge_document(
+            canon_id,
+            tenant_id=tenant_id,
         )
 
     def to_knowledge_chunk(self, technique_id: str) -> Optional[MitreKnowledgeChunkContract]:
