@@ -1,18 +1,32 @@
 """
-AutoSOC - Redis-Backed API Rate-Limiting Dependency (Week 7 Days 44-45)
+AutoSOC - Redis-Backed API Rate-Limiting & Staged Event Auth Dependencies (Week 7 Days 44-47)
 
-Enforces bounded per-user / per-client rate limits (`REQ-RATE-002/004/005`)
-emitting HTTP 429 with explicit `Retry-After` header while failing open cleanly
-when Redis is unavailable without crashing endpoints.
+Enforces bounded per-user and per-IP rate limits (`REQ-RATE-002/004/005`)
+emitting HTTP 429 with explicit `Retry-After` header and sanitized audit events,
+while failing open cleanly when Redis is unavailable without crashing handlers.
+Also houses the staged `AUTH_ENFORCE_EVENT_ROUTES` dependencies for `/api/v1/events*`.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Header, HTTPException, Request, status
 
-from app.auth.rbac import AuthenticatedPrincipal, AuthRoleEnum, require_roles
+from app.audit.logger import emit_audit_event, safe_emit_audit_event
+from app.auth.rbac import (
+    ENRICHMENT_WRITE_ROLES,
+    INGESTION_ROLES,
+    READ_ACCESS_ROLES,
+    AuthenticatedPrincipal,
+    AuthRoleEnum,
+    TokenVerifierProtocol,
+    enforce_role_membership,
+    get_current_principal,
+    get_event_auth_enforced,
+    get_token_verifier,
+    require_roles,
+)
 from app.core.config import settings
 from app.services.redis_client import redis_service
 
@@ -20,6 +34,14 @@ from app.services.redis_client import redis_service
 def get_rate_limit_redis_service() -> Any:
     """FastAPI dependency provider for testability of Redis rate limiting."""
     return redis_service
+
+
+def _extract_client_scope_ip(request: Request) -> str:
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None) if client is not None else None
+    if isinstance(host, str) and host.strip():
+        return host.strip()[:64]
+    return "unknown"
 
 
 async def enforce_authenticated_rate_limit(
@@ -37,6 +59,58 @@ async def enforce_authenticated_rate_limit(
         window_seconds=60,
     )
     if not outcome.allowed:
+        cid = getattr(getattr(request, "state", None), "correlation_id", None)
+        safe_emit_audit_event(
+            emitter=emit_audit_event,
+            event_type="rate_limit.exceeded",
+            actor=principal.username,
+            actor_role=principal.role.value,
+            resource_type="endpoint",
+            resource_id=request.url.path,
+            action=request.method,
+            outcome="denied",
+            correlation_id=cid,
+            details={"scope_type": "authenticated_user", "limit": settings.WEEK7_RATE_LIMIT_PER_MINUTE},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded",
+            headers={"Retry-After": str(max(1, outcome.retry_after_seconds))},
+        )
+
+
+async def enforce_ip_rate_limit(
+    request: Request,
+    redis_client: Any,
+    *,
+    scope_prefix: str = "auth_login",
+    limit: Optional[int] = None,
+    window_seconds: int = 60,
+) -> None:
+    """Enforce bounded per-client-IP rate limit (e.g. 10/min on login/refresh routes)."""
+    if not settings.WEEK7_RATE_LIMIT_ENABLED:
+        return
+    effective_limit = int(limit if limit is not None else settings.WEEK7_AUTH_RATE_LIMIT_PER_MINUTE)
+    client_ip = _extract_client_scope_ip(request)
+    scope = f"{scope_prefix}:{client_ip}:{request.url.path}"
+    outcome = await redis_client.check_rate_limit(
+        scope,
+        limit=effective_limit,
+        window_seconds=window_seconds,
+    )
+    if not outcome.allowed:
+        cid = getattr(getattr(request, "state", None), "correlation_id", None)
+        safe_emit_audit_event(
+            emitter=emit_audit_event,
+            event_type="rate_limit.exceeded",
+            actor=None,
+            resource_type="endpoint",
+            resource_id=request.url.path,
+            action=request.method,
+            outcome="denied",
+            correlation_id=cid,
+            details={"scope_type": scope_prefix, "limit": effective_limit},
+        )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Rate limit exceeded",
@@ -59,3 +133,46 @@ def require_rate_limited_roles(
         return principal
 
     return _dependency
+
+
+def require_optional_rate_limited_roles(
+    *allowed_roles: AuthRoleEnum,
+) -> Callable[..., Optional[AuthenticatedPrincipal]]:
+    """
+    Staged authentication/RBAC dependency gated by `get_event_auth_enforced`
+    (`AUTH_ENFORCE_EVENT_ROUTES`). When disabled (default), returns `None` for
+    Day 27 compatibility; when enabled, enforces verified bearer auth, role
+    membership, and Redis rate limiting fail-closed.
+    """
+    allowed_set = frozenset(allowed_roles)
+
+    async def _optional_dependency(
+        request: Request,
+        authorization: Optional[str] = Header(default=None),
+        verifier: Optional[TokenVerifierProtocol] = Depends(get_token_verifier),
+        auth_enforced: bool = Depends(get_event_auth_enforced),
+        redis_client: Any = Depends(get_rate_limit_redis_service),
+    ) -> Optional[AuthenticatedPrincipal]:
+        if not auth_enforced:
+            return None
+        principal = await get_current_principal(
+            request,
+            authorization=authorization,
+            verifier=verifier,
+        )
+        enforce_role_membership(request, principal, allowed_set)
+        await enforce_authenticated_rate_limit(request, principal, redis_client)
+        return principal
+
+    return _optional_dependency
+
+
+require_optional_event_read_principal = require_optional_rate_limited_roles(
+    *READ_ACCESS_ROLES
+)
+require_optional_event_ingest_principal = require_optional_rate_limited_roles(
+    *INGESTION_ROLES
+)
+require_optional_event_enrich_principal = require_optional_rate_limited_roles(
+    *ENRICHMENT_WRITE_ROLES
+)

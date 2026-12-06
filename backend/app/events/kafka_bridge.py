@@ -765,4 +765,19 @@ class KafkaIngestionBridge:
                 _ = task.exception()
 
 
+def build_kafka_ingestion_bridge_from_settings(
+    settings_obj: Optional[Any] = None,
+    **kwargs: Any,
+) -> KafkaIngestionBridge:
+    """
+    Construct a `KafkaIngestionBridge` wired with the guarded Sigma / Alert orchestration
+    hook resolved from settings (remains `detection_hook=None` when disabled).
+    """
+    if "detection_hook" not in kwargs:
+        from app.detection.sigma_factory import resolve_safe_runtime_detection_hook
+
+        kwargs["detection_hook"] = resolve_safe_runtime_detection_hook(settings_obj)
+    return KafkaIngestionBridge(**kwargs)
+
+
 kafka_ingestion_bridge = KafkaIngestionBridge()

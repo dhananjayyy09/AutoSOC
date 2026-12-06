@@ -46,7 +46,11 @@ from app.events.normalizer import (
     _normalize_secret_key_name,
     redact_sensitive_text,
 )
-from app.events.protocols import DetectionEngineProtocol, FeatureExtractorProtocol
+from app.events.protocols import (
+    AlertOrchestrationHookProtocol,
+    DetectionEngineProtocol,
+    FeatureExtractorProtocol,
+)
 from app.events.schemas import NormalizationStatusEnum
 from app.events.validation import _UNSAFE_CONTROL_CHAR_RE
 
@@ -631,9 +635,11 @@ class DetectionResultPipelineService:
         *,
         feature_extractor: Optional[FeatureExtractorProtocol] = None,
         detector: Optional[DetectionEngineProtocol] = None,
+        alert_orchestrator: Optional[AlertOrchestrationHookProtocol] = None,
     ) -> None:
         self._feature_extractor = feature_extractor
         self._detector = detector
+        self._alert_orchestrator = alert_orchestrator
 
     async def process_normalized_event(
         self,
@@ -643,6 +649,8 @@ class DetectionResultPipelineService:
         """
         Evaluate a persisted NormalizedEvent cleanly and persist any valid
         DetectionResult findings without mutating normalized or raw rows.
+        When an `alert_orchestrator` is explicitly wired, converts persisted
+        findings downstream into Alerts/Incidents with strict failure isolation.
         """
         if (
             normalized_event is None
@@ -667,7 +675,13 @@ class DetectionResultPipelineService:
                 "results": [],
             }
 
+        from app.alerts.orchestrator import (
+            _safe_session_rollback,
+            snapshot_normalized_event_for_alerting,
+        )
+
         event_dict = normalized_event_to_pipeline_dict(normalized_event)
+        norm_snapshot = snapshot_normalized_event_for_alerting(normalized_event)
         features: Dict[str, Any] = {}
         if self._feature_extractor is not None:
             try:
@@ -723,9 +737,32 @@ class DetectionResultPipelineService:
         persisted, created_count, dedup_count = await persist_detection_results_batch(
             session, records
         )
-        return {
+        result_dtos = [to_detection_result_dto(r) for r in persisted]
+        response: Dict[str, Any] = {
             "status": "persisted",
             "created": created_count,
             "deduplicated": dedup_count,
-            "results": [to_detection_result_dto(r) for r in persisted],
+            "results": result_dtos,
         }
+
+        if self._alert_orchestrator is not None and persisted:
+            try:
+                orchestration_summary = await self._alert_orchestrator.orchestrate_detection_results(
+                    session,
+                    persisted,
+                    norm_snapshot,
+                )
+            except Exception as exc:
+                await _safe_session_rollback(session)
+                logger.warning(
+                    "Downstream Alert/Incident orchestration failed cleanly (%s); DetectionResults preserved.",
+                    type(exc).__name__,
+                )
+                orchestration_summary = {
+                    "status": "failed",
+                    "error_type": type(exc).__name__,
+                    "processed_detections": len(persisted),
+                }
+            response["alert_orchestration"] = orchestration_summary
+
+        return response
