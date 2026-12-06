@@ -18,6 +18,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 from app.core.logging import sanitize_log_text
 from app.core.threat_sanitization import (
     UntrustedTextFlags,
+    evaluate_retrieved_chunk_operational_eligibility,
     find_forbidden_knowledge_key,
     normalize_tag_list,
     normalize_utc_timestamp_strict,
@@ -524,19 +525,41 @@ def _compute_observation_id(
     return f"obs_{digest[:28]}"
 
 
+def evaluate_observation_operational_eligibility(
+    obs: IOCSourceObservation,
+) -> Tuple[bool, Optional[str]]:
+    """
+    Shared authoritative operational eligibility evaluation delegating to
+    `evaluate_retrieved_chunk_operational_eligibility`:
+      is_expired == False AND revoked == False AND is_untrusted_data == False
+      AND valid lifecycle timestamps AND non-empty attribution.
+    """
+    if not obs.lifecycle.is_lifecycle_active:
+        reason = "; ".join(obs.lifecycle.reasons) or "IOC lifecycle state is not active"
+        return False, reason
+    return evaluate_retrieved_chunk_operational_eligibility(
+        is_expired=obs.lifecycle.is_expired,
+        revoked=obs.lifecycle.revoked,
+        is_untrusted_data=obs.is_untrusted_data,
+        source_id=obs.source_id,
+        collected_at=obs.provenance.ingested_at,
+    )
+
+
 def _observation_from_canonical(
     canon: CanonicalIOCRecord,
     *,
     reference_now_iso: Optional[str] = None,
 ) -> IOCSourceObservation:
-    """Adapt an existing `CanonicalIOCRecord` preserving explicit vs missing expiry metadata."""
+    """Adapt an existing `CanonicalIOCRecord` preserving explicit vs missing expiry & revocation."""
     # Preserve unknown expiration if CanonicalIOCRecord lacked `expires_at`
     raw_is_expired: Optional[bool] = (
         canon.is_expired if canon.expires_at is not None else None
     )
-    # CanonicalIOCRecord represents pre-Day-55 curated/ingested feed items lacking a `revoked` column;
-    # keep explicit `False` when expired metadata is present cleanly while leaving raw dicts strict.
-    raw_revoked: Optional[bool] = False if canon.expires_at is not None else None
+    # Strictly preserve revocation metadata without inferring False from `expires_at`
+    raw_revoked: Optional[bool] = _validate_strict_optional_bool(
+        getattr(canon, "revoked", None), field_name="revoked"
+    )
 
     lifecycle = evaluate_ioc_observation_lifecycle(
         first_seen=canon.first_seen,
@@ -1026,15 +1049,17 @@ class IOCObservationRegistry:
         confidence_range: Optional[Tuple[float, float]] = None
         effective_severity: Optional[int] = None
 
-        if not active_obs:
-            agreement = MultiSourceAgreementEnum.NO_ACTIVE_SOURCES
-            if not eligibility_reasons:
-                eligibility_reasons.append("No active non-expired, non-revoked observations available")
-        elif has_op_conflict:
+        if has_op_conflict:
             agreement = MultiSourceAgreementEnum.CONFLICTING
             eligibility_reasons.append(
                 "Cross-source verdict or lifecycle conflict exposed conservatively (no arbitrary precedence)"
             )
+            if not active_obs and not eligibility_reasons:
+                eligibility_reasons.append("No active non-expired, non-revoked observations available")
+        elif not active_obs:
+            agreement = MultiSourceAgreementEnum.NO_ACTIVE_SOURCES
+            if not eligibility_reasons:
+                eligibility_reasons.append("No active non-expired, non-revoked observations available")
         else:
             unique_sources = sorted({o.source_id for o in active_obs})
             agreement = (
@@ -1057,7 +1082,15 @@ class IOCObservationRegistry:
             {o.trust.trust_classification for o in re_evaluated},
             key=lambda x: x.value,
         )
-        is_op_eligible = bool(active_obs) and not has_op_conflict
+        all_active_trusted_and_eligible = bool(active_obs)
+        for o in active_obs:
+            obs_ok, obs_reason = evaluate_observation_operational_eligibility(o)
+            if not obs_ok:
+                all_active_trusted_and_eligible = False
+                if obs_reason:
+                    eligibility_reasons.append(obs_reason)
+
+        is_op_eligible = bool(active_obs) and (not has_op_conflict) and all_active_trusted_and_eligible
         head = re_evaluated[0]
         return MultiSourceIOCAssessment(
             ioc_id=head.ioc_id,

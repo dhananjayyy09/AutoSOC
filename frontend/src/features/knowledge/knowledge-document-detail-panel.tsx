@@ -475,8 +475,10 @@ export function KnowledgeDocumentDetailPanel({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-[11px] text-muted-foreground">
-                        Chunk {chunk.chunk_index + 1} / {chunk.total_chunks} · Score:{" "}
-                        {chunk.score.toFixed(2)}
+                        Chunk {chunk.chunk_index + 1}
+                        {typeof chunk.total_chunks === "number" ? ` / ${chunk.total_chunks}` : ""}
+                        {typeof chunk.score === "number" ? ` · Score: ${chunk.score.toFixed(2)}` : ""}
+                        {chunk.qdrant_sync_status ? ` · Sync: ${chunk.qdrant_sync_status}` : ""}
                       </span>
                       <ProvenanceLifecycleBadges
                         isExpired={chunk.is_expired}
@@ -489,9 +491,25 @@ export function KnowledgeDocumentDetailPanel({
                         compact
                       />
                     </div>
-                    <p className="break-words whitespace-pre-wrap font-mono text-[11px] text-foreground">
-                      {chunk.text}
-                    </p>
+                    {chunk.text ? (
+                      <p className="break-words whitespace-pre-wrap font-mono text-[11px] text-foreground">
+                        {chunk.text}
+                      </p>
+                    ) : (
+                      <p className="break-all font-mono text-[11px] text-muted-foreground">
+                        {[
+                          chunk.qdrant_collection ? `Collection: ${chunk.qdrant_collection}` : null,
+                          chunk.embedding_model ? `Model: ${chunk.embedding_model}` : null,
+                          typeof chunk.vector_size === "number" ? `${chunk.vector_size}d` : null,
+                          typeof chunk.char_start === "number" && typeof chunk.char_end === "number"
+                            ? `Span ${chunk.char_start}..${chunk.char_end}`
+                            : null,
+                          chunk.chunk_sha256 ? `SHA256: ${chunk.chunk_sha256}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || `Chunk ID: ${chunk.chunk_id}`}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

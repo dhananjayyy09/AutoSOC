@@ -226,7 +226,7 @@ describe("Day 54-55 Phase 3 Cross-Route Navigation, Security Hardening, Failure 
     expect(normalizedDoc?.unsafe_url_blocked).toBe(true)
     expect(normalizedDoc?.curated_source_uri).toBe("curated://mitre/t1059.001")
     expect(normalizedDoc?.chunks[0]?.curated_source_uri).toBe("curated://mitre/t1059.001")
-    expect(normalizedDoc?.chunks[0]?.is_operational_eligible).toBe(true)
+    expect(normalizedDoc?.chunks[0]?.is_operational_eligible).toBe(false)
     expect(normalizedDoc?.is_operational_eligible).toBe(false)
     const unknownFlagDoc = normalizeKnowledgeDocumentRecord({
       document_id: "doc-unknown-flags",
@@ -237,7 +237,7 @@ describe("Day 54-55 Phase 3 Cross-Route Navigation, Security Hardening, Failure 
     expect(unknownFlagDoc?.is_expired).toBeNull()
     expect(unknownFlagDoc?.revoked).toBeNull()
     expect(unknownFlagDoc?.is_untrusted_data).toBeNull()
-    expect(unknownFlagDoc?.is_operational_eligible).toBeNull()
+    expect(unknownFlagDoc?.is_operational_eligible).toBe(false)
 
     // Render Knowledge detail panel and confirm inert rendering + blocked URL warning + separation of Trust/Lifecycle
     render(

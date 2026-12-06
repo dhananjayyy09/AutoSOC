@@ -235,26 +235,31 @@ def test_day54_read_only_detection_and_alert_correlation_non_mutating_and_explai
     assert "c2-beacon.example.invalid" in extracted_vals
     assert "sha256:" + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" in extracted_vals
 
-    # Exact IOC matches vs weak contextual playbook refs
+    # Exact IOC matches vs weak contextual playbook refs (synthetic fixtures carry is_untrusted_data=True ->
+    # lifecycle-active & retained in historical_or_ineligible_* rather than trusted operational intelligence)
     assert rep_det.has_exact_ioc_match is True
     assert rep_det.has_weak_contextual_only is False
-    assert len(rep_det.operationally_eligible_matches) == 4
-    by_val = {m.canonical_value: m for m in rep_det.operationally_eligible_matches}
+    assert rep_det.operationally_eligible_matches == []
+    by_val = {m.canonical_value: m for m in rep_det.historical_or_ineligible_matches}
     assert by_val["203.0.113.10"].match_strength == MatchStrengthEnum.EXACT_IOC_MATCH
     assert by_val["203.0.113.10"].matched_fields == ["detection.evidence[0].destination_ip"]
+    assert by_val["203.0.113.10"].is_lifecycle_active is True
+    assert by_val["203.0.113.10"].is_operationally_eligible is False
     assert by_val["c2-beacon.example.invalid"].matched_fields == ["detection.evidence[1].domain"]
     assert (
         by_val["https://downloads.example.invalid:8443/Stage2/Payload.ps1?Token=CaseSensitiveAbC"].matched_fields
         == ["detection.evidence[2].url"]
     )
-    # Untrusted synthetic external fixture is retained for analysis cleanly, NOT certified as trusted curated intel
+    # Untrusted synthetic external fixture is retained for analysis cleanly, NOT certified as trusted operational intel
     assert rep_det.trusted_operational_match_count == 0
     assert rep_det.untrusted_or_unknown_operational_match_count == 4
-    assert all(m.is_trusted_curated is False for m in rep_det.operationally_eligible_matches)
+    assert all(m.is_trusted_curated is False for m in rep_det.historical_or_ineligible_matches)
 
     # Playbook corpus references attached with explicit IOC vs MITRE match strength
-    pb_by_id = {r.playbook_id: r for r in rep_det.operationally_eligible_references}
+    pb_by_id = {r.playbook_id: r for r in rep_det.historical_or_ineligible_references}
     assert pb_by_id["pb_powershell_staging_t1059_001"].match_strength == MatchStrengthEnum.EXACT_IOC_MATCH
+    assert pb_by_id["pb_powershell_staging_t1059_001"].is_lifecycle_active is True
+    assert pb_by_id["pb_powershell_staging_t1059_001"].is_operationally_eligible is False
     assert pb_by_id["pb_lsass_credential_dump_t1003_001"].match_strength == MatchStrengthEnum.EXACT_IOC_MATCH
 
     # Now test AlertResponse including private IP guard (192.168.10.50 -> verdict UNKNOWN, confidence None)
@@ -286,7 +291,7 @@ def test_day54_read_only_detection_and_alert_correlation_non_mutating_and_explai
     assert weak_rep.rejected_mitre_ids == ["T9999"]
     assert all(
         r.match_strength == MatchStrengthEnum.WEAK_CONTEXTUAL_ASSOCIATION
-        for r in weak_rep.operationally_eligible_references
+        for r in weak_rep.historical_or_ineligible_references
     )
 
 
@@ -343,9 +348,11 @@ def test_day54_legacy_alert_and_enrichment_and_detection_response_compatibility(
 
     rep_legacy = correlator.correlate_alert(legacy_alert, enrichment=enrichment)
     assert rep_legacy.has_exact_ioc_match is True
-    assert rep_legacy.operationally_eligible_matches[0].matched_fields == [
+    assert rep_legacy.historical_or_ineligible_matches[0].matched_fields == [
         "enrichment.observables[0].normalized_value"
     ]
+    assert rep_legacy.historical_or_ineligible_matches[0].is_lifecycle_active is True
+    assert rep_legacy.historical_or_ineligible_matches[0].is_operationally_eligible is False
 
     det_resp = DetectionResponse(
         detection_id="88888888-8888-4888-8888-888888888888",
@@ -366,9 +373,11 @@ def test_day54_legacy_alert_and_enrichment_and_detection_response_compatibility(
     )
     rep_det_resp = correlator.correlate_detection(det_resp)
     assert rep_det_resp.has_exact_ioc_match is True
-    assert rep_det_resp.operationally_eligible_matches[0].canonical_value == "c2-beacon.example.invalid"
+    assert rep_det_resp.historical_or_ineligible_matches[0].canonical_value == "c2-beacon.example.invalid"
+    assert rep_det_resp.historical_or_ineligible_matches[0].is_lifecycle_active is True
+    assert rep_det_resp.historical_or_ineligible_matches[0].is_operationally_eligible is False
 
-    # AlertDetailResponse + KnowledgeDocumentInput + correlate_batch
+    # AlertDetailResponse + KnowledgeDocumentInput (trusted curated guidance) + correlate_batch
     alert_detail = AlertDetailResponse(
         **_make_sample_alert_response().model_dump(),
         linked_detection_result_ids=[det_resp.detection_id],
@@ -385,7 +394,7 @@ def test_day54_legacy_alert_and_enrichment_and_detection_response_compatibility(
             collected_at="2026-12-06T00:00:00Z",
             is_expired=False,
             revoked=False,
-            is_untrusted_data=True,
+            is_untrusted_data=False,
         ),
         content="Curated investigation steps for C2 DNS beaconing.",
     )
@@ -562,10 +571,14 @@ def test_day55_lifecycle_states_missing_flags_invalid_timestamps_and_trust_separ
     assert TrustClassificationEnum.TRUST_FLAG_FALSE in op_by_val["trust-false-active.example.invalid"].trust_classifications
     assert op_by_val["trust-false-active.example.invalid"].source_observations[0].trust.excluded_by_trust_flag is False
 
-    # Unknown trust retained actively (since lifecycle valid) & clearly labeled UNKNOWN_TRUST
-    assert "unknown-trust-active.example.invalid" in op_by_val
-    assert TrustClassificationEnum.UNKNOWN_TRUST in op_by_val["unknown-trust-active.example.invalid"].trust_classifications
-    assert op_by_val["unknown-trust-active.example.invalid"].source_observations[0].is_untrusted_data is None
+    # Unknown trust retained as lifecycle-active & clearly labeled UNKNOWN_TRUST, while failing closed
+    # on unified operational eligibility until explicitly verified as is_untrusted_data=False
+    assert "unknown-trust-active.example.invalid" not in op_by_val
+    assert "unknown-trust-active.example.invalid" in hist_by_val
+    assert hist_by_val["unknown-trust-active.example.invalid"].is_lifecycle_active is True
+    assert hist_by_val["unknown-trust-active.example.invalid"].is_operationally_eligible is False
+    assert TrustClassificationEnum.UNKNOWN_TRUST in hist_by_val["unknown-trust-active.example.invalid"].trust_classifications
+    assert hist_by_val["unknown-trust-active.example.invalid"].source_observations[0].is_untrusted_data is None
 
     # Missing lifecycle and revoked records NEVER enter operationally_eligible_matches
     assert "missing-lifecycle.example.invalid" not in op_by_val
@@ -575,10 +588,10 @@ def test_day55_lifecycle_states_missing_flags_invalid_timestamps_and_trust_separ
     assert "revoked-historical.example.invalid" in hist_by_val
     assert hist_by_val["revoked-historical.example.invalid"].revoked is True
 
-    # Operational-only mode (`include_historical=False`) omits historical/incomplete completely
+    # Operational-only mode (`include_historical=False`) omits historical/incomplete/unverified-trust completely
     rep_op_only = correlator.correlate_detection(det, include_historical=False, reference_now_iso=ref_now)
     assert len(rep_op_only.historical_or_ineligible_matches) == 0
-    assert len(rep_op_only.operationally_eligible_matches) == 2
+    assert len(rep_op_only.operationally_eligible_matches) == 1
 
 
 def test_day55_multi_source_agreement_disagreement_and_duplicate_preservation() -> None:
@@ -713,8 +726,11 @@ def test_day55_multi_source_agreement_disagreement_and_duplicate_preservation() 
     op_map = {m.canonical_value: m for m in rep.operationally_eligible_matches}
     hist_map = {m.canonical_value: m for m in rep.historical_or_ineligible_matches}
 
-    # Unanimous agreement: preserved duplicate_count=2 on feed_alpha & distinct timestamps on feed_beta
-    agreed = op_map["agreed.example.invalid"]
+    # Unanimous agreement across untrusted external sources: preserved lifecycle-active + conflict-free metrics
+    # (`duplicate_count=2`, distinct timestamps), while excluded from trusted operational intelligence per unified policy
+    agreed = hist_map["agreed.example.invalid"]
+    assert agreed.is_lifecycle_active is True
+    assert agreed.is_operationally_eligible is False
     assert agreed.agreement_status == MultiSourceAgreementEnum.UNANIMOUS_AGREEMENT
     assert agreed.effective_verdict == ObservableVerdictEnum.MALICIOUS
     assert agreed.effective_confidence == 0.80

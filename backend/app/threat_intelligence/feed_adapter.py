@@ -210,6 +210,7 @@ DEFAULT_SYNTHETIC_IOC_FIXTURES: Tuple[Dict[str, Any], ...] = (
         "related_mitre_techniques": ["T1071.001", "T1105"],
         "description": "Synthetic TEST-NET-3 C2 relay fixture demonstrating HTTP application-layer beaconing.",
         "evidence_summary": "Controlled RFC 5737 synthetic beacon fixture (T1071.001 / T1105).",
+        "revoked": False,
         "is_synthetic_fixture": True,
     },
     {
@@ -228,6 +229,7 @@ DEFAULT_SYNTHETIC_IOC_FIXTURES: Tuple[Dict[str, Any], ...] = (
         "related_mitre_techniques": ["T1573.002"],
         "description": "Synthetic RFC 3849 IPv6 documentation address used to verify canonical RFC 5952 compression.",
         "evidence_summary": "Controlled RFC 3849 IPv6 C2 staging fixture (T1573.002).",
+        "revoked": False,
         "is_synthetic_fixture": True,
     },
     {
@@ -246,6 +248,7 @@ DEFAULT_SYNTHETIC_IOC_FIXTURES: Tuple[Dict[str, Any], ...] = (
         "related_mitre_techniques": ["T1568.002", "T1071.004"],
         "description": "Synthetic RFC 2606 reserved .invalid domain linked to DGA and DNS C2 detection rules.",
         "evidence_summary": "Controlled .invalid domain fixture for DGA/DNS ATT&CK validation.",
+        "revoked": False,
         "is_synthetic_fixture": True,
     },
     {
@@ -264,6 +267,7 @@ DEFAULT_SYNTHETIC_IOC_FIXTURES: Tuple[Dict[str, Any], ...] = (
         "related_mitre_techniques": ["T1059.001", "T1105"],
         "description": "Synthetic PowerShell second-stage URL fixture verifying host lowercasing and case-sensitive path preservation.",
         "evidence_summary": "Controlled synthetic PowerShell delivery URL fixture.",
+        "revoked": False,
         "is_synthetic_fixture": True,
     },
     {
@@ -282,6 +286,7 @@ DEFAULT_SYNTHETIC_IOC_FIXTURES: Tuple[Dict[str, Any], ...] = (
         "related_mitre_techniques": ["T1003.001"],
         "description": "Inert SHA-256 empty-file digest used strictly as a synthetic credential-dumping payload hash fixture.",
         "evidence_summary": "Inert synthetic SHA-256 hash linked to T1003.001 LSASS Memory.",
+        "revoked": False,
         "is_synthetic_fixture": True,
     },
 )
@@ -596,6 +601,12 @@ def merge_ioc_records(
     expires_at = max(expires_candidates) if expires_candidates else None
     now_cmp = reference_now_iso or utc_now_canonical_iso()
     is_expired = bool(expires_at is not None and expires_at <= now_cmp)
+    if existing.revoked is True or incoming.revoked is True:
+        revoked: Optional[bool] = True
+    elif existing.revoked is None or incoming.revoked is None:
+        revoked = None
+    else:
+        revoked = False
 
     original_values = list(existing.original_values)
     for val in incoming.original_values:
@@ -731,6 +742,7 @@ def merge_ioc_records(
         last_seen=last_seen,
         expires_at=expires_at,
         is_expired=is_expired,
+        revoked=revoked,
         confidence=confidence,
         verdict=verdict,
         severity=severity,
@@ -1161,7 +1173,7 @@ class ThreatIntelKnowledgeIngestionService:
             is_untrusted = r.untrusted_data_flags.is_untrusted_data
             eligible, reason = evaluate_retrieved_chunk_operational_eligibility(
                 is_expired=r.is_expired,
-                revoked=False,
+                revoked=r.revoked,
                 is_untrusted_data=is_untrusted,
                 source_id=r.source_id,
                 collected_at=collected_at,
@@ -1183,7 +1195,7 @@ class ThreatIntelKnowledgeIngestionService:
                     last_seen=r.last_seen,
                     expires_at=r.expires_at,
                     is_expired=r.is_expired,
-                    revoked=False,
+                    revoked=r.revoked,
                     is_private_or_reserved=r.is_private_or_reserved,
                     reserved_guard_applied=r.reserved_guard_applied,
                     is_untrusted_data=is_untrusted,
@@ -1210,7 +1222,7 @@ class ThreatIntelKnowledgeIngestionService:
         is_untrusted = r.untrusted_data_flags.is_untrusted_data
         eligible, reason = evaluate_retrieved_chunk_operational_eligibility(
             is_expired=r.is_expired,
-            revoked=False,
+            revoked=r.revoked,
             is_untrusted_data=is_untrusted,
             source_id=r.source_id,
             collected_at=collected_at,
@@ -1231,7 +1243,7 @@ class ThreatIntelKnowledgeIngestionService:
             last_seen=r.last_seen,
             expires_at=r.expires_at,
             is_expired=r.is_expired,
-            revoked=False,
+            revoked=r.revoked,
             is_private_or_reserved=r.is_private_or_reserved,
             reserved_guard_applied=r.reserved_guard_applied,
             is_untrusted_data=is_untrusted,

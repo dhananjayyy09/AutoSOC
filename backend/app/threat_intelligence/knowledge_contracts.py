@@ -24,6 +24,7 @@ import re
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
+from app.core.threat_sanitization import validate_strict_optional_bool
 from app.events.schemas import PYDANTIC_V2, BaseModel, Field
 from app.events.validation import ValidationErrorCategory, ValidationIssue, has_unsafe_control_chars
 from app.mitre.contracts import (
@@ -365,6 +366,7 @@ class IOCInputRecord(BaseModel):
     first_seen: Optional[Any] = None
     last_seen: Optional[Any] = None
     expires_at: Optional[Any] = None
+    revoked: Optional[bool] = None
     confidence: Any = None
     verdict: Optional[str] = Field(default=None, max_length=32)
     severity: Optional[Any] = None
@@ -376,8 +378,19 @@ class IOCInputRecord(BaseModel):
     is_synthetic_fixture: bool = False
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
+    if PYDANTIC_V2:
+
+        @field_validator("revoked", mode="before")
+        @classmethod
+        def _val_optional_revoked(cls, value: Any) -> Optional[bool]:
+            return validate_strict_optional_bool(value, field_name="revoked")
+
+
+_KNOWLEDGE_REVOKED_UNSET = object()
+
 
 class CanonicalIOCRecord(BaseModel):
+
     """
     Authoritative normalized IOC record with deterministic ID, preserved source evidence,
     strict bounds, MITRE ATT&CK linkage, and non-malicious private IP protection.
@@ -396,6 +409,7 @@ class CanonicalIOCRecord(BaseModel):
     last_seen: str = Field(min_length=1, max_length=64)
     expires_at: Optional[str] = Field(default=None, max_length=64)
     is_expired: bool = False
+    revoked: Optional[bool] = None
     confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     verdict: ObservableVerdictEnum = ObservableVerdictEnum.UNKNOWN
     severity: Optional[int] = Field(default=None, ge=1, le=5)
@@ -419,6 +433,7 @@ class CanonicalIOCRecord(BaseModel):
         tenant_id: str = "default",
         resolved_tactics: Optional[List[str]] = None,
         source_version: str = "1.0.0",
+        revoked: Any = _KNOWLEDGE_REVOKED_UNSET,
     ) -> Any:
         """Convert validated `CanonicalIOCRecord` directly into DJ's `KnowledgeDocumentInput`."""
         from app.knowledge.contracts import (
@@ -426,6 +441,16 @@ class CanonicalIOCRecord(BaseModel):
             KnowledgeDocumentInput,
             KnowledgeDocumentMetadata,
         )
+
+        # Preserve explicit boolean revocation when supplied; retain Day 52-53 Qdrant payload
+        # default (False) for feeds omitting `revoked` unless caller explicitly passes `revoked=None`.
+        resolved_revoked: Optional[bool]
+        if revoked is not _KNOWLEDGE_REVOKED_UNSET:
+            resolved_revoked = validate_strict_optional_bool(revoked, field_name="revoked")
+        elif self.revoked is not None:
+            resolved_revoked = self.revoked
+        else:
+            resolved_revoked = False
 
         primary_prov = self.provenance[0]
         tactics = list(resolved_tactics or self.related_mitre_tactics)
@@ -456,7 +481,7 @@ class CanonicalIOCRecord(BaseModel):
                 collected_at=max(p.ingested_at for p in self.provenance),
                 source_version=resolved_version,
                 is_expired=self.is_expired,
-                revoked=False,
+                revoked=resolved_revoked,
                 is_untrusted_data=True,
                 ioc_type=self.ioc_type.value,
                 verdict=self.verdict.value,
@@ -1078,6 +1103,7 @@ def canonicalize_ioc_record(
         last_seen=last_seen_iso,
         expires_at=expires_iso,
         is_expired=is_expired,
+        revoked=payload.revoked,
         confidence=confidence,
         verdict=verdict,
         severity=severity,
