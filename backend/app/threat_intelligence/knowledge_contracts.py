@@ -21,12 +21,16 @@ import hashlib
 import ipaddress
 import math
 import re
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 from app.events.schemas import PYDANTIC_V2, BaseModel, Field
 from app.events.validation import ValidationErrorCategory, ValidationIssue, has_unsafe_control_chars
-from app.mitre.contracts import normalize_mitre_technique_id
+from app.mitre.contracts import (
+    MITRE_TACTIC_ID_RE,
+    normalize_mitre_tactic_id,
+    normalize_mitre_technique_id,
+)
 from app.threat_intelligence._security_utils import (
     UntrustedTextFlags,
     normalize_tag_list,
@@ -41,6 +45,7 @@ from app.threat_intelligence.enricher import (
     _normalize_domain_observable,
     _normalize_hash_observable,
     _normalize_ip_observable,
+    _normalize_url_observable,
 )
 from app.threat_intelligence.providers import _DOCUMENTATION_IP_NETWORKS
 from app.threat_intelligence.schemas import (
@@ -57,15 +62,24 @@ DEFAULT_IOC_CONFIDENCE = 0.5
 MAX_IOC_VALUE_LENGTH = 2048
 MAX_IOC_DESCRIPTION_LENGTH = 2048
 
+_CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$")
+_UNSAFE_SCRIPT_RE = re.compile(
+    r"(?:<\s*script\b|javascript:|vbscript:|data:|powershell\s+-enc|\$\(|`[^`]+`)",
+    re.IGNORECASE,
+)
+
 # Alias support for existing Phase 1 draft (`frontend/src/types/index.ts` ThreatIndicatorType = "hash")
-_IOC_TYPE_ALIASES: Dict[str, ObservableTypeEnum] = {
-    "ip": ObservableTypeEnum.IP,
-    "ipv4": ObservableTypeEnum.IP,
-    "ipv6": ObservableTypeEnum.IP,
-    "domain": ObservableTypeEnum.DOMAIN,
-    "url": ObservableTypeEnum.URL,
-    "file_hash": ObservableTypeEnum.FILE_HASH,
-    "hash": ObservableTypeEnum.FILE_HASH,
+_IOC_TYPE_ALIASES: Dict[str, str] = {
+    "ip": "ip",
+    "ipv4": "ip",
+    "ipv6": "ip",
+    "domain": "domain",
+    "url": "url",
+    "file_hash": "file_hash",
+    "hash": "file_hash",
+    "cve": "cve",
+    "email": "email",
 }
 
 # RFC 1918 / RFC 4193 / loopback / link-local / multicast / reserved / unspecified ranges
@@ -120,7 +134,7 @@ class ThreatIntelSourceStatusEnum(str, Enum):
     DEGRADED = "degraded"
 
 
-class ThreatIntelSourceMetadata(BaseModel):
+class ThreatIntelCatalogSourceSpec(BaseModel):
     """
     Contract metadata documenting every approved threat-intelligence source category
     without fabricating credentials or making unauthorized live network calls.
@@ -156,8 +170,8 @@ class ThreatIntelSourceMetadata(BaseModel):
             return normalize_utc_timestamp_strict(value, field_name="source.updated_at")
 
 
-APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelSourceMetadata, ...] = (
-    ThreatIntelSourceMetadata(
+APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelCatalogSourceSpec, ...] = (
+    ThreatIntelCatalogSourceSpec(
         source_id="mitre_attack_enterprise_stix",
         source_name="MITRE ATT&CK Enterprise Knowledge Base (STIX 2.1)",
         source_category=ThreatIntelSourceCategoryEnum.MITRE_ATTACK,
@@ -180,7 +194,7 @@ APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelSourceMetadata, ...] = (
         live_network_required=False,
         operational_status=ThreatIntelSourceStatusEnum.READY_FIXTURE,
     ),
-    ThreatIntelSourceMetadata(
+    ThreatIntelCatalogSourceSpec(
         source_id="autosoc_synthetic_ioc_fixture",
         source_name="AutoSOC Synthetic Threat-Intel IOC Fixture Corpus",
         source_category=ThreatIntelSourceCategoryEnum.IOC_FEED,
@@ -207,7 +221,7 @@ APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelSourceMetadata, ...] = (
         live_network_required=False,
         operational_status=ThreatIntelSourceStatusEnum.READY_FIXTURE,
     ),
-    ThreatIntelSourceMetadata(
+    ThreatIntelCatalogSourceSpec(
         source_id="misp_json_feed",
         source_name="MISP Attribute/Event JSON Feed Boundary",
         source_category=ThreatIntelSourceCategoryEnum.IOC_FEED,
@@ -234,7 +248,7 @@ APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelSourceMetadata, ...] = (
         live_network_required=True,
         operational_status=ThreatIntelSourceStatusEnum.UNCONFIGURED,
     ),
-    ThreatIntelSourceMetadata(
+    ThreatIntelCatalogSourceSpec(
         source_id="external_observable_ti_providers",
         source_name="On-Demand Observable TI Lookups (VirusTotal / AbuseIPDB / Generic HTTP)",
         source_category=ThreatIntelSourceCategoryEnum.OBSERVABLE_REPUTATION,
@@ -261,7 +275,7 @@ APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelSourceMetadata, ...] = (
         live_network_required=True,
         operational_status=ThreatIntelSourceStatusEnum.DISABLED_BY_DEFAULT,
     ),
-    ThreatIntelSourceMetadata(
+    ThreatIntelCatalogSourceSpec(
         source_id="verified_threat_reports_playbooks",
         source_name="Curated SOC Playbooks & Verified Threat Reports (Planned Day 52+ RAG)",
         source_category=ThreatIntelSourceCategoryEnum.THREAT_REPORT_PLAYBOOK,
@@ -289,18 +303,20 @@ APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelSourceMetadata, ...] = (
     ),
 )
 
-APPROVED_TI_SOURCE_BY_ID: Dict[str, ThreatIntelSourceMetadata] = {
+APPROVED_TI_SOURCE_BY_ID: Dict[str, ThreatIntelCatalogSourceSpec] = {
     src.source_id: src for src in APPROVED_TI_SOURCE_INVENTORY
 }
 
 
 class IOCTypeEnum(str, Enum):
-    """Canonical supported IOC categories aligned 1:1 with `ObservableTypeEnum`."""
+    """Canonical supported Phase 3 IOC categories across backend and frontend DTOs."""
 
     IP = "ip"
     DOMAIN = "domain"
     URL = "url"
     FILE_HASH = "file_hash"
+    CVE = "cve"
+    EMAIL = "email"
 
 
 class IOCSourceProvenance(BaseModel):
@@ -383,6 +399,7 @@ class CanonicalIOCRecord(BaseModel):
     severity: Optional[int] = Field(default=None, ge=1, le=5)
     tags: List[str] = Field(default_factory=list, max_length=32)
     related_mitre_techniques: List[str] = Field(default_factory=list, max_length=32)
+    related_mitre_tactics: List[str] = Field(default_factory=list, max_length=16)
     description: Optional[str] = Field(default=None, max_length=MAX_IOC_DESCRIPTION_LENGTH)
     evidence_summary: Optional[str] = Field(default=None, max_length=512)
     classification: Optional[ObservableClassificationEnum] = None
@@ -393,6 +410,83 @@ class CanonicalIOCRecord(BaseModel):
     provenance: List[IOCSourceProvenance] = Field(min_length=1, max_length=32)
     validation_warnings: List[ValidationIssue] = Field(default_factory=list)
     untrusted_data_flags: UntrustedTextFlags = Field(default_factory=UntrustedTextFlags)
+
+    def to_knowledge_document(
+        self,
+        *,
+        tenant_id: str = "default",
+        resolved_tactics: Optional[List[str]] = None,
+    ) -> Any:
+        """Convert validated `CanonicalIOCRecord` directly into DJ's `KnowledgeDocumentInput`."""
+        from app.knowledge.contracts import (
+            KnowledgeDomainEnum,
+            KnowledgeDocumentInput,
+            KnowledgeDocumentMetadata,
+        )
+
+        primary_prov = self.provenance[0]
+        tactics = list(resolved_tactics or self.related_mitre_tactics)
+        body = (
+            f"IOC [{self.ioc_type.value}] {self.canonical_value}\n\n"
+            f"Verdict: {self.verdict.value} | Confidence: {self.confidence if self.confidence is not None else 'not_supplied'}\n"
+            f"Sources: {', '.join(self.source_ids)}\n"
+            f"MITRE Tactics: {', '.join(tactics) or 'none'} | Techniques: {', '.join(self.related_mitre_techniques) or 'none'}\n"
+            f"Context: {self.evidence_summary or self.description or 'Validated threat indicator'}"
+        )
+        return KnowledgeDocumentInput(
+            metadata=KnowledgeDocumentMetadata(
+                source_id=self.source_id,
+                external_id=f"ioc:{self.ioc_id}",
+                title=f"IOC {self.ioc_type.value.upper()}: {self.canonical_value}",
+                domain=KnowledgeDomainEnum.IOC_CONTEXT,
+                source_uri=primary_prov.reference_url,
+                tenant_id=tenant_id,
+                mitre_tactics=tactics[:16],
+                mitre_techniques=list(self.related_mitre_techniques[:32]),
+                ioc_refs=[self.canonical_value],
+                tags=list(self.tags[:32]),
+                collected_at=max(p.ingested_at for p in self.provenance),
+                is_expired=self.is_expired,
+                revoked=False,
+                is_untrusted_data=True,
+                ioc_type=self.ioc_type.value,
+                verdict=self.verdict.value,
+            ),
+            content=body,
+        )
+
+    def to_ioc_record(self) -> Any:
+        """Convert canonical `CanonicalIOCRecord` into DJ's single-source `IOCRecord` shape."""
+        from app.threat_intelligence.feed_contracts import IOCRecord, SourceProvenance
+
+        primary = self.provenance[0]
+        raw_digest = primary.evidence_hash.split(":", 1)[-1]
+        safe_sha = raw_digest if len(raw_digest) == 64 else None
+        return IOCRecord(
+            ioc_id=self.ioc_id,
+            ioc_type=self.ioc_type,
+            raw_value=self.original_values[0],
+            normalized_value=self.canonical_value,
+            verdict=self.verdict,
+            confidence=self.confidence,
+            severity=self.severity or 3,
+            source_id=self.source_id,
+            provenance=SourceProvenance(
+                source_id=primary.source_id,
+                source_name=primary.source_name,
+                feed_uri_sanitized=primary.reference_url,
+                external_ref_id=primary.external_record_id,
+                ingestion_run_id=primary.feed_batch_id,
+                collected_at=primary.ingested_at,
+                content_sha256=safe_sha,
+            ),
+            description=self.description or self.evidence_summary,
+            tags=list(self.tags),
+            mitre_techniques=list(self.related_mitre_techniques),
+            first_seen=self.first_seen,
+            last_seen=self.last_seen,
+            expires_at=self.expires_at,
+        )
 
 
 def compute_canonical_ioc_id(ioc_type: IOCTypeEnum, canonical_value: str) -> str:
@@ -413,113 +507,145 @@ def normalize_ioc_type(raw_type: Any) -> IOCTypeEnum:
     mapped = _IOC_TYPE_ALIASES.get(cleaned)
     if mapped is None:
         raise ValueError(f"Unsupported ioc_type '{raw_type[:32]}'")
-    return IOCTypeEnum(mapped.value)
+    return IOCTypeEnum(mapped)
 
 
-def normalize_ioc_value(
-    raw_type: Any, raw_value: Any
-) -> Tuple[IOCTypeEnum, str, Optional[ObservableClassificationEnum], Dict[str, Any]]:
+class NormalizedIOCResult(NamedTuple):
+    """Canonical 4-field normalization outcome supporting tuple unpacking and attribute access."""
+
+    ioc_type: IOCTypeEnum
+    canonical_value: str
+    classification: Optional[ObservableClassificationEnum]
+    context: Dict[str, Any]
+
+
+def classify_ip_safety(norm_ip: str) -> Tuple[ObservableClassificationEnum, Dict[str, Any]]:
+    """Classify canonical IPv4/IPv6 string and compute private/reserved/doc-test safety metadata."""
+    ip_obj = ipaddress.ip_address(norm_ip)
+    is_doc_test = any(ip_obj in net for net in _DOCUMENTATION_IP_NETWORKS)
+    if ip_obj.is_loopback:
+        cls = ObservableClassificationEnum.LOOPBACK
+    elif ip_obj.is_link_local:
+        cls = ObservableClassificationEnum.LINK_LOCAL
+    elif ip_obj.is_multicast:
+        cls = ObservableClassificationEnum.MULTICAST
+    elif is_doc_test:
+        cls = ObservableClassificationEnum.DOCUMENTATION_TEST
+    elif ip_obj.is_private:
+        cls = ObservableClassificationEnum.PRIVATE_RFC1918
+    elif ip_obj.is_reserved or ip_obj.is_unspecified:
+        cls = ObservableClassificationEnum.RESERVED
+    elif ip_obj.is_global:
+        cls = ObservableClassificationEnum.PUBLIC_ROUTABLE
+    else:
+        cls = ObservableClassificationEnum.RESERVED
+    is_priv_or_res = cls in _NON_MALICIOUS_DEFAULT_IP_CLASSIFICATIONS
+    return cls, {
+        "ip_version": ip_obj.version,
+        "is_private_or_reserved": is_priv_or_res,
+        "is_documentation_test": is_doc_test,
+    }
+
+
+def normalize_ioc_value(raw_type: Any, raw_value: Any) -> NormalizedIOCResult:
     """
-    Strictly validate and canonicalize an IOC value according to its declared type:
-      - IPv4/IPv6: canonical RFC 5952 lowercase string + RFC1918/reserved metadata
-      - Domain: lowercase hostname without trailing dot; blocks bare IPs & control chars
-      - URL: http/https only, lowercase scheme/host, strips userinfo, PRESERVES path & query case
-      - File Hash: supports `algo:hex` or unambiguous 32/40/64-char hex digest normalized to `algo:lower_hex`
+    Single canonical Phase 3 IOC validator and normalizer delegating to Day 9 `enricher` helpers:
+      - IPv4/IPv6: canonical RFC 5952 lowercase string + RFC1918/reserved safety context
+      - Domain: lowercase hostname without trailing dot; blocks bare IPs & script syntax
+      - URL: http/https only, blocks credentials & HTML/script syntax, PRESERVES path & query case
+      - File Hash: supports `algo:hex` or unambiguous 32/40/64-char hex digest -> `algo:lower_hex`
+      - CVE: canonical `CVE-YYYY-NNNN` uppercase identifier
+      - Email: bounded normalized lowercase indicator
     """
     ioc_type = normalize_ioc_type(raw_type)
     if not isinstance(raw_value, str) or not raw_value.strip():
         raise ValueError("IOC value must be a non-empty string")
     if has_unsafe_control_chars(raw_value):
         raise ValueError("IOC value contains unsafe control characters")
+    if _UNSAFE_SCRIPT_RE.search(raw_value):
+        raise ValueError("IOC value rejected due to unsafe script or shell syntax")
 
     if ioc_type == IOCTypeEnum.IP:
         norm, err = _normalize_ip_observable(raw_value)
         if err or norm is None:
             raise ValueError(err or "Invalid IP IOC")
-        ip_obj = ipaddress.ip_address(norm)
-        is_doc_test = any(ip_obj in net for net in _DOCUMENTATION_IP_NETWORKS)
-        if ip_obj.is_loopback:
-            cls = ObservableClassificationEnum.LOOPBACK
-        elif ip_obj.is_link_local:
-            cls = ObservableClassificationEnum.LINK_LOCAL
-        elif ip_obj.is_multicast:
-            cls = ObservableClassificationEnum.MULTICAST
-        elif is_doc_test:
-            cls = ObservableClassificationEnum.DOCUMENTATION_TEST
-        elif ip_obj.is_private:
-            cls = ObservableClassificationEnum.PRIVATE_RFC1918
-        elif ip_obj.is_reserved or ip_obj.is_unspecified:
-            cls = ObservableClassificationEnum.RESERVED
-        elif ip_obj.is_global:
-            cls = ObservableClassificationEnum.PUBLIC_ROUTABLE
-        else:
-            cls = ObservableClassificationEnum.RESERVED
-        is_priv_or_res = cls in _NON_MALICIOUS_DEFAULT_IP_CLASSIFICATIONS
-        return ioc_type, norm, cls, {
-            "ip_version": ip_obj.version,
-            "is_private_or_reserved": is_priv_or_res,
-            "is_documentation_test": is_doc_test,
-        }
+        cls, extra = classify_ip_safety(norm)
+        return NormalizedIOCResult(ioc_type, norm, cls, extra)
 
     if ioc_type == IOCTypeEnum.DOMAIN:
         norm, err = _normalize_domain_observable(raw_value)
         if err or norm is None:
             raise ValueError(err or "Invalid domain IOC")
-        return ioc_type, norm, ObservableClassificationEnum.EXTERNAL_FQDN, {}
+        return NormalizedIOCResult(ioc_type, norm, ObservableClassificationEnum.EXTERNAL_FQDN, {})
 
     if ioc_type == IOCTypeEnum.URL:
         candidate = raw_value.strip()
         if len(candidate) > MAX_URL_LENGTH or any(ch.isspace() for ch in candidate):
             raise ValueError("URL IOC exceeds max length or contains whitespace")
-        parsed = urlsplit(candidate)
-        scheme = parsed.scheme.lower()
-        if scheme not in ("http", "https"):
-            raise ValueError("URL IOC must use http or https scheme")
-        if parsed.username or parsed.password:
-            raise ValueError("URL IOC must not contain embedded credentials")
-        if not parsed.hostname:
-            raise ValueError("URL IOC missing hostname")
-        # Validate URL hostname cleanly as non-IP domain or valid IP literal
-        hostname = parsed.hostname.lower().rstrip(".")
-        if not hostname:
-            raise ValueError("URL IOC hostname empty")
         if "<" in candidate or ">" in candidate or '"' in candidate or "'" in candidate:
             raise ValueError("URL IOC contains disallowed script/HTML delimiter characters")
         try:
-            port = parsed.port
+            raw_parsed = urlsplit(candidate)
         except ValueError as exc:
-            raise ValueError("URL IOC has an invalid port") from exc
-        netloc = f"[{hostname}]:{port}" if (":" in hostname and port) else (
-            f"[{hostname}]" if ":" in hostname else (f"{hostname}:{port}" if port else hostname)
+            raise ValueError("Malformed URL syntax") from exc
+        if raw_parsed.username or raw_parsed.password:
+            raise ValueError("URL IOC must not contain embedded credentials")
+        norm_url, err = _normalize_url_observable(candidate)
+        if err or norm_url is None:
+            raise ValueError(err or "Invalid URL IOC")
+        # Ensure bracketed IPv6 literal URLs stay RFC-compliant when host contains ":"
+        parsed_norm = urlsplit(norm_url)
+        hostname = (parsed_norm.hostname or "").lower().rstrip(".")
+        if ":" in hostname:
+            port = parsed_norm.port
+            ipv6_netloc = f"[{hostname}]:{port}" if port else f"[{hostname}]"
+            norm_url = urlunsplit(
+                (parsed_norm.scheme, ipv6_netloc, parsed_norm.path or "", parsed_norm.query, parsed_norm.fragment)
+            )
+        cls = (
+            ObservableClassificationEnum.URL_HTTPS
+            if parsed_norm.scheme == "https"
+            else ObservableClassificationEnum.URL_HTTP
         )
-        # Do NOT lowercase path, query, or fragment (preserves case-sensitive paths/tokens!)
-        canonical_url = urlunsplit((scheme, netloc, parsed.path or "", parsed.query, parsed.fragment))
-        cls = ObservableClassificationEnum.URL_HTTPS if scheme == "https" else ObservableClassificationEnum.URL_HTTP
-        return ioc_type, canonical_url, cls, {}
+        return NormalizedIOCResult(ioc_type, norm_url, cls, {})
 
-    # File Hash (md5 / sha1 / sha256)
-    candidate_hash = raw_value.strip()
-    if ":" in candidate_hash:
-        norm_h, err = _normalize_hash_observable(candidate_hash)
-    else:
-        lowered = candidate_hash.lower()
-        inferred_algo = next(
-            (alg for alg, length in _HASH_LENGTHS.items() if len(lowered) == length),
-            None,
-        )
-        if inferred_algo is None or not _HEX_RE.fullmatch(lowered):
-            norm_h, err = None, "Malformed or unsupported cryptographic file hash digest"
+    if ioc_type == IOCTypeEnum.FILE_HASH:
+        candidate_hash = raw_value.strip()
+        if ":" in candidate_hash:
+            norm_h, err = _normalize_hash_observable(candidate_hash)
         else:
-            norm_h, err = _normalize_hash_observable(lowered, default_algo=inferred_algo)
-    if err or norm_h is None:
-        raise ValueError(err or "Invalid file hash IOC")
-    algo = norm_h.split(":", 1)[0]
-    cls_map = {
-        "sha256": ObservableClassificationEnum.HASH_SHA256,
-        "sha1": ObservableClassificationEnum.HASH_SHA1,
-        "md5": ObservableClassificationEnum.HASH_MD5,
-    }
-    return ioc_type, norm_h, cls_map[algo], {"algorithm": algo}
+            lowered = candidate_hash.lower()
+            inferred_algo = next(
+                (alg for alg, length in _HASH_LENGTHS.items() if len(lowered) == length),
+                None,
+            )
+            if inferred_algo is None or not _HEX_RE.fullmatch(lowered):
+                norm_h, err = None, "Malformed or unsupported cryptographic file hash digest"
+            else:
+                norm_h, err = _normalize_hash_observable(lowered, default_algo=inferred_algo)
+        if err or norm_h is None:
+            raise ValueError(err or "Invalid file hash IOC")
+        algo = norm_h.split(":", 1)[0]
+        cls_map = {
+            "sha256": ObservableClassificationEnum.HASH_SHA256,
+            "sha1": ObservableClassificationEnum.HASH_SHA1,
+            "md5": ObservableClassificationEnum.HASH_MD5,
+        }
+        return NormalizedIOCResult(ioc_type, norm_h, cls_map[algo], {"algorithm": algo})
+
+    if ioc_type == IOCTypeEnum.CVE:
+        candidate_cve = raw_value.strip().upper()
+        if not _CVE_RE.fullmatch(candidate_cve):
+            raise ValueError("Invalid CVE identifier format (expected CVE-YYYY-NNNN)")
+        return NormalizedIOCResult(ioc_type, candidate_cve, None, {"algorithm": "cve"})
+
+    if ioc_type == IOCTypeEnum.EMAIL:
+        candidate_email = raw_value.strip().lower()
+        if len(candidate_email) > 320 or not _EMAIL_RE.fullmatch(candidate_email):
+            raise ValueError("Invalid email IOC format")
+        return NormalizedIOCResult(ioc_type, candidate_email, None, {"algorithm": "email"})
+
+    raise ValueError(f"Unsupported ioc_type '{raw_type!r}'")
 
 
 # ---------------------------------------------------------------------------
@@ -541,6 +667,25 @@ class QdrantPayloadFilterContract(BaseModel):
     verdict: Optional[ObservableVerdictEnum] = None
     min_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     exclude_expired: bool = True
+
+    def to_rag_filter(self) -> Any:
+        """Convert Pranjal allowlisted filter contract into DJ's Qdrant `RAGMetadataFilter`."""
+        from app.knowledge.contracts import KnowledgeDomainEnum, RAGMetadataFilter
+
+        domain_val = None
+        if self.doc_type == "ioc_record":
+            domain_val = KnowledgeDomainEnum.IOC_CONTEXT
+        elif self.doc_type == "mitre_technique":
+            domain_val = KnowledgeDomainEnum.MITRE_ATTACK
+        elif self.doc_type == "threat_playbook":
+            domain_val = KnowledgeDomainEnum.THREAT_PLAYBOOK
+        return RAGMetadataFilter(
+            domain=domain_val,
+            source_id=self.source_id,
+            mitre_technique=self.mitre_technique,
+            mitre_tactic=self.mitre_tactic,
+            exclude_expired=self.exclude_expired,
+        )
 
 
 class ThreatIntelKnowledgeChunkContract(BaseModel):
@@ -590,6 +735,7 @@ class IOCListItemDTO(BaseModel):
     source_ids: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     related_mitre_techniques: List[str] = Field(default_factory=list)
+    related_mitre_tactics: List[str] = Field(default_factory=list)
     first_seen: str
     last_seen: str
     expires_at: Optional[str] = None

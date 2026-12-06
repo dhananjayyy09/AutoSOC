@@ -265,6 +265,46 @@ class MitreTechniqueRecord(BaseModel):
             return self
 
 
+class MitreExternalReferenceDTO(BaseModel):
+    """Canonical external reference entry aligned with frontend MITRE explorer."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    source_name: str = "mitre-attack"
+    external_id: Optional[str] = None
+    url: Optional[str] = None
+
+
+class MitreRelatedIOCDTO(BaseModel):
+    """Explicit backend-resolved IOC attribution attached to an ATT&CK technique DTO."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    ioc_id: Optional[str] = None
+    ioc_type: str
+    canonical_value: str
+    source: Optional[str] = None
+    confidence: Optional[float] = None
+
+
+class MitreTacticDisplayDTO(BaseModel):
+    """Canonical public API DTO for a MITRE ATT&CK tactic aligned with Shreyash UI."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    tactic_id: str
+    shortname: str
+    name: str
+    description: str
+    technique_count: int = 0
+    external_reference: str
+    external_references: List[MitreExternalReferenceDTO] = Field(default_factory=list)
+    source_version: str = DEFAULT_MITRE_SOURCE_VERSION
+
+
 class MitreTechniqueDisplayDTO(BaseModel):
     """Shared display DTO aligned with Shreyash `/mitre` UI views (read-only)."""
 
@@ -280,11 +320,13 @@ class MitreTechniqueDisplayDTO(BaseModel):
     name: str
     description: str
     external_reference: str
+    external_references: List[MitreExternalReferenceDTO] = Field(default_factory=list)
     source_version: str
     deprecated: bool = False
     revoked: bool = False
     related_ioc_count: int = 0
     related_ioc_ids: List[str] = Field(default_factory=list)
+    related_iocs: List[MitreRelatedIOCDTO] = Field(default_factory=list)
     related_ti_references: List[str] = Field(default_factory=list)
     source_id: str
     is_untrusted_data: bool = True

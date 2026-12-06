@@ -34,6 +34,7 @@ from app.knowledge.contracts import (
 )
 from app.knowledge.embeddings import validate_embedding_vectors
 from app.services.qdrant_client import QdrantService, qdrant_service
+from app.threat_intelligence.schemas import contains_forbidden_ti_keys
 
 _DISTANCE_MAP = {
     EmbeddingDistanceEnum.COSINE: qm.Distance.COSINE,
@@ -77,38 +78,59 @@ def _extract_vector_params(collection_info: Any) -> Tuple[Optional[int], Optiona
 
 
 def _build_qdrant_filter(filters: Optional[RAGMetadataFilter]) -> Optional[qm.Filter]:
-    if filters is None:
-        return None
+    effective = filters if filters is not None else RAGMetadataFilter()
     must: List[qm.FieldCondition] = []
-    if filters.domain is not None:
+    if effective.domain is not None:
         must.append(
-            qm.FieldCondition(key="domain", match=qm.MatchValue(value=filters.domain.value))
+            qm.FieldCondition(key="domain", match=qm.MatchValue(value=effective.domain.value))
         )
-    if filters.source_id:
+    if effective.source_id:
         must.append(
-            qm.FieldCondition(key="source_id", match=qm.MatchValue(value=filters.source_id))
+            qm.FieldCondition(key="source_id", match=qm.MatchValue(value=effective.source_id))
         )
-    if filters.tenant_id:
+    if effective.tenant_id:
         must.append(
-            qm.FieldCondition(key="tenant_id", match=qm.MatchValue(value=filters.tenant_id))
+            qm.FieldCondition(key="tenant_id", match=qm.MatchValue(value=effective.tenant_id))
         )
-    if filters.document_id:
+    if effective.document_id:
         must.append(
-            qm.FieldCondition(key="document_id", match=qm.MatchValue(value=filters.document_id))
+            qm.FieldCondition(key="document_id", match=qm.MatchValue(value=effective.document_id))
         )
-    if filters.mitre_technique:
+    if effective.mitre_technique:
         must.append(
             qm.FieldCondition(
                 key="mitre_techniques",
-                match=qm.MatchValue(value=filters.mitre_technique),
+                match=qm.MatchValue(value=effective.mitre_technique),
             )
         )
-    if filters.mitre_tactic:
+    if effective.mitre_tactic:
         must.append(
             qm.FieldCondition(
                 key="mitre_tactics",
-                match=qm.MatchValue(value=filters.mitre_tactic),
+                match=qm.MatchValue(value=effective.mitre_tactic),
             )
+        )
+    if effective.ioc_type:
+        must.append(
+            qm.FieldCondition(
+                key="ioc_type",
+                match=qm.MatchValue(value=effective.ioc_type),
+            )
+        )
+    if effective.verdict:
+        must.append(
+            qm.FieldCondition(
+                key="verdict",
+                match=qm.MatchValue(value=effective.verdict),
+            )
+        )
+    if effective.exclude_expired:
+        must.append(
+            qm.FieldCondition(key="is_expired", match=qm.MatchValue(value=False))
+        )
+    if effective.exclude_revoked:
+        must.append(
+            qm.FieldCondition(key="revoked", match=qm.MatchValue(value=False))
         )
     return qm.Filter(must=must) if must else None
 
@@ -380,6 +402,10 @@ class QdrantKnowledgeStore:
             payload = getattr(point, "payload", None)
             if not isinstance(payload, dict):
                 continue
+            if contains_forbidden_ti_keys(payload):
+                raise KnowledgeValidationError(
+                    "Forbidden raw telemetry or credential key returned in Qdrant payload"
+                )
             try:
                 domain_val = KnowledgeDomainEnum(str(payload.get("domain", "")))
                 chunk = RAGRetrievedChunk(
@@ -400,6 +426,12 @@ class QdrantKnowledgeStore:
                     ioc_refs=list(payload.get("ioc_refs") or []),
                     tags=list(payload.get("tags") or []),
                     collected_at=str(payload["collected_at"]),
+                    source_version=payload.get("source_version"),
+                    is_expired=bool(payload.get("is_expired", False)),
+                    revoked=bool(payload.get("revoked", False)),
+                    is_untrusted_data=bool(payload.get("is_untrusted_data", True)),
+                    ioc_type=payload.get("ioc_type"),
+                    verdict=payload.get("verdict"),
                     collection_version=str(
                         payload.get("collection_version") or DEFAULT_COLLECTION_VERSION
                     ),

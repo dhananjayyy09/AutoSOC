@@ -77,15 +77,17 @@ from app.threat_intelligence.knowledge_contracts import (
     IOCListResponse,
     IOCSourceProvenance,
     IOCTypeEnum,
+    NormalizedIOCResult,
     QdrantPayloadFilterContract,
+    ThreatIntelCatalogSourceSpec,
     ThreatIntelKnowledgeChunkContract,
     ThreatIntelSourceCategoryEnum,
     ThreatIntelSourceFormatEnum,
-    ThreatIntelSourceMetadata,
     ThreatIntelSourceStatusDTO,
     ThreatIntelSourceStatusEnum,
     ThreatIntelTrustTierEnum,
     canonicalize_ioc_record,
+    classify_ip_safety,
     compute_canonical_ioc_id,
     normalize_ioc_type,
     normalize_ioc_value,
@@ -175,19 +177,21 @@ __all__ = [
     "MAX_FEED_PAYLOAD_BYTES",
     "MAX_FEED_QUERY_LIMIT",
     "MAX_FEED_RECORDS_PER_CALL",
+    "NormalizedIOCResult",
     "QdrantPayloadFilterContract",
     "QuarantinedIOCRecord",
+    "ThreatIntelCatalogSourceSpec",
     "ThreatIntelFeedAdapterProtocol",
     "ThreatIntelKnowledgeChunkContract",
     "ThreatIntelKnowledgeIngestionService",
     "ThreatIntelSourceCategoryEnum",
     "ThreatIntelSourceFormatEnum",
-    "ThreatIntelSourceMetadata",
     "ThreatIntelSourceStatusDTO",
     "ThreatIntelSourceStatusEnum",
     "ThreatIntelTrustTierEnum",
     "UntrustedTextFlags",
     "canonicalize_ioc_record",
+    "classify_ip_safety",
     "compute_canonical_ioc_id",
     "merge_ioc_records",
     "normalize_ioc_type",
@@ -226,7 +230,6 @@ try:
     )
     from app.threat_intelligence.feed_contracts import (
         IOCRecord,
-        IOCTypeEnum,
         MITRETacticRef,
         MITRETechniqueRef,
         SourceProvenance,
@@ -235,13 +238,11 @@ try:
         ThreatIntelSourceMetadata,
         ThreatIntelSourceTypeEnum,
         ThreatIntelTrustLevelEnum,
-        normalize_ioc_value,
     )
 
     __all__.extend(
         [
             "IOCRecord",
-            "IOCTypeEnum",
             "MITRETacticRef",
             "MITRETechniqueRef",
             "SourceProvenance",
@@ -250,7 +251,6 @@ try:
             "ThreatIntelSourceMetadata",
             "ThreatIntelSourceTypeEnum",
             "ThreatIntelTrustLevelEnum",
-            "normalize_ioc_value",
         ]
     )
 except ImportError:

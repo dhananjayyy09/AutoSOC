@@ -21,14 +21,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.alerts.dedup_contract import parse_alert_utc_timestamp
 from app.llm.schemas import sanitize_base_url
-from app.threat_intelligence.enricher import (
-    _normalize_domain_observable,
-    _normalize_hash_observable,
-    _normalize_ip_observable,
-    _normalize_url_observable,
+from app.mitre.contracts import (
+    MITRE_TACTIC_ID_RE as _MITRE_TACTIC_RE,
+    MITRE_TECHNIQUE_ID_RE as _MITRE_TECHNIQUE_RE,
+    normalize_mitre_tactic_id,
+    normalize_mitre_technique_id,
+)
+from app.threat_intelligence.knowledge_contracts import (
+    IOCTypeEnum,
+    classify_ip_safety,
+    normalize_ioc_type,
+    normalize_ioc_value,
 )
 from app.threat_intelligence.provider_contract import _scrub_secret_text
 from app.threat_intelligence.schemas import (
+    ObservableClassificationEnum,
     ObservableVerdictEnum,
     contains_forbidden_ti_keys,
 )
@@ -37,16 +44,17 @@ TI_FEED_CONTRACT_SCHEMA_VERSION = "1.0.0"
 
 _SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-_MITRE_TACTIC_RE = re.compile(r"^TA\d{4}$")
-_MITRE_TECHNIQUE_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
-_CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$", re.IGNORECASE)
-_EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$")
 _CONTROL_CHAR_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
 )
-_UNSAFE_SCRIPT_RE = re.compile(
-    r"(?:<\s*script\b|javascript:|powershell\s+-enc|\$\(|`[^`]+`)",
-    re.IGNORECASE,
+_NON_MALICIOUS_DEFAULT_CLASSIFICATIONS = frozenset(
+    {
+        ObservableClassificationEnum.PRIVATE_RFC1918,
+        ObservableClassificationEnum.LOOPBACK,
+        ObservableClassificationEnum.LINK_LOCAL,
+        ObservableClassificationEnum.MULTICAST,
+        ObservableClassificationEnum.RESERVED,
+    }
 )
 
 
@@ -108,20 +116,6 @@ class ThreatIntelTrustLevelEnum(str, Enum):
     UNTRUSTED = "untrusted"
 
 
-class IOCTypeEnum(str, Enum):
-    """
-    Canonical IOC indicator types aligned with `ObservableTypeEnum`
-    (`ip`, `domain`, `url`, `file_hash`) plus Phase 3 vulnerability/email indicators.
-    """
-
-    IP = "ip"
-    DOMAIN = "domain"
-    URL = "url"
-    FILE_HASH = "file_hash"
-    CVE = "cve"
-    EMAIL = "email"
-
-
 class ThreatIntelIngestionStatusEnum(str, Enum):
     """Outcome disposition for a bounded Threat Intelligence feed ingestion run."""
 
@@ -129,67 +123,6 @@ class ThreatIntelIngestionStatusEnum(str, Enum):
     PARTIAL = "partial"
     SKIPPED_DISABLED = "skipped_disabled"
     FAILED = "failed"
-
-
-def normalize_ioc_value(ioc_type: IOCTypeEnum, raw_value: Any) -> Tuple[str, Optional[str]]:
-    """
-    Deterministically normalize and validate an untrusted IOC string without executing
-    or silently coercing dangerous payloads. Returns `(normalized_value, hash_algorithm_or_note)`.
-    """
-    if not isinstance(raw_value, str) or not raw_value.strip():
-        raise ValueError("IOC value must be a non-empty string")
-    if _CONTROL_CHAR_RE.search(raw_value):
-        raise ValueError("IOC value must not contain control characters")
-    if _UNSAFE_SCRIPT_RE.search(raw_value):
-        raise ValueError("IOC value rejected due to unsafe script or shell syntax")
-
-    if ioc_type == IOCTypeEnum.IP:
-        norm, err = _normalize_ip_observable(raw_value)
-        if err or not norm:
-            raise ValueError(err or "Invalid IP IOC")
-        return norm, None
-
-    if ioc_type == IOCTypeEnum.DOMAIN:
-        norm, err = _normalize_domain_observable(raw_value)
-        if err or not norm:
-            raise ValueError(err or "Invalid domain IOC")
-        return norm, None
-
-    if ioc_type == IOCTypeEnum.URL:
-        try:
-            raw_parsed = urlsplit(raw_value.strip())
-        except ValueError as exc:
-            raise ValueError("Malformed URL syntax") from exc
-        if raw_parsed.username or raw_parsed.password:
-            raise ValueError("URL IOC must not embed credentials")
-        norm, err = _normalize_url_observable(raw_value)
-        if err or not norm:
-            raise ValueError(err or "Invalid URL IOC")
-        parsed = urlsplit(norm)
-        if parsed.username or parsed.password:
-            raise ValueError("URL IOC must not embed credentials")
-        return norm, None
-
-    if ioc_type == IOCTypeEnum.FILE_HASH:
-        norm, err = _normalize_hash_observable(raw_value)
-        if err or not norm:
-            raise ValueError(err or "Invalid file hash IOC")
-        alg = norm.split(":", 1)[0] if ":" in norm else None
-        return norm, alg
-
-    if ioc_type == IOCTypeEnum.CVE:
-        candidate = raw_value.strip().upper()
-        if not _CVE_RE.fullmatch(candidate):
-            raise ValueError("Invalid CVE identifier format (expected CVE-YYYY-NNNN)")
-        return candidate, "cve"
-
-    if ioc_type == IOCTypeEnum.EMAIL:
-        candidate = raw_value.strip().lower()
-        if len(candidate) > 320 or not _EMAIL_RE.fullmatch(candidate):
-            raise ValueError("Invalid email IOC format")
-        return candidate, "email"
-
-    raise ValueError(f"Unsupported IOC type: {ioc_type!r}")
 
 
 class SourceProvenance(BaseModel):
@@ -410,16 +343,26 @@ class IOCRecord(BaseModel):
     def _normalize_and_enforce_boundaries(self) -> "IOCRecord":
         if contains_forbidden_ti_keys(self.metadata):
             raise ValueError("Forbidden raw payload or credential key found in IOC metadata")
-        norm_val, alg = normalize_ioc_value(self.ioc_type, self.raw_value)
+        norm_res = normalize_ioc_value(self.ioc_type, self.raw_value)
+        norm_val = norm_res.canonical_value
+        alg = norm_res.context.get("algorithm")
         if self.normalized_value is not None and self.normalized_value.strip():
-            candidate_norm, _ = normalize_ioc_value(self.ioc_type, self.normalized_value)
-            if candidate_norm != norm_val:
+            candidate_res = normalize_ioc_value(self.ioc_type, self.normalized_value)
+            if candidate_res.canonical_value != norm_val:
                 raise ValueError(
                     "Supplied normalized_value conflicts with canonical normalization of raw_value"
                 )
         self.normalized_value = norm_val
         if self.ioc_type == IOCTypeEnum.FILE_HASH and alg:
             self.hash_algorithm = alg
+        # Enforce non-malicious conservative safety guard for private/loopback/link-local/reserved IPs
+        if (
+            self.ioc_type == IOCTypeEnum.IP
+            and norm_res.classification in _NON_MALICIOUS_DEFAULT_CLASSIFICATIONS
+            and self.verdict in (ObservableVerdictEnum.MALICIOUS, ObservableVerdictEnum.SUSPICIOUS)
+        ):
+            self.verdict = ObservableVerdictEnum.UNKNOWN
+            self.confidence = None
         if self.source_id != self.provenance.source_id:
             raise ValueError("IOC source_id must match provenance.source_id")
         if self.verdict == ObservableVerdictEnum.UNKNOWN and self.confidence is not None:
@@ -436,6 +379,37 @@ class IOCRecord(BaseModel):
                 )
         return self
 
+    def to_canonical_ioc(self) -> Any:
+        """Convert single-source `IOCRecord` into canonical multi-source `CanonicalIOCRecord`."""
+        from app.threat_intelligence.knowledge_contracts import canonicalize_ioc_record
+
+        return canonicalize_ioc_record(
+            {
+                "ioc_type": self.ioc_type.value,
+                "value": self.raw_value,
+                "source_id": self.source_id,
+                "source_name": self.provenance.source_name,
+                "external_record_id": self.provenance.external_ref_id,
+                "reference_url": self.provenance.feed_uri_sanitized
+                if self.provenance.feed_uri_sanitized
+                and self.provenance.feed_uri_sanitized.startswith(("http://", "https://"))
+                else None,
+                "first_seen": self.first_seen,
+                "last_seen": self.last_seen,
+                "expires_at": self.expires_at,
+                "confidence": self.confidence,
+                "verdict": self.verdict.value,
+                "severity": self.severity,
+                "tags": list(self.tags),
+                "related_mitre_techniques": list(self.mitre_techniques),
+                "description": self.description,
+                "evidence_summary": self.description or f"Source {self.provenance.source_name}",
+                "metadata": dict(self.metadata),
+            },
+            ingested_at=self.provenance.collected_at,
+            feed_batch_id=self.provenance.ingestion_run_id,
+        )
+
 
 class MITRETacticRef(BaseModel):
     """Typed MITRE ATT&CK tactic metadata reference."""
@@ -451,10 +425,7 @@ class MITRETacticRef(BaseModel):
     @field_validator("tactic_id")
     @classmethod
     def _validate_tactic_id(cls, value: str) -> str:
-        tok = value.strip().upper()
-        if not _MITRE_TACTIC_RE.fullmatch(tok):
-            raise ValueError("tactic_id must match TA#### (e.g., TA0002)")
-        return tok
+        return normalize_mitre_tactic_id(value)
 
     @field_validator("shortname", "name")
     @classmethod
@@ -467,6 +438,19 @@ class MITRETacticRef(BaseModel):
         if value is None:
             return None
         return _clean_safe_text(value, field_name="description", max_length=2000)
+
+    def to_mitre_tactic_record(self) -> Any:
+        """Convert DJ `MITRETacticRef` into canonical `app.mitre.contracts.MitreTacticRecord`."""
+        from app.mitre.contracts import MitreTacticRecord
+
+        return MitreTacticRecord(
+            tactic_id=self.tactic_id,
+            shortname=self.shortname.strip().lower(),
+            name=self.name,
+            description=self.description or self.name,
+            external_reference=f"https://attack.mitre.org/tactics/{self.tactic_id}/",
+            source_version=self.source_version,
+        )
 
 
 class MITRETechniqueRef(BaseModel):
@@ -489,10 +473,7 @@ class MITRETechniqueRef(BaseModel):
     @field_validator("technique_id")
     @classmethod
     def _validate_technique_id(cls, value: str) -> str:
-        tok = value.strip().upper()
-        if not _MITRE_TECHNIQUE_RE.fullmatch(tok):
-            raise ValueError("technique_id must match T#### or T####.###")
-        return tok
+        return normalize_mitre_technique_id(value)
 
     @field_validator("tactic_ids")
     @classmethod
@@ -536,6 +517,31 @@ class MITRETechniqueRef(BaseModel):
                 raise ValueError("MITRE reference URLs must use http or https")
             cleaned.append(sanitized)
         return cleaned
+
+    def to_mitre_technique_record(self, *, ingested_at: Optional[str] = None) -> Any:
+        """Convert DJ `MITRETechniqueRef` into canonical `app.mitre.contracts.MitreTechniqueRecord`."""
+        from app.core.threat_sanitization import utc_now_canonical_iso
+        from app.mitre.contracts import build_mitre_record_from_raw, default_mitre_external_reference
+
+        tactics = list(self.tactic_ids) or list(self.tactic_shortnames)
+        if not tactics:
+            raise ValueError("MITRETechniqueRef requires at least one tactic_id or tactic_shortname")
+        ext_url = self.reference_urls[0] if self.reference_urls else default_mitre_external_reference(self.technique_id)
+        return build_mitre_record_from_raw(
+            {
+                "technique_id": self.technique_id,
+                "name": self.name,
+                "tactics": tactics,
+                "description": self.description or self.name,
+                "external_reference": ext_url,
+                "source_version": self.source_version,
+                "deprecated": self.deprecated,
+                "revoked": self.revoked,
+                "platforms": list(self.platforms),
+                "data_sources": list(self.data_sources),
+            },
+            default_ingested_at=ingested_at or utc_now_canonical_iso(),
+        )
 
 
 class ThreatIntelIngestionResult(BaseModel):

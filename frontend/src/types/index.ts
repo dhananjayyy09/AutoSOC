@@ -1821,7 +1821,7 @@ export interface ThreatIntelSourcesResult {
   generated_at?: string | null;
 }
 
-/** Canonical IOC types aligned with backend observable normalization (`ObservableTypeEnum`). */
+/** Canonical IOC types aligned 1:1 with reconciled backend `IOCTypeEnum`. */
 export type ThreatIntelIocType =
   | "ip"
   | "domain"
@@ -1836,7 +1836,7 @@ export type ThreatIntelVerdict = "unknown" | "benign" | "suspicious" | "maliciou
 
 /** Validated query parameters planned for provisional `GET /api/v1/threat-intelligence/iocs`. */
 export interface ThreatIntelIocQueryParams {
-  ioc_type?: ThreatIntelIocType | string;
+  ioc_type?: ThreatIntelIocType | ThreatIndicatorType | string;
   source?: string;
   verdict?: ThreatIntelVerdict | string;
   mitre_technique?: string;
@@ -1866,15 +1866,23 @@ export interface ThreatIntelIocRecord {
   canonical_value: string;
   original_value?: string | null;
   source: string;
+  source_ids?: string[];
   source_provenance?: string | null;
   verdict?: ThreatIntelVerdict | string | null;
   confidence?: number | null;
+  severity?: number | null;
   first_seen?: string | null;
   last_seen?: string | null;
+  expires_at?: string | null;
+  is_expired?: boolean;
+  is_private_or_reserved?: boolean | null;
+  reserved_guard_applied?: boolean;
+  is_untrusted_data?: boolean;
   mitre_tactics: string[];
   mitre_techniques: string[];
   tags: string[];
   description?: string | null;
+  evidence_summary?: string | null;
   external_references: KnowledgeExternalReference[];
   is_mock?: boolean | null;
   created_at?: string | null;
@@ -1922,6 +1930,7 @@ export interface MitreRelatedIocRef {
 export interface MitreAttackTacticRecord {
   tactic_id: string;
   short_name?: string | null;
+  shortname?: string | null;
   name: string;
   description?: string | null;
   technique_count?: number | null;
@@ -1936,11 +1945,13 @@ export interface MitreAttackTacticRecord {
 export interface MitreAttackTechniqueRecord {
   technique_id: string;
   sub_technique_id?: string | null;
+  subtechnique_id?: string | null;
   parent_technique_id?: string | null;
   is_subtechnique?: boolean;
   name: string;
   description?: string | null;
   tactics: string[];
+  tactic_names?: string[];
   source_version?: string | null;
   external_references: MitreExternalReference[];
   related_iocs: MitreRelatedIocRef[];
@@ -1951,6 +1962,7 @@ export interface MitreTechniqueQueryParams {
   tactic?: string;
   technique_id?: string;
   sub_technique_id?: string;
+  subtechnique_id?: string;
   search?: string;
   include_subtechniques?: boolean;
   limit?: number;

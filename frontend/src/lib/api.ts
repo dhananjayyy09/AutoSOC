@@ -5618,6 +5618,32 @@ export const VALID_TI_IOC_VERDICTS: ReadonlySet<ThreatIntelVerdict> = new Set([
   "malicious",
 ]);
 
+const LEGACY_IOC_TYPE_ALIAS_MAP: Readonly<Record<string, ThreatIntelIocType>> = {
+  ip: "ip",
+  ipv4: "ip",
+  ipv6: "ip",
+  domain: "domain",
+  url: "url",
+  file_hash: "file_hash",
+  hash: "file_hash",
+  cve: "cve",
+  email: "email",
+};
+
+const BACKEND_SOURCE_STATUS_MAP: Readonly<Record<string, KnowledgeSourceIngestionStatus>> = {
+  active_ingested: "synced",
+  ready_fixture: "healthy",
+  disabled_by_default: "disabled",
+  planned_deferred: "unconfigured",
+};
+
+/** Maps legacy/alias IOC type tokens (e.g. legacy `"hash"`) onto canonical backend `IOCTypeEnum`. */
+export function normalizeCanonicalIocType(rawType: unknown): ThreatIntelIocType | null {
+  const cleaned = sanitizeSafeIdentifierField(rawType, 64)?.toLowerCase();
+  if (!cleaned) return null;
+  return LEGACY_IOC_TYPE_ALIAS_MAP[cleaned] ?? (cleaned as ThreatIntelIocType);
+}
+
 /**
  * Validates that an untrusted external reference URL strictly uses `http:` or `https:`,
  * contains a valid host, contains no control characters, and embeds no credentials.
@@ -5823,42 +5849,77 @@ export const queryEventEnrichments = async (
 export function normalizeThreatIntelSourceRecord(raw: unknown): ThreatIntelSourceRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
   const sourceId = sanitizeSafeIdentifierField(raw.source_id ?? raw.id, MAX_RESOURCE_ID_LENGTH);
-  const name = sanitizeSafeDisplayText(raw.name, 160);
-  const sourceType = sanitizeSafeIdentifierField(raw.source_type ?? raw.type, 64);
+  const name = sanitizeSafeDisplayText(raw.name ?? raw.source_name, 160);
+  const sourceType = sanitizeSafeIdentifierField(
+    raw.source_type ?? raw.source_category ?? raw.type,
+    64
+  );
   const rawStatus =
-    sanitizeSafeIdentifierField(raw.ingestion_status ?? raw.status, 64)?.toLowerCase() ?? "";
+    sanitizeSafeIdentifierField(
+      raw.ingestion_status ?? raw.operational_status ?? raw.status,
+      64
+    )?.toLowerCase() ?? "";
   if (!sourceId || !name || !sourceType || !rawStatus) {
     return null;
   }
+  const mappedStatus = BACKEND_SOURCE_STATUS_MAP[rawStatus] ?? rawStatus;
 
   let iocCount: number | null = null;
-  if ("ioc_count" in raw && raw.ioc_count !== undefined && raw.ioc_count !== null) {
-    const parsed = parseStrictNonNegativeIntField(raw.ioc_count);
+  const rawIocCount =
+    "ioc_count" in raw
+      ? raw.ioc_count
+      : "records_ingested" in raw
+        ? raw.records_ingested
+        : undefined;
+  if (rawIocCount !== undefined && rawIocCount !== null) {
+    const parsed = parseStrictNonNegativeIntField(rawIocCount);
     if (parsed === null) return null;
     iocCount = parsed;
   }
 
   let validationFailureCount: number | null = null;
-  if (
-    "validation_failure_count" in raw &&
-    raw.validation_failure_count !== undefined &&
-    raw.validation_failure_count !== null
-  ) {
-    const parsed = parseStrictNonNegativeIntField(raw.validation_failure_count);
+  const rawFailCount =
+    "validation_failure_count" in raw
+      ? raw.validation_failure_count
+      : "records_rejected" in raw
+        ? raw.records_rejected
+        : undefined;
+  if (rawFailCount !== undefined && rawFailCount !== null) {
+    const parsed = parseStrictNonNegativeIntField(rawFailCount);
     if (parsed === null) return null;
     validationFailureCount = parsed;
   }
+
+  const enabledFlag =
+    typeof raw.enabled === "boolean"
+      ? raw.enabled
+      : typeof raw.configured_by_default === "boolean"
+        ? raw.configured_by_default
+        : null;
+  const isLiveFlag =
+    typeof raw.is_live === "boolean"
+      ? raw.is_live
+      : typeof raw.live_network_required === "boolean"
+        ? raw.live_network_required
+        : null;
+  const isMockFlag =
+    typeof raw.is_mock === "boolean"
+      ? raw.is_mock
+      : raw.trust_tier === "high_controlled_fixture" || sourceId === "autosoc_synthetic_ioc_fixture"
+        ? true
+        : null;
+  const lastIngestRaw = raw.last_successful_ingestion_at ?? raw.last_ingested_at;
 
   return {
     source_id: sourceId,
     name,
     source_type: sourceType,
-    ingestion_status: rawStatus as KnowledgeSourceIngestionStatus,
-    enabled: typeof raw.enabled === "boolean" ? raw.enabled : null,
-    is_live: typeof raw.is_live === "boolean" ? raw.is_live : null,
-    is_mock: typeof raw.is_mock === "boolean" ? raw.is_mock : null,
-    last_successful_ingestion_at: raw.last_successful_ingestion_at
-      ? asSafeTimestampString(raw.last_successful_ingestion_at) ?? null
+    ingestion_status: mappedStatus as KnowledgeSourceIngestionStatus,
+    enabled: enabledFlag,
+    is_live: isLiveFlag,
+    is_mock: isMockFlag,
+    last_successful_ingestion_at: lastIngestRaw
+      ? asSafeTimestampString(lastIngestRaw) ?? null
       : null,
     last_attempt_at: raw.last_attempt_at ? asSafeTimestampString(raw.last_attempt_at) ?? null : null,
     ioc_count: iocCount,
@@ -5934,8 +5995,8 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
   if ("raw_payload" in raw || "raw_event" in raw) return null;
 
   const canonicalValue = sanitizeSafeDisplayText(raw.canonical_value ?? raw.normalized_value ?? raw.value, 2048);
-  const iocType = sanitizeSafeIdentifierField(raw.ioc_type ?? raw.observable_type ?? raw.type, 64);
-  const source = sanitizeSafeDisplayText(raw.source ?? raw.provider, 128);
+  const iocType = normalizeCanonicalIocType(raw.ioc_type ?? raw.observable_type ?? raw.type);
+  const source = sanitizeSafeDisplayText(raw.source ?? raw.source_id ?? raw.provider, 128);
   const iocId =
     sanitizeSafeIdentifierField(raw.ioc_id ?? raw.id, MAX_RESOURCE_ID_LENGTH) ??
     (canonicalValue && iocType ? `${iocType}:${canonicalValue.slice(0, 96)}` : undefined);
@@ -5950,23 +6011,88 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
     return null;
   }
 
+  let severityVal: number | null = null;
+  if ("severity" in raw && raw.severity !== undefined && raw.severity !== null) {
+    if (
+      typeof raw.severity !== "number" ||
+      !Number.isInteger(raw.severity) ||
+      raw.severity < 1 ||
+      raw.severity > 5
+    ) {
+      return null;
+    }
+    severityVal = raw.severity;
+  }
+
+  const origVal =
+    sanitizeSafeDisplayText(
+      raw.original_value ??
+        (Array.isArray(raw.original_values) ? raw.original_values[0] : undefined),
+      2048
+    ) ?? null;
+
+  // Map canonical backend `provenance` entries cleanly into `external_references` when explicit array absent
+  const provenanceRefsRaw =
+    raw.external_references ??
+    raw.references ??
+    (Array.isArray(raw.provenance)
+      ? raw.provenance
+          .filter((p): p is Record<string, unknown> => isPlainJsonObject(p) && Boolean(p.reference_url))
+          .map((p) => ({
+            source_name: p.source_name ?? p.source_id ?? "threat-intel",
+            reference_id: p.external_record_id ?? p.feed_batch_id ?? null,
+            reference_url: p.reference_url,
+          }))
+      : []);
+
   return {
     ioc_id: iocId,
-    ioc_type: iocType.toLowerCase() as ThreatIntelIocType,
+    ioc_type: iocType,
     canonical_value: canonicalValue,
-    original_value: sanitizeSafeDisplayText(raw.original_value, 2048),
+    original_value: origVal,
     source,
-    source_provenance: sanitizeSafeDisplayText(raw.source_provenance, 256),
+    source_ids: sanitizeBoundedDisplayStringList(raw.source_ids, 32, 64),
+    source_provenance:
+      sanitizeSafeDisplayText(raw.source_provenance, 256) ??
+      (Array.isArray(raw.provenance) && raw.provenance[0] && isPlainJsonObject(raw.provenance[0])
+        ? sanitizeSafeDisplayText(
+            raw.provenance[0].source_name ?? raw.provenance[0].source_id,
+            256
+          )
+        : null),
     verdict: verdictRaw,
     confidence: parsedConfidence.value,
+    severity: severityVal,
     first_seen: raw.first_seen ? asSafeTimestampString(raw.first_seen) ?? null : null,
     last_seen: raw.last_seen ? asSafeTimestampString(raw.last_seen) ?? null : null,
-    mitre_tactics: sanitizeBoundedDisplayStringList(raw.mitre_tactics, 32, 64),
-    mitre_techniques: sanitizeBoundedDisplayStringList(raw.mitre_techniques, 64, 64),
+    expires_at: raw.expires_at ? asSafeTimestampString(raw.expires_at) ?? null : null,
+    is_expired: typeof raw.is_expired === "boolean" ? raw.is_expired : false,
+    is_private_or_reserved:
+      typeof raw.is_private_or_reserved === "boolean" ? raw.is_private_or_reserved : null,
+    reserved_guard_applied:
+      typeof raw.reserved_guard_applied === "boolean" ? raw.reserved_guard_applied : false,
+    is_untrusted_data:
+      typeof raw.is_untrusted_data === "boolean" ? raw.is_untrusted_data : true,
+    mitre_tactics: sanitizeBoundedDisplayStringList(
+      raw.mitre_tactics ?? raw.related_mitre_tactics,
+      32,
+      64
+    ),
+    mitre_techniques: sanitizeBoundedDisplayStringList(
+      raw.mitre_techniques ?? raw.related_mitre_techniques,
+      64,
+      64
+    ),
     tags: sanitizeBoundedDisplayStringList(raw.tags, 64, 128),
     description: sanitizeSafeDisplayText(raw.description, 1024),
-    external_references: normalizeKnowledgeExternalReferences(raw.external_references ?? raw.references),
-    is_mock: typeof raw.is_mock === "boolean" ? raw.is_mock : null,
+    evidence_summary: sanitizeSafeDisplayText(raw.evidence_summary, 512),
+    external_references: normalizeKnowledgeExternalReferences(provenanceRefsRaw),
+    is_mock:
+      typeof raw.is_mock === "boolean"
+        ? raw.is_mock
+        : typeof raw.is_synthetic_fixture === "boolean"
+          ? raw.is_synthetic_fixture
+          : null,
     created_at: raw.created_at ? asSafeTimestampString(raw.created_at) ?? null : null,
     updated_at: raw.updated_at ? asSafeTimestampString(raw.updated_at) ?? null : null,
   };
@@ -5979,7 +6105,10 @@ export function buildThreatIntelIocsQueryString(
   params: ThreatIntelIocQueryParams = {}
 ): string {
   const searchParams = createBaseWeek7SearchParams(params);
-  appendSafeStringQueryParam(searchParams, "ioc_type", params.ioc_type, 64, { lowercase: true });
+  const mappedIocType = params.ioc_type ? normalizeCanonicalIocType(params.ioc_type) : null;
+  if (mappedIocType) {
+    appendSafeStringQueryParam(searchParams, "ioc_type", mappedIocType, 64, { lowercase: true });
+  }
   appendSafeStringQueryParam(searchParams, "source", params.source, 128);
   const verdict = typeof params.verdict === "string" ? params.verdict.trim().toLowerCase() : "";
   if (VALID_TI_IOC_VERDICTS.has(verdict as ThreatIntelVerdict)) {
@@ -6093,14 +6222,22 @@ export function normalizeMitreTacticRecord(raw: unknown): MitreAttackTacticRecor
     techniqueCount = parsed;
   }
 
+  const shortnameVal = sanitizeSafeIdentifierField(raw.shortname ?? raw.short_name, 64) ?? null;
+  const rawExtRefs = Array.isArray(raw.external_references)
+    ? raw.external_references
+    : typeof raw.external_reference === "string" && raw.external_reference.trim()
+      ? [{ source_name: "mitre-attack", external_id: tacticId, url: raw.external_reference }]
+      : [];
+
   return {
     tactic_id: tacticId,
-    short_name: sanitizeSafeIdentifierField(raw.short_name, 64) ?? null,
+    short_name: shortnameVal,
+    shortname: shortnameVal,
     name,
     description: sanitizeSafeDisplayText(raw.description, 1024),
     technique_count: techniqueCount,
     source_version: sanitizeSafeDisplayText(raw.source_version, 64),
-    external_references: normalizeMitreExternalReferences(raw.external_references),
+    external_references: normalizeMitreExternalReferences(rawExtRefs),
   };
 }
 
@@ -6113,7 +6250,7 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
   const name = sanitizeSafeDisplayText(raw.name, 200);
   if (!techniqueId || !name) return null;
 
-  const subTechniqueId = sanitizeSafeIdentifierField(raw.sub_technique_id, 64) ?? null;
+  const subTechniqueId = sanitizeSafeIdentifierField(raw.subtechnique_id ?? raw.sub_technique_id, 64) ?? null;
   const parentTechniqueId = sanitizeSafeIdentifierField(raw.parent_technique_id, 64) ?? null;
   const tactics = sanitizeBoundedDisplayStringList(
     Array.isArray(raw.tactics)
@@ -6130,14 +6267,14 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
     for (const item of raw.related_iocs) {
       if (relatedIocs.length >= 100) break;
       if (!isPlainJsonObject(item) || hasForbiddenKeys(item)) return null;
-      const iocType = sanitizeSafeIdentifierField(item.ioc_type ?? item.type, 64);
+      const iocType = normalizeCanonicalIocType(item.ioc_type ?? item.type);
       const canonicalValue = sanitizeSafeDisplayText(item.canonical_value ?? item.value, 512);
       if (!iocType || !canonicalValue) return null;
       const confCheck = parseStrictUnitConfidenceField(item, null);
       if (!confCheck.ok) return null;
       relatedIocs.push({
         ioc_id: sanitizeSafeIdentifierField(item.ioc_id, MAX_RESOURCE_ID_LENGTH) ?? null,
-        ioc_type: iocType.toLowerCase() as ThreatIntelIocType,
+        ioc_type: iocType,
         canonical_value: canonicalValue,
         source: sanitizeSafeDisplayText(item.source, 128),
         confidence: confCheck.value,
@@ -6145,9 +6282,16 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
     }
   }
 
+  const rawExtRefs = Array.isArray(raw.external_references)
+    ? raw.external_references
+    : typeof raw.external_reference === "string" && raw.external_reference.trim()
+      ? [{ source_name: "mitre-attack", external_id: techniqueId, url: raw.external_reference }]
+      : [];
+
   return {
     technique_id: techniqueId,
     sub_technique_id: subTechniqueId,
+    subtechnique_id: subTechniqueId,
     parent_technique_id: parentTechniqueId,
     is_subtechnique:
       typeof raw.is_subtechnique === "boolean"
@@ -6156,8 +6300,9 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
     name,
     description: sanitizeSafeDisplayText(raw.description, 2048),
     tactics,
+    tactic_names: sanitizeBoundedDisplayStringList(raw.tactic_names, 32, 128),
     source_version: sanitizeSafeDisplayText(raw.source_version, 64),
-    external_references: normalizeMitreExternalReferences(raw.external_references),
+    external_references: normalizeMitreExternalReferences(rawExtRefs),
     related_iocs: relatedIocs,
   };
 }
@@ -6217,9 +6362,15 @@ export function buildMitreTechniquesQueryString(
   appendSafeStringQueryParam(searchParams, "technique_id", params.technique_id, 64, {
     lowercase: false,
   });
-  appendSafeStringQueryParam(searchParams, "sub_technique_id", params.sub_technique_id, 64, {
-    lowercase: false,
-  });
+  appendSafeStringQueryParam(
+    searchParams,
+    "subtechnique_id",
+    params.subtechnique_id ?? params.sub_technique_id,
+    64,
+    {
+      lowercase: false,
+    }
+  );
   appendSafeStringQueryParam(searchParams, "search", params.search, MAX_SEARCH_LENGTH);
   if (typeof params.include_subtechniques === "boolean") {
     searchParams.set("include_subtechniques", String(params.include_subtechniques));

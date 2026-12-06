@@ -29,7 +29,10 @@ from app.mitre.contracts import (
     MAX_MITRE_DESCRIPTION_LENGTH,
     MAX_MITRE_NAME_LENGTH,
     MITRE_ENTERPRISE_TACTICS,
+    MitreExternalReferenceDTO,
     MitreKnowledgeChunkContract,
+    MitreRelatedIOCDTO,
+    MitreTacticDisplayDTO,
     MitreTacticRecord,
     MitreTechniqueDisplayDTO,
     MitreTechniqueRecord,
@@ -1328,11 +1331,44 @@ class MitreAttackKnowledgeBase:
             )
         return validation
 
-    def to_display_dto(self, technique_id: str) -> Optional[MitreTechniqueDisplayDTO]:
+    def to_tactic_display_dto(self, tactic_id: str) -> Optional[MitreTacticDisplayDTO]:
+        """Project a validated ATT&CK tactic into canonical API & UI DTO."""
+        tac = self.get_tactic(tactic_id)
+        if tac is None:
+            return None
+        cnt = sum(
+            1
+            for rec in self._techniques.values()
+            if not rec.revoked and tac.tactic_id in rec.tactics
+        )
+        return MitreTacticDisplayDTO(
+            tactic_id=tac.tactic_id,
+            shortname=tac.shortname,
+            name=tac.name,
+            description=tac.description,
+            technique_count=cnt,
+            external_reference=tac.external_reference,
+            external_references=[
+                MitreExternalReferenceDTO(
+                    source_name="mitre-attack",
+                    external_id=tac.tactic_id,
+                    url=tac.external_reference,
+                )
+            ],
+            source_version=tac.source_version,
+        )
+
+    def to_display_dto(
+        self,
+        technique_id: str,
+        *,
+        related_iocs: Optional[List[MitreRelatedIOCDTO]] = None,
+    ) -> Optional[MitreTechniqueDisplayDTO]:
         """Project a validated ATT&CK technique into Shreyash's read-only UI DTO."""
         rec = self.get_technique(technique_id)
         if rec is None:
             return None
+        resolved_iocs = list(related_iocs) if related_iocs is not None else []
         return MitreTechniqueDisplayDTO(
             technique_id=rec.technique_id,
             parent_technique_id=rec.parent_technique_id,
@@ -1343,14 +1379,67 @@ class MitreAttackKnowledgeBase:
             name=rec.name,
             description=rec.description,
             external_reference=rec.external_reference,
+            external_references=[
+                MitreExternalReferenceDTO(
+                    source_name="mitre-attack",
+                    external_id=rec.technique_id,
+                    url=rec.external_reference,
+                )
+            ],
             source_version=rec.source_version,
             deprecated=rec.deprecated,
             revoked=rec.revoked,
             related_ioc_count=len(rec.related_ioc_ids),
             related_ioc_ids=list(rec.related_ioc_ids),
+            related_iocs=resolved_iocs,
             related_ti_references=list(rec.related_ti_references),
             source_id=rec.provenance.source_id,
             is_untrusted_data=True,
+        )
+
+    def to_knowledge_document(
+        self,
+        technique_id: str,
+        *,
+        tenant_id: str = "default",
+    ) -> Optional[Any]:
+        """Convert validated ATT&CK record into DJ's `KnowledgeDocumentInput` for Qdrant RAG indexing."""
+        from app.knowledge.contracts import (
+            KnowledgeDomainEnum,
+            KnowledgeDocumentInput,
+            KnowledgeDocumentMetadata,
+        )
+
+        rec = self.get_technique(technique_id)
+        if rec is None:
+            return None
+        tactic_summary = ", ".join(
+            f"{tid} ({tname})" for tid, tname in zip(rec.tactics, rec.tactic_names)
+        )
+        body = (
+            f"MITRE ATT&CK {rec.technique_id}: {rec.name}\n\n"
+            f"Tactics: {tactic_summary}\n"
+            f"Description: {rec.description}"
+        )
+        return KnowledgeDocumentInput(
+            metadata=KnowledgeDocumentMetadata(
+                source_id=rec.provenance.source_id,
+                external_id=f"mitre:{rec.technique_id}:v{rec.source_version}",
+                title=f"MITRE ATT&CK {rec.technique_id}: {rec.name}",
+                domain=KnowledgeDomainEnum.MITRE_ATTACK,
+                source_uri=rec.external_reference,
+                tenant_id=tenant_id,
+                mitre_tactics=list(rec.tactics),
+                mitre_techniques=[rec.technique_id],
+                ioc_refs=list(rec.related_ioc_ids[:64]),
+                tags=list(rec.platforms[:16]),
+                collected_at=rec.provenance.ingested_at,
+                source_version=rec.source_version,
+                is_expired=False,
+                revoked=rec.revoked,
+                is_untrusted_data=True,
+            ),
+            content=body,
         )
 
     def to_knowledge_chunk(self, technique_id: str) -> Optional[MitreKnowledgeChunkContract]:

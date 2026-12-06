@@ -165,8 +165,9 @@ def test_day50_ti_ioc_mitre_and_source_contract_validation() -> None:
     assert hash_ioc.normalized_value == "sha256:" + "b" * 64
     assert hash_ioc.hash_algorithm == "sha256"
 
-    cve_val, cve_note = normalize_ioc_value(IOCTypeEnum.CVE, " cve-2025-12345 ")
-    assert cve_val == "CVE-2025-12345" and cve_note == "cve"
+    cve_res = normalize_ioc_value(IOCTypeEnum.CVE, " cve-2025-12345 ")
+    assert cve_res.canonical_value == "CVE-2025-12345"
+    assert cve_res.context.get("algorithm") == "cve"
 
     tactic = MITRETacticRef(tactic_id="ta0002", shortname="execution", name="Execution")
     tech = MITRETechniqueRef(

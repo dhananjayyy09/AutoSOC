@@ -142,6 +142,12 @@ def chunk_knowledge_document(
             ioc_refs=list(meta_in.ioc_refs),
             tags=list(meta_in.tags),
             collected_at=meta_in.collected_at,
+            source_version=meta_in.source_version,
+            is_expired=meta_in.is_expired,
+            revoked=meta_in.revoked,
+            is_untrusted_data=meta_in.is_untrusted_data,
+            ioc_type=meta_in.ioc_type,
+            verdict=meta_in.verdict,
             collection_version=collection_version,
         )
         chunks.append(KnowledgeChunk(chunk_id=chunk_id, text=slice_text, metadata=chunk_meta))

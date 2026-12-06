@@ -552,4 +552,98 @@ describe("Day 50-51 Phase 3 Threat Intelligence & MITRE ATT&CK Contracts & UI (M
     expect(await screen.findByText(/Unable to load Sigma ATT&CK coverage/i)).toBeInTheDocument()
     expect(screen.getByText(/req-503-sigma/)).toBeInTheDocument()
   })
+
+  it("reconciles canonical backend DTOs (shortname, subtechnique_id, related_mitre_techniques) and legacy hash -> file_hash mapping", () => {
+    // Legacy `"hash"` mapped canonically to `"file_hash"` (SH-04)
+    expect(buildThreatIntelIocsQueryString({ ioc_type: "hash", verdict: "malicious" })).toContain(
+      "ioc_type=file_hash"
+    )
+
+    const backendIoc = normalizeThreatIntelIocRecord({
+      ioc_id: "ioc_abc123",
+      ioc_type: "hash",
+      canonical_value: "sha256:" + "a".repeat(64),
+      original_values: ["SHA256:" + "A".repeat(64)],
+      source_id: "autosoc_synthetic_ioc_fixture",
+      source_ids: ["autosoc_synthetic_ioc_fixture", "misp_json_feed"],
+      verdict: "malicious",
+      confidence: 0.9,
+      severity: 4,
+      related_mitre_techniques: ["T1003.001"],
+      related_mitre_tactics: ["TA0006"],
+      tags: ["lsass_dumper"],
+      first_seen: "2026-12-01T00:00:00.000Z",
+      last_seen: "2026-12-05T20:00:00.000Z",
+      is_expired: false,
+      is_private_or_reserved: false,
+      reserved_guard_applied: false,
+      is_untrusted_data: true,
+      provenance: [
+        {
+          source_id: "autosoc_synthetic_ioc_fixture",
+          source_name: "AutoSOC Synthetic TI Fixture",
+          reference_url: "https://attack.mitre.org/techniques/T1003/001/",
+          ingested_at: "2026-12-06T00:00:00.000Z",
+          evidence_hash: "sha256:" + "b".repeat(64),
+        },
+      ],
+    })
+    expect(backendIoc).not.toBeNull()
+    expect(backendIoc?.ioc_type).toBe("file_hash")
+    expect(backendIoc?.source).toBe("autosoc_synthetic_ioc_fixture")
+    expect(backendIoc?.mitre_techniques).toEqual(["T1003.001"])
+    expect(backendIoc?.mitre_tactics).toEqual(["TA0006"])
+    expect(backendIoc?.external_references[0]?.reference_url).toBe(
+      "https://attack.mitre.org/techniques/T1003/001/"
+    )
+
+    // Backend ThreatIntelSourceStatusDTO aligns seamlessly
+    const backendSrc = normalizeThreatIntelSourceRecord({
+      source_id: "autosoc_synthetic_ioc_fixture",
+      source_name: "AutoSOC Synthetic Threat-Intel IOC Fixture Corpus",
+      source_category: "ioc_feed",
+      trust_tier: "high_controlled_fixture",
+      operational_status: "ready_fixture",
+      configured_by_default: true,
+      live_network_required: false,
+      last_ingested_at: "2026-12-06T00:00:00.000Z",
+      records_ingested: 5,
+      records_rejected: 0,
+    })
+    expect(backendSrc?.ingestion_status).toBe("healthy")
+    expect(backendSrc?.ioc_count).toBe(5)
+    expect(backendSrc?.is_mock).toBe(true)
+
+    // Backend MitreTacticDisplayDTO & MitreTechniqueDisplayDTO (`shortname` & `subtechnique_id`)
+    const backendTactic = normalizeMitreTacticRecord({
+      tactic_id: "TA0002",
+      shortname: "execution",
+      name: "Execution",
+      technique_count: 7,
+      external_reference: "https://attack.mitre.org/tactics/TA0002/",
+      source_version: "16.1",
+    })
+    expect(backendTactic?.short_name).toBe("execution")
+    expect(backendTactic?.shortname).toBe("execution")
+    expect(backendTactic?.external_references[0]?.url).toBe(
+      "https://attack.mitre.org/tactics/TA0002/"
+    )
+
+    const backendTech = normalizeMitreTechniqueRecord({
+      technique_id: "T1059.001",
+      parent_technique_id: "T1059",
+      subtechnique_id: "T1059.001",
+      is_subtechnique: true,
+      name: "PowerShell",
+      tactics: ["TA0002"],
+      external_reference: "https://attack.mitre.org/techniques/T1059/001/",
+      source_version: "16.1",
+      related_iocs: [
+        { ioc_type: "hash", canonical_value: "sha256:" + "c".repeat(64), confidence: 0.88 },
+      ],
+    })
+    expect(backendTech?.sub_technique_id).toBe("T1059.001")
+    expect(backendTech?.subtechnique_id).toBe("T1059.001")
+    expect(backendTech?.related_iocs[0]?.ioc_type).toBe("file_hash")
+  })
 })

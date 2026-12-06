@@ -627,6 +627,11 @@ def merge_ioc_records(
         if tid not in mitre_techniques and len(mitre_techniques) < 32:
             mitre_techniques.append(tid)
 
+    mitre_tactics = list(existing.related_mitre_tactics)
+    for tac in incoming.related_mitre_tactics:
+        if tac not in mitre_tactics and len(mitre_tactics) < 16:
+            mitre_tactics.append(tac)
+
     reserved_guard = existing.reserved_guard_applied or incoming.reserved_guard_applied
     verdict: ObservableVerdictEnum
     confidence: Optional[float]
@@ -730,6 +735,7 @@ def merge_ioc_records(
         severity=severity,
         tags=tags,
         related_mitre_techniques=mitre_techniques,
+        related_mitre_tactics=mitre_tactics,
         description=desc,
         evidence_summary=ev_sum,
         classification=existing.classification or incoming.classification,
@@ -1013,15 +1019,23 @@ class ThreatIntelKnowledgeIngestionService:
                     reference_now_iso=now_iso,
                 )
                 merged_count += 1
-            self._iocs[canon.ioc_id] = canon
-            accepted_records.append(canon)
-
             if canon.related_mitre_techniques:
+                resolved_tactics: List[str] = list(canon.related_mitre_tactics)
+                for tid in canon.related_mitre_techniques:
+                    tech = self.mitre_kb.get_technique(tid)
+                    if tech:
+                        for tac in tech.tactics:
+                            if tac not in resolved_tactics and len(resolved_tactics) < 16:
+                                resolved_tactics.append(tac)
+                if resolved_tactics != canon.related_mitre_tactics:
+                    canon = canon.model_copy(update={"related_mitre_tactics": resolved_tactics})
                 self.mitre_kb.link_ioc_to_techniques(
                     canon.ioc_id,
                     canon.related_mitre_techniques,
                     ti_reference=f"{canon.source_id}:{canon.ioc_id}",
                 )
+            self._iocs[canon.ioc_id] = canon
+            accepted_records.append(canon)
 
         if accepted_records and not rejected_records:
             final_status = FeedIngestionStatusEnum.SUCCEEDED
@@ -1108,6 +1122,7 @@ class ThreatIntelKnowledgeIngestionService:
                 source_ids=list(r.source_ids),
                 tags=list(r.tags),
                 related_mitre_techniques=list(r.related_mitre_techniques),
+                related_mitre_tactics=list(r.related_mitre_tactics),
                 first_seen=r.first_seen,
                 last_seen=r.last_seen,
                 expires_at=r.expires_at,
@@ -1144,6 +1159,7 @@ class ThreatIntelKnowledgeIngestionService:
             source_ids=list(r.source_ids),
             tags=list(r.tags),
             related_mitre_techniques=list(r.related_mitre_techniques),
+            related_mitre_tactics=list(r.related_mitre_tactics),
             first_seen=r.first_seen,
             last_seen=r.last_seen,
             expires_at=r.expires_at,
@@ -1191,3 +1207,44 @@ class ThreatIntelKnowledgeIngestionService:
             text=text_body,
             is_untrusted_data=True,
         )
+
+    def to_knowledge_document(
+        self,
+        ioc_id: str,
+        *,
+        tenant_id: str = "default",
+    ) -> Optional[Any]:
+        """Convert validated IOC record directly into DJ's `KnowledgeDocumentInput` for Qdrant."""
+        r = self._iocs.get(ioc_id)
+        if r is None:
+            return None
+        tactics = list(r.related_mitre_tactics)
+        for tid in r.related_mitre_techniques:
+            tech = self.mitre_kb.get_technique(tid)
+            if tech:
+                for tac in tech.tactics:
+                    if tac not in tactics and len(tactics) < 16:
+                        tactics.append(tac)
+        return r.to_knowledge_document(tenant_id=tenant_id, resolved_tactics=tactics)
+
+    def get_mitre_technique_display_dto(self, technique_id: str) -> Optional[Any]:
+        """Resolve canonical MITRE technique DTO populated with backend-verified `related_iocs`."""
+        from app.mitre.contracts import MitreRelatedIOCDTO
+
+        rec = self.mitre_kb.get_technique(technique_id)
+        if rec is None:
+            return None
+        related_iocs: List[MitreRelatedIOCDTO] = []
+        for ioc_id in rec.related_ioc_ids:
+            ioc_rec = self._iocs.get(ioc_id)
+            if ioc_rec is not None:
+                related_iocs.append(
+                    MitreRelatedIOCDTO(
+                        ioc_id=ioc_rec.ioc_id,
+                        ioc_type=ioc_rec.ioc_type.value,
+                        canonical_value=ioc_rec.canonical_value,
+                        source=ioc_rec.source_id,
+                        confidence=ioc_rec.confidence,
+                    )
+                )
+        return self.mitre_kb.to_display_dto(rec.technique_id, related_iocs=related_iocs)

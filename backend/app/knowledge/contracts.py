@@ -228,6 +228,12 @@ class KnowledgeDocumentMetadata(BaseModel):
     ioc_refs: List[str] = Field(default_factory=list, max_length=64)
     tags: List[str] = Field(default_factory=list, max_length=32)
     collected_at: str = Field(default_factory=_utc_now_iso, min_length=10, max_length=64)
+    source_version: Optional[str] = Field(default=None, max_length=32)
+    is_expired: bool = False
+    revoked: bool = False
+    is_untrusted_data: bool = True
+    ioc_type: Optional[str] = Field(default=None, max_length=32)
+    verdict: Optional[str] = Field(default=None, max_length=32)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
 
     @field_validator("source_id", "tenant_id")
@@ -384,6 +390,12 @@ class KnowledgeChunkMetadata(BaseModel):
     ioc_refs: List[str] = Field(default_factory=list, max_length=64)
     tags: List[str] = Field(default_factory=list, max_length=32)
     collected_at: str = Field(min_length=10, max_length=64)
+    source_version: Optional[str] = Field(default=None, max_length=32)
+    is_expired: bool = False
+    revoked: bool = False
+    is_untrusted_data: bool = True
+    ioc_type: Optional[str] = Field(default=None, max_length=32)
+    verdict: Optional[str] = Field(default=None, max_length=32)
     collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
 
@@ -578,6 +590,10 @@ class RAGMetadataFilter(BaseModel):
     document_id: Optional[str] = Field(default=None, max_length=64)
     mitre_technique: Optional[str] = Field(default=None, max_length=16)
     mitre_tactic: Optional[str] = Field(default=None, max_length=16)
+    ioc_type: Optional[str] = Field(default=None, max_length=32)
+    verdict: Optional[str] = Field(default=None, max_length=32)
+    exclude_expired: bool = True
+    exclude_revoked: bool = True
 
     @field_validator("source_id", "tenant_id")
     @classmethod
@@ -668,6 +684,12 @@ class RAGRetrievedChunk(BaseModel):
     ioc_refs: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     collected_at: str
+    source_version: Optional[str] = None
+    is_expired: bool = False
+    revoked: bool = False
+    is_untrusted_data: bool = True
+    ioc_type: Optional[str] = None
+    verdict: Optional[str] = None
     collection_version: str = DEFAULT_COLLECTION_VERSION
 
     @field_validator("score", mode="before")
