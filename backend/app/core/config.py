@@ -13,6 +13,8 @@ logger = logging.getLogger("autosoc")
 
 _TI_PROVIDER_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$")
 _SUPPORTED_LLM_PROVIDERS = frozenset({"ollama", "fixture"})
+_SUPPORTED_EMBEDDING_PROVIDERS = frozenset({"unconfigured", "fixture", "local_ollama"})
+_KNOWLEDGE_COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
 _VALID_APP_ENVS = frozenset({"development", "testing", "staging", "production"})
 _FORBIDDEN_ENDPOINT_CHARS = frozenset("@/?#\\;,'\"")
 
@@ -496,6 +498,92 @@ class Settings(BaseSettings):
     AUTH_ENFORCE_EVENT_ROUTES: bool = False
     WEEK7_ALERT_ORCHESTRATION_ENABLED: bool = False
 
+    # Phase 3 Threat Intelligence Feeds & Knowledge / Qdrant RAG Foundation (Week 8 Day 50-51 - disabled by default)
+    TI_FEED_INGESTION_ENABLED: bool = False
+    KNOWLEDGE_RAG_ENABLED: bool = False
+    KNOWLEDGE_QDRANT_COLLECTION: str = "autosoc_knowledge_v1"
+    KNOWLEDGE_COLLECTION_VERSION: str = "1.0.0"
+    KNOWLEDGE_EMBEDDING_PROVIDER: str = "unconfigured"
+    KNOWLEDGE_EMBEDDING_MODEL: str = ""
+    KNOWLEDGE_EMBEDDING_DIMENSION: int = Field(default=384, ge=1, le=4096)
+    KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=120.0)
+    KNOWLEDGE_QDRANT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=60.0)
+    KNOWLEDGE_MAX_DOCUMENT_BYTES: int = Field(default=262_144, ge=1024, le=1_048_576)
+    KNOWLEDGE_CHUNK_SIZE_CHARS: int = Field(default=800, ge=100, le=4000)
+    KNOWLEDGE_CHUNK_OVERLAP_CHARS: int = Field(default=100, ge=0, le=1000)
+    KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT: int = Field(default=64, ge=1, le=512)
+    KNOWLEDGE_EMBED_BATCH_SIZE: int = Field(default=16, ge=1, le=128)
+    KNOWLEDGE_RAG_TOP_K_DEFAULT: int = Field(default=5, ge=1, le=20)
+    KNOWLEDGE_RAG_TOP_K_MAX: int = Field(default=20, ge=1, le=50)
+
+    @field_validator("TI_FEED_INGESTION_ENABLED", "KNOWLEDGE_RAG_ENABLED", mode="before")
+    @classmethod
+    def _validate_phase3_knowledge_bools(cls, value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered == "true":
+                return True
+            if lowered == "false":
+                return False
+        raise ValueError("Phase 3 Knowledge/TI boolean setting must be true or false")
+
+    @field_validator(
+        "KNOWLEDGE_EMBEDDING_DIMENSION",
+        "KNOWLEDGE_MAX_DOCUMENT_BYTES",
+        "KNOWLEDGE_CHUNK_SIZE_CHARS",
+        "KNOWLEDGE_CHUNK_OVERLAP_CHARS",
+        "KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT",
+        "KNOWLEDGE_EMBED_BATCH_SIZE",
+        "KNOWLEDGE_RAG_TOP_K_DEFAULT",
+        "KNOWLEDGE_RAG_TOP_K_MAX",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_float_knowledge_ints(cls, value: object) -> object:
+        if isinstance(value, (bool, float)):
+            raise ValueError("Phase 3 Knowledge numeric limit must be an integer")
+        return value
+
+    @field_validator("KNOWLEDGE_QDRANT_COLLECTION")
+    @classmethod
+    def _validate_knowledge_collection_name(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not _KNOWLEDGE_COLLECTION_NAME_RE.fullmatch(cleaned):
+            raise ValueError(
+                "KNOWLEDGE_QDRANT_COLLECTION must match ^[a-z][a-z0-9_]{2,62}$"
+            )
+        return cleaned
+
+    @field_validator("KNOWLEDGE_COLLECTION_VERSION")
+    @classmethod
+    def _validate_knowledge_collection_version(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned or len(cleaned) > 32 or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("KNOWLEDGE_COLLECTION_VERSION must be a valid non-empty version string")
+        return cleaned
+
+    @field_validator("KNOWLEDGE_EMBEDDING_PROVIDER")
+    @classmethod
+    def _validate_knowledge_embedding_provider(cls, value: str) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized not in _SUPPORTED_EMBEDDING_PROVIDERS:
+            raise ValueError(
+                f"Unsupported KNOWLEDGE_EMBEDDING_PROVIDER {value!r}; allowed: {sorted(_SUPPORTED_EMBEDDING_PROVIDERS)}"
+            )
+        return normalized
+
+    @field_validator("KNOWLEDGE_EMBEDDING_MODEL")
+    @classmethod
+    def _validate_knowledge_embedding_model(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("KNOWLEDGE_EMBEDDING_MODEL must not contain control characters")
+        if len(cleaned) > 128:
+            raise ValueError("KNOWLEDGE_EMBEDDING_MODEL must not exceed 128 characters")
+        return cleaned
+
     @field_validator(
         "ALERT_DEDUP_WINDOW_SECONDS",
         "ALERT_MIN_SEVERITY",
@@ -615,6 +703,14 @@ class Settings(BaseSettings):
         if self.LOG_LEVEL.upper() not in valid_levels:
             raise ValueError(
                 f"LOG_LEVEL must be one of {valid_levels}, got: {self.LOG_LEVEL!r}"
+            )
+        if self.KNOWLEDGE_CHUNK_OVERLAP_CHARS >= self.KNOWLEDGE_CHUNK_SIZE_CHARS:
+            raise ValueError(
+                "KNOWLEDGE_CHUNK_OVERLAP_CHARS must be < KNOWLEDGE_CHUNK_SIZE_CHARS"
+            )
+        if self.KNOWLEDGE_RAG_TOP_K_DEFAULT > self.KNOWLEDGE_RAG_TOP_K_MAX:
+            raise ValueError(
+                "KNOWLEDGE_RAG_TOP_K_DEFAULT must be <= KNOWLEDGE_RAG_TOP_K_MAX"
             )
         from app.detection.sigma_config import SigmaConfig
 

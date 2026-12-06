@@ -132,5 +132,34 @@ try:
             "build_ti_cache_key",
         ]
     )
+    from app.threat_intelligence.feed_contracts import (
+        IOCRecord,
+        IOCTypeEnum,
+        MITRETacticRef,
+        MITRETechniqueRef,
+        SourceProvenance,
+        ThreatIntelIngestionResult,
+        ThreatIntelIngestionStatusEnum,
+        ThreatIntelSourceMetadata,
+        ThreatIntelSourceTypeEnum,
+        ThreatIntelTrustLevelEnum,
+        normalize_ioc_value,
+    )
+
+    __all__.extend(
+        [
+            "IOCRecord",
+            "IOCTypeEnum",
+            "MITRETacticRef",
+            "MITRETechniqueRef",
+            "SourceProvenance",
+            "ThreatIntelIngestionResult",
+            "ThreatIntelIngestionStatusEnum",
+            "ThreatIntelSourceMetadata",
+            "ThreatIntelSourceTypeEnum",
+            "ThreatIntelTrustLevelEnum",
+            "normalize_ioc_value",
+        ]
+    )
 except ImportError:
     pass
