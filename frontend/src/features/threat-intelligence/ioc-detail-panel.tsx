@@ -125,6 +125,30 @@ export function IocDetailPanel({
                 >
                   {isWeek8Ioc ? "Week 8 IOC Record" : "Persisted Event Observable"}
                 </Badge>
+                {isWeek8Ioc && selected.ioc.is_expired && (
+                  <Badge
+                    variant="outline"
+                    className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-300"
+                  >
+                    Expired IOC
+                  </Badge>
+                )}
+                {isWeek8Ioc && selected.ioc.reserved_guard_applied && (
+                  <Badge
+                    variant="outline"
+                    className="border-blue-500/40 bg-blue-500/10 text-[11px] text-blue-300"
+                  >
+                    Private/Reserved IP Guard
+                  </Badge>
+                )}
+                {isWeek8Ioc && selected.ioc.is_untrusted_data !== false && (
+                  <Badge
+                    variant="outline"
+                    className="border-slate-500/40 bg-slate-500/10 text-[11px] text-slate-300"
+                  >
+                    Untrusted External Data
+                  </Badge>
+                )}
               </div>
               <CardTitle className="break-all font-mono text-base text-foreground">
                 {canonicalValue}
@@ -189,6 +213,22 @@ export function IocDetailPanel({
                     {selected.ioc.last_seen ?? "Not reported"}
                   </dd>
                 </div>
+                <div>
+                  <dt className="text-muted-foreground">Expiration</dt>
+                  <dd className="mt-0.5 font-mono text-foreground">
+                    {selected.ioc.expires_at ?? "Not supplied"}
+                    {selected.ioc.is_expired ? " (Expired)" : ""}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Severity / Classification</dt>
+                  <dd className="mt-0.5 font-mono text-foreground">
+                    {typeof selected.ioc.severity === "number"
+                      ? `Severity ${selected.ioc.severity}/5`
+                      : "Severity not supplied"}
+                    {selected.ioc.classification ? ` · ${selected.ioc.classification}` : ""}
+                  </dd>
+                </div>
               </>
             ) : (
               <>
@@ -209,14 +249,62 @@ export function IocDetailPanel({
             )}
           </dl>
 
-          {isWeek8Ioc && selected.ioc.source_provenance && (
-            <div className="space-y-1">
+          {isWeek8Ioc && (selected.ioc.source_provenance || selected.ioc.provenance.length > 0) && (
+            <div className="space-y-1.5">
               <h3 className="font-semibold text-foreground">Source Provenance</h3>
-              <p className="break-words rounded border bg-muted/20 p-2.5 text-muted-foreground">
-                {selected.ioc.source_provenance}
-              </p>
+              {selected.ioc.source_provenance && (
+                <p className="break-words rounded border bg-muted/20 p-2.5 text-muted-foreground">
+                  {selected.ioc.source_provenance}
+                </p>
+              )}
+              {selected.ioc.provenance.length > 0 && (
+                <ul className="space-y-1.5">
+                  {selected.ioc.provenance.map((prov, idx) => (
+                    <li
+                      key={`${prov.source_id}-${prov.ingested_at ?? idx}`}
+                      className="rounded border bg-muted/15 px-2.5 py-2 text-[11px] text-muted-foreground"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-foreground">
+                        <span>{prov.source_name}</span>
+                        <span>({prov.source_id})</span>
+                        {prov.trust_tier && (
+                          <Badge variant="outline" className="text-[10px]">
+                            {prov.trust_tier}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="mt-0.5 break-all font-mono">
+                        {prov.ingested_at ? `Ingested: ${prov.ingested_at}` : "Ingested: —"}
+                        {prov.evidence_hash ? ` · ${prov.evidence_hash}` : ""}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
+
+          {isWeek8Ioc &&
+            (selected.ioc.validation_state || selected.ioc.validation_warnings.length > 0) && (
+              <div className="space-y-1.5">
+                <h3 className="font-semibold text-foreground">Validation State &amp; Audit Notes</h3>
+                {selected.ioc.validation_state && (
+                  <p className="font-mono text-muted-foreground">
+                    State: {selected.ioc.validation_state}
+                  </p>
+                )}
+                {selected.ioc.validation_warnings.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-4 text-amber-200">
+                    {selected.ioc.validation_warnings.map((warn, idx) => (
+                      <li key={`${warn.field ?? "warn"}-${idx}`} className="break-words">
+                        {warn.field ? `[${warn.field}] ` : ""}
+                        {warn.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
           {!isWeek8Ioc && (selected.source_field || selected.provenance_method) && (
             <div className="space-y-1">

@@ -64,6 +64,30 @@ export function MitreTechniqueDetailPanel({
                 {tactic}
               </Badge>
             ))}
+            {technique.revoked && (
+              <Badge
+                variant="outline"
+                className="border-red-500/40 bg-red-500/10 font-mono text-[11px] text-red-300"
+              >
+                Revoked
+              </Badge>
+            )}
+            {technique.deprecated && (
+              <Badge
+                variant="outline"
+                className="border-amber-500/40 bg-amber-500/10 font-mono text-[11px] text-amber-300"
+              >
+                Deprecated
+              </Badge>
+            )}
+            {technique.is_untrusted_data && (
+              <Badge
+                variant="outline"
+                className="border-slate-500/40 bg-slate-500/10 text-[11px] text-slate-300"
+              >
+                Untrusted External Data
+              </Badge>
+            )}
           </div>
           <CardTitle className="flex items-center gap-2 text-base">
             <Shield className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -73,6 +97,11 @@ export function MitreTechniqueDetailPanel({
             {technique.parent_technique_id
               ? `Parent Technique: ${technique.parent_technique_id}`
               : "Authoritative MITRE ATT&CK technique record returned by backend"}
+            {technique.source_provenance
+              ? ` · Provenance: ${technique.source_provenance}`
+              : technique.source_id
+                ? ` · Source: ${technique.source_id}`
+                : ""}
           </CardDescription>
         </CardHeader>
 
@@ -88,9 +117,45 @@ export function MitreTechniqueDetailPanel({
             )}
           </div>
 
+          {(technique.platforms.length > 0 || technique.data_sources.length > 0) && (
+            <dl className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2">
+              <div>
+                <dt className="text-muted-foreground">Platforms</dt>
+                <dd className="mt-1 flex flex-wrap gap-1">
+                  {technique.platforms.length > 0 ? (
+                    technique.platforms.map((platform) => (
+                      <Badge key={platform} variant="outline" className="text-[11px]">
+                        {platform}
+                      </Badge>
+                    ))
+                  ) : (
+                    <span className="text-muted-foreground">Not supplied</span>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Data Sources</dt>
+                <dd className="mt-1 flex flex-wrap gap-1">
+                  {technique.data_sources.length > 0 ? (
+                    technique.data_sources.map((ds) => (
+                      <Badge key={ds} variant="outline" className="font-mono text-[11px]">
+                        {ds}
+                      </Badge>
+                    ))
+                  ) : (
+                    <span className="text-muted-foreground">Not supplied</span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+          )}
+
           <div className="space-y-1.5">
             <h3 className="font-semibold text-foreground">
               Backend-Attributed Related IOCs
+              {typeof technique.related_ioc_count === "number"
+                ? ` (${technique.related_ioc_count})`
+                : ""}
             </h3>
             {technique.related_iocs.length === 0 ? (
               <p className="text-muted-foreground">
