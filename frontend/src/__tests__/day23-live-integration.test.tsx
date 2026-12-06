@@ -257,7 +257,11 @@ describe('Day 23 Event Ingestion & Normalized Event Integration (mocked HTTP)', 
           text: async () => JSON.stringify(wireNormalized),
         })
       }
-      if (url.includes('/api/v1/events/normalized')) {
+      if (
+        url.includes('/api/v1/events/normalized') ||
+        url.includes('/api/v1/events?') ||
+        url.endsWith('/api/v1/events')
+      ) {
         return Promise.resolve({
           ok: true,
           status: 200,

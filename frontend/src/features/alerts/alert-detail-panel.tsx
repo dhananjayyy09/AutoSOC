@@ -297,6 +297,7 @@ export function AlertDetailPanel({
               canMutate={canMutate}
               authStatus={authStatus}
               onAlertUpdated={onAlertUpdated}
+              onConflictRefresh={onRetry}
               onSubmitUpdate={onSubmitStatusUpdate}
             />
 

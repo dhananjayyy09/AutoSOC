@@ -213,7 +213,7 @@ describe("Day 45 Event Explorer command_line & domain Search Integration", () =>
     jest.restoreAllMocks()
   })
 
-  it("supports command_line (mapped to search=) and exact domain filtering with reset/validation", async () => {
+  it("queries mounted GET /api/v1/events with command_line and canonical domain filters plus Clear Search", async () => {
     const user = userEvent.setup()
     const getSpy = jest.spyOn(ApiClient, "get").mockResolvedValue({
       items: [
@@ -250,22 +250,26 @@ describe("Day 45 Event Explorer command_line & domain Search Integration", () =>
 
     await waitFor(() => {
       const url = String(getSpy.mock.calls[getSpy.mock.calls.length - 1]?.[0] ?? "")
-      expect(url).toContain("search=EncodedCommand")
+      expect(url).toContain("/api/v1/events?")
+      expect(url).toContain("command_line=EncodedCommand")
       expect(url).toContain("domain=evil.example.com")
     })
 
-    // Conflicting general search + command_line search caught cleanly before fetch
-    const callsBeforeConflict = getSpy.mock.calls.length
+    // Simultaneous general search + command_line filters work cleanly against /api/v1/events
     await user.type(screen.getByLabelText("Search normalized events"), "lsass")
     await user.click(screen.getByRole("button", { name: /^search$/i }))
-    expect(await screen.findByRole("alert")).toHaveTextContent(/accepts one unified search parameter/i)
-    expect(getSpy).toHaveBeenCalledTimes(callsBeforeConflict)
+    await waitFor(() => {
+      const url = String(getSpy.mock.calls[getSpy.mock.calls.length - 1]?.[0] ?? "")
+      expect(url).toContain("search=lsass")
+      expect(url).toContain("command_line=EncodedCommand")
+    })
 
     // Clear Search resets both inputs cleanly
     await user.click(screen.getByRole("button", { name: /clear search/i }))
     await waitFor(() => {
       const url = String(getSpy.mock.calls[getSpy.mock.calls.length - 1]?.[0] ?? "")
       expect(url).not.toContain("search=")
+      expect(url).not.toContain("command_line=")
     })
     expect(screen.getByLabelText("Search command line")).toHaveValue("")
   })

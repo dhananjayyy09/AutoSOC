@@ -9,7 +9,7 @@ import {
   fetchRecentEvents,
   fetchThreatIntelProvidersStatus,
   ingestSecurityEvent,
-  queryNormalizedEvents,
+  queryEvents,
 } from '@/lib/api'
 
 // Mock API functions only — clearly isolated unit tests (no live backend)
@@ -21,7 +21,7 @@ jest.mock('@/lib/api', () => {
     fetchRecentEvents: jest.fn(),
     fetchNormalizedEvents: jest.fn(),
     fetchNormalizedEventById: jest.fn(),
-    queryNormalizedEvents: jest.fn(),
+    queryEvents: jest.fn(),
     fetchThreatIntelProvidersStatus: jest.fn(),
   }
 })
@@ -30,7 +30,7 @@ const mockedIngest = ingestSecurityEvent as jest.MockedFunction<typeof ingestSec
 const mockedFetchRecent = fetchRecentEvents as jest.MockedFunction<typeof fetchRecentEvents>
 const mockedFetchNormalized = fetchNormalizedEvents as jest.MockedFunction<typeof fetchNormalizedEvents>
 const mockedFetchNormalizedById = fetchNormalizedEventById as jest.MockedFunction<typeof fetchNormalizedEventById>
-const mockedQueryNormalized = queryNormalizedEvents as jest.MockedFunction<typeof queryNormalizedEvents>
+const mockedQueryNormalized = queryEvents as jest.MockedFunction<typeof queryEvents>
 const mockedFetchTiStatus = fetchThreatIntelProvidersStatus as jest.MockedFunction<typeof fetchThreatIntelProvidersStatus>
 
 beforeEach(() => {

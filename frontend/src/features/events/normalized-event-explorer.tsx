@@ -24,17 +24,17 @@ import {
   MAX_QUERY_OFFSET,
   MAX_SEARCH_LENGTH,
   hasActiveMetadataFlag,
-  queryNormalizedEvents,
+  queryEvents,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
   EventCategory,
   NormalizedEventListResult,
   NormalizedEventSortField,
-  NormalizedEventsQueryParams,
   NormalizedSecurityEvent,
   SecurityEventSource,
   SeverityLevel,
+  Week7EventQueryParams,
 } from "@/types"
 
 interface NormalizedEventExplorerProps {
@@ -46,6 +46,7 @@ interface NormalizedEventExplorerProps {
 
 interface FilterState {
   appliedSearch: string
+  appliedCommandLine: string
   appliedEventType: string
   appliedHost: string
   appliedDomain: string
@@ -121,6 +122,7 @@ function isValidIpLiteral(value: string): boolean {
 
 const DEFAULT_FILTERS: FilterState = {
   appliedSearch: "",
+  appliedCommandLine: "",
   appliedEventType: "",
   appliedHost: "",
   appliedDomain: "",
@@ -242,6 +244,7 @@ export function NormalizedEventExplorer({
 
   const hasActiveFilters = Boolean(
     filters.appliedSearch ||
+      filters.appliedCommandLine ||
       filters.appliedEventType ||
       filters.appliedHost ||
       filters.appliedDomain ||
@@ -259,12 +262,13 @@ export function NormalizedEventExplorer({
       filters.offset > 0
   )
 
-  const buildApiParams = React.useCallback((state: FilterState): NormalizedEventsQueryParams => {
+  const buildApiParams = React.useCallback((state: FilterState): Week7EventQueryParams => {
     const parsedSeverity = state.severity ? Number(state.severity) : undefined
     return {
       limit: state.limit,
       offset: state.offset,
       search: state.appliedSearch || undefined,
+      command_line: state.appliedCommandLine || undefined,
       event_type: state.appliedEventType || undefined,
       host: state.appliedHost || undefined,
       domain: state.appliedDomain || undefined,
@@ -286,20 +290,20 @@ export function NormalizedEventExplorer({
   }, [])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
     const requestId = ++requestCounterRef.current
     const params = buildApiParams(filters)
 
-    queryNormalizedEvents(params)
+    queryEvents(params, { signal: controller.signal })
       .then((res) => {
-        if (cancelled || !isMountedRef.current || requestCounterRef.current !== requestId) return
+        if (controller.signal.aborted || !isMountedRef.current || requestCounterRef.current !== requestId) return
         setResult(res)
         setError(null)
         setErrorTitle("Unable to Query Normalized Events")
         setErrorCorrelationId(null)
       })
       .catch((err) => {
-        if (cancelled || !isMountedRef.current || requestCounterRef.current !== requestId) return
+        if (controller.signal.aborted || !isMountedRef.current || requestCounterRef.current !== requestId) return
         setResult(null)
         const classified = classifyApiFailure(err, "Unable to load normalized events.")
         let detailMessage =
@@ -316,31 +320,31 @@ export function NormalizedEventExplorer({
           }
         }
         const nextTitle =
-          err instanceof ApiError && (err.status === 401 || err.status === 403)
-            ? "Authorization Required"
-            : err instanceof ApiError && err.status === 429
-              ? "Rate Limit Exceeded"
-              : err instanceof ApiError && (err.status === 400 || err.status === 422)
-                ? "Invalid Explorer Filter"
-                : classified.category === "network" ||
-                    classified.category === "timeout" ||
-                    (err instanceof ApiError &&
-                      (err.status === 502 || err.status === 503 || err.status === 504))
-                  ? "Explorer Backend Unavailable"
-                  : "Unable to Query Normalized Events"
+          err instanceof ApiError && err.status === 401
+            ? "Authentication Required"
+            : err instanceof ApiError && err.status === 403
+              ? "Authorization Required"
+              : err instanceof ApiError && err.status === 429
+                ? "Rate Limit Exceeded"
+                : err instanceof ApiError && (err.status === 400 || err.status === 422)
+                  ? "Invalid Explorer Filter"
+                  : classified.category === "network" ||
+                      classified.category === "timeout" ||
+                      (err instanceof ApiError &&
+                        (err.status === 502 || err.status === 503 || err.status === 504))
+                    ? "Explorer Backend Unavailable"
+                    : "Unable to Query Normalized Events"
         setErrorTitle(nextTitle)
         setError(detailMessage)
         setErrorCorrelationId(classified.correlationId ?? null)
       })
       .finally(() => {
-        if (!cancelled && isMountedRef.current && requestCounterRef.current === requestId) {
+        if (!controller.signal.aborted && isMountedRef.current && requestCounterRef.current === requestId) {
           setIsLoading(false)
         }
       })
 
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [filters, refreshTrigger, localRefreshTick, buildApiParams])
 
   const handleRefresh = () => {
@@ -385,13 +389,6 @@ export function NormalizedEventExplorer({
       setFilterValidationError("Command-line search must not contain control characters.")
       return
     }
-    if (trimmedSearch && trimmedCommandLine && trimmedSearch !== trimmedCommandLine) {
-      setFilterValidationError(
-        "Use either general Search or Command Line search: backend /api/v1/events/normalized accepts one unified search parameter."
-      )
-      return
-    }
-    const effectiveSearch = trimmedCommandLine || trimmedSearch
 
     const cleanedEventType = eventTypeInput.trim().toLowerCase()
     if (cleanedEventType.length > MAX_EVENT_TYPE_LENGTH) {
@@ -478,7 +475,8 @@ export function NormalizedEventExplorer({
     if (
       !error &&
       filters.offset === 0 &&
-      filters.appliedSearch === effectiveSearch &&
+      filters.appliedSearch === trimmedSearch &&
+      filters.appliedCommandLine === trimmedCommandLine &&
       filters.appliedEventType === cleanedEventType &&
       filters.appliedHost === trimmedHost &&
       filters.appliedDomain === canonicalDomain &&
@@ -495,7 +493,8 @@ export function NormalizedEventExplorer({
     setError(null)
     setFilters((prev) => ({
       ...prev,
-      appliedSearch: effectiveSearch,
+      appliedSearch: trimmedSearch,
+      appliedCommandLine: trimmedCommandLine,
       appliedEventType: cleanedEventType,
       appliedHost: trimmedHost,
       appliedDomain: canonicalDomain,
@@ -512,12 +511,13 @@ export function NormalizedEventExplorer({
     setSearchInput("")
     setCommandLineInput("")
     setFilterValidationError(null)
-    if (filters.appliedSearch || filters.offset > 0 || error) {
+    if (filters.appliedSearch || filters.appliedCommandLine || filters.offset > 0 || error) {
       setIsLoading(true)
       setError(null)
       setFilters((prev) => ({
         ...prev,
         appliedSearch: "",
+        appliedCommandLine: "",
         offset: 0,
       }))
     }
@@ -659,7 +659,11 @@ export function NormalizedEventExplorer({
                   variant="outline"
                   size="sm"
                   disabled={
-                    isLoading || (!searchInput && !commandLineInput && !filters.appliedSearch)
+                    isLoading ||
+                    (!searchInput &&
+                      !commandLineInput &&
+                      !filters.appliedSearch &&
+                      !filters.appliedCommandLine)
                   }
                   onClick={handleClearSearch}
                   aria-label="Clear search"
@@ -669,7 +673,7 @@ export function NormalizedEventExplorer({
               </div>
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Free-text &amp; command-line search query supported fields (<code className="font-mono">command_line</code>, <code className="font-mono">domain</code>, <code className="font-mono">host</code>, IPs, user, process, file hash, IDs) via <code className="font-mono">search=</code>; Domain below uses exact canonical <code className="font-mono">domain=</code> matching. Dedicated GIN <code className="font-mono">?command_line=</code> awaits Week 7 backend FTS wiring.
+              Queries mounted <code className="font-mono">GET /api/v1/events</code> with PG GIN FTS + substring <code className="font-mono">command_line=</code>, canonical <code className="font-mono">domain=</code>, and cross-field <code className="font-mono">search=</code>.
             </p>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
               <input

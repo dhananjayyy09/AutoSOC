@@ -312,9 +312,18 @@ export function useRealtimeAlerts(
     } catch (err) {
       if (controller.signal.aborted || !isMountedRef.current) return
 
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      if (err instanceof ApiError && err.status === 401) {
         setConnectionState("unauthorized")
-        setError("Authentication required for alert updates.")
+        setError("Authentication required (HTTP 401) for alert updates.")
+        setErrorCorrelationId(err.correlationId ?? null)
+        setIsStale(hasSucceededRef.current)
+        setNextRetryDelayMs(null)
+        return
+      }
+
+      if (err instanceof ApiError && err.status === 403) {
+        setConnectionState("unauthorized")
+        setError("Access denied (HTTP 403): insufficient permissions for live alert updates.")
         setErrorCorrelationId(err.correlationId ?? null)
         setIsStale(hasSucceededRef.current)
         setNextRetryDelayMs(null)
