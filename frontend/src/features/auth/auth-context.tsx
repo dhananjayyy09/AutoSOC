@@ -9,6 +9,7 @@ import {
   fetchCurrentUserProvisional,
   loginOperatorProvisional,
   logoutOperatorProvisional,
+  subscribeToUnauthorizedResponses,
 } from "@/lib/api"
 import type { AuthSessionStatus, AuthUser, LoginRequest } from "@/types"
 
@@ -68,6 +69,11 @@ function AuthProviderInner({
   )
   const isMountedRef = React.useRef(true)
   const requestSeqRef = React.useRef(0)
+  const userRef = React.useRef<AuthUser | null>(user)
+
+  React.useEffect(() => {
+    userRef.current = user
+  }, [user])
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -76,19 +82,46 @@ function AuthProviderInner({
     }
   }, [])
 
-  const resolveAuthFailure = React.useCallback((err: unknown): { status: AuthSessionStatus; message: string } => {
+  React.useEffect(() => {
+    return subscribeToUnauthorizedResponses(({ hadAccessToken, endpoint }) => {
+      if (!isMountedRef.current) return
+      // HTTP 401 from login endpoint represents invalid credentials, not an active session expiry
+      if (endpoint.startsWith("/api/v1/auth/login")) return
+      if (hadAccessToken || userRef.current !== null) {
+        setUser(null)
+        setStatus("unauthenticated")
+        setError("Your session has expired or was rejected (HTTP 401). Please sign in again.")
+      }
+    })
+  }, [])
+
+  const resolveAuthFailure = React.useCallback((err: unknown): {
+    status: AuthSessionStatus
+    message: string
+    preserveUser: boolean
+  } => {
     if (err instanceof ApiError) {
-      if (err.status === 401 || err.status === 403) {
+      if (err.status === 401) {
         clearAuthAccessToken()
         return {
           status: "unauthenticated",
-          message: "Authentication required. Sign in to access protected triage controls.",
+          message: "Authentication required (HTTP 401). Sign in to access protected triage controls.",
+          preserveUser: false,
+        }
+      }
+      if (err.status === 403) {
+        // HTTP 403 Forbidden must NEVER clear a valid operator session/token
+        return {
+          status: userRef.current ? "authenticated" : "error",
+          message: "Access denied (HTTP 403): insufficient permissions for identity check.",
+          preserveUser: Boolean(userRef.current),
         }
       }
       if (err.status === 404) {
         return {
           status: "unmounted",
           message: "Backend authentication endpoints (/api/v1/auth/*) are not mounted yet.",
+          preserveUser: false,
         }
       }
     }
@@ -96,6 +129,7 @@ function AuthProviderInner({
     return {
       status: "error",
       message: classified.userMessage,
+      preserveUser: false,
     }
   }, [])
 
@@ -112,7 +146,9 @@ function AuthProviderInner({
     } catch (err) {
       if (!isMountedRef.current || requestSeqRef.current !== seq) return
       const outcome = resolveAuthFailure(err)
-      setUser(null)
+      if (!outcome.preserveUser) {
+        setUser(null)
+      }
       setStatus(outcome.status)
       setError(outcome.status === "unauthenticated" || outcome.status === "unmounted" ? null : outcome.message)
     } finally {
@@ -136,7 +172,9 @@ function AuthProviderInner({
       .catch((err) => {
         if (!isMountedRef.current || controller.signal.aborted || requestSeqRef.current !== seq) return
         const outcome = resolveAuthFailure(err)
-        setUser(null)
+        if (!outcome.preserveUser) {
+          setUser(null)
+        }
         setStatus(outcome.status)
         setError(null)
       })

@@ -22,6 +22,7 @@ export function PipelineStatsPanel({ enableLiveAlerts = true }: PipelineStatsPan
   const [stats, setStats] = React.useState<PipelineStatsResponse | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [errorHttpStatus, setErrorHttpStatus] = React.useState<number | null>(null)
   const [isUnmountedEndpoint, setIsUnmountedEndpoint] = React.useState(false)
   const [refreshTick, setRefreshTick] = React.useState(0)
   const isMountedRef = React.useRef(true)
@@ -49,17 +50,27 @@ export function PipelineStatsPanel({ enableLiveAlerts = true }: PipelineStatsPan
         if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) return
         setStats(res)
         setError(null)
+        setErrorHttpStatus(null)
         setIsUnmountedEndpoint(false)
       })
       .catch((err) => {
         if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) return
         setStats(null)
+        setErrorHttpStatus(err instanceof ApiError ? err.status : null)
         if (err instanceof ApiError && err.status === 404) {
           setIsUnmountedEndpoint(true)
           setError("Pipeline stats endpoint (/api/v1/stats/pipeline) is not mounted on backend yet (HTTP 404).")
           return
         }
         setIsUnmountedEndpoint(false)
+        if (err instanceof ApiError && err.status === 401) {
+          setError("Authentication required (HTTP 401): sign in to load live pipeline statistics.")
+          return
+        }
+        if (err instanceof ApiError && err.status === 403) {
+          setError("Access denied (HTTP 403): your current role cannot view pipeline statistics.")
+          return
+        }
         const classified = classifyApiFailure(err, "Unable to fetch pipeline statistics.")
         setError(classified.userMessage)
       })
@@ -114,10 +125,20 @@ export function PipelineStatsPanel({ enableLiveAlerts = true }: PipelineStatsPan
           {error && (
             <div
               role={isUnmountedEndpoint ? "status" : "alert"}
-              className="flex items-start gap-2 rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-              <span>{error}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+              {errorHttpStatus === 401 && (
+                <Link
+                  href="/login?next=%2Fdashboard"
+                  className="font-medium text-primary hover:underline"
+                >
+                  Sign In
+                </Link>
+              )}
             </div>
           )}
 

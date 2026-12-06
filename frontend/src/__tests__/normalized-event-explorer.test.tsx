@@ -8,7 +8,7 @@ import {
   fetchNormalizedEvents,
   fetchRecentEvents,
   fetchThreatIntelProvidersStatus,
-  queryNormalizedEvents,
+  queryEvents,
 } from '@/lib/api'
 import type { NormalizedSecurityEvent } from '@/types'
 
@@ -17,7 +17,7 @@ jest.mock('@/lib/api', () => {
   const actual = jest.requireActual('@/lib/api')
   return {
     ...actual,
-    queryNormalizedEvents: jest.fn(),
+    queryEvents: jest.fn(),
     fetchNormalizedEventById: jest.fn(),
     fetchNormalizedEvents: jest.fn(),
     fetchRecentEvents: jest.fn(),
@@ -25,7 +25,7 @@ jest.mock('@/lib/api', () => {
   }
 })
 
-const mockedQuery = queryNormalizedEvents as jest.MockedFunction<typeof queryNormalizedEvents>
+const mockedQuery = queryEvents as jest.MockedFunction<typeof queryEvents>
 const mockedFetchById = fetchNormalizedEventById as jest.MockedFunction<typeof fetchNormalizedEventById>
 const mockedFetchNormalized = fetchNormalizedEvents as jest.MockedFunction<typeof fetchNormalizedEvents>
 const mockedFetchRecent = fetchRecentEvents as jest.MockedFunction<typeof fetchRecentEvents>
@@ -88,7 +88,8 @@ describe('NormalizedEventExplorer (mocked API)', () => {
 
     await waitFor(() => {
       expect(mockedQuery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ search: 'ws-01', offset: 0 })
+        expect.objectContaining({ search: 'ws-01', offset: 0 }),
+        expect.anything()
       )
     })
   })
@@ -111,7 +112,8 @@ describe('NormalizedEventExplorer (mocked API)', () => {
 
     await waitFor(() => {
       expect(mockedQuery).toHaveBeenLastCalledWith(
-        expect.objectContaining({ event_type: 'alert.ids', offset: 0 })
+        expect.objectContaining({ event_type: 'alert.ids', offset: 0 }),
+        expect.anything()
       )
     })
   })
@@ -151,7 +153,8 @@ describe('NormalizedEventExplorer (mocked API)', () => {
           sort_by: 'normalization_status',
           sort_order: 'asc',
           offset: 0,
-        })
+        }),
+        expect.anything()
       )
     })
 
@@ -170,7 +173,10 @@ describe('NormalizedEventExplorer (mocked API)', () => {
     })
 
     await waitFor(() => {
-      expect(mockedQuery).toHaveBeenLastCalledWith(expect.objectContaining({ source_type: 'zeek' }))
+      expect(mockedQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ source_type: 'zeek' }),
+        expect.anything()
+      )
     })
 
     fireEvent.click(screen.getAllByRole('button', { name: /clear filters/i })[0])
@@ -183,7 +189,8 @@ describe('NormalizedEventExplorer (mocked API)', () => {
           offset: 0,
           sort_by: 'created_at',
           sort_order: 'desc',
-        })
+        }),
+        expect.anything()
       )
     })
   })
@@ -224,14 +231,20 @@ describe('NormalizedEventExplorer (mocked API)', () => {
     fireEvent.click(screen.getByRole('button', { name: /next page/i }))
 
     await waitFor(() => {
-      expect(mockedQuery).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 20, limit: 20 }))
+      expect(mockedQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ offset: 20, limit: 20 }),
+        expect.anything()
+      )
       expect(screen.getByRole('button', { name: /next page/i })).toBeDisabled()
     })
     expect(screen.getByRole('button', { name: /previous page/i })).toBeEnabled()
 
     fireEvent.click(screen.getByRole('button', { name: /previous page/i }))
     await waitFor(() => {
-      expect(mockedQuery).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0 }))
+      expect(mockedQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ offset: 0 }),
+        expect.anything()
+      )
     })
   })
 
@@ -275,7 +288,8 @@ describe('NormalizedEventExplorer (mocked API)', () => {
         expect.objectContaining({
           start_time: expect.stringMatching(/Z$/),
           end_time: expect.stringMatching(/Z$/),
-        })
+        }),
+        expect.anything()
       )
     })
   })

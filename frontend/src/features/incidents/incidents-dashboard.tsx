@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { ChevronLeft, ChevronRight, Eye, FilterX, RefreshCw, Search } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -172,6 +173,7 @@ export function IncidentsDashboard({
   const [result, setResult] = React.useState<IncidentListResponse | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [errorHttpStatus, setErrorHttpStatus] = React.useState<number | null>(null)
   const [errorTitle, setErrorTitle] = React.useState("Unable to Load Incidents")
   const [errorCorrelationId, setErrorCorrelationId] = React.useState<string | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
@@ -257,6 +259,7 @@ export function IncidentsDashboard({
         }
         setResult(res)
         setError(null)
+        setErrorHttpStatus(null)
         setErrorTitle("Unable to Load Incidents")
         setErrorCorrelationId(null)
       })
@@ -265,6 +268,7 @@ export function IncidentsDashboard({
           return
         }
         setResult(null)
+        setErrorHttpStatus(err instanceof ApiError ? err.status : null)
         if (err instanceof ApiError && err.status === 404) {
           setErrorTitle("Incidents Endpoint Not Mounted")
           setError(
@@ -273,8 +277,14 @@ export function IncidentsDashboard({
           setErrorCorrelationId(err.correlationId ?? null)
           return
         }
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          setErrorTitle("Authorization Required")
+        if (err instanceof ApiError && err.status === 401) {
+          setErrorTitle("Authentication Required")
+          setError(err.userMessage)
+          setErrorCorrelationId(err.correlationId ?? null)
+          return
+        }
+        if (err instanceof ApiError && err.status === 403) {
+          setErrorTitle("Access Denied")
           setError(err.userMessage)
           setErrorCorrelationId(err.correlationId ?? null)
           return
@@ -883,13 +893,25 @@ export function IncidentsDashboard({
               )}
 
               {!isLoading && error && (
-                <ErrorState
-                  title={errorTitle}
-                  description={error}
-                  correlationId={errorCorrelationId}
-                  onRetry={handleRefresh}
-                  className="h-[260px]"
-                />
+                <div className="space-y-3">
+                  <ErrorState
+                    title={errorTitle}
+                    description={error}
+                    correlationId={errorCorrelationId}
+                    onRetry={handleRefresh}
+                    className="h-[260px]"
+                  />
+                  {errorHttpStatus === 401 && (
+                    <div className="flex justify-center">
+                      <Link
+                        href="/login?next=%2Fincidents"
+                        className="text-xs font-medium text-primary hover:underline"
+                      >
+                        Sign In to View Incidents
+                      </Link>
+                    </div>
+                  )}
+                </div>
               )}
 
               {!isLoading && !error && items.length === 0 && filters.offset > 0 && (

@@ -30,7 +30,7 @@ function LoginFormContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const nextTarget = sanitizeSafeNextPath(searchParams?.get("next"))
-  const { user, login } = useAuth()
+  const { user, status: authStatus, error: authError, login } = useAuth()
 
   const [identifier, setIdentifier] = React.useState("")
   const [password, setPassword] = React.useState("")
@@ -149,6 +149,24 @@ function LoginFormContent() {
                 className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
               />
             </div>
+
+            {authStatus === "unmounted" && !submitError && (
+              <div
+                role="status"
+                className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+              >
+                Backend authentication endpoints (<code className="font-mono">/api/v1/auth/*</code>) are not mounted yet (HTTP 404). Sessions stay Option A in-memory once enabled.
+              </div>
+            )}
+
+            {authStatus === "unauthenticated" && authError && !submitError && (
+              <div
+                role="alert"
+                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+              >
+                {authError}
+              </div>
+            )}
 
             {validationError && (
               <p role="alert" className="text-xs text-destructive">
