@@ -266,6 +266,11 @@ class AlertService:
                 disposition="skipped_invalid_input",
                 reason="Invalid detection severity type",
             )
+        if detection_result.severity < 1 or detection_result.severity > 5:
+            return AlertGenerationOutcome(
+                disposition="skipped_invalid_input",
+                reason=f"Detection severity {detection_result.severity} out of valid range 1..5",
+            )
         if detection_result.severity < self._min_severity_to_alert:
             return AlertGenerationOutcome(
                 disposition="skipped_below_severity",
