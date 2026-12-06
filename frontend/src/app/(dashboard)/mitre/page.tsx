@@ -1,13 +1,19 @@
-import { PageContainer } from "@/components/layout/page-container"
-import { EmptyState } from "@/components/ui/empty-state"
+"use client"
+
+import * as React from "react"
+import { useSearchParams } from "next/navigation"
+import { MitreExplorerDashboard } from "@/features/mitre"
+
+function MitrePageContent() {
+  const searchParams = useSearchParams()
+  const rawTech = searchParams?.get("technique") ?? null
+  return <MitreExplorerDashboard initialTechniqueId={rawTech} />
+}
 
 export default function MitrePage() {
   return (
-    <PageContainer 
-      title="MITRE ATT&CK" 
-      description="Coverage mapping and tactics, techniques, and procedures (TTPs) analysis."
-    >
-      <EmptyState title="No data available yet" description="No TTP data has been mapped." />
-    </PageContainer>
+    <React.Suspense fallback={<MitreExplorerDashboard />}>
+      <MitrePageContent />
+    </React.Suspense>
   )
 }
