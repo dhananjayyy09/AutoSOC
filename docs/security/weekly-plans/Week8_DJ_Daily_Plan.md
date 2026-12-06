@@ -1,9 +1,9 @@
 # AutoSOC — Week 8 Daily Implementation Plan (DJ: Threat Intelligence & Knowledge Layer Foundation)
 
-**Document Status:** `ACTIVE — Days 50–51 VERIFIED | Days 52–56 PLANNED`
+**Document Status:** `ACTIVE — Days 50–53 VERIFIED | Days 54–56 PLANNED`
 **Owner:** DJ *(Backend Architecture, PostgreSQL Schema Design, Qdrant Vector Infrastructure, Embedding Adapters, AI Safety Boundaries & DevOps)*
 **Phase / Roadmap Position:** Phase 3 — Threat Intelligence & Knowledge Layer *(Weeks 8–11, Days 50–77; Current Week: Week 8, Days 50–56)*
-**Branch Baseline:** `feature/dj/day50-51` *(from `develop` @ `3bb2ff8`, syncing `origin/develop` `fe20e93` -> `origin/integration/day48-49` `71c17c6` -> `f47aeb3`)*
+**Branch Baseline:** `feature/dj/day52-53` *(from `develop` == `origin/develop` @ `33064e4`, merging `origin/integration/day50-51` `ebb2a33`; prior cycle: `feature/dj/day50-51`)*
 **Scope Constraint:** Preserves the original 36-week roadmap cleanly (`Weeks 8–11 = Phase 3`). Zero OpenAI integration, zero synchronous LLM invocation on ingestion hot paths, zero ML/SHAP runtime activation, zero LangGraph multi-agent orchestration, zero Neo4j/SOAR implementation in Week 8, and zero modifications to Phase 2 migrations `001`–`012` or `ChangeLog.md`/`Decisions.md`/`Flow.md`.
 
 ---
@@ -50,36 +50,47 @@
 
 ---
 
-## Day 52 (Project Week 8, Day 3) — TI Feed Normalization, Staged Ingestion Skeleton & Cross-Team Alignment (`PLANNED`)
+## Day 52 (Project Week 8, Day 3) — TI Feed Normalization, Staged Ingestion Skeleton & Cross-Team Alignment (`VERIFIED`)
 
-### Daily Objectives
-1. **Disabled-by-Default TI Feed & MITRE Ingestion Service Skeleton (`backend/app/threat_intelligence/`):**
-   - Implement a bounded, feature-flagged (`TI_FEED_INGESTION_ENABLED=False`) ingestion/normalization service skeleton accepting local curated JSON/CSV IOC bundles and MITRE ATT&CK STIX/JSON bundles cleanly against `ThreatIntelSourceMetadata`, `IOCRecord`, `MITRETacticRef`, `MITRETechniqueRef`, and `ThreatIntelIngestionResult`.
-   - Enforce bounded batch sizes, per-record fault isolation (invalid records counted in `records_rejected` without aborting valid siblings or logging secrets), canonical deduplication within a feed batch, and zero live external HTTP calls by default.
-2. **Deterministic MITRE ATT&CK Knowledge Adapter (Document-to-Knowledge Bridge):**
-   - Map `MITRETechniqueRef` + `MITRETacticRef` records cleanly into `KnowledgeDocumentInput` (`domain=KnowledgeDomainEnum.MITRE_ATTACK`) with deterministic `external_id` (`T1059.001`) so MITRE knowledge can enter `KnowledgeIngestionService` consistently once enabled.
-3. **Cross-Developer Alignment (Pranjal & Shreyash):**
-   - Reconcile IOC multi-feed confidence/verdict aggregation and TTL expiration policy with Pranjal (`ObservableVerdictEnum`, `expires_at` precedence).
-   - Reconcile `"hash"` vs `"file_hash"`, `"cve"`, `"email"`, MITRE technique metadata, and RAG evidence chunk shapes against Shreyash's frontend TypeScript contracts (`frontend/src/types/index.ts`).
+### Daily Tasks (Completed)
+1. **Disabled-by-Default Bounded TI Ingestion Skeleton (`backend/app/threat_intelligence/staged_ingestion.py` & `__init__.py`):**
+   - Implemented `CuratedFeedFormatEnum`, `MitreBundleFormatEnum`, `StagedFeedOutcome`, `StagedMitreIngestionOutcome`, `CsvIOCFeedAdapter`, `LocalCuratedFeedAdapter`, and `StagedTIIngestionPipeline` strictly gated behind `TI_FEED_INGESTION_ENABLED=False` (returns `SKIPPED_DISABLED` with zero network/store side effects when disabled).
+   - Accepted bounded local curated CSV, JSON, MISP, and STIX 2.1 Enterprise bundles using canonical Day 50–51 contracts (`ThreatIntelSourceMetadata`, `IOCRecord`, `MITRETacticRef`, `MITRETechniqueRef`, `FeedBatchRequest`, `FeedIngestionReport`) and canonical normalizers (`normalize_ioc_value` / `canonicalize_ioc_record`).
+   - Enforced formula-prefix rejection (`_FORMULA_PREFIX_RE`), bounded payload sizes/counts, per-record fault isolation (malformed rows fail independently without discarding valid siblings), duplicate-batch SHA-256 rejection, secret redaction in errors/logs, explicit live-network blocking (`TERMINAL_UNCONFIGURED`), and optional validated forwarding into `KnowledgeIngestionService`.
+   - Exported staged ingestion and `feed_contracts` cleanly in `backend/app/threat_intelligence/__init__.py`.
+2. **Deterministic MITRE-to-Knowledge Document Adapter (`backend/app/mitre/knowledge_adapter.py`, `knowledge.py`, `__init__.py`):**
+   - Implemented `MitreToKnowledgeAdapter` (`technique_to_knowledge_document`, `tactic_to_knowledge_document`, `build_knowledge_documents`, `ingest_into_knowledge_service`), `MitreKnowledgeBatchIngestSummary`, and `_sanitize_reference_urls`.
+   - Updated `MitreAttackKnowledgeBase.to_knowledge_document` in `backend/app/mitre/knowledge.py` to delegate to `MitreToKnowledgeAdapter`, producing deterministic `KnowledgeDocumentInput` instances with `domain=KnowledgeDomainEnum.MITRE_ATTACK` and `external_id` set to the canonical ATT&CK technique/tactic ID (`T1059.001`, `TA0002`, etc.).
+   - Validated every ATT&CK ID strictly through `MitreAttackKnowledgeBase` (`REQ-OUTPUT-004` rejecting synthetic/hallucinated IDs such as `T9999` or `T1059.999`), filtered URLs via `validate_http_reference_url`, marked imported text with `[UNTRUSTED_THREAT_INTELLIGENCE_CONTENT]` (`is_untrusted_data=True`), preserved acyclic imports (`core -> mitre -> threat_intelligence -> knowledge`), and routed ingestion solely through DJ's existing `KnowledgeIngestionService`.
+3. **Cross-Team Alignment (Pranjal & Shreyash):**
+   - Aligned contract semantics with Pranjal's Day 50–51 `feed_adapter.py` and `mitre/knowledge.py` (`FeedIngestionReport.rejected_records` vs `MitreIngestionReport.quarantined_records`, `MitreKnowledgeProvenance.content_hash`, multi-source `merge_ioc_records` verdict precedence & `expires_at` precedence, bounded provenance).
+   - Preserved Shreyash UI/DTO expectations (`file_hash` vs `hash`, `cve`/`email`, MITRE metadata, `IOCListItemDTO`/`IOCDetailDTO`/`IOCListResponse` pagination/shapes, `RAGRetrievedChunk` fields) cleanly at contract boundaries without activating premature HTTP endpoints or unapproved auth routes.
 
-### Dependencies & Acceptance Criteria
-- Requires Pranjal agreement on multi-source IOC verdict precedence and MITRE bundle structure; unit tests verify disabled-by-default no-op behavior, malicious/malformed feed isolation, and MITRE-to-`KnowledgeDocumentInput` determinism.
+### Acceptance Criteria & Verification
+- Verified disabled-by-default no-op behavior, zero live HTTP activity, CSV/JSON/MISP/STIX 2.1 bounded validation, formula-prefix rejection, per-record isolation, duplicate batch rejection, `REQ-OUTPUT-004` rejection, deterministic MITRE mapping, acyclic imports, and single-service `KnowledgeIngestionService` routing (`backend/tests/test_day52_53_ti_mitre_knowledge_diagnostics.py`).
 
 ---
 
-## Day 53 (Project Week 8, Day 4) — Phase 3 Schema (`014+`) Review, Collection Diagnostics & Embedding Readiness (`PLANNED`)
+## Day 53 (Project Week 8, Day 4) — Phase 3 Schema (`014+`) Review, Collection Diagnostics & Embedding Readiness (`VERIFIED`)
 
-### Daily Objectives
-1. **Finalize Phase 3 PostgreSQL Schema Specification (`014+` Pre-Execution Design Freeze):**
-   - Lock exact SQL column types, JSONB bounds, `UNIQUE` constraints, lookup indexes, `ON DELETE RESTRICT` integrity rules, and reverse-order rollback DDL for `ti_sources`, `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, `knowledge_documents`, and `knowledge_document_chunks`.
-   - Confirm explicit migration ordering relative to Phase 2 (`001`–`012`) and pending Decision `#6` Migration `013` (`users`, `audit_logs`) so Phase 3 tables never conflict with auth decisions.
-2. **Read-Only Knowledge Store Collection Diagnostics Helper (`backend/app/knowledge/storage.py`):**
-   - Add sanitized `get_collection_status(...)` / `list_knowledge_collections(...)` diagnostics helpers respecting `KNOWLEDGE_RAG_ENABLED` and Qdrant timeouts without side-effect creating collections or returning vector/raw payload internals.
-3. **Local Ollama Embedding Parity Documentation & Optional Verification (`backend/app/knowledge/embeddings.py`):**
-   - Document verified dimension/model pairings (`all-minilm` `384`, `nomic-embed-text` `768`) matching `QdrantCollectionConfig.vector_size` parity checks, and run optional live `LocalOllamaEmbeddingAdapter` integration checks only if an Ollama runtime + embedding model is locally active.
+### Daily Tasks (Completed)
+1. **Phase 3 PostgreSQL Schema Design Freeze (`docs/database/initial-data-model.md`, L20–236):**
+   - Frozen full pre-execution SQL specification for `ti_sources`, `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, `knowledge_documents`, and `knowledge_document_chunks`: exact column types, PK/FK/`ON DELETE RESTRICT` integrity constraints, `UNIQUE` constraints, bounded JSONB/`CHECK` rules, provenance, IOC freshness/`expires_at`, SHA-256 digests, lookup indexes, PostgreSQL-to-Qdrant reconciliation identifiers (`collection_name`, `chunk_id`, `content_sha256`), upgrade/idempotency rules, retention/deletion constraints, and reverse-order rollback DDL.
+   - Kept Phase 2 migrations `001`–`012` immutable and left `013` untouched/reserved for unresolved Decision `#6`; created zero `.sql` migrations in Day 53 pending explicit maintainer/team sign-off.
+2. **Read-Only Qdrant Diagnostics Helpers (`backend/app/knowledge/contracts.py`, `storage.py`, `__init__.py`):**
+   - Added `KnowledgeDiagnosticsStateEnum` (`disabled | unconfigured | healthy | missing | mismatch | timeout | unavailable`), `KnowledgeCollectionDiagnostics`, and `KnowledgeCollectionsOverview`.
+   - Hardened `_extract_vector_params` and `_parse_int_field`, added `_resolve_read_only_client_state`, and implemented `get_collection_status(...)` and `list_knowledge_collections(...)` on `QdrantKnowledgeStore` using existing `QdrantService` (no duplicate Qdrant client, zero side-effect `create_collection`/`upsert`/`delete` calls, no raw vectors/payloads exposed, unrelated exceptions propagated).
+3. **Ollama Embedding Compatibility & Parity Verification (`backend/app/knowledge/embeddings.py`, `__init__.py`):**
+   - Added evidence-based `KNOWN_OLLAMA_EMBEDDING_DIMENSIONS` (`{"all-minilm": 384, "nomic-embed-text": 768}`), `EmbeddingCompatibilityStatusEnum`, `EmbeddingCompatibilityReport`, and `inspect_embedding_compatibility(...)` preserving `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"` and `KNOWLEDGE_RAG_ENABLED=False` by default, zero auto-downloads, zero OpenAI calls, and strict dimension parity verification.
+   - Probed `http://127.0.0.1:11434/api/tags` (timed out after 2s: `OLLAMA_UNAVAILABLE TimeoutError`); all Ollama compatibility and adapter paths verified via mocked HTTP responses (live Ollama inference remains unverified).
 
-### Dependencies & Acceptance Criteria
-- Team/maintainer sign-off on `014+` schema DDL before SQL migration creation; read-only diagnostics helpers verified against both mocked Qdrant states (empty/unavailable/timeout/mismatch) and live Docker Qdrant without side-effect collection creation.
+### Observed Verification Results
+- `compileall` (`.\.venv\Scripts\python.exe -m compileall -q backend/app backend/tests`): exit `0`.
+- `backend/tests/test_day52_53_ti_mitre_knowledge_diagnostics.py` + Day 50–51 contracts/integration (`4` files): **`56 passed, 23 warnings in 19.34s`** (`PYTEST_EXIT=0`, `0` skipped, live Qdrant clean `collections: []`; during that run `verify.py` showed `Postgres/Redis/Qdrant=True` and `Kafka=False` due to a transient Docker Desktop container restart).
+- `24`-file Day 50–53 + Phase 1/2 regression run: **`339 passed, 23 warnings in 162.54s (0:02:42)`** (`0` skipped, live Qdrant tests passed).
+- Full backend regression suite (`.\.venv\Scripts\python.exe -m pytest backend/tests -q --tb=short -rs`): **`1068 passed, 23 warnings in 863.94s (0:14:23)`** (`FULL_PYTEST_EXIT=0`, `0` failed, `0` skipped across the entire backend suite against live Docker infrastructure).
+- Subsequent Docker recovery `backend/verify.py`: `Postgres: True (617.97ms)`, `Redis: True (4.81ms)`, `Qdrant: True (60.89ms)`, `Kafka: True (23.47ms)` (`VERIFY_EXIT=0`).
+- Recorded complete evidence in [`day52-53_dj_implementation_report.md`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/integration/day52-53_dj_implementation_report.md).
 
 ---
 
@@ -132,18 +143,19 @@
 
 ## 2. Cross-Developer Dependencies, Risks & Pending Governance Gates
 
-- **Dependencies on Pranjal:** Align IOC multi-source verdict/confidence/TTL precedence, MITRE ATT&CK curated dataset/STIX ingestion expectations, and Phase 3 TI security corpus edge cases cleanly across Days 52–56.
-- **Dependencies on Shreyash:** Align `frontend/src/types/index.ts` TI (`file_hash` vs `hash`, `cve`, `email`), MITRE technique/tactic DTOs, and disabled/unconfigured Knowledge RAG states before exposing HTTP routes on Day 55.
-- **Pending Project-Owner Decisions Retained (`#1–#10`):** Existing Phase 2 governance gates (`#6` Auth/Migration `013`, `#7` `AUTH_ENFORCE_EVENT_ROUTES=False`, `#8` Incident `PATCH`, `#9` `?since=` polling, `#10` Option A token, `#1–#5` detection/alert/retention defaults) remain untouched and require maintainer disposition before any Phase 2/Auth migration execution.
-- **Technical Risks & Mitigations:**
+- **Dependencies on Pranjal:** Completed Day 52–53 schema/ingestion contract alignment (`FeedIngestionReport.rejected_records` vs `MitreIngestionReport.quarantined_records`, `merge_ioc_records` verdict/confidence/`expires_at` precedence, MITRE `KnowledgeDocumentInput` mapping); await Pranjal's confirmation on the Day 53 frozen `014+` DDL before creating executable migrations on Day 54.
+- **Dependencies on Shreyash:** Preserved `file_hash` vs `hash`, `cve`/`email`, MITRE metadata, IOC list/detail pagination (`IOCListItemDTO`/`IOCDetailDTO`/`IOCListResponse`), and `RAGRetrievedChunk` shapes without mounting unapproved HTTP routes until Day 55 / RBAC readiness.
+- **Pending Project-Owner Decisions Retained (`#1–#10`):** Existing Phase 2 governance gates (`#6` Auth/Migration `013`, `#7` `AUTH_ENFORCE_EVENT_ROUTES=False`, `#8` Incident `PATCH`, `#9` `?since=` polling, `#10` Option A token, `#1–#5` detection/alert/retention defaults) remain untouched and unapproved.
+- **Technical Risks & Environment Observations:**
+  - *Ollama runtime unavailable:* Local `127.0.0.1:11434/api/tags` timed out after 2s (`OLLAMA_UNAVAILABLE`); `inspect_embedding_compatibility` and `LocalOllamaEmbeddingAdapter` live inference remain unverified (mocked HTTP only).
   - *Fake embeddings risk:* `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"` + `KNOWLEDGE_RAG_ENABLED=False` prevents test/fixture vectors from polluting live Qdrant collections silently.
-  - *Dimension mismatch risk:* `QdrantKnowledgeStore.ensure_collection` and `KnowledgeIngestionService` raise explicit errors before ingesting incompatible model dimensions (`384` vs `768`).
-  - *Qdrant SDK/Server skew (`qdrant-client==1.6.2` vs `qdrant/qdrant:latest`):* Handled cleanly by scoped HTTP REST fallback inside `_inspect_collection_info` without mutating pinned `backend/requirements.txt`.
+  - *Dimension mismatch risk:* `QdrantKnowledgeStore.ensure_collection`, `get_collection_status`, and `inspect_embedding_compatibility` enforce strict dimension parity (`384` vs `768`) before any upsert.
+  - *Docker Desktop Windows hiccup noted:* Containers experienced a transient restart earlier in the session (`Kafka=False` on one `verify.py` pass) before recovering cleanly (`VERIFY_EXIT=0` across all 4 services).
 
 ---
 
-## 3. Next Two-Day Recommendation *(Advisory Only — Day 52–53)*
+## 3. Next Two-Day Recommendation *(Advisory Only — Day 54–55)*
 
-1. Execute **Day 52**: implement the disabled-by-default (`TI_FEED_INGESTION_ENABLED=False`) TI feed & MITRE normalization/ingestion skeleton in `backend/app/threat_intelligence/` + MITRE-to-`KnowledgeDocumentInput` bridge, and lock IOC verdict/TTL merge semantics with Pranjal.
-2. Execute **Day 53**: finalize the `014+` PostgreSQL schema specification (`ti_sources`, `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, `knowledge_documents`, `knowledge_document_chunks`) with Pranjal and Shreyash (keeping Migration `013` / Decision `#6` cleanly respected) and add read-only collection metadata diagnostics to `QdrantKnowledgeStore`.
-3. For full Day 50–51 implementation details and observed test/infrastructure logs, refer to [`day50-51_dj_implementation_report.md`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/integration/day50-51_dj_implementation_report.md).
+1. Execute **Day 54 *(only after explicit maintainer/team sign-off on the Day 53 `014+` schema spec and `#6`/`013` ordering)***: implement approval-gated Phase 3 SQL migrations (`014+`), dialect-safe SQLAlchemy ORM models under `backend/app/threat_intelligence/` and `backend/app/knowledge/`, atomic deduplicated/TTL-aware repositories, and PostgreSQL-to-Qdrant reconciliation checks tested on isolated databases.
+2. Execute **Day 55**: implement bounded, feature-flagged, read-only TI/MITRE/Knowledge FastAPI endpoint readiness (`GET /api/v1/threat-intel/sources`, `GET /api/v1/threat-intel/iocs`, `GET /api/v1/knowledge/mitre/techniques`, `GET /api/v1/knowledge/status`, gated `POST /api/v1/knowledge/retrieve`) aligned with Shreyash DTOs, Pranjal filters, and existing RBAC/rate-limit/validation contracts.
+3. For complete Day 52–53 implementation details, observed test commands, and security verification, refer to [`day52-53_dj_implementation_report.md`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/integration/day52-53_dj_implementation_report.md).
