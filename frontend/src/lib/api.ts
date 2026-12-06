@@ -75,6 +75,7 @@ import type {
   NormalizedEventListResult,
   NormalizedEventMetadata,
   NormalizedEventResponse,
+  NormalizedEventSortField,
   NormalizedEventsEnvelope,
   NormalizedEventsQueryParams,
   NormalizedSecurityEvent,
@@ -4114,6 +4115,15 @@ export const VALID_INCIDENT_SORT_FIELDS: ReadonlySet<IncidentSortField> = new Se
   "status",
 ]);
 
+export const VALID_EVENT_SORT_FIELDS: ReadonlySet<NormalizedEventSortField> = new Set([
+  "created_at",
+  "timestamp",
+  "severity",
+  "source_type",
+  "event_category",
+  "normalization_status",
+]);
+
 export const VALID_AUTH_ROLES: ReadonlySet<AuthRole> = new Set([
   "admin",
   "senior_analyst",
@@ -4249,8 +4259,9 @@ export function buildWeek7EventsQueryString(
   appendSafeStringQueryParam(searchParams, "ip", params.ip, MAX_IP_LENGTH);
   appendSafeStringQueryParam(searchParams, "source_ip", params.source_ip, MAX_IP_LENGTH);
   appendSafeStringQueryParam(searchParams, "destination_ip", params.destination_ip, MAX_IP_LENGTH);
-  if (params.sort_by) {
-    appendSafeStringQueryParam(searchParams, "sort_by", params.sort_by, 64, { lowercase: true });
+  const sortBy = typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
+  if (VALID_EVENT_SORT_FIELDS.has(sortBy as NormalizedEventSortField)) {
+    searchParams.set("sort_by", sortBy);
   }
   return searchParams.toString();
 }
@@ -4755,6 +4766,36 @@ export function normalizePipelineStatsResponse(raw: unknown): PipelineStatsRespo
     return null;
   }
 
+  const breakdownKeys = [
+    "alerts_by_status",
+    "alerts_by_severity",
+    "incidents_by_status",
+  ] as const;
+  const normalizedBreakdowns: Partial<
+    Pick<PipelineStatsResponse, "alerts_by_status" | "alerts_by_severity" | "incidents_by_status">
+  > = {};
+  for (const bKey of breakdownKeys) {
+    if (!(bKey in raw) || raw[bKey] === undefined) {
+      continue;
+    }
+    const rawMap = raw[bKey];
+    if (!isPlainJsonObject(rawMap)) {
+      return null;
+    }
+    const safeMap: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawMap)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(k) || UNSAFE_CONTROL_CHAR_RE.test(k) || k.length > 64) {
+        return null;
+      }
+      const parsedCount = sanitizeNonNegativeNumber(v);
+      if (parsedCount === null || !Number.isInteger(parsedCount)) {
+        return null;
+      }
+      safeMap[k] = parsedCount;
+    }
+    normalizedBreakdowns[bKey] = safeMap;
+  }
+
   const metrics: Record<string, number> = {};
   const metricSource = isPlainJsonObject(raw.metrics) ? raw.metrics : raw;
   for (const [key, val] of Object.entries(metricSource)) {
@@ -4774,6 +4815,7 @@ export function normalizePipelineStatsResponse(raw: unknown): PipelineStatsRespo
 
   return {
     ...canonicalCounts,
+    ...normalizedBreakdowns,
     ...(typeof raw.sigma_enabled === "boolean" ? { sigma_enabled: raw.sigma_enabled } : {}),
     ...(status !== undefined ? { status } : {}),
     ...(generatedAt !== undefined ? { generated_at: generatedAt } : {}),
