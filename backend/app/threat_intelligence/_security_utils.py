@@ -11,8 +11,10 @@ from app.core.threat_sanitization import (
     UntrustedTextFlags,
     normalize_tag_list,
     normalize_utc_timestamp_strict,
+    sanitize_untrusted_markdown_text,
     sanitize_untrusted_threat_text,
     utc_now_canonical_iso,
+    validate_curated_reference_url,
     validate_http_reference_url,
 )
 
@@ -23,7 +25,9 @@ __all__ = [
     "UntrustedTextFlags",
     "normalize_tag_list",
     "normalize_utc_timestamp_strict",
+    "sanitize_untrusted_markdown_text",
     "sanitize_untrusted_threat_text",
     "utc_now_canonical_iso",
+    "validate_curated_reference_url",
     "validate_http_reference_url",
 ]

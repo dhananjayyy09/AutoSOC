@@ -277,12 +277,12 @@ APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelCatalogSourceSpec, ...] = (
     ),
     ThreatIntelCatalogSourceSpec(
         source_id="verified_threat_reports_playbooks",
-        source_name="Curated SOC Playbooks & Verified Threat Reports (Planned Day 52+ RAG)",
+        source_name="Curated SOC Playbooks & Verified Threat Reports",
         source_category=ThreatIntelSourceCategoryEnum.THREAT_REPORT_PLAYBOOK,
         provenance="Curated incident response playbooks & DFIR threat advisories (`research-plan.md` / `system-architecture.md`)",
-        ingestion_method="Deferred to Day 52+ chunking & Qdrant indexing coordinated with DJ (`QdrantService`)",
-        updated_at=None,
-        license_or_usage_constraints="Curated non-proprietary / attributed threat advisories & internal AutoSOC SOP playbooks",
+        ingestion_method="Offline structured Markdown/JSON playbook & chunking adapter (`playbook_contracts`) into DJ `KnowledgeIngestionService` (`KNOWLEDGE_RAG_ENABLED=False` default); live scraping & arbitrary PDFs prohibited",
+        updated_at="2026-12-06T00:00:00.000Z",
+        license_or_usage_constraints="Curated non-proprietary / attributed threat advisories & internal AutoSOC SOP playbooks (passive non-executable data only)",
         trust_tier=ThreatIntelTrustTierEnum.MEDIUM_CURATED_COMMUNITY,
         default_confidence_ceiling=0.85,
         data_format=ThreatIntelSourceFormatEnum.STRUCTURED_MARKDOWN_JSON,
@@ -293,13 +293,15 @@ APPROVED_TI_SOURCE_INVENTORY: Tuple[ThreatIntelCatalogSourceSpec, ...] = (
             ObservableTypeEnum.FILE_HASH,
         ],
         validation_requirements=[
-            "Chunk provenance & hash lineage required before Qdrant ingestion (`ThreatIntelKnowledgeChunkContract`)",
-            "Untrusted narrative neutralization (`is_untrusted_data=True`)",
+            "ATT&CK tactic/technique validation via `MitreAttackKnowledgeBase` (REQ-OUTPUT-004)",
+            "IOC validation via canonical `canonicalize_ioc_record`",
+            "Deterministic section hierarchy & digest (`content_sha256`) preservation into `KnowledgeChunk`",
+            "Untrusted narrative neutralization (`is_untrusted_data=True`), secret scrubbing & passive code-block labeling",
         ],
-        failure_behavior="Not active in Day 50-51; planned storage contract only",
+        failure_behavior="Quarantine/reject invalid playbooks with secret-scrubbed diagnostics without executing embedded commands or scraping live sources",
         configured_by_default=False,
         live_network_required=False,
-        operational_status=ThreatIntelSourceStatusEnum.PLANNED_DEFERRED,
+        operational_status=ThreatIntelSourceStatusEnum.READY_FIXTURE,
     ),
 )
 
@@ -416,6 +418,7 @@ class CanonicalIOCRecord(BaseModel):
         *,
         tenant_id: str = "default",
         resolved_tactics: Optional[List[str]] = None,
+        source_version: str = "1.0.0",
     ) -> Any:
         """Convert validated `CanonicalIOCRecord` directly into DJ's `KnowledgeDocumentInput`."""
         from app.knowledge.contracts import (
@@ -426,6 +429,11 @@ class CanonicalIOCRecord(BaseModel):
 
         primary_prov = self.provenance[0]
         tactics = list(resolved_tactics or self.related_mitre_tactics)
+        resolved_version = (
+            source_version.strip()[:32]
+            if isinstance(source_version, str) and source_version.strip()
+            else "1.0.0"
+        )
         body = (
             f"IOC [{self.ioc_type.value}] {self.canonical_value}\n\n"
             f"Verdict: {self.verdict.value} | Confidence: {self.confidence if self.confidence is not None else 'not_supplied'}\n"
@@ -446,6 +454,7 @@ class CanonicalIOCRecord(BaseModel):
                 ioc_refs=[self.canonical_value],
                 tags=list(self.tags[:32]),
                 collected_at=max(p.ingested_at for p in self.provenance),
+                source_version=resolved_version,
                 is_expired=self.is_expired,
                 revoked=False,
                 is_untrusted_data=True,
@@ -667,6 +676,20 @@ class QdrantPayloadFilterContract(BaseModel):
     verdict: Optional[ObservableVerdictEnum] = None
     min_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     exclude_expired: bool = True
+    exclude_revoked: bool = True
+
+    if PYDANTIC_V2:
+
+        @field_validator("exclude_expired", "exclude_revoked", mode="before")
+        @classmethod
+        def _require_strict_bool_filters(cls, value: Any) -> bool:
+            if not isinstance(value, bool):
+                raise ValueError("exclude_expired and exclude_revoked must be strict booleans")
+            return value
+
+    def is_operational_filter_safe(self) -> bool:
+        """True only when expired IOCs and revoked ATT&CK entries remain excluded."""
+        return self.exclude_expired is True and self.exclude_revoked is True
 
     def to_rag_filter(self) -> Any:
         """Convert Pranjal allowlisted filter contract into DJ's Qdrant `RAGMetadataFilter`."""
@@ -677,14 +700,21 @@ class QdrantPayloadFilterContract(BaseModel):
             domain_val = KnowledgeDomainEnum.IOC_CONTEXT
         elif self.doc_type == "mitre_technique":
             domain_val = KnowledgeDomainEnum.MITRE_ATTACK
-        elif self.doc_type == "threat_playbook":
+        elif self.doc_type in ("threat_playbook", "threat_report_playbook", "playbook"):
             domain_val = KnowledgeDomainEnum.THREAT_PLAYBOOK
+        elif self.doc_type in ("vendor_advisory", "threat_report"):
+            domain_val = KnowledgeDomainEnum.VENDOR_ADVISORY
+        elif self.doc_type == "detection_guidance":
+            domain_val = KnowledgeDomainEnum.DETECTION_GUIDANCE
         return RAGMetadataFilter(
             domain=domain_val,
             source_id=self.source_id,
             mitre_technique=self.mitre_technique,
             mitre_tactic=self.mitre_tactic,
+            ioc_type=self.ioc_type.value if self.ioc_type is not None else None,
+            verdict=self.verdict.value if self.verdict is not None else None,
             exclude_expired=self.exclude_expired,
+            exclude_revoked=self.exclude_revoked,
         )
 
 
