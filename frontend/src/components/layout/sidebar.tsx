@@ -47,7 +47,7 @@ interface SidebarProps {
 
 export function Sidebar({ className, onNavigate }: SidebarProps) {
   const pathname = usePathname()
-  const { user, status, logout } = useAuth()
+  const { user, status, error, logout } = useAuth()
   const displayName = user?.username || user?.email || "Guest Session"
   const initials = (displayName.slice(0, 2) || "GS").toUpperCase()
   const roleLabel = user
@@ -56,7 +56,9 @@ export function Sidebar({ className, onNavigate }: SidebarProps) {
       ? "Auth Not Mounted"
       : status === "checking"
         ? "Checking Session…"
-        : "Unauthenticated"
+        : status === "unauthenticated" && error
+          ? "Session Expired"
+          : "Unauthenticated"
 
   return (
     <div className={cn("flex h-full w-64 flex-col border-r bg-sidebar text-sidebar-foreground", className)}>

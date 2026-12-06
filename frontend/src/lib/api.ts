@@ -267,7 +267,8 @@ export class ApiError extends Error {
     if (this.status === 409) return this.getConflictMessage();
     if (this.status === 400) return "Bad request (HTTP 400): the backend could not process the submitted request format.";
     if (this.status === 404) return "The requested endpoint or resource was not found.";
-    if (this.status === 401 || this.status === 403) return "You do not have permission to perform this action.";
+    if (this.status === 401) return "Authentication required (HTTP 401): you do not have permission until you sign in or renew your session.";
+    if (this.status === 403) return "Access denied (HTTP 403): your current role does not have permission to perform this action.";
     return `Unexpected error (HTTP ${this.status}).`;
   }
 
@@ -303,6 +304,40 @@ export class ApiError extends Error {
 // In-memory Auth Token Carrier (Never persisted in localStorage / logs / URLs)
 // ---------------------------------------------------------------------------
 let inMemoryAuthAccessToken: string | null = null;
+
+export interface UnauthorizedResponseEvent {
+  hadAccessToken: boolean;
+  endpoint: string;
+}
+
+type UnauthorizedSessionListener = (event: UnauthorizedResponseEvent) => void;
+const unauthorizedSessionListeners = new Set<UnauthorizedSessionListener>();
+
+/**
+ * Registers an internal listener invoked strictly on HTTP 401 Unauthorized responses
+ * (never on HTTP 403 Forbidden) so active in-memory sessions invalidate cleanly on expiry.
+ */
+export function subscribeToUnauthorizedResponses(
+  listener: UnauthorizedSessionListener
+): () => void {
+  unauthorizedSessionListeners.add(listener);
+  return () => {
+    unauthorizedSessionListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorizedSessionListeners(
+  hadAccessToken: boolean,
+  endpoint: string
+): void {
+  for (const listener of unauthorizedSessionListeners) {
+    try {
+      listener({ hadAccessToken, endpoint });
+    } catch {
+      // Never allow UI listeners to break API error propagation
+    }
+  }
+}
 
 export function setAuthAccessToken(token: string | null | undefined): void {
   if (token === null || token === undefined) {
@@ -411,6 +446,11 @@ export class ApiClient {
       const correlationId = extractSafeCorrelationId(response);
 
       if (!response.ok) {
+        if (response.status === 401) {
+          const hadAccessToken = inMemoryAuthAccessToken !== null;
+          inMemoryAuthAccessToken = null;
+          notifyUnauthorizedSessionListeners(hadAccessToken, normalizedEndpoint);
+        }
         let errorData: unknown;
         try {
           errorData = await response.json();
@@ -4793,10 +4833,11 @@ function normalizePaginatedListPayload<T>(
 }
 
 /**
- * Isolated Week 7 helper targeting GET /api/v1/events.
- * @provisional Backend currently exposes /api/v1/events/normalized; root /events awaits DJ freeze.
+ * Canonical Week 7 event explorer query helper targeting mounted `GET /api/v1/events`
+ * (`command_line` GIN FTS + substring search, canonical `domain`, `source`, bounded pagination).
+ * @see queryNormalizedEvents for Day 8-27 `/api/v1/events/normalized` compatibility callers.
  */
-export const queryEventsV2Provisional = async (
+export const queryEvents = async (
   params: Week7EventQueryParams = {},
   options: ProvisionalRequestOptions = {}
 ): Promise<NormalizedEventListResult> => {
@@ -4844,10 +4885,15 @@ export const queryEventsV2Provisional = async (
 };
 
 /**
- * Isolated Week 7 helper targeting GET /api/v1/events/{event_id}.
- * @provisional Backend currently exposes /api/v1/events/normalized/{event_id}.
+ * Queries mounted Week 7 event explorer (`GET /api/v1/events`).
+ * Kept as a backward-compatible export alias alongside canonical `queryEvents`.
  */
-export const fetchEventByIdV2Provisional = async (
+export const queryEventsV2Provisional = queryEvents;
+
+/**
+ * Retrieves a single normalized security event from mounted `GET /api/v1/events/{event_id}`.
+ */
+export const fetchEventById = async (
   eventId: string,
   options: ProvisionalRequestOptions = {}
 ): Promise<NormalizedSecurityEvent> => {
@@ -4868,6 +4914,11 @@ export const fetchEventByIdV2Provisional = async (
   }
   return mapNormalizedEventResponse(res);
 };
+
+/**
+ * Backward-compatible alias targeting mounted `GET /api/v1/events/{event_id}`.
+ */
+export const fetchEventByIdV2Provisional = fetchEventById;
 
 /**
  * Isolated Week 7 helper targeting GET /api/v1/alerts.

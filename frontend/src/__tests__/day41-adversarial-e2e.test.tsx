@@ -397,10 +397,10 @@ describe("Day 41 Event Explorer Deep-Link (/events?search=<event_id>) & Route Co
       if (url.includes("/api/v1/events/ingested")) {
         return mockFetchJson({ items: [], count: 0 })
       }
-      if (url.includes(`/api/v1/events/normalized`) && url.includes(evtId)) {
+      if (url.includes(`/api/v1/events`) && url.includes(evtId)) {
         return mockFetchJson({ items: [evt], count: 1, total: 1, limit: 20, offset: 0, has_more: false })
       }
-      if (url.includes("/api/v1/events/normalized")) {
+      if (url.includes("/api/v1/events")) {
         return mockFetchJson({ items: [], count: 0, total: 0, limit: 20, offset: 0, has_more: false })
       }
       return mockFetchJson({}, 404)

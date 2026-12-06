@@ -318,3 +318,28 @@ npx jest --runInBand --no-cache
   - Full backend `pytest -q -rs --tb=short`: **`976 passed in 862.69s (0:14:22)`** (`0` failed, `0` skipped)
   - Frontend `tsc --noEmit` & `npm run lint`: Exit `0`; full Jest: **`39/39` suites, `445/445` tests passed in `107.963 s`**
   - Live `backend/verify.py`: Postgres `252.97ms`, Redis `2.61ms`, Qdrant `17.56ms`, Kafka `5.67ms`; `SIGMA_DETECTION_ENABLED = False`, `6` Week 4–6 Postgres tables intact, `26` FastAPI routes (`0` unapproved routes).
+
+---
+
+## Day 46 & Day 47 — Integrated Pipeline Security Audit, PostgreSQL Concurrency, Auth/RBAC & Conservation Execution *(Completed)*
+
+- **Branch / Baseline / HEAD:** `feature/pranjal/day46-47` branched cleanly from accepted Day 44–45 baseline `develop` (`3d6627a`; integration lineage `9049b44` -> `6b71e3d` / `e308ca6` atop `ae71479`). Uncommitted working tree preserved per §15.
+- **Detailed Implementation Report:** [day46-47_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day46-47_pranjal_implementation_report.md)
+- **Scope & Constraints Preserved:** Phase 2 Week 7 only (`SIGMA_DETECTION_ENABLED = False`, `ALERT_MIN_SEVERITY = 2`, `ALERT_DEDUP_WINDOW_SECONDS = 300`, `INCIDENT_GROUPING_WINDOW_SECONDS = 900`, `INCIDENT_GROUPING_ANCHOR_POLICY = "fixed_first_seen"`). Zero Phase 3 features, zero Sigma YAML changes, zero changes to `ChangeLog.md` / `Decisions.md` / `Flow.md`, and zero edits to DJ/Shreyash daily plans.
+
+### Day 46 & Day 47 Security Hardening Applied (`3` backend fixes)
+1. **Alert Eligibility Severity Range Guard ([service.py#L261-L273](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/alerts/service.py#L261-L273)):** Fixed `AlertService.process_detection_result` to validate `1 <= severity <= 5` before evaluating `_min_severity_to_alert`, preventing invalid out-of-range severities (e.g., `0`, `-1`) from being silently reported as `skipped_below_severity` instead of `skipped_invalid_input`.
+2. **Post-Commit Redis Replay Cache Repair ([repository.py#L243-L307](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/alerts/repository.py#L243-L307)):** Extracted `_warm_or_repair_redis_cache` and wired post-commit cache repair on concurrent `IntegrityError` replay recovery (`uq_adl_detection_result_id`) and SQLite fallback conflict retries, keeping Redis strictly secondary and never written before DB commit.
+3. **Incident `first_seen` / Naive-UTC Repository Parity ([repository.py#L354-L420](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/incidents/repository.py#L354-L420)):** Aligned `group_alert_into_incident` with `app/incidents/grouping.py` by comparing naive-safe UTC `db_alert.first_seen` against `matched_first` during alert merges and initializing new `IncidentRecord` bounds to `min(alert_first_dt, alert_ts)` / `max(alert_first_dt, alert_ts)`.
+
+### Day 46 & Day 47 Test Suites Created (`2` files, `10` tests; `6` live isolated PG + `4` pure/static)
+1. [test_day46_alert_pipeline_security_audit.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day46_alert_pipeline_security_audit.py) (`4` tests): Integrated `AlertService` -> `mapper.py` 13-point audit, severity policy (`min_severity=2` default + `1` override + bool/`NaN`/`Inf`/range checks), host precedence/conflicts/sentinels/`255`-char bounds + TZ offset/corrupt timestamp checks, and all `14` replay/dedup/Redis outage/timeout/corrupt/miss/rollback/FK-failure/cache-repair/PG-concurrency cases on isolated ephemeral PG + live Redis.
+2. [test_day47_incident_auth_search_conservation_security.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day47_incident_auth_search_conservation_security.py) (`6` tests): All `12` Incident grouping/lifecycle/terminal-state scenarios on isolated PG (`1:1` parity with `grouping.py`), fail-closed `401`/forged-header/`403`/`200`/`409`/real-Redis `429 + Retry-After`/redacted `autosoc.audit` logging, `/events*` SQLi/wildcard escaping (`command_line` + `domain`) + Day 27 compat + auth-ready clone, `32`-event benign corpus (`0` alerts/incidents/leaks) + mixed conservation + malicious synthetic Sigma E2E, `40`-rule + `4` deterministic families + `64` ceiling (`65`th rejected) + `6` retained telemetry gaps, and OpenAPI vs `frontend/src/*` contract verification.
+
+### Post-Edit Execution Log (`feature/pranjal/day46-47` at `3d6627a`)
+- `cd backend; .\.venv\Scripts\python.exe -m compileall -q app tests`: **Exit `0`**
+- `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day46_alert_pipeline_security_audit.py tests/test_day47_incident_auth_search_conservation_security.py -v --tb=short -rs`: **`10 passed in 91.69s (0:01:31)`** (`0` failed, `0` skipped; `6` isolated PG tests + `4` unit/catalog/static contract tests)
+- Focused Day 27–45 & Sigma Regression (`13` test files): **`226 passed in 211.52s (0:03:31)`** (`0` failed, `0` skipped)
+- Full Backend Suite (`88` `test_*.py` files): **`996 passed in 827.38s (0:13:47)`** (`0` failed, `0` skipped)
+- Frontend Verification (`npx tsc --noEmit`, `npm run lint`, `npm test -- --runInBand --no-cache`): **Exit `0`**, **`42 passed, 42 total` suites; `462 passed, 462 total` tests** (`0` failed, `0` skipped)
+- Live Services (`verify.py`): `Postgres: True (96.79ms)`, `Redis: True (1.29ms)`, `Qdrant: True (7.62ms)`, `Kafka: True (5.13ms)`; all `5` containers healthy; `pg_database` contains strictly `autosoc_db` (`0` orphaned test DBs); `34` FastAPI routes (`SIGMA_DETECTION_ENABLED = False`, `ALERT_MIN_SEVERITY = 2`); `git diff --check` **Exit `0`**.
