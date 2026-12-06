@@ -1719,3 +1719,261 @@ export interface SafeFeatureSnapshotGroup {
   label: string;
   entries: SafeFeatureSnapshotEntry[];
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3 / Week 8 — Threat Intelligence, IOCs & MITRE ATT&CK Contracts (Day 50-51)
+// ---------------------------------------------------------------------------
+
+/** Validated query parameters accepted by mounted `GET /api/v1/events/enrichments`. */
+export interface EventEnrichmentListQueryParams {
+  limit?: number;
+  offset?: number;
+  enrichment_status?: CanonicalEnrichmentStatus | string;
+  provider?: string;
+  sort_order?: "asc" | "desc";
+}
+
+/** Normalized record returned by mounted `GET /api/v1/events/enrichments`. */
+export interface EventEnrichmentRecord {
+  enrichment_id: string;
+  event_id: string;
+  ingestion_id: string;
+  provider: string;
+  provider_version: string;
+  enrichment_status: EnrichmentStatus | string;
+  live_lookup_performed: boolean;
+  observable_count: number;
+  observables: EventObservableEnrichment[];
+  context?: EventEnrichmentContextSections | null;
+  provenance?: EventEnrichmentProvenance | null;
+  warnings: string[];
+  errors: string[];
+  attempt_count: number;
+  enriched_at?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+/** Paginated list result normalized from mounted `GET /api/v1/events/enrichments`. */
+export interface EventEnrichmentListResult {
+  items: EventEnrichmentRecord[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+/**
+ * Operational / ingestion states for Week 8 Knowledge & TI Sources.
+ * @provisional Pending DJ/Pranjal Week 8 `/api/v1/threat-intelligence/sources` backend endpoint.
+ */
+export type KnowledgeSourceIngestionStatus =
+  | "idle"
+  | "ingesting"
+  | "synced"
+  | "healthy"
+  | "degraded"
+  | "failed"
+  | "disabled"
+  | "unconfigured"
+  | (string & {});
+
+/**
+ * Metadata and ingestion status for a configured Threat Intelligence / Knowledge source.
+ * Counts and timestamps remain nullable so UI never fabricates metrics.
+ * @provisional Pending DJ/Pranjal Week 8 backend contract lock.
+ */
+export interface ThreatIntelSourceRecord {
+  source_id: string;
+  name: string;
+  source_type: string;
+  ingestion_status: KnowledgeSourceIngestionStatus;
+  enabled?: boolean | null;
+  is_live?: boolean | null;
+  is_mock?: boolean | null;
+  last_successful_ingestion_at?: string | null;
+  last_attempt_at?: string | null;
+  ioc_count?: number | null;
+  validation_failure_count?: number | null;
+  validation_errors?: string[];
+  error_message?: string | null;
+  retry_status?: string | null;
+  next_retry_at?: string | null;
+  source_version?: string | null;
+  source_url?: string | null;
+  description?: string | null;
+}
+
+/**
+ * Paginated response envelope returned by provisional `/api/v1/threat-intelligence/sources`.
+ * `supported: false` when backend returns HTTP 404/501 (not yet mounted).
+ * @provisional Pending DJ/Pranjal Week 8 backend implementation.
+ */
+export interface ThreatIntelSourcesResult {
+  supported: boolean;
+  items: ThreatIntelSourceRecord[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  generated_at?: string | null;
+}
+
+/** Canonical IOC types aligned with backend observable normalization (`ObservableTypeEnum`). */
+export type ThreatIntelIocType =
+  | "ip"
+  | "domain"
+  | "url"
+  | "file_hash"
+  | "email"
+  | "cve"
+  | (string & {});
+
+/** Reputation verdicts supported for IOC & observable records (`ObservableVerdictEnum`). */
+export type ThreatIntelVerdict = "unknown" | "benign" | "suspicious" | "malicious";
+
+/** Validated query parameters planned for provisional `GET /api/v1/threat-intelligence/iocs`. */
+export interface ThreatIntelIocQueryParams {
+  ioc_type?: ThreatIntelIocType | string;
+  source?: string;
+  verdict?: ThreatIntelVerdict | string;
+  mitre_technique?: string;
+  search?: string;
+  sort_by?: "last_seen" | "first_seen" | "confidence" | "canonical_value" | "created_at";
+  sort_order?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
+}
+
+/** External or source reference attached to an IOC or MITRE ATT&CK record. */
+export interface KnowledgeExternalReference {
+  source_name: string;
+  reference_id?: string | null;
+  reference_url?: string | null;
+  unsafe_url_blocked?: boolean;
+}
+
+/**
+ * Normalized Week 8 IOC / indicator record.
+ * Confidence stays strictly `null` unless supplied as finite `[0.0, 1.0]` with evidence.
+ * @provisional Pending DJ/Pranjal Week 8 `/api/v1/threat-intelligence/iocs` contract.
+ */
+export interface ThreatIntelIocRecord {
+  ioc_id: string;
+  ioc_type: ThreatIntelIocType;
+  canonical_value: string;
+  original_value?: string | null;
+  source: string;
+  source_provenance?: string | null;
+  verdict?: ThreatIntelVerdict | string | null;
+  confidence?: number | null;
+  first_seen?: string | null;
+  last_seen?: string | null;
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  tags: string[];
+  description?: string | null;
+  external_references: KnowledgeExternalReference[];
+  is_mock?: boolean | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+/** Paginated response returned by provisional `GET /api/v1/threat-intelligence/iocs`. */
+export interface ThreatIntelIocListResult {
+  supported: boolean;
+  items: ThreatIntelIocRecord[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+/** Single IOC detail result returned by provisional `GET /api/v1/threat-intelligence/iocs/{ioc_id}`. */
+export interface ThreatIntelIocDetailResult {
+  supported: boolean;
+  ioc: ThreatIntelIocRecord | null;
+}
+
+/** External reference link entry for a MITRE ATT&CK tactic or technique. */
+export interface MitreExternalReference {
+  source_name: string;
+  external_id?: string | null;
+  url?: string | null;
+  unsafe_url_blocked?: boolean;
+}
+
+/** Related IOC reference returned explicitly by the backend MITRE API (never fabricated client-side). */
+export interface MitreRelatedIocRef {
+  ioc_id?: string | null;
+  ioc_type: ThreatIntelIocType;
+  canonical_value: string;
+  source?: string | null;
+  confidence?: number | null;
+}
+
+/**
+ * Canonical MITRE ATT&CK tactic record aligned with Day 50–51 backend boundary.
+ * @provisional Pending DJ/Pranjal Week 8 `/api/v1/mitre/tactics` backend endpoint.
+ */
+export interface MitreAttackTacticRecord {
+  tactic_id: string;
+  short_name?: string | null;
+  name: string;
+  description?: string | null;
+  technique_count?: number | null;
+  source_version?: string | null;
+  external_references: MitreExternalReference[];
+}
+
+/**
+ * Canonical MITRE ATT&CK technique / sub-technique record aligned with Day 50–51 boundary.
+ * @provisional Pending DJ/Pranjal Week 8 `/api/v1/mitre/techniques` backend endpoint.
+ */
+export interface MitreAttackTechniqueRecord {
+  technique_id: string;
+  sub_technique_id?: string | null;
+  parent_technique_id?: string | null;
+  is_subtechnique?: boolean;
+  name: string;
+  description?: string | null;
+  tactics: string[];
+  source_version?: string | null;
+  external_references: MitreExternalReference[];
+  related_iocs: MitreRelatedIocRef[];
+}
+
+/** Query filters planned for provisional `GET /api/v1/mitre/techniques`. */
+export interface MitreTechniqueQueryParams {
+  tactic?: string;
+  technique_id?: string;
+  sub_technique_id?: string;
+  search?: string;
+  include_subtechniques?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+/** Response envelope returned by provisional `GET /api/v1/mitre/tactics`. */
+export interface MitreTacticsListResult {
+  supported: boolean;
+  items: MitreAttackTacticRecord[];
+  count: number;
+  total: number;
+  source_version?: string | null;
+}
+
+/** Paginated response envelope returned by provisional `GET /api/v1/mitre/techniques`. */
+export interface MitreTechniquesListResult {
+  supported: boolean;
+  items: MitreAttackTechniqueRecord[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+  source_version?: string | null;
+}
