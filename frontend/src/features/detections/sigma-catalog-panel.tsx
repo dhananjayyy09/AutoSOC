@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { BookMarked, ChevronLeft, ChevronRight, FilterX, Info, RefreshCw, Search, Shield } from "lucide-react"
+import Link from "next/link"
+import { BookMarked, BookOpen, ChevronLeft, ChevronRight, FilterX, Info, RefreshCw, Search, Shield } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -19,7 +20,9 @@ import {
   fetchSigmaEngineStatus,
   fetchSigmaRules,
   hasUnsafeControlChars,
+  normalizeMitreTechniqueIdParam,
 } from "@/lib/api"
+import { buildKnowledgeHref, buildMitreHref } from "@/navigation/phase3-navigation"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
   SigmaEngineStatusResponse,
@@ -70,7 +73,11 @@ function statusBadgeStyle(status: string): string {
   }
 }
 
-export function SigmaCatalogPanel() {
+export function SigmaCatalogPanel({
+  initialRuleId = null,
+}: {
+  initialRuleId?: string | null
+} = {}) {
   const [statusInput, setStatusInput] = React.useState("")
   const [productInput, setProductInput] = React.useState("")
   const [categoryInput, setCategoryInput] = React.useState("")
@@ -646,10 +653,24 @@ export function SigmaCatalogPanel() {
                     .filter(Boolean)
                     .join(" / ")
 
+                  const isHighlightedRule =
+                    Boolean(initialRuleId) && rule.rule_id === initialRuleId
+                  const firstSafeTech =
+                    rule.mitre_techniques
+                      .map((tech) => normalizeMitreTechniqueIdParam(tech))
+                      .find((tech): tech is string => tech !== null) ?? null
+                  const sigmaReturnHref = isHighlightedRule
+                    ? `/detections?tab=sigma&rule_id=${encodeURIComponent(rule.rule_id)}`
+                    : "/detections?tab=sigma"
+
                   return (
                     <li
                       key={rule.rule_id}
-                      className="min-w-0 space-y-2 overflow-hidden rounded-md border bg-muted/20 p-3 text-xs"
+                      className={`min-w-0 space-y-2 overflow-hidden rounded-md border p-3 text-xs ${
+                        isHighlightedRule
+                          ? "border-primary/60 bg-primary/10"
+                          : "bg-muted/20"
+                      }`}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-0.5">
@@ -681,17 +702,43 @@ export function SigmaCatalogPanel() {
                         </div>
                         <p className="break-all font-mono">Hash: {rule.rule_hash}</p>
                         {(rule.mitre_techniques.length > 0 || rule.tags.length > 0) && (
-                          <div className="flex flex-wrap gap-1 pt-1">
-                            {rule.mitre_techniques.map((tech) => (
-                              <Badge key={tech} variant="outline" className="font-mono text-[10px]">
-                                {tech}
-                              </Badge>
-                            ))}
+                          <div className="flex flex-wrap items-center gap-1 pt-1">
+                            {rule.mitre_techniques.map((tech) => {
+                              const safeTech = normalizeMitreTechniqueIdParam(tech)
+                              return safeTech ? (
+                                <Link
+                                  key={tech}
+                                  href={buildMitreHref({
+                                    techniqueId: safeTech,
+                                    returnTo: sigmaReturnHref,
+                                  })}
+                                  className="inline-flex items-center rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {tech}
+                                </Link>
+                              ) : (
+                                <Badge key={tech} variant="outline" className="font-mono text-[10px]">
+                                  {tech}
+                                </Badge>
+                              )
+                            })}
                             {rule.tags.slice(0, 4).map((tag) => (
                               <Badge key={tag} variant="outline" className="font-mono text-[10px]">
                                 {tag}
                               </Badge>
                             ))}
+                            {firstSafeTech && (
+                              <Link
+                                href={buildKnowledgeHref({
+                                  mitreTechnique: firstSafeTech,
+                                  returnTo: sigmaReturnHref,
+                                })}
+                                className="ml-1 inline-flex items-center gap-1 font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <BookOpen className="h-3 w-3" aria-hidden="true" />
+                                <span>Knowledge Docs</span>
+                              </Link>
+                            )}
                           </div>
                         )}
                       </div>

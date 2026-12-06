@@ -16,6 +16,13 @@ import {
   type LifecycleStatusErrorState,
 } from "./detection-lifecycle-controls"
 import { DetectionLifecycleHistory } from "./detection-lifecycle-history"
+import {
+  buildDetectionsHref,
+  buildThreatIntelHref,
+  extractSafeIocDeepLinkTarget,
+  type SafeIocDeepLinkTarget,
+} from "@/navigation/phase3-navigation"
+import { isValidRuleId } from "@/lib/api"
 import type {
   DetectionLifecycleHistoryEntry,
   DetectionResponse,
@@ -259,6 +266,47 @@ export function DetectionDetailPanel({
                 <DetailRow label="Created At" value={detection.created_at} mono />
                 <DetailRow label="Updated At" value={detection.updated_at} mono />
               </dl>
+              {(() => {
+                const iocTargets: SafeIocDeepLinkTarget[] = [
+                  detection.source_ip,
+                  detection.destination_ip,
+                  detection.domain,
+                ]
+                  .map((v) => extractSafeIocDeepLinkTarget(v))
+                  .filter((v): v is SafeIocDeepLinkTarget => v !== null)
+                const validRule = isValidRuleId(detection.rule_id) ? detection.rule_id : null
+                if (iocTargets.length === 0 && !validRule) return null
+                const returnHref = `/detections?detectionId=${encodeURIComponent(detection.detection_id)}`
+                return (
+                  <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs">
+                    {iocTargets.map((ioc) => (
+                      <Link
+                        key={`ti-${ioc.search}`}
+                        href={buildThreatIntelHref({
+                          search: ioc.search,
+                          iocType: ioc.iocType,
+                          returnTo: returnHref,
+                        })}
+                        className="rounded border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-primary hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        TI Lookup: {ioc.search}
+                      </Link>
+                    ))}
+                    {validRule && (
+                      <Link
+                        href={buildDetectionsHref({
+                          tab: "sigma",
+                          ruleId: validRule,
+                          returnTo: returnHref,
+                        })}
+                        className="font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Open Sigma Catalog ({validRule})
+                      </Link>
+                    )}
+                  </div>
+                )
+              })()}
             </section>
 
             {/* Lifecycle Triage Controls */}

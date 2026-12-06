@@ -3,6 +3,8 @@
 import * as React from "react"
 import Link from "next/link"
 import {
+  ArrowLeft,
+  BookOpen,
   BrainCircuit,
   ChevronLeft,
   ChevronRight,
@@ -44,6 +46,15 @@ import {
   validateSafeExternalHttpUrl,
   validateThreatIntelIocQueryParams,
 } from "@/lib/api"
+import {
+  buildKnowledgeHref,
+  buildMitreHref,
+  buildReturnToLabel,
+  buildThreatIntelHref,
+  extractSafeIocDeepLinkTarget,
+  parseThreatIntelUrlState,
+  type ThreatIntelUrlState,
+} from "@/navigation/phase3-navigation"
 import type {
   AuthSessionStatus,
   CanonicalEnrichmentStatus,
@@ -64,6 +75,8 @@ import {
   KnowledgeSourceStatusPanel,
   type PanelApiFailure,
 } from "./knowledge-source-status-panel"
+import { ProvenanceLifecycleBadges } from "./provenance-badges"
+import { SourceDetailPanel } from "./source-detail-panel"
 
 interface IocFilterState {
   ioc_type: string
@@ -192,12 +205,36 @@ function renderRoleSummaryText(status: AuthSessionStatus, role: string | null | 
 
 export interface ThreatIntelDashboardProps {
   authStatusOverride?: AuthSessionStatus
+  initialUrlState?: ThreatIntelUrlState
+  urlQueryKey?: string
+  onUrlPathSync?: (nextHref: string) => void
 }
 
-export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboardProps = {}) {
+export function ThreatIntelDashboard({
+  authStatusOverride,
+  initialUrlState,
+  urlQueryKey,
+  onUrlPathSync,
+}: ThreatIntelDashboardProps = {}) {
   const auth = useAuth()
   const effectiveAuthStatus: AuthSessionStatus = authStatusOverride ?? auth.status
   const effectiveRole = auth.user?.role ?? null
+  const safeReturnTo = initialUrlState?.returnTo ?? null
+
+  const initialIocFilters = React.useMemo<IocFilterState>(
+    () => ({
+      ioc_type: initialUrlState?.ioc_type ?? "",
+      source: initialUrlState?.source ?? "",
+      verdict: initialUrlState?.verdict ?? "",
+      mitre_technique: initialUrlState?.mitre_technique ?? "",
+      search: initialUrlState?.search ?? "",
+      sort_by: initialUrlState?.sort_by || "last_seen",
+      sort_order: initialUrlState?.sort_order ?? "desc",
+      limit: initialUrlState?.limit ?? DEFAULT_RECENT_EVENTS_LIMIT,
+      offset: initialUrlState?.offset ?? 0,
+    }),
+    [initialUrlState]
+  )
 
   const [providerStatusResult, setProviderStatusResult] =
     React.useState<ThreatIntelProvidersStatusResult | null>(null)
@@ -210,11 +247,11 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
   const [sourcesError, setSourcesError] = React.useState<PanelApiFailure | null>(null)
   const [sourcesTick, setSourcesTick] = React.useState(0)
 
-  const [iocSearchInput, setIocSearchInput] = React.useState("")
-  const [iocSourceInput, setIocSourceInput] = React.useState("")
-  const [iocMitreInput, setIocMitreInput] = React.useState("")
+  const [iocSearchInput, setIocSearchInput] = React.useState(() => initialIocFilters.search)
+  const [iocSourceInput, setIocSourceInput] = React.useState(() => initialIocFilters.source)
+  const [iocMitreInput, setIocMitreInput] = React.useState(() => initialIocFilters.mitre_technique)
   const [iocValidationError, setIocValidationError] = React.useState<string | null>(null)
-  const [iocFilters, setIocFilters] = React.useState<IocFilterState>(DEFAULT_IOC_FILTERS)
+  const [iocFilters, setIocFilters] = React.useState<IocFilterState>(() => initialIocFilters)
   const [iocsResult, setIocsResult] = React.useState<ThreatIntelIocListResult | null>(null)
   const [isLoadingIocs, setIsLoadingIocs] = React.useState(true)
   const [iocsError, setIocsError] = React.useState<PanelApiFailure | null>(null)
@@ -230,20 +267,141 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
   const [enrichmentsError, setEnrichmentsError] = React.useState<PanelApiFailure | null>(null)
   const [enrichmentsTick, setEnrichmentsTick] = React.useState(0)
 
+  const [selectedSourceId, setSelectedSourceId] = React.useState<string | null>(
+    () => initialUrlState?.sourceId ?? null
+  )
+  const [requestedIocId, setRequestedIocId] = React.useState<string | null>(
+    () => initialUrlState?.iocId ?? null
+  )
   const [selectedItem, setSelectedItem] = React.useState<SelectedThreatIntelItem | null>(null)
-  const [isLoadingDetail, setIsLoadingDetail] = React.useState(false)
-  const [detailError, setDetailError] = React.useState<string | null>(null)
+  const [detailLookup, setDetailLookup] = React.useState<{
+    iocId: string
+    status: "loading" | "done"
+    ioc: ThreatIntelIocRecord | null
+    error: string | null
+    notMountedNotice: string | null
+  } | null>(null)
+
   const listContainerRef = React.useRef<HTMLDivElement | null>(null)
   const restoreFocusKeyRef = React.useRef<string | null>(null)
   const shouldRestoreFocusRef = React.useRef(false)
-
   const isMountedRef = React.useRef(true)
+
   React.useEffect(() => {
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
     }
   }, [])
+
+  const effectiveSelectedItem = React.useMemo<SelectedThreatIntelItem | null>(() => {
+    if (selectedItem) {
+      if (selectedItem.kind === "persisted_observable") return selectedItem
+      if (
+        requestedIocId &&
+        detailLookup?.iocId === requestedIocId &&
+        detailLookup.ioc
+      ) {
+        return { kind: "ioc", ioc: detailLookup.ioc }
+      }
+      return selectedItem
+    }
+    if (requestedIocId && detailLookup?.iocId === requestedIocId && detailLookup.ioc) {
+      return { kind: "ioc", ioc: detailLookup.ioc }
+    }
+    return null
+  }, [selectedItem, requestedIocId, detailLookup])
+
+  const isLoadingDetail = Boolean(
+    requestedIocId &&
+      ((detailLookup?.iocId === requestedIocId && detailLookup.status === "loading") ||
+        (!selectedItem && detailLookup?.iocId !== requestedIocId))
+  )
+  const detailError =
+    requestedIocId && detailLookup?.iocId === requestedIocId ? detailLookup.error : null
+  const detailNotMountedNotice =
+    requestedIocId && detailLookup?.iocId === requestedIocId
+      ? detailLookup.notMountedNotice
+      : null
+
+  const currentContextHref = React.useMemo(
+    () =>
+      buildThreatIntelHref({
+        iocId:
+          effectiveSelectedItem?.kind === "ioc"
+            ? effectiveSelectedItem.ioc.ioc_id
+            : requestedIocId,
+        sourceId: selectedSourceId,
+        iocType: iocFilters.ioc_type || null,
+        source: iocFilters.source || null,
+        verdict: iocFilters.verdict || null,
+        mitreTechnique: iocFilters.mitre_technique || null,
+        search: iocFilters.search || null,
+        sortBy: iocFilters.sort_by,
+        sortOrder: iocFilters.sort_order,
+        limit: iocFilters.limit,
+        offset: iocFilters.offset,
+      }),
+    [effectiveSelectedItem, requestedIocId, selectedSourceId, iocFilters]
+  )
+
+  React.useEffect(() => {
+    if (!onUrlPathSync) return
+    const nextHref = buildThreatIntelHref({
+      iocId:
+        effectiveSelectedItem?.kind === "ioc"
+          ? effectiveSelectedItem.ioc.ioc_id
+          : requestedIocId,
+      sourceId: selectedSourceId,
+      iocType: iocFilters.ioc_type || null,
+      source: iocFilters.source || null,
+      verdict: iocFilters.verdict || null,
+      mitreTechnique: iocFilters.mitre_technique || null,
+      search: iocFilters.search || null,
+      sortBy: iocFilters.sort_by,
+      sortOrder: iocFilters.sort_order,
+      limit: iocFilters.limit,
+      offset: iocFilters.offset,
+      returnTo: safeReturnTo,
+    })
+    onUrlPathSync(nextHref)
+  }, [
+    onUrlPathSync,
+    effectiveSelectedItem,
+    requestedIocId,
+    selectedSourceId,
+    iocFilters,
+    safeReturnTo,
+  ])
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || !urlQueryKey) return
+    const handlePopState = () => {
+      const parsed = parseThreatIntelUrlState(new URLSearchParams(window.location.search))
+      setIocFilters({
+        ioc_type: parsed.ioc_type,
+        source: parsed.source,
+        verdict: parsed.verdict,
+        mitre_technique: parsed.mitre_technique,
+        search: parsed.search,
+        sort_by: parsed.sort_by || "last_seen",
+        sort_order: parsed.sort_order,
+        limit: parsed.limit,
+        offset: parsed.offset,
+      })
+      setIocSearchInput(parsed.search)
+      setIocSourceInput(parsed.source)
+      setIocMitreInput(parsed.mitre_technique)
+      setSelectedSourceId(parsed.sourceId)
+      setRequestedIocId(parsed.iocId)
+      if (!parsed.iocId) {
+        setSelectedItem(null)
+        setDetailLookup(null)
+      }
+    }
+    window.addEventListener("popstate", handlePopState)
+    return () => window.removeEventListener("popstate", handlePopState)
+  }, [urlQueryKey])
 
   React.useEffect(() => {
     let cancelled = false
@@ -357,6 +515,56 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
     return () => controller.abort()
   }, [enrichmentStatusFilter, enrichmentOffset, enrichmentsTick])
 
+  // Deep-link IOC detail resolution (`?iocId=...`)
+  React.useEffect(() => {
+    const deepLinkedId = requestedIocId
+    if (!deepLinkedId || selectedItem) return
+    const controller = new AbortController()
+    fetchThreatIntelIocByIdProvisional(deepLinkedId, { signal: controller.signal })
+      .then((detail) => {
+        if (controller.signal.aborted || !isMountedRef.current) return
+        if (detail.supported && detail.ioc) {
+          setDetailLookup({
+            iocId: deepLinkedId,
+            status: "done",
+            ioc: detail.ioc,
+            error: null,
+            notMountedNotice: null,
+          })
+        } else {
+          setDetailLookup({
+            iocId: deepLinkedId,
+            status: "done",
+            ioc: null,
+            error: null,
+            notMountedNotice: `Authoritative IOC detail returned HTTP 404 for '${deepLinkedId}' (record not found or IOC detail endpoint not mounted yet).`,
+          })
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || !isMountedRef.current) return
+        if (isAbortError(err)) {
+          setDetailLookup({
+            iocId: deepLinkedId,
+            status: "done",
+            ioc: null,
+            error: "IOC detail lookup timed out.",
+            notMountedNotice: null,
+          })
+          return
+        }
+        const classified = classifyContextualApiFailure(err, "resource")
+        setDetailLookup({
+          iocId: deepLinkedId,
+          status: "done",
+          ioc: null,
+          error: classified.userMessage,
+          notMountedNotice: null,
+        })
+      })
+    return () => controller.abort()
+  }, [requestedIocId, selectedItem])
+
   const triggerProvidersRefresh = () => {
     setIsLoadingProviders(true)
     setProvidersError(null)
@@ -396,7 +604,9 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
       ? normalizeMitreTechniqueIdParam(candidateMitre)
       : undefined
     if (candidateMitre && !normalizedMitre) {
-      setIocValidationError("MITRE technique filter must match ATT&CK ID format (e.g. T1059 or T1059.001).")
+      setIocValidationError(
+        "MITRE technique filter must match ATT&CK ID format (e.g. T1059 or T1059.001)."
+      )
       return
     }
     const check = validateThreatIntelIocQueryParams({
@@ -436,14 +646,35 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
     setIocFilters(DEFAULT_IOC_FILTERS)
   }
 
+  const handleFilterBySource = (sourceId: string) => {
+    const safeSource = sourceId.trim().slice(0, 128)
+    setSelectedSourceId(null)
+    setRequestedIocId(null)
+    setSelectedItem(null)
+    setDetailLookup(null)
+    setIocSourceInput(safeSource)
+    setIocValidationError(null)
+    setIsLoadingIocs(true)
+    setIocsError(null)
+    setIocFilters((prev) => ({
+      ...prev,
+      source: safeSource,
+      offset: 0,
+    }))
+  }
+
   const handleCloseDetail = () => {
     shouldRestoreFocusRef.current = true
+    setSelectedSourceId(null)
+    setRequestedIocId(null)
     setSelectedItem(null)
-    setDetailError(null)
+    setDetailLookup(null)
   }
 
   React.useEffect(() => {
-    if (selectedItem !== null || !shouldRestoreFocusRef.current) return
+    if (effectiveSelectedItem !== null || requestedIocId !== null || selectedSourceId !== null || !shouldRestoreFocusRef.current) {
+      return
+    }
     shouldRestoreFocusRef.current = false
     const key = restoreFocusKeyRef.current
     if (!key) return
@@ -454,36 +685,62 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
     if (target) {
       target.focus()
     }
-  }, [selectedItem])
+  }, [effectiveSelectedItem, requestedIocId, selectedSourceId])
 
   const handleSelectWeek8Ioc = async (ioc: ThreatIntelIocRecord) => {
     restoreFocusKeyRef.current = `ioc:${ioc.ioc_id}`
     shouldRestoreFocusRef.current = false
+    setSelectedSourceId(null)
+    setRequestedIocId(ioc.ioc_id)
     setSelectedItem({ kind: "ioc", ioc })
-    setDetailError(null)
-    setIsLoadingDetail(true)
+    setDetailLookup({
+      iocId: ioc.ioc_id,
+      status: "loading",
+      ioc,
+      error: null,
+      notMountedNotice: null,
+    })
     try {
       const detail = await fetchThreatIntelIocByIdProvisional(ioc.ioc_id)
       if (!isMountedRef.current) return
       if (detail.supported && detail.ioc) {
-        setSelectedItem({ kind: "ioc", ioc: detail.ioc })
+        setDetailLookup({
+          iocId: ioc.ioc_id,
+          status: "done",
+          ioc: detail.ioc,
+          error: null,
+          notMountedNotice: null,
+        })
       } else {
-        setDetailError(
-          "Authoritative IOC detail returned HTTP 404 (record not found or detail route unmounted). Displaying list summary."
-        )
+        setDetailLookup({
+          iocId: ioc.ioc_id,
+          status: "done",
+          ioc,
+          error:
+            "Authoritative IOC detail returned HTTP 404 (record not found or detail route unmounted). Displaying list summary.",
+          notMountedNotice: null,
+        })
       }
     } catch (err) {
       if (!isMountedRef.current) return
       if (isAbortError(err)) {
-        setDetailError("IOC detail lookup timed out. Displaying list summary.")
+        setDetailLookup({
+          iocId: ioc.ioc_id,
+          status: "done",
+          ioc,
+          error: "IOC detail lookup timed out. Displaying list summary.",
+          notMountedNotice: null,
+        })
         return
       }
       const classified = classifyContextualApiFailure(err, "resource")
-      setDetailError(classified.userMessage)
-    } finally {
-      if (isMountedRef.current) {
-        setIsLoadingDetail(false)
-      }
+      setDetailLookup({
+        iocId: ioc.ioc_id,
+        status: "done",
+        ioc,
+        error: classified.userMessage,
+        notMountedNotice: null,
+      })
     }
   }
 
@@ -492,8 +749,18 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
     [enrichmentsResult]
   )
 
+  const selectedSourceRecord = React.useMemo(
+    () =>
+      selectedSourceId
+        ? sourcesResult?.items.find((s) => s.source_id === selectedSourceId) ?? null
+        : null,
+    [selectedSourceId, sourcesResult]
+  )
+
   const iocs = iocsResult?.items ?? []
   const isIocsPending = Boolean(!iocsError && iocsResult && iocsResult.supported === false)
+  const isInspectingIoc = Boolean(effectiveSelectedItem || requestedIocId)
+  const isInspectingSource = Boolean(!isInspectingIoc && selectedSourceId)
 
   return (
     <PageContainer
@@ -502,23 +769,90 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
     >
       <div ref={listContainerRef} className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-          <span>{renderRoleSummaryText(effectiveAuthStatus, effectiveRole)}</span>
-          {effectiveAuthStatus === "unauthenticated" && (
+          <div className="flex flex-wrap items-center gap-3">
+            {safeReturnTo && (
+              <Link
+                href={safeReturnTo}
+                className="inline-flex items-center gap-1 rounded font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{buildReturnToLabel(safeReturnTo)}</span>
+              </Link>
+            )}
+            <span>{renderRoleSummaryText(effectiveAuthStatus, effectiveRole)}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
             <Link
-              href="/login"
-              className="font-medium text-primary underline-offset-4 hover:underline"
+              href={buildMitreHref({
+                technique: iocFilters.mitre_technique || null,
+                returnTo: currentContextHref,
+              })}
+              className="rounded font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Sign In
+              MITRE ATT&amp;CK Explorer
             </Link>
-          )}
+            <Link
+              href={buildKnowledgeHref({
+                sourceId: iocFilters.source || null,
+                mitreTechnique: iocFilters.mitre_technique || null,
+                iocRef: extractSafeIocDeepLinkTarget(iocFilters.search)?.search ?? null,
+                returnTo: currentContextHref,
+              })}
+              className="inline-flex items-center gap-1 rounded font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Knowledge Base</span>
+            </Link>
+            {effectiveAuthStatus === "unauthenticated" && (
+              <Link
+                href="/login?next=%2Fthreat-intelligence"
+                className="rounded font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Sign In
+              </Link>
+            )}
+          </div>
         </div>
 
-        {selectedItem ? (
+        {initialUrlState && initialUrlState.invalidParams.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          >
+            Ignored invalid or unsafe URL query parameter(s):{" "}
+            <span className="font-mono">{initialUrlState.invalidParams.join(", ")}</span>.
+          </div>
+        )}
+
+        {isInspectingIoc ? (
           <IocDetailPanel
-            selected={selectedItem}
+            selected={effectiveSelectedItem}
+            requestedIocId={requestedIocId}
             onBack={handleCloseDetail}
+            onInspectSourceId={(srcId) => {
+              setSelectedItem(null)
+              setRequestedIocId(null)
+              setDetailLookup(null)
+              setSelectedSourceId(srcId)
+            }}
+            onFilterBySource={handleFilterBySource}
+            returnTo={currentContextHref}
             isLoadingDetail={isLoadingDetail}
             detailError={detailError}
+            detailNotMountedNotice={detailNotMountedNotice}
+          />
+        ) : isInspectingSource && selectedSourceId ? (
+          <SourceDetailPanel
+            sourceId={selectedSourceId}
+            source={selectedSourceRecord}
+            isLoading={isLoadingSources}
+            sourcesSupported={sourcesResult?.supported ?? false}
+            errorMessage={sourcesError?.classified.userMessage ?? null}
+            errorCorrelationId={sourcesError?.classified.correlationId ?? null}
+            returnTo={currentContextHref}
+            onBack={handleCloseDetail}
+            onRetry={triggerSourcesRefresh}
+            onFilterIocsBySource={handleFilterBySource}
           />
         ) : (
           <>
@@ -527,6 +861,12 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
               isLoadingSources={isLoadingSources}
               sourcesError={sourcesError}
               onRetrySources={triggerSourcesRefresh}
+              onInspectSource={(src) => {
+                restoreFocusKeyRef.current = `source:${src.source_id}`
+                shouldRestoreFocusRef.current = false
+                setSelectedSourceId(src.source_id)
+              }}
+              onFilterIocsBySource={handleFilterBySource}
               providerStatusResult={providerStatusResult}
               isLoadingProviders={isLoadingProviders}
               providersError={providersError}
@@ -536,7 +876,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
             <Card aria-label="Threat intelligence IOC explorer">
               <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div className="space-y-1">
-                  <CardTitle className="flex items-center gap-2 text-base">
+                  <CardTitle className="flex flex-wrap items-center gap-2 text-base">
                     <BrainCircuit className="h-4 w-4 text-primary" aria-hidden="true" />
                     <span>IOC Corpus Explorer</span>
                     {isIocsPending && (
@@ -578,7 +918,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
               </CardHeader>
 
               <CardContent className="space-y-4">
-                {(iocsResult?.supported || iocsError) && (
+                {(iocsResult?.supported || iocsError || isIocsPending) && (
                   <form
                     onSubmit={handleApplyIocFilters}
                     className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-4"
@@ -738,10 +1078,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                 )}
 
                 {isLoadingIocs && !iocsResult && !iocsError && (
-                  <LoadingState
-                    text="Loading IOC repository..."
-                    className="h-[160px]"
-                  />
+                  <LoadingState text="Loading IOC repository..." className="h-[160px]" />
                 )}
 
                 {iocsError && (
@@ -796,7 +1133,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                         <TableHeader>
                           <TableRow>
                             <TableHead>Type</TableHead>
-                            <TableHead>Canonical IOC</TableHead>
+                            <TableHead>Canonical IOC &amp; Lifecycle/Trust</TableHead>
                             <TableHead>Source</TableHead>
                             <TableHead>Verdict &amp; Confidence</TableHead>
                             <TableHead>First / Last Seen</TableHead>
@@ -810,18 +1147,25 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                               <TableCell className="font-mono text-xs uppercase">
                                 {ioc.ioc_type}
                               </TableCell>
-                              <TableCell className="max-w-xs break-all font-mono text-xs">
+                              <TableCell className="max-w-xs space-y-1 break-all font-mono text-xs">
                                 <div>{ioc.canonical_value}</div>
-                                {ioc.is_expired && (
-                                  <Badge
-                                    variant="outline"
-                                    className="mt-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300"
-                                  >
-                                    Expired
-                                  </Badge>
-                                )}
+                                <ProvenanceLifecycleBadges
+                                  mode="ioc"
+                                  isExpired={ioc.is_expired}
+                                  revoked={ioc.revoked}
+                                  isUntrustedData={ioc.is_untrusted_data}
+                                  compact
+                                />
                               </TableCell>
-                              <TableCell className="text-xs">{ioc.source}</TableCell>
+                              <TableCell className="text-xs">
+                                <button
+                                  type="button"
+                                  onClick={() => handleFilterBySource(ioc.source)}
+                                  className="rounded text-left text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  {ioc.source}
+                                </button>
+                              </TableCell>
                               <TableCell className="text-xs">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   {ioc.verdict && <ThreatVerdictBadge verdict={ioc.verdict} />}
@@ -841,15 +1185,29 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                               <TableCell className="text-xs">
                                 {ioc.mitre_techniques.length > 0 ? (
                                   <div className="flex flex-wrap gap-1">
-                                    {ioc.mitre_techniques.slice(0, 3).map((tech) => (
-                                      <Badge
-                                        key={`${ioc.ioc_id}-${tech}`}
-                                        variant="outline"
-                                        className="font-mono text-[10px]"
-                                      >
-                                        {tech}
-                                      </Badge>
-                                    ))}
+                                    {ioc.mitre_techniques.slice(0, 3).map((tech) => {
+                                      const validTech = normalizeMitreTechniqueIdParam(tech)
+                                      return validTech ? (
+                                        <Link
+                                          key={`${ioc.ioc_id}-${tech}`}
+                                          href={buildMitreHref({
+                                            technique: validTech,
+                                            returnTo: currentContextHref,
+                                          })}
+                                          className="inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                        >
+                                          {validTech}
+                                        </Link>
+                                      ) : (
+                                        <Badge
+                                          key={`${ioc.ioc_id}-${tech}`}
+                                          variant="outline"
+                                          className="font-mono text-[10px]"
+                                        >
+                                          {tech}
+                                        </Badge>
+                                      )
+                                    })}
                                   </div>
                                 ) : (
                                   <span className="text-muted-foreground">—</span>
@@ -918,7 +1276,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
             <Card aria-label="Persisted event observable enrichments">
               <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div className="space-y-1">
-                  <CardTitle className="flex items-center gap-2 text-base">
+                  <CardTitle className="flex flex-wrap items-center gap-2 text-base">
                     <ShieldAlert className="h-4 w-4 text-primary" aria-hidden="true" />
                     <span>Persisted Event Observables</span>
                     <Badge
@@ -1048,6 +1406,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                                   type="button"
                                   variant="outline"
                                   size="sm"
+                                  aria-label={`Inspect observable ${obs.canonical_value}`}
                                   data-focus-restore-key={`obs:${obs.enrichment_id}:${obs.canonical_value}`}
                                   onClick={() => {
                                     restoreFocusKeyRef.current = `obs:${obs.enrichment_id}:${obs.canonical_value}`
@@ -1055,7 +1414,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                                     setSelectedItem(obs)
                                   }}
                                 >
-                                  Inspect
+                                  Inspect Observable
                                 </Button>
                               </TableCell>
                             </TableRow>

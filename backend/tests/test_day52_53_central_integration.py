@@ -170,19 +170,37 @@ def test_central_forbidden_key_policy_shared_across_ingestion_retrieval_and_audi
 
 def test_central_conservative_missing_expiry_revoked_and_untrusted_policy() -> None:
     """
-    §5.2 Verify conservative operational policy across `RAGRetrievedChunk`,
+    §5.2 / Day 54 Verify conservative operational policy across `RAGRetrievedChunk`,
     `QdrantKnowledgeStore.search_chunks`, and `evaluate_retrieval_operational_status`:
-      - Missing/`None` `is_expired` or `revoked` or `is_untrusted_data` stay `None` (never defaulted to False/True).
-      - Default operational filters (`exclude_expired=True`/`exclude_revoked=True`) exclude
-        missing, True, or unverified `is_untrusted_data` hits post-retrieval.
-      - Historical audit (`exclude_expired=False, exclude_revoked=False`) preserves missing `None`
-        flags cleanly while setting `is_operational_eligible=False` + clear reason.
+      - `is_expired` (lifecycle), `revoked` (lifecycle), and `is_untrusted_data` (trust)
+        are distinct and must NEVER be inverted or conflated.
+      - Operational eligibility requires `is_expired is False`, `revoked is False`, and
+        `is_untrusted_data is False`.
+      - Missing/`None` `is_expired`, `revoked`, or `is_untrusted_data` stay `None`
+        (never defaulted to False/True) and remain `is_operational_eligible=False`.
+      - Trusted operational filter (`exclude_expired=True, exclude_revoked=True, exclude_untrusted=True`)
+        returns ONLY explicitly trusted, non-expired, non-revoked chunks.
+      - Lifecycle-only passive filter (`exclude_expired=True, exclude_revoked=True, exclude_untrusted=False`)
+        does NOT exclude trusted records and keeps untrusted records `is_operational_eligible=False`.
+      - Historical audit (`exclude_expired=False, exclude_revoked=False, exclude_untrusted=False`)
+        preserves missing `None` flags cleanly while setting `is_operational_eligible=False`.
       - Malformed non-boolean metadata (e.g. `"false"`, `1`) raises `KnowledgeValidationError`.
     """
     async def _run() -> None:
         cfg = QdrantCollectionConfig(collection_name="autosoc_central_policy_v1", vector_size=64)
-        active_hit = SimpleNamespace(
-            id="pt-active",
+        trusted_hit = SimpleNamespace(
+            id="pt-trusted",
+            score=0.96,
+            payload=_valid_chunk_payload(
+                document_id="11111111-1111-5111-8111-000000000000",
+                chunk_id="11111111-1111-5111-8111-100000000000",
+                is_expired=False,
+                revoked=False,
+                is_untrusted_data=False,
+            ),
+        )
+        untrusted_active_hit = SimpleNamespace(
+            id="pt-untrusted-active",
             score=0.95,
             payload=_valid_chunk_payload(
                 document_id="11111111-1111-5111-8111-000000000001",
@@ -208,6 +226,7 @@ def test_central_conservative_missing_expiry_revoked_and_untrusted_policy() -> N
                 chunk_id="11111111-1111-5111-8111-100000000003",
                 is_expired=None,
                 revoked=False,
+                is_untrusted_data=False,
             ),
         )
         missing_untrusted_payload = _valid_chunk_payload(
@@ -218,38 +237,50 @@ def test_central_conservative_missing_expiry_revoked_and_untrusted_policy() -> N
         missing_untrusted_hit = SimpleNamespace(
             id="pt-missing-untrusted", score=0.89, payload=missing_untrusted_payload
         )
-        tampered_untrusted_hit = SimpleNamespace(
-            id="pt-tampered-untrusted",
-            score=0.88,
-            payload=_valid_chunk_payload(
-                document_id="11111111-1111-5111-8111-000000000005",
-                chunk_id="11111111-1111-5111-8111-100000000005",
-                is_untrusted_data=False,
-            ),
-        )
 
         fake_q = QdrantService()
         fake_client = MagicMock()
         fake_client.search = AsyncMock(
             return_value=[
-                active_hit,
+                trusted_hit,
+                untrusted_active_hit,
                 missing_both_hit,
                 none_expired_hit,
                 missing_untrusted_hit,
-                tampered_untrusted_hit,
             ]
         )
         fake_q.client = fake_client
         store = QdrantKnowledgeStore(qdrant_svc=fake_q)
 
-        # Default operational query filters out ALL incomplete/tampered hits post-retrieval
-        op_hits = await store.search_chunks(
+        # Trusted operational query filters out untrusted AND incomplete lifecycle/trust hits
+        trusted_op_hits = await store.search_chunks(
+            cfg,
+            [0.1] * 64,
+            top_k=10,
+            filters=RAGMetadataFilter(exclude_untrusted=True),
+        )
+        assert [h.document_id for h in trusted_op_hits] == ["11111111-1111-5111-8111-000000000000"]
+        assert trusted_op_hits[0].is_untrusted_data is False
+        assert trusted_op_hits[0].is_operational_eligible is True
+        assert trusted_op_hits[0].operational_status_reason is None
+        assert evaluate_retrieval_operational_status(trusted_op_hits[0]) == (True, None)
+
+        # Lifecycle-only passive query includes trusted AND untrusted non-expired/non-revoked hits,
+        # without conflating trust with lifecycle; untrusted hits remain is_operational_eligible=False
+        passive_hits = await store.search_chunks(
             cfg, [0.1] * 64, top_k=10, filters=RAGMetadataFilter()
         )
-        assert [h.document_id for h in op_hits] == ["11111111-1111-5111-8111-000000000001"]
-        assert op_hits[0].is_operational_eligible is True
-        assert op_hits[0].operational_status_reason is None
-        assert evaluate_retrieval_operational_status(op_hits[0]) == (True, None)
+        assert [h.document_id for h in passive_hits] == [
+            "11111111-1111-5111-8111-000000000000",
+            "11111111-1111-5111-8111-000000000001",
+            "11111111-1111-5111-8111-000000000004",
+        ]
+        passive_by_doc = {h.document_id: h for h in passive_hits}
+        assert passive_by_doc["11111111-1111-5111-8111-000000000000"].is_operational_eligible is True
+        assert passive_by_doc["11111111-1111-5111-8111-000000000001"].is_untrusted_data is True
+        assert passive_by_doc["11111111-1111-5111-8111-000000000001"].is_operational_eligible is False
+        assert passive_by_doc["11111111-1111-5111-8111-000000000004"].is_untrusted_data is None
+        assert passive_by_doc["11111111-1111-5111-8111-000000000004"].is_operational_eligible is False
 
         # Explicit historical audit preserves missing metadata as None and marks non-operational
         hist_hits = await store.search_chunks(
@@ -261,6 +292,10 @@ def test_central_conservative_missing_expiry_revoked_and_untrusted_policy() -> N
         by_doc = {h.document_id: h for h in hist_hits}
         assert len(by_doc) == 5
 
+        h_trusted = by_doc["11111111-1111-5111-8111-000000000000"]
+        assert h_trusted.is_untrusted_data is False
+        assert h_trusted.is_operational_eligible is True
+
         h_missing = by_doc["11111111-1111-5111-8111-000000000002"]
         assert h_missing.is_expired is None
         assert h_missing.revoked is None
@@ -270,15 +305,12 @@ def test_central_conservative_missing_expiry_revoked_and_untrusted_policy() -> N
         h_none_exp = by_doc["11111111-1111-5111-8111-000000000003"]
         assert h_none_exp.is_expired is None
         assert h_none_exp.revoked is False
+        assert h_none_exp.is_untrusted_data is False
         assert h_none_exp.is_operational_eligible is False
 
         h_missing_unt = by_doc["11111111-1111-5111-8111-000000000004"]
         assert h_missing_unt.is_untrusted_data is None
         assert h_missing_unt.is_operational_eligible is False
-
-        h_tampered_unt = by_doc["11111111-1111-5111-8111-000000000005"]
-        assert h_tampered_unt.is_untrusted_data is False
-        assert h_tampered_unt.is_operational_eligible is False
 
         # Malformed non-boolean flag rejected fail-closed
         for bad_field, bad_val in (
@@ -485,8 +517,9 @@ def test_central_cross_module_staged_pipeline_mitre_playbook_and_live_qdrant_e2e
             assert revoked_mitre_doc.document_id() not in op_doc_ids
             assert legacy_doc_id not in op_doc_ids
             for chunk in op_res.results:
-                assert chunk.is_operational_eligible is True
                 assert chunk.is_untrusted_data is True
+                assert chunk.is_operational_eligible is False
+                assert chunk.operational_status_reason is not None
 
             # 7. Historical opt-in retrieval: retrieves legacy missing-metadata point cleanly with None flags & eligible=False
             hist_res = await rag.retrieve(

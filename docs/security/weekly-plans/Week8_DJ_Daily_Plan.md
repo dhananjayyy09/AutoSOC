@@ -94,35 +94,26 @@
 
 ---
 
-## Day 54 (Project Week 8, Day 5) — Approval-Gated Phase 3 Persistence Layer (`Migrations 014+`, ORM Models & Repositories) (`PLANNED`)
+## Day 54 (Project Week 8, Day 5) — Persistence Readiness, Migration Governance & Lifecycle/Trust Audit (`VERIFIED`)
 
-### Daily Objectives
-1. **Approval-Gated SQL Migrations (`014+`) & SQLAlchemy ORM Registration:**
-   - Upon explicit maintainer/team sign-off on Day 53 DDL & migration numbering (keeping `001`–`012` immutable and respecting Decision `#6` reservation for `013`), create idempotent PostgreSQL migration script(s) for TI sources/runs, IOC records, MITRE knowledge refs, and knowledge document/chunk reconciliation tables.
-   - Implement dialect-safe SQLAlchemy ORM models under `backend/app/threat_intelligence/models.py` and `backend/app/knowledge/models.py`, registering them cleanly in `backend/app/db/session.py` (`_init_db_schema`) only after schema parity checks pass.
-2. **Atomic Repositories & PostgreSQL-to-Qdrant Consistency Helpers:**
-   - Implement upsert/dedup/TTL-aware IOC query methods (`ioc_records`), ingestion-run audit persistence (`ti_ingestion_runs`), and document/chunk reconciliation queries verifying PostgreSQL `knowledge_document_chunks.chunk_id` parity against Qdrant points without persisting dense vector arrays in PostgreSQL.
-3. **Rollback & Clean-Environment Migration Verification:**
-   - Test both clean database initialization and upgrade-from-Phase-2 (`012 -> 014+`) paths alongside rollback verification in isolated test databases (leaving `autosoc_db` unpolluted).
-
-### Dependencies & Acceptance Criteria
-- Blocked on Day 53 `014+` sign-off / `013` ordering confirmation; clean-start and upgrade migration parity tests pass with zero regression to Phase 2 12-table invariants when gated or verified in isolation.
+### Delivered Scope & Observed Results
+1. **Approval-Gated Persistence Readiness (`TI_PERSISTENCE_ENABLED=False` default, ZERO Unapproved DDL):**
+   - Verified Project-Owner approval for Migration `014+` remains **ABSENT** (`INT-11 BLOCKED_APPROVAL`). Migrations `001`–`012` remain immutable, slot `013` stays untouched for Decision `#6`, zero `.sql` DDL files exist for `013`/`014+`, and `Base.metadata.tables` remains locked at the `12` Phase 2 tables.
+   - Refined [`docs/database/initial-data-model.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/database/initial-data-model.md) with tri-state `BOOLEAN NULL` defaults across lifecycle/trust columns (`ioc_records.revoked`, `mitre_knowledge_refs.is_untrusted_data`, nullable `ingestion_run_id` FKs with `ON DELETE SET NULL`) and the 9-point Day 54 Migration-Readiness Assessment.
+   - Added [`backend/app/threat_intelligence/persistence.py`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/persistence.py) and [`backend/app/knowledge/persistence.py`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/knowledge/persistence.py) enforcing `assess_phase3_migration_readiness()`, parameterized `sqlalchemy.text` repositories with atomic rollback, duplicate/provenance/null checks, recursive forbidden-key validation (`frozenset` inclusive), and non-destructive SQL-to-Qdrant chunk reconciliation.
+2. **Lifecycle & Trust Audit (Inverted Predicate Regression Fix):**
+   - Corrected the inverted `is_untrusted_data` check in [`evaluate_retrieved_chunk_operational_eligibility`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/threat_sanitization.py) and [`QdrantKnowledgeStore.search_chunks`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/knowledge/storage.py): trusted operational eligibility now requires explicit `is_expired is False`, `revoked is False`, and `is_untrusted_data is False`, while `exclude_untrusted: bool = False` separates historical retrieval from trusted operational filtering.
 
 ---
 
-## Day 55 (Project Week 8, Day 6) — Read-Only TI / MITRE / Knowledge API Readiness & Integration Wiring (`PLANNED`)
+## Day 55 (Project Week 8, Day 6) — Unmounted Canonical Read-Only TI / MITRE / Knowledge APIs (`VERIFIED`)
 
-### Daily Objectives
-1. **Bounded Read-Only TI & MITRE API Contracts (`backend/app/api/v1/endpoints/`):**
-   - Define and implement (or stage behind agreed router policy cleanly alongside Decision `#6` / `#7` RBAC helpers) read-only endpoints such as `GET /api/v1/threat-intel/sources`, `GET /api/v1/threat-intel/iocs` (filtered by `ioc_type`, `verdict`, `source_id`, active TTL/non-expired, bounded pagination `limit`/`offset`), and `GET /api/v1/knowledge/mitre/techniques` (filtered by `tactic_id`, `platform`, search query).
-   - Reuse existing Day 46–47 strict query validation (`422` unknown param / `bool`-int rejection), RBAC (`READ_ACCESS_ROLES` when enforced), Redis rate limiting (`429`), secret scrubbing, and raw-payload prohibition.
-2. **Gated Knowledge Status & Evidence-Only Retrieval Endpoint:**
-   - Expose read-only `GET /api/v1/knowledge/status` (reflecting `KNOWLEDGE_RAG_ENABLED`, collection health, configured provider/dimension parity without exposing secrets or paths) and feature-gated `POST /api/v1/knowledge/retrieve` returning attributed `RAGRetrievalResult` chunks only (`503`/`200 disabled` contract aligned with Shreyash).
-3. **Enrichment Bridge Readiness (Optional/Gated):**
-   - Expose internal read-only IOC lookup hook aligning Phase 1/2 `EventEnrichment` observables with local `ioc_records` cache/store without breaking `TI_ENABLED=False` default latency or HTTP `/ingest` response contracts.
-
-### Dependencies & Acceptance Criteria
-- Align response envelopes & error codes cleanly with Shreyash frontend consumption and Pranjal enrichment/detection filters; automated API contract tests cover validation (`422`), rate limiting (`429`), RBAC/auth gating (`401`/`403`), disabled-flag safe behavior, and zero LLM synthesis.
+### Delivered Scope & Observed Results
+1. **Unmounted Read-Only Canonical Routers (`30` `app.openapi()` routes preserved):**
+   - Implemented [`_phase3_common.py`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/api/v1/endpoints/_phase3_common.py), [`threat_intelligence.py`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/api/v1/endpoints/threat_intelligence.py) (`build_unmounted_threat_intelligence_router`), [`mitre.py`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/api/v1/endpoints/mitre.py) (`build_unmounted_mitre_router`), and [`knowledge.py`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/api/v1/endpoints/knowledge.py) (`build_unmounted_knowledge_router`) implementing `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, and `/api/v1/knowledge/*` (zero `/api/v1/threat-intel/*` routes).
+   - Preserved `backend/app/api/v1/router.py` unchanged (`30` OpenAPI paths) pending explicit mounting authorization; enforced RBAC (`READ_ACCESS_ROLES` / `ANALYST_OR_HIGHER_ROLES`), rate limiting (`429`), pagination/sort/filter allowlists (`422`), feature-flag gating (`503`/`200` disabled), timeout mapping (`504`), malformed stored-data masking (`500`), and read-only HTTP method enforcement (`405`).
+2. **Verification (`test_day54_55_persistence_readiness_and_knowledge_api.py` + Full Regression):**
+   - `20 passed` in focused Day 54–55 suite (`19.50s`); `72 passed` in Day 50–53 focused suite (`36.28s`); `1104 passed, 0 failed, 0 skipped` across full backend suite (`966.31s`); `compileall` and `verify.py` exited `0`; live Qdrant clean (`collections: []`); Ollama timed out (`127.0.0.1:11434/api/tags`). Full report: [`day54-55_dj_implementation_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_dj_implementation_report.md).
 
 ---
 
@@ -154,8 +145,8 @@
 
 ---
 
-## 3. Next Two-Day Recommendation *(Advisory Only — Day 54–55)*
+## 3. Next Recommendation *(Advisory Only — Day 56)*
 
-1. Execute **Day 54 *(only after explicit maintainer/team sign-off on the Day 53 `014+` schema spec and `#6`/`013` ordering)***: implement approval-gated Phase 3 SQL migrations (`014+`), dialect-safe SQLAlchemy ORM models under `backend/app/threat_intelligence/` and `backend/app/knowledge/`, atomic deduplicated/TTL-aware repositories, and PostgreSQL-to-Qdrant reconciliation checks tested on isolated databases.
-2. Execute **Day 55**: implement bounded, feature-flagged, read-only TI/MITRE/Knowledge FastAPI endpoint readiness (`GET /api/v1/threat-intel/sources`, `GET /api/v1/threat-intel/iocs`, `GET /api/v1/knowledge/mitre/techniques`, `GET /api/v1/knowledge/status`, gated `POST /api/v1/knowledge/retrieve`) aligned with Shreyash DTOs, Pranjal filters, and existing RBAC/rate-limit/validation contracts.
-3. For complete Day 52–53 implementation details, observed test commands, and security verification, refer to [`day52-53_dj_implementation_report.md`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/integration/day52-53_dj_implementation_report.md).
+1. Review the audited Day 54–55 persistence readiness assessment (`docs/database/initial-data-model.md`) and Decision `#6` / `013` ordering with the Project Owner ahead of any executable `014+` DDL or router mount approval.
+2. Coordinate with **Shreyash** on aligning the fallback `is_operational_eligible` check in `frontend/src/lib/api.ts` (`=== false` rather than `=== true` when omitted) with DJ's Day 54–55 read-only DTO semantics, and execute Day 56 central Week 8 integration & security reconciliation alongside **Pranjal**.
+3. For full Day 54–55 observed verification outputs and open gates, refer to [`day54-55_dj_implementation_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_dj_implementation_report.md).

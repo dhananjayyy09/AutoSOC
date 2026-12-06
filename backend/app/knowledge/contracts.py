@@ -215,12 +215,21 @@ class KnowledgeDocumentMetadata(BaseModel):
     tags: List[str] = Field(default_factory=list, max_length=32)
     collected_at: str = Field(default_factory=_utc_now_iso, min_length=10, max_length=64)
     source_version: Optional[str] = Field(default=None, max_length=32)
-    is_expired: bool = False
-    revoked: bool = False
-    is_untrusted_data: bool = True
+    is_expired: Optional[bool] = False
+    revoked: Optional[bool] = False
+    is_untrusted_data: Optional[bool] = True
     ioc_type: Optional[str] = Field(default=None, max_length=32)
     verdict: Optional[str] = Field(default=None, max_length=32)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+
+    @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
+    @classmethod
+    def _validate_optional_strict_bool(cls, value: Any) -> Optional[bool]:
+        if value is None:
+            return None
+        if not isinstance(value, bool):
+            raise ValueError("Lifecycle and trust flags must be explicit booleans or None")
+        return value
 
     @field_validator("source_id", "tenant_id")
     @classmethod
@@ -377,13 +386,22 @@ class KnowledgeChunkMetadata(BaseModel):
     tags: List[str] = Field(default_factory=list, max_length=32)
     collected_at: str = Field(min_length=10, max_length=64)
     source_version: Optional[str] = Field(default=None, max_length=32)
-    is_expired: bool = False
-    revoked: bool = False
-    is_untrusted_data: bool = True
+    is_expired: Optional[bool] = False
+    revoked: Optional[bool] = False
+    is_untrusted_data: Optional[bool] = True
     ioc_type: Optional[str] = Field(default=None, max_length=32)
     verdict: Optional[str] = Field(default=None, max_length=32)
     collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+
+    @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
+    @classmethod
+    def _validate_optional_strict_bool(cls, value: Any) -> Optional[bool]:
+        if value is None:
+            return None
+        if not isinstance(value, bool):
+            raise ValueError("Lifecycle and trust flags must be explicit booleans or None")
+        return value
 
     @field_validator("chunk_sha256", "content_sha256")
     @classmethod
@@ -580,6 +598,14 @@ class RAGMetadataFilter(BaseModel):
     verdict: Optional[str] = Field(default=None, max_length=32)
     exclude_expired: bool = True
     exclude_revoked: bool = True
+    exclude_untrusted: bool = False
+
+    @field_validator("exclude_expired", "exclude_revoked", "exclude_untrusted", mode="before")
+    @classmethod
+    def _require_strict_bool_filter(cls, value: Any) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("Filter boolean flags must be strict booleans")
+        return value
 
     @field_validator("source_id", "tenant_id")
     @classmethod
@@ -767,6 +793,7 @@ class KnowledgeCollectionDiagnostics(BaseModel):
     collection_version: str = DEFAULT_COLLECTION_VERSION
     message: str = Field(max_length=256)
     checked_at: str = Field(default_factory=_utc_now_iso)
+    embedding_provider: Optional[str] = None
 
     @field_validator("message")
     @classmethod
@@ -787,6 +814,7 @@ class KnowledgeCollectionsOverview(BaseModel):
     collections: List[KnowledgeCollectionDiagnostics] = Field(default_factory=list)
     message: str = Field(max_length=256)
     checked_at: str = Field(default_factory=_utc_now_iso)
+    embedding_provider: Optional[str] = None
 
     @field_validator("message")
     @classmethod

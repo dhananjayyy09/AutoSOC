@@ -92,9 +92,18 @@ import type {
   EventEnrichmentListResult,
   EventEnrichmentRecord,
   EventFeatureNamespace,
+  KnowledgeCollectionDiagnosticsRecord,
   KnowledgeCollectionStatusRecord,
+  KnowledgeCollectionsOverviewRecord,
+  KnowledgeDiagnosticsState,
+  KnowledgeDocumentDetailResult,
+  KnowledgeDocumentQueryParams,
+  KnowledgeDocumentRecord,
+  KnowledgeDocumentsListResult,
+  KnowledgeDomain,
   KnowledgeExternalReference,
   KnowledgeSourceIngestionStatus,
+  KnowledgeStatusResult,
   MitreAttackTacticRecord,
   MitreAttackTechniqueRecord,
   MitreExternalReference,
@@ -796,6 +805,9 @@ export const THREAT_INTEL_SOURCES_ENDPOINT = "/api/v1/threat-intelligence/source
 export const THREAT_INTEL_IOCS_ENDPOINT = "/api/v1/threat-intelligence/iocs";
 export const MITRE_TACTICS_ENDPOINT = "/api/v1/mitre/tactics";
 export const MITRE_TECHNIQUES_ENDPOINT = "/api/v1/mitre/techniques";
+export const KNOWLEDGE_STATUS_ENDPOINT = "/api/v1/knowledge/status";
+export const KNOWLEDGE_DOCUMENTS_ENDPOINT = "/api/v1/knowledge/documents";
+export const KNOWLEDGE_RETRIEVE_ENDPOINT = "/api/v1/knowledge/retrieve";
 /** Day 12+ backend LLM provider operational status endpoint (mounted at /api/v1/llm/status). */
 export const AI_PROVIDER_STATUS_ENDPOINT = "/api/v1/llm/status";
 /** @provisional Week 7 planned REST endpoints (not yet implemented on backend). */
@@ -5810,6 +5822,25 @@ export function validateSafeExternalHttpUrl(rawUrl: unknown): string | null {
   }
 }
 
+/**
+ * Validates internal `curated://` knowledge URIs strictly as non-executable passive identifiers.
+ * Rejects whitespace, control chars, credentials, path traversal (`..`), and other schemes.
+ */
+export function validateSafeCuratedSourceUri(rawUri: unknown): string | null {
+  if (typeof rawUri !== "string") return null;
+  const trimmed = rawUri.trim();
+  if (!trimmed || trimmed.length > 512 || hasUnsafeControlChars(trimmed)) {
+    return null;
+  }
+  if (!/^curated:\/\/[A-Za-z0-9][A-Za-z0-9._:/-]{1,490}$/i.test(trimmed)) {
+    return null;
+  }
+  if (/\s/.test(trimmed) || trimmed.includes("..") || trimmed.includes("@")) {
+    return null;
+  }
+  return trimmed;
+}
+
 function parseStrictNonNegativeIntField(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     return null;
@@ -6153,8 +6184,7 @@ export const queryEventEnrichments = async (
  * Rejects malformed counts (`boolean`, negative, float) without fabricating counts/timestamps.
  */
 export function normalizeThreatIntelSourceRecord(raw: unknown): ThreatIntelSourceRecord | null {
-  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const sourceId = sanitizeSafeIdentifierField(raw.source_id ?? raw.id, MAX_RESOURCE_ID_LENGTH);
   const name = sanitizeSafeDisplayText(raw.name ?? raw.source_name, 160);
   const sourceType = sanitizeSafeIdentifierField(
@@ -6384,8 +6414,7 @@ export const queryThreatIntelSourcesProvisional = async (
  * malformed timestamps, raw payload leakage, and unsafe URLs.
  */
 export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecord | null {
-  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
 
   const canonicalValue = sanitizeSafeDisplayText(
     raw.canonical_value ?? raw.normalized_value ?? raw.value,
@@ -6482,8 +6511,10 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
         : [];
 
   const isExpiredCheck = parseOptionalStrictBooleanField(raw, "is_expired");
+  const revokedCheck = parseOptionalStrictBooleanField(raw, "revoked");
   const isUntrustedCheck = parseOptionalStrictBooleanField(raw, "is_untrusted_data");
-  if (!isExpiredCheck.ok || !isUntrustedCheck.ok) {
+  const eligibleCheck = parseOptionalStrictBooleanField(raw, "is_operational_eligible");
+  if (!isExpiredCheck.ok || !revokedCheck.ok || !isUntrustedCheck.ok || !eligibleCheck.ok) {
     return null;
   }
 
@@ -6509,11 +6540,18 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
     last_seen: lastSeenTs.value,
     expires_at: expiresTs.value,
     is_expired: isExpiredCheck.value,
+    ...("revoked" in raw ? { revoked: revokedCheck.value } : {}),
     is_private_or_reserved:
       typeof raw.is_private_or_reserved === "boolean" ? raw.is_private_or_reserved : null,
     reserved_guard_applied:
       typeof raw.reserved_guard_applied === "boolean" ? raw.reserved_guard_applied : false,
     is_untrusted_data: isUntrustedCheck.value,
+    ...("is_operational_eligible" in raw
+      ? { is_operational_eligible: eligibleCheck.value }
+      : {}),
+    ...("operational_status_reason" in raw
+      ? { operational_status_reason: sanitizeSafeDisplayText(raw.operational_status_reason, 256) }
+      : {}),
     is_synthetic_fixture:
       typeof raw.is_synthetic_fixture === "boolean" ? raw.is_synthetic_fixture : undefined,
     validation_state: sanitizeSafeIdentifierField(raw.validation_state, 64) ?? null,
@@ -6528,6 +6566,15 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
       64,
       64
     ),
+    ...(Array.isArray(raw.related_knowledge_document_ids)
+      ? {
+          related_knowledge_document_ids: sanitizeBoundedDisplayStringList(
+            raw.related_knowledge_document_ids,
+            32,
+            128
+          ),
+        }
+      : {}),
     tags: sanitizeBoundedDisplayStringList(raw.tags, 64, 128),
     description: sanitizeSafeDisplayText(raw.description, 1024),
     evidence_summary: sanitizeSafeDisplayText(raw.evidence_summary, 512),
@@ -6779,8 +6826,7 @@ export const fetchThreatIntelIocByIdProvisional = async (
  * Normalizes a provisional MITRE ATT&CK tactic record without inventing tactic counts or links.
  */
 export function normalizeMitreTacticRecord(raw: unknown): MitreAttackTacticRecord | null {
-  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const rawTacticId = sanitizeSafeIdentifierField(raw.tactic_id ?? raw.id, 64);
   const tacticId = rawTacticId ? normalizeMitreTacticQueryParam(rawTacticId) : null;
   const name = sanitizeSafeDisplayText(raw.name, 160);
@@ -7206,6 +7252,140 @@ export function normalizeKnowledgeCollectionStatus(
   };
 }
 
+export const VALID_KNOWLEDGE_DIAGNOSTIC_STATES: ReadonlySet<KnowledgeDiagnosticsState> = new Set([
+  "disabled",
+  "unconfigured",
+  "healthy",
+  "missing",
+  "mismatch",
+  "timeout",
+  "unavailable",
+]);
+
+export const VALID_KNOWLEDGE_DOMAINS: ReadonlySet<KnowledgeDomain> = new Set([
+  "threat_playbook",
+  "mitre_attack",
+  "ioc_context",
+  "incident_postmortem",
+  "detection_guidance",
+  "vendor_advisory",
+]);
+
+const VALID_KNOWLEDGE_DOCUMENT_QUERY_KEYS: ReadonlySet<string> = new Set([
+  "domain",
+  "source_id",
+  "mitre_technique",
+  "mitre_tactic",
+  "ioc_ref",
+  "search",
+  "exclude_expired",
+  "exclude_revoked",
+  "limit",
+  "offset",
+]);
+
+/**
+ * Normalizes a single `RAGRetrievedChunk` safely, preserving nullable lifecycle/trust booleans
+ * and computing conservative operational eligibility when omitted.
+ */
+function resolveSafeAndCuratedSourceUri(
+  sourceUriRaw: unknown,
+  curatedSourceUriRaw?: unknown
+): { sourceUri: string | null; curatedUri: string | null; unsafeBlocked: boolean } {
+  const curatedExplicit = validateSafeCuratedSourceUri(curatedSourceUriRaw);
+  const curatedFallback = curatedExplicit ? null : validateSafeCuratedSourceUri(sourceUriRaw);
+  const curatedUri = curatedExplicit ?? curatedFallback;
+  const hasRawUri = typeof sourceUriRaw === "string" && sourceUriRaw.trim().length > 0;
+  const sourceUri = curatedFallback ? null : validateSafeExternalHttpUrl(sourceUriRaw);
+  const unsafeBlocked = Boolean(hasRawUri && !sourceUri && !curatedFallback);
+  return { sourceUri, curatedUri, unsafeBlocked };
+}
+
+export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkRecord | null {
+  if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) return null;
+  const chunkId = sanitizeSafeIdentifierField(item.chunk_id, 128);
+  const docId = sanitizeSafeIdentifierField(item.document_id, 128);
+  const sourceId = sanitizeSafeIdentifierField(item.source_id, 64);
+  const title = sanitizeSafeDisplayText(item.title, 256);
+  const text = sanitizeSafeDisplayText(item.text, 8192);
+  const domain = sanitizeSafeIdentifierField(item.domain, 64);
+  const collectedCheck = parseStrictOptionalIsoTimestampField(item, "collected_at");
+  const chunkIndex = parseStrictNonNegativeIntField(item.chunk_index);
+  const totalChunks = parseStrictNonNegativeIntField(item.total_chunks);
+  if (
+    !chunkId ||
+    !docId ||
+    !sourceId ||
+    !title ||
+    !text ||
+    !domain ||
+    !collectedCheck.ok ||
+    !collectedCheck.value ||
+    chunkIndex === null ||
+    totalChunks === null ||
+    totalChunks < 1 ||
+    typeof item.score !== "number" ||
+    !Number.isFinite(item.score)
+  ) {
+    return null;
+  }
+  const uriResolution = resolveSafeAndCuratedSourceUri(
+    item.source_uri,
+    item.curated_source_uri
+  );
+  const safeUri = uriResolution.sourceUri;
+  const curatedUri = uriResolution.curatedUri;
+  const unsafeUriBlocked = uriResolution.unsafeBlocked;
+  const isExpiredCheck = parseOptionalStrictBooleanField(item, "is_expired");
+  const revokedCheck = parseOptionalStrictBooleanField(item, "revoked");
+  const isUntrustedCheck = parseOptionalStrictBooleanField(item, "is_untrusted_data");
+  const eligibleCheck = parseOptionalStrictBooleanField(item, "is_operational_eligible");
+  if (
+    !isExpiredCheck.ok ||
+    !revokedCheck.ok ||
+    !isUntrustedCheck.ok ||
+    !eligibleCheck.ok
+  ) {
+    return null;
+  }
+  const computedEligible =
+    eligibleCheck.value !== null
+      ? eligibleCheck.value
+      : Boolean(
+          isUntrustedCheck.value === true &&
+            isExpiredCheck.value === false &&
+            revokedCheck.value === false
+        );
+  return {
+    chunk_id: chunkId,
+    document_id: docId,
+    score: item.score,
+    text,
+    source_id: sourceId,
+    external_id: sanitizeSafeIdentifierField(item.external_id, 128) ?? null,
+    title,
+    domain,
+    source_uri: safeUri,
+    ...(curatedUri ? { curated_source_uri: curatedUri } : {}),
+    ...(unsafeUriBlocked ? { unsafe_url_blocked: true } : {}),
+    chunk_index: chunkIndex,
+    total_chunks: totalChunks,
+    mitre_tactics: sanitizeBoundedDisplayStringList(item.mitre_tactics, 16, 64),
+    mitre_techniques: sanitizeBoundedDisplayStringList(item.mitre_techniques, 32, 64),
+    ioc_refs: sanitizeBoundedDisplayStringList(item.ioc_refs, 32, 256),
+    tags: sanitizeBoundedDisplayStringList(item.tags, 32, 64),
+    collected_at: collectedCheck.value,
+    source_version: sanitizeSafeDisplayText(item.source_version, 32),
+    is_expired: isExpiredCheck.value,
+    revoked: revokedCheck.value,
+    is_untrusted_data: isUntrustedCheck.value,
+    is_operational_eligible: computedEligible,
+    operational_status_reason: sanitizeSafeDisplayText(item.operational_status_reason, 256),
+    ioc_type: normalizeCanonicalIocType(item.ioc_type),
+    verdict: sanitizeSafeIdentifierField(item.verdict, 32)?.toLowerCase() ?? null,
+  };
+}
+
 /**
  * Normalizes backend `RAGRetrievalResult` strictly rejecting poisoned payloads or non-finite scores.
  * @provisional Pending DJ Week 8 Day 55 knowledge retrieval endpoint mount.
@@ -7233,82 +7413,9 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
   const results: RagRetrievedChunkRecord[] = [];
   if (Array.isArray(raw.results)) {
     for (const item of raw.results.slice(0, 50)) {
-      if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) return null;
-      const chunkId = sanitizeSafeIdentifierField(item.chunk_id, 128);
-      const docId = sanitizeSafeIdentifierField(item.document_id, 128);
-      const sourceId = sanitizeSafeIdentifierField(item.source_id, 64);
-      const title = sanitizeSafeDisplayText(item.title, 256);
-      const text = sanitizeSafeDisplayText(item.text, 8192);
-      const domain = sanitizeSafeIdentifierField(item.domain, 64);
-      const collectedCheck = parseStrictOptionalIsoTimestampField(item, "collected_at");
-      const chunkIndex = parseStrictNonNegativeIntField(item.chunk_index);
-      const totalChunks = parseStrictNonNegativeIntField(item.total_chunks);
-      if (
-        !chunkId ||
-        !docId ||
-        !sourceId ||
-        !title ||
-        !text ||
-        !domain ||
-        !collectedCheck.ok ||
-        !collectedCheck.value ||
-        chunkIndex === null ||
-        totalChunks === null ||
-        totalChunks < 1 ||
-        typeof item.score !== "number" ||
-        !Number.isFinite(item.score)
-      ) {
-        return null;
-      }
-      const hasRawUri = typeof item.source_uri === "string" && item.source_uri.trim().length > 0;
-      const safeUri = validateSafeExternalHttpUrl(item.source_uri);
-      const isExpiredCheck = parseOptionalStrictBooleanField(item, "is_expired");
-      const revokedCheck = parseOptionalStrictBooleanField(item, "revoked");
-      const isUntrustedCheck = parseOptionalStrictBooleanField(item, "is_untrusted_data");
-      const eligibleCheck = parseOptionalStrictBooleanField(item, "is_operational_eligible");
-      if (
-        !isExpiredCheck.ok ||
-        !revokedCheck.ok ||
-        !isUntrustedCheck.ok ||
-        !eligibleCheck.ok
-      ) {
-        return null;
-      }
-      const computedEligible =
-        eligibleCheck.value !== null
-          ? eligibleCheck.value
-          : Boolean(
-              isUntrustedCheck.value === true &&
-                isExpiredCheck.value === false &&
-                revokedCheck.value === false
-            );
-      results.push({
-        chunk_id: chunkId,
-        document_id: docId,
-        score: item.score,
-        text,
-        source_id: sourceId,
-        external_id: sanitizeSafeIdentifierField(item.external_id, 128) ?? null,
-        title,
-        domain,
-        source_uri: safeUri,
-        ...(hasRawUri && !safeUri ? { unsafe_url_blocked: true } : {}),
-        chunk_index: chunkIndex,
-        total_chunks: totalChunks,
-        mitre_tactics: sanitizeBoundedDisplayStringList(item.mitre_tactics, 16, 64),
-        mitre_techniques: sanitizeBoundedDisplayStringList(item.mitre_techniques, 32, 64),
-        ioc_refs: sanitizeBoundedDisplayStringList(item.ioc_refs, 32, 256),
-        tags: sanitizeBoundedDisplayStringList(item.tags, 32, 64),
-        collected_at: collectedCheck.value,
-        source_version: sanitizeSafeDisplayText(item.source_version, 32),
-        is_expired: isExpiredCheck.value,
-        revoked: revokedCheck.value,
-        is_untrusted_data: isUntrustedCheck.value,
-        is_operational_eligible: computedEligible,
-        operational_status_reason: sanitizeSafeDisplayText(item.operational_status_reason, 256),
-        ioc_type: normalizeCanonicalIocType(item.ioc_type),
-        verdict: sanitizeSafeIdentifierField(item.verdict, 32)?.toLowerCase() ?? null,
-      });
+      const normalized = normalizeRagRetrievedChunk(item);
+      if (!normalized) return null;
+      results.push(normalized);
     }
   }
 
@@ -7326,3 +7433,525 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     schema_version: sanitizeSafeDisplayText(raw.schema_version, 32),
   };
 }
+
+function normalizeKnowledgeCollectionDiagItem(
+  raw: unknown
+): KnowledgeCollectionDiagnosticsRecord | null {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
+  const stateRaw = sanitizeSafeIdentifierField(raw.state, 32)?.toLowerCase();
+  if (!stateRaw || !VALID_KNOWLEDGE_DIAGNOSTIC_STATES.has(stateRaw as KnowledgeDiagnosticsState)) {
+    return null;
+  }
+  const collectionName = sanitizeSafeIdentifierField(raw.collection_name, 64);
+  const diagnosticCode = sanitizeSafeIdentifierField(raw.diagnostic_code, 64);
+  const message = sanitizeSafeDisplayText(raw.message, 256);
+  const expectedDist = sanitizeSafeDisplayText(raw.expected_distance, 32);
+  if (!collectionName || !diagnosticCode || !message || !expectedDist) return null;
+  if (
+    typeof raw.expected_vector_size !== "number" ||
+    !Number.isInteger(raw.expected_vector_size) ||
+    raw.expected_vector_size < 1
+  ) {
+    return null;
+  }
+  const existsCheck = parseOptionalStrictBooleanField(raw, "exists");
+  const ragCheck = parseOptionalStrictBooleanField(raw, "rag_enabled");
+  const checkedTs = parseStrictOptionalIsoTimestampField(raw, "checked_at");
+  if (!existsCheck.ok || !ragCheck.ok || !checkedTs.ok) return null;
+
+  let actualVecSize: number | null = null;
+  if (raw.actual_vector_size !== undefined && raw.actual_vector_size !== null) {
+    const parsed = parseStrictNonNegativeIntField(raw.actual_vector_size);
+    if (parsed === null || parsed < 1) return null;
+    actualVecSize = parsed;
+  }
+  let pointsCount: number | null = null;
+  if (raw.points_count !== undefined && raw.points_count !== null) {
+    const parsed = parseStrictNonNegativeIntField(raw.points_count);
+    if (parsed === null) return null;
+    pointsCount = parsed;
+  }
+
+  return {
+    state: stateRaw as KnowledgeDiagnosticsState,
+    diagnostic_code: diagnosticCode,
+    rag_enabled: ragCheck.value,
+    collection_name: collectionName,
+    exists: existsCheck.value,
+    expected_vector_size: raw.expected_vector_size,
+    expected_distance: expectedDist,
+    actual_vector_size: actualVecSize,
+    actual_distance: sanitizeSafeDisplayText(raw.actual_distance, 32),
+    points_count: pointsCount,
+    collection_version: sanitizeSafeDisplayText(raw.collection_version, 32),
+    message,
+    checked_at: checkedTs.value,
+    embedding_provider: sanitizeSafeIdentifierField(raw.embedding_provider, 64) ?? null,
+  };
+}
+
+/**
+ * Normalizes backend `KnowledgeCollectionsOverview` or single `KnowledgeCollectionDiagnostics`
+ * without fabricating vector counts, collection readiness, or paths.
+ * @provisional Pending DJ Week 8 `/api/v1/knowledge/status` route mount.
+ */
+export function normalizeKnowledgeStatusResponse(
+  raw: unknown
+): KnowledgeCollectionsOverviewRecord | null {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
+
+  if ("collection_name" in raw && !("collections" in raw) && !("collection_names" in raw)) {
+    const single = normalizeKnowledgeCollectionDiagItem(raw);
+    if (single) {
+      return {
+        state: single.state,
+        diagnostic_code: single.diagnostic_code,
+        rag_enabled: single.rag_enabled,
+        collection_names: [single.collection_name],
+        collection_count: 1,
+        collections: [single],
+        message: single.message,
+        checked_at: single.checked_at ?? null,
+        embedding_provider: single.embedding_provider ?? null,
+      };
+    }
+    const legacy = normalizeKnowledgeCollectionStatus(raw);
+    if (!legacy) return null;
+    const derivedState: KnowledgeDiagnosticsState =
+      legacy.knowledge_rag_enabled === false
+        ? "disabled"
+        : legacy.exists
+          ? "healthy"
+          : "missing";
+    return {
+      state: derivedState,
+      diagnostic_code: legacy.exists ? "COLLECTION_HEALTHY" : "COLLECTION_MISSING",
+      rag_enabled: legacy.knowledge_rag_enabled ?? null,
+      collection_names: [legacy.collection_name],
+      collection_count: 1,
+      collections: [
+        {
+          state: derivedState,
+          diagnostic_code: legacy.exists ? "COLLECTION_HEALTHY" : "COLLECTION_MISSING",
+          rag_enabled: legacy.knowledge_rag_enabled ?? null,
+          collection_name: legacy.collection_name,
+          exists: legacy.exists,
+          expected_vector_size: legacy.vector_size,
+          expected_distance: legacy.distance,
+          actual_vector_size: legacy.vector_size,
+          actual_distance: legacy.distance,
+          points_count: legacy.points_count ?? null,
+          collection_version: legacy.collection_version ?? null,
+          message: `Collection ${legacy.collection_name} status`,
+          checked_at: legacy.checked_at ?? null,
+          embedding_provider: legacy.embedding_provider ?? null,
+        },
+      ],
+      message: `Collection ${legacy.collection_name} diagnostics loaded.`,
+      checked_at: legacy.checked_at ?? null,
+      embedding_provider: legacy.embedding_provider ?? null,
+    };
+  }
+
+  const stateRaw = sanitizeSafeIdentifierField(raw.state, 32)?.toLowerCase();
+  if (!stateRaw || !VALID_KNOWLEDGE_DIAGNOSTIC_STATES.has(stateRaw as KnowledgeDiagnosticsState)) {
+    return null;
+  }
+  const diagnosticCode = sanitizeSafeIdentifierField(raw.diagnostic_code, 64);
+  const message = sanitizeSafeDisplayText(raw.message, 256);
+  const ragCheck = parseOptionalStrictBooleanField(raw, "rag_enabled");
+  const checkedTs = parseStrictOptionalIsoTimestampField(raw, "checked_at");
+  if (!diagnosticCode || !message || !ragCheck.ok || !checkedTs.ok) return null;
+
+  const collections: KnowledgeCollectionDiagnosticsRecord[] = [];
+  if (Array.isArray(raw.collections)) {
+    for (const entry of raw.collections.slice(0, 50)) {
+      const normalized = normalizeKnowledgeCollectionDiagItem(entry);
+      if (!normalized) return null;
+      collections.push(normalized);
+    }
+  }
+  const collectionNames = Array.isArray(raw.collection_names)
+    ? sanitizeBoundedDisplayStringList(raw.collection_names, 100, 64)
+    : collections.map((c) => c.collection_name);
+  const collCount =
+    parseStrictNonNegativeIntField(raw.collection_count ?? collectionNames.length) ??
+    collectionNames.length;
+
+  return {
+    state: stateRaw as KnowledgeDiagnosticsState,
+    diagnostic_code: diagnosticCode,
+    rag_enabled: ragCheck.value,
+    collection_names: collectionNames,
+    collection_count: collCount,
+    collections,
+    message,
+    checked_at: checkedTs.value,
+    embedding_provider: sanitizeSafeIdentifierField(raw.embedding_provider, 64) ?? null,
+  };
+}
+
+/**
+ * Fetches read-only Qdrant & Knowledge collection status from provisional
+ * `GET /api/v1/knowledge/status`. Returns `{ supported: false, overview: null }` on 404/501.
+ * @provisional Pending DJ Week 8 `/api/v1/knowledge/status` route mount.
+ */
+export const fetchKnowledgeStatusProvisional = async (
+  options: ProvisionalRequestOptions = {}
+): Promise<KnowledgeStatusResult> => {
+  try {
+    const res = await ApiClient.get<Record<string, unknown>>(KNOWLEDGE_STATUS_ENDPOINT, {
+      cache: "no-store",
+      signal: options.signal,
+    });
+    const overview = normalizeKnowledgeStatusResponse(res);
+    if (!overview) {
+      throw new Error("Malformed response from knowledge status endpoint");
+    }
+    return { supported: true, overview };
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
+      return { supported: false, overview: null };
+    }
+    throw error;
+  }
+};
+
+/**
+ * Normalizes a read-only Knowledge Document record (`KnowledgeDocumentInput` / `CuratedThreatPlaybookRecord`)
+ * preserving nullable lifecycle/trust booleans, chunks, provenance, and safe URIs.
+ * @provisional Pending DJ/Pranjal `/api/v1/knowledge/documents*` route mount.
+ */
+export function normalizeKnowledgeDocumentRecord(raw: unknown): KnowledgeDocumentRecord | null {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
+  const documentId = sanitizeSafeIdentifierField(raw.document_id ?? raw.id, MAX_RESOURCE_ID_LENGTH);
+  const sourceId = sanitizeSafeIdentifierField(raw.source_id, 64);
+  const title = sanitizeSafeDisplayText(raw.title, 256);
+  const domainRaw = sanitizeSafeIdentifierField(raw.domain, 64)?.toLowerCase();
+  if (!documentId || !sourceId || !title || !domainRaw) return null;
+  if (!VALID_KNOWLEDGE_DOMAINS.has(domainRaw as KnowledgeDomain)) return null;
+
+  const isExpiredCheck = parseOptionalStrictBooleanField(raw, "is_expired");
+  const revokedCheck = parseOptionalStrictBooleanField(raw, "revoked");
+  const isUntrustedCheck = parseOptionalStrictBooleanField(raw, "is_untrusted_data");
+  const eligibleCheck = parseOptionalStrictBooleanField(raw, "is_operational_eligible");
+  const collectedTs = parseStrictOptionalIsoTimestampField(raw, "collected_at");
+  const ingestedTs = parseStrictOptionalIsoTimestampField(raw, "ingested_at");
+  if (
+    !isExpiredCheck.ok ||
+    !revokedCheck.ok ||
+    !isUntrustedCheck.ok ||
+    !eligibleCheck.ok ||
+    !collectedTs.ok ||
+    !ingestedTs.ok
+  ) {
+    return null;
+  }
+
+  let totalChunks: number | null = null;
+  if (raw.total_chunks !== undefined && raw.total_chunks !== null) {
+    const parsed = parseStrictNonNegativeIntField(raw.total_chunks);
+    if (parsed === null) return null;
+    totalChunks = parsed;
+  }
+
+  const rawUri = raw.source_uri ?? raw.reference_url;
+  const uriResolution = resolveSafeAndCuratedSourceUri(rawUri, raw.curated_source_uri);
+  const curatedUri = uriResolution.curatedUri;
+  const safeUri = uriResolution.sourceUri;
+  const unsafeUriBlocked = uriResolution.unsafeBlocked;
+
+  const chunks: RagRetrievedChunkRecord[] = [];
+  if (Array.isArray(raw.chunks)) {
+    for (const chunkRaw of raw.chunks.slice(0, 64)) {
+      const normalized = normalizeRagRetrievedChunk(chunkRaw);
+      if (!normalized) return null;
+      chunks.push(normalized);
+    }
+  }
+
+  const computedEligible =
+    eligibleCheck.value !== null
+      ? eligibleCheck.value
+      : isUntrustedCheck.value === null || isExpiredCheck.value === null || revokedCheck.value === null
+        ? null
+        : Boolean(
+            isUntrustedCheck.value === true &&
+              isExpiredCheck.value === false &&
+              revokedCheck.value === false
+          );
+
+  return {
+    document_id: documentId,
+    tenant_id: sanitizeSafeIdentifierField(raw.tenant_id, 64) ?? null,
+    source_id: sourceId,
+    source_name: sanitizeSafeDisplayText(raw.source_name, 160),
+    external_id: sanitizeSafeIdentifierField(raw.external_id, 128) ?? null,
+    title,
+    domain: domainRaw as KnowledgeDomain,
+    source_uri: safeUri,
+    ...(curatedUri ? { curated_source_uri: curatedUri } : {}),
+    ...(unsafeUriBlocked ? { unsafe_url_blocked: true } : {}),
+    source_version: sanitizeSafeDisplayText(raw.source_version, 32),
+    collection_name: sanitizeSafeIdentifierField(raw.collection_name, 64) ?? null,
+    collection_version: sanitizeSafeDisplayText(raw.collection_version, 32),
+    content_sha256: sanitizeSafeIdentifierField(raw.content_sha256, 128) ?? null,
+    total_chunks: totalChunks,
+    mitre_tactics: sanitizeBoundedDisplayStringList(raw.mitre_tactics, 16, 64),
+    mitre_techniques: sanitizeBoundedDisplayStringList(raw.mitre_techniques, 64, 64),
+    ioc_refs: sanitizeBoundedDisplayStringList(raw.ioc_refs, 64, 256),
+    tags: sanitizeBoundedDisplayStringList(raw.tags, 32, 64),
+    summary: sanitizeSafeDisplayText(raw.summary ?? raw.description ?? raw.content_preview, 2048),
+    provenance: sanitizeSafeDisplayText(raw.provenance, 512),
+    tlp_marking: sanitizeSafeIdentifierField(raw.tlp_marking, 32) ?? null,
+    license_info: sanitizeSafeDisplayText(raw.license_info, 256),
+    collected_at: collectedTs.value,
+    ingested_at: ingestedTs.value,
+    is_expired: isExpiredCheck.value,
+    revoked: revokedCheck.value,
+    is_untrusted_data: isUntrustedCheck.value,
+    is_operational_eligible: computedEligible,
+    operational_status_reason: sanitizeSafeDisplayText(raw.operational_status_reason, 256),
+    chunks,
+    external_references: normalizeKnowledgeExternalReferences(raw.external_references),
+  };
+}
+
+/** Validates query filters for provisional `GET /api/v1/knowledge/documents`. */
+export function validateKnowledgeDocumentQueryParams(params: Record<string, unknown> = {}): {
+  valid: boolean;
+  errors: string[];
+  sanitized: {
+    limit: number;
+    offset: number;
+    domain?: KnowledgeDomain;
+    source_id?: string;
+    mitre_technique?: string;
+    mitre_tactic?: string;
+    ioc_ref?: string;
+    search?: string;
+    exclude_expired?: boolean;
+    exclude_revoked?: boolean;
+  };
+} {
+  const errors: string[] = [];
+  for (const key of Object.keys(params)) {
+    if (!VALID_KNOWLEDGE_DOCUMENT_QUERY_KEYS.has(key)) {
+      errors.push(`Unsupported query parameter: ${key}`);
+    }
+  }
+
+  const limitCheck = parseStrictPositiveIntQueryValue(
+    params.limit,
+    "limit",
+    MAX_QUERY_LIMIT,
+    DEFAULT_RECENT_EVENTS_LIMIT
+  );
+  if (!limitCheck.ok) errors.push(limitCheck.error);
+
+  const offsetCheck = parseStrictNonNegativeIntQueryValue(params.offset, "offset", MAX_QUERY_OFFSET);
+  if (!offsetCheck.ok) errors.push(offsetCheck.error);
+
+  let safeDomain: KnowledgeDomain | undefined;
+  if (params.domain !== undefined && params.domain !== "") {
+    const cleaned =
+      typeof params.domain === "string" ? params.domain.trim().toLowerCase() : "";
+    if (!VALID_KNOWLEDGE_DOMAINS.has(cleaned as KnowledgeDomain)) {
+      errors.push("Unsupported knowledge domain");
+    } else {
+      safeDomain = cleaned as KnowledgeDomain;
+    }
+  }
+
+  let safeSourceId: string | undefined;
+  if (params.source_id !== undefined && params.source_id !== "") {
+    if (
+      typeof params.source_id !== "string" ||
+      hasUnsafeControlChars(params.source_id) ||
+      !/^[a-z0-9][a-z0-9._:-]{1,63}$/i.test(params.source_id.trim())
+    ) {
+      errors.push("source_id must be a valid safe identifier");
+    } else {
+      safeSourceId = params.source_id.trim().toLowerCase();
+    }
+  }
+
+  let safeTechnique: string | undefined;
+  if (params.mitre_technique !== undefined && params.mitre_technique !== "") {
+    const norm = normalizeMitreTechniqueIdParam(params.mitre_technique);
+    if (!norm) {
+      errors.push("mitre_technique must match ATT&CK format Txxxx or Txxxx.xxx");
+    } else {
+      safeTechnique = norm;
+    }
+  }
+
+  let safeTactic: string | undefined;
+  if (params.mitre_tactic !== undefined && params.mitre_tactic !== "") {
+    const norm = normalizeMitreTacticQueryParam(params.mitre_tactic);
+    if (!norm) {
+      errors.push("mitre_tactic must match TAxxxx or a canonical Enterprise ATT&CK tactic");
+    } else {
+      safeTactic = norm;
+    }
+  }
+
+  let safeIocRef: string | undefined;
+  if (params.ioc_ref !== undefined && params.ioc_ref !== "") {
+    if (typeof params.ioc_ref !== "string" || hasUnsafeControlChars(params.ioc_ref)) {
+      errors.push("ioc_ref must be a valid string without control characters");
+    } else if (params.ioc_ref.trim()) {
+      safeIocRef = params.ioc_ref.trim().slice(0, MAX_SEARCH_LENGTH);
+    }
+  }
+
+  let safeSearch: string | undefined;
+  if (params.search !== undefined && params.search !== "") {
+    if (typeof params.search !== "string" || hasUnsafeControlChars(params.search)) {
+      errors.push("search must be a valid string without control characters");
+    } else if (params.search.trim()) {
+      safeSearch = params.search.trim().slice(0, MAX_SEARCH_LENGTH);
+    }
+  }
+
+  let excludeExpired: boolean | undefined;
+  if (params.exclude_expired !== undefined) {
+    if (typeof params.exclude_expired !== "boolean") {
+      errors.push("exclude_expired must be a boolean");
+    } else {
+      excludeExpired = params.exclude_expired;
+    }
+  }
+
+  let excludeRevoked: boolean | undefined;
+  if (params.exclude_revoked !== undefined) {
+    if (typeof params.exclude_revoked !== "boolean") {
+      errors.push("exclude_revoked must be a boolean");
+    } else {
+      excludeRevoked = params.exclude_revoked;
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    sanitized: {
+      limit: limitCheck.ok ? limitCheck.value : DEFAULT_RECENT_EVENTS_LIMIT,
+      offset: offsetCheck.ok ? offsetCheck.value : 0,
+      ...(safeDomain ? { domain: safeDomain } : {}),
+      ...(safeSourceId ? { source_id: safeSourceId } : {}),
+      ...(safeTechnique ? { mitre_technique: safeTechnique } : {}),
+      ...(safeTactic ? { mitre_tactic: safeTactic } : {}),
+      ...(safeIocRef ? { ioc_ref: safeIocRef } : {}),
+      ...(safeSearch ? { search: safeSearch } : {}),
+      ...(excludeExpired !== undefined ? { exclude_expired: excludeExpired } : {}),
+      ...(excludeRevoked !== undefined ? { exclude_revoked: excludeRevoked } : {}),
+    },
+  };
+}
+
+/** Builds bounded query string for provisional `GET /api/v1/knowledge/documents`. */
+export function buildKnowledgeDocumentsQueryString(
+  params: KnowledgeDocumentQueryParams = {},
+  options: { strict?: boolean } = {}
+): string {
+  const validation = validateKnowledgeDocumentQueryParams(params as Record<string, unknown>);
+  if (options.strict && !validation.valid) {
+    throw new Error(validation.errors.join("; "));
+  }
+  const s = validation.sanitized;
+  const sp = new URLSearchParams();
+  sp.set("limit", String(s.limit));
+  if (s.offset > 0) sp.set("offset", String(s.offset));
+  if (s.domain) sp.set("domain", s.domain);
+  if (s.source_id) sp.set("source_id", s.source_id);
+  if (s.mitre_technique) sp.set("mitre_technique", s.mitre_technique);
+  if (s.mitre_tactic) sp.set("mitre_tactic", s.mitre_tactic);
+  if (s.ioc_ref) sp.set("ioc_ref", s.ioc_ref);
+  if (s.search) sp.set("search", s.search);
+  if (s.exclude_expired !== undefined) sp.set("exclude_expired", String(s.exclude_expired));
+  if (s.exclude_revoked !== undefined) sp.set("exclude_revoked", String(s.exclude_revoked));
+  return sp.toString();
+}
+
+/**
+ * Queries curated/ingested knowledge documents from provisional `GET /api/v1/knowledge/documents`.
+ * Returns `{ supported: false, items: [] }` cleanly when backend returns HTTP 404 or 501.
+ * @provisional Pending DJ/Pranjal Week 8 `/api/v1/knowledge/documents` route mount.
+ */
+export const queryKnowledgeDocumentsProvisional = async (
+  params: KnowledgeDocumentQueryParams = {},
+  options: ProvisionalRequestOptions = {}
+): Promise<KnowledgeDocumentsListResult> => {
+  const validation = validateKnowledgeDocumentQueryParams(params as Record<string, unknown>);
+  const safeLimit = validation.sanitized.limit;
+  const safeOffset = validation.sanitized.offset;
+  const qs = buildKnowledgeDocumentsQueryString(validation.sanitized);
+
+  try {
+    const res = await ApiClient.get<Record<string, unknown>>(
+      `${KNOWLEDGE_DOCUMENTS_ENDPOINT}?${qs}`,
+      { cache: "no-store", signal: options.signal }
+    );
+    if (!isPlainJsonObject(res) || !Array.isArray(res.items)) {
+      throw new Error("Malformed response from knowledge documents endpoint");
+    }
+    const rawSlice = res.items.slice(0, safeLimit);
+    const items = rawSlice
+      .map(normalizeKnowledgeDocumentRecord)
+      .filter((entry): entry is KnowledgeDocumentRecord => entry !== null);
+    if (items.length !== rawSlice.length) {
+      throw new Error("Malformed response from knowledge documents endpoint");
+    }
+    return {
+      supported: true,
+      items,
+      ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
+    };
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
+      return {
+        supported: false,
+        items: [],
+        count: 0,
+        total: 0,
+        limit: safeLimit,
+        offset: safeOffset,
+        has_more: false,
+      };
+    }
+    throw error;
+  }
+};
+
+/**
+ * Fetches a single knowledge document detail record from provisional
+ * `GET /api/v1/knowledge/documents/{document_id}`.
+ * @provisional Pending DJ/Pranjal Week 8 `/api/v1/knowledge/documents/{document_id}` route mount.
+ */
+export const fetchKnowledgeDocumentByIdProvisional = async (
+  documentId: string,
+  options: ProvisionalRequestOptions = {}
+): Promise<KnowledgeDocumentDetailResult> => {
+  const trimmedId = validateResourceIdentifier(
+    documentId,
+    "Knowledge document ID is required",
+    "Invalid Knowledge document ID"
+  );
+  try {
+    const res = await ApiClient.get<Record<string, unknown>>(
+      `${KNOWLEDGE_DOCUMENTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
+      { cache: "no-store", signal: options.signal }
+    );
+    const doc = normalizeKnowledgeDocumentRecord(res);
+    if (!doc) {
+      throw new Error("Malformed response from knowledge document detail endpoint");
+    }
+    return { supported: true, document: doc };
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
+      return { supported: false, document: null };
+    }
+    throw error;
+  }
+};

@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { ArrowLeft, ExternalLink, Info, ShieldAlert } from "lucide-react"
+import { ArrowLeft, BookOpen, ExternalLink, Info, Shield, ShieldAlert } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -11,6 +11,15 @@ import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
 import { AlertStatusBadge } from "@/features/alerts/alert-status-badge"
+import {
+  normalizeMitreTacticQueryParam,
+  normalizeMitreTechniqueIdParam,
+} from "@/lib/api"
+import {
+  buildKnowledgeHref,
+  buildMitreHref,
+  buildThreatIntelHref,
+} from "@/navigation/phase3-navigation"
 import {
   IncidentStatusBadge,
   formatIncidentUtcTimestamp,
@@ -255,20 +264,86 @@ export function IncidentDetailPanel({
               )}
 
               {((incident.mitre_tactics?.length ?? 0) > 0 ||
-                (incident.mitre_techniques?.length ?? 0) > 0) && (
-                <div className="flex flex-wrap gap-1.5 border-t pt-3">
-                  {(incident.mitre_tactics ?? []).map((tactic) => (
-                    <Badge key={`tac-${tactic}`} variant="secondary" className="font-mono text-[11px]">
-                      {tactic}
-                    </Badge>
-                  ))}
-                  {(incident.mitre_techniques ?? []).map((tech) => (
-                    <Badge key={`tech-${tech}`} variant="outline" className="font-mono text-[11px]">
-                      {tech}
-                    </Badge>
-                  ))}
-                </div>
-              )}
+                (incident.mitre_techniques?.length ?? 0) > 0) && (() => {
+                const currentIncidentHref = `/incidents?incidentId=${encodeURIComponent(incident.incident_id)}`
+                const safeTactics = (incident.mitre_tactics ?? []).map((tactic) => ({
+                  raw: tactic,
+                  safe: normalizeMitreTacticQueryParam(tactic),
+                }))
+                const safeTechniques = (incident.mitre_techniques ?? []).map((tech) => ({
+                  raw: tech,
+                  safe: normalizeMitreTechniqueIdParam(tech),
+                }))
+                const firstSafeTech = safeTechniques.find((e) => e.safe !== null)?.safe ?? null
+                const firstSafeTactic = safeTactics.find((e) => e.safe !== null)?.safe ?? null
+
+                return (
+                  <div className="space-y-2 border-t pt-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {safeTactics.map(({ raw, safe }) =>
+                        safe ? (
+                          <Link
+                            key={`tac-${raw}`}
+                            href={buildMitreHref({ tactic: safe, returnTo: currentIncidentHref })}
+                            className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <Shield className="h-3 w-3" aria-hidden="true" />
+                            <span>{raw}</span>
+                          </Link>
+                        ) : (
+                          <Badge key={`tac-${raw}`} variant="secondary" className="font-mono text-[11px]">
+                            {raw}
+                          </Badge>
+                        )
+                      )}
+                      {safeTechniques.map(({ raw, safe }) =>
+                        safe ? (
+                          <Link
+                            key={`tech-${raw}`}
+                            href={buildMitreHref({
+                              techniqueId: safe,
+                              returnTo: currentIncidentHref,
+                            })}
+                            className="inline-flex items-center rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {raw}
+                          </Link>
+                        ) : (
+                          <Badge key={`tech-${raw}`} variant="outline" className="font-mono text-[11px]">
+                            {raw}
+                          </Badge>
+                        )
+                      )}
+                    </div>
+                    {(firstSafeTech || firstSafeTactic) && (
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <Link
+                          href={buildKnowledgeHref({
+                            mitreTechnique: firstSafeTech,
+                            mitreTactic: firstSafeTactic,
+                            returnTo: currentIncidentHref,
+                          })}
+                          className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Related Knowledge Docs</span>
+                        </Link>
+                        {firstSafeTech && (
+                          <Link
+                            href={buildThreatIntelHref({
+                              mitreTechnique: firstSafeTech,
+                              returnTo: currentIncidentHref,
+                            })}
+                            className="font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            Search TI IOCs ({firstSafeTech})
+                          </Link>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
             </section>
 
             {/* Phase 2 Boundary Placeholder Notice (Never fabricate AI triage) */}

@@ -1926,14 +1926,18 @@ export interface ThreatIntelIocRecord {
   last_seen?: string | null;
   expires_at?: string | null;
   is_expired?: boolean | null;
+  revoked?: boolean | null;
   is_private_or_reserved?: boolean | null;
   reserved_guard_applied?: boolean;
   is_untrusted_data?: boolean | null;
+  is_operational_eligible?: boolean | null;
+  operational_status_reason?: string | null;
   is_synthetic_fixture?: boolean;
   validation_state?: string | null;
   validation_warnings: ThreatIntelValidationWarning[];
   mitre_tactics: string[];
   mitre_techniques: string[];
+  related_knowledge_document_ids?: string[];
   tags: string[];
   description?: string | null;
   evidence_summary?: string | null;
@@ -2093,6 +2097,7 @@ export interface RagRetrievedChunkRecord {
   title: string;
   domain: string;
   source_uri?: string | null;
+  curated_source_uri?: string | null;
   unsafe_url_blocked?: boolean;
   chunk_index: number;
   total_chunks: number;
@@ -2105,7 +2110,7 @@ export interface RagRetrievedChunkRecord {
   is_expired: boolean | null;
   revoked: boolean | null;
   is_untrusted_data: boolean | null;
-  is_operational_eligible?: boolean;
+  is_operational_eligible?: boolean | null;
   operational_status_reason?: string | null;
   ioc_type?: string | null;
   verdict?: string | null;
@@ -2124,4 +2129,137 @@ export interface RagRetrievalResultRecord {
   error_message?: string | null;
   duration_ms?: number | null;
   schema_version?: string | null;
+}
+
+/** Read-only Qdrant diagnostics states aligned with backend `KnowledgeDiagnosticsStateEnum`. */
+export type KnowledgeDiagnosticsState =
+  | "disabled"
+  | "unconfigured"
+  | "healthy"
+  | "missing"
+  | "mismatch"
+  | "timeout"
+  | "unavailable";
+
+/** Knowledge domains aligned with backend `KnowledgeDomainEnum`. */
+export type KnowledgeDomain =
+  | "threat_playbook"
+  | "mitre_attack"
+  | "ioc_context"
+  | "incident_postmortem"
+  | "detection_guidance"
+  | "vendor_advisory";
+
+/**
+ * Sanitized read-only collection diagnostics snapshot aligned with `KnowledgeCollectionDiagnostics`.
+ * @provisional Pending DJ Week 8 `/api/v1/knowledge/status` backend route mount.
+ */
+export interface KnowledgeCollectionDiagnosticsRecord {
+  state: KnowledgeDiagnosticsState;
+  diagnostic_code: string;
+  rag_enabled: boolean | null;
+  collection_name: string;
+  exists: boolean | null;
+  expected_vector_size: number;
+  expected_distance: string;
+  actual_vector_size?: number | null;
+  actual_distance?: string | null;
+  points_count?: number | null;
+  collection_version?: string | null;
+  message: string;
+  checked_at?: string | null;
+  embedding_provider?: string | null;
+}
+
+/**
+ * Read-only collections overview aligned with `KnowledgeCollectionsOverview`.
+ * @provisional Pending DJ Week 8 `/api/v1/knowledge/status` backend route mount.
+ */
+export interface KnowledgeCollectionsOverviewRecord {
+  state: KnowledgeDiagnosticsState;
+  diagnostic_code: string;
+  rag_enabled: boolean | null;
+  collection_names: string[];
+  collection_count: number;
+  collections: KnowledgeCollectionDiagnosticsRecord[];
+  message: string;
+  checked_at?: string | null;
+  embedding_provider?: string | null;
+}
+
+/** Result envelope returned by provisional `GET /api/v1/knowledge/status`. */
+export interface KnowledgeStatusResult {
+  supported: boolean;
+  overview: KnowledgeCollectionsOverviewRecord | null;
+}
+
+/** Validated query parameters planned for provisional `GET /api/v1/knowledge/documents`. */
+export interface KnowledgeDocumentQueryParams {
+  domain?: KnowledgeDomain | string;
+  source_id?: string;
+  mitre_technique?: string;
+  mitre_tactic?: string;
+  ioc_ref?: string;
+  search?: string;
+  exclude_expired?: boolean;
+  exclude_revoked?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Normalized knowledge document / curated advisory record aligned with `KnowledgeDocumentInput`,
+ * `CuratedThreatPlaybookRecord`, and `knowledge_documents` Day 53 frozen schema.
+ * @provisional Pending DJ/Pranjal `/api/v1/knowledge/documents*` route mount.
+ */
+export interface KnowledgeDocumentRecord {
+  document_id: string;
+  tenant_id?: string | null;
+  source_id: string;
+  source_name?: string | null;
+  external_id?: string | null;
+  title: string;
+  domain: KnowledgeDomain | string;
+  source_uri?: string | null;
+  curated_source_uri?: string | null;
+  unsafe_url_blocked?: boolean;
+  source_version?: string | null;
+  collection_name?: string | null;
+  collection_version?: string | null;
+  content_sha256?: string | null;
+  total_chunks?: number | null;
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  ioc_refs: string[];
+  tags: string[];
+  summary?: string | null;
+  provenance?: string | null;
+  tlp_marking?: string | null;
+  license_info?: string | null;
+  collected_at?: string | null;
+  ingested_at?: string | null;
+  is_expired: boolean | null;
+  revoked: boolean | null;
+  is_untrusted_data: boolean | null;
+  is_operational_eligible?: boolean | null;
+  operational_status_reason?: string | null;
+  chunks: RagRetrievedChunkRecord[];
+  external_references: KnowledgeExternalReference[];
+}
+
+/** Paginated list response returned by provisional `GET /api/v1/knowledge/documents`. */
+export interface KnowledgeDocumentsListResult {
+  supported: boolean;
+  items: KnowledgeDocumentRecord[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+/** Single knowledge document detail response from provisional `GET /api/v1/knowledge/documents/{document_id}`. */
+export interface KnowledgeDocumentDetailResult {
+  supported: boolean;
+  document: KnowledgeDocumentRecord | null;
 }

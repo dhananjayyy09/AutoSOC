@@ -1,0 +1,1357 @@
+"""
+AutoSOC Phase 3 Knowledge Persistence Readiness & Read-Only Service (Week 8 Day 54–55)
+
+Governance & Architectural Boundaries:
+- Reuses existing `QdrantKnowledgeStore`, `RAGRetrievalService`, shared
+  `evaluate_retrieved_chunk_operational_eligibility`, and `find_forbidden_knowledge_key`
+  without introducing a competing chunker, Qdrant adapter, or duplicate sanitizer.
+- Enforces the PostgreSQL-vs-Qdrant ownership boundary: SQL reconciliation rows
+  (`knowledge_documents`, `knowledge_document_chunks`) NEVER store dense float vectors.
+- Keeps Migration `014+` approval-gated (`TI_PERSISTENCE_ENABLED=False` default,
+  zero `.sql` files created, zero `Base.metadata` tables registered).
+- Preserves strict tri-state `Optional[bool]` semantics on `is_expired`, `revoked`,
+  and `is_untrusted_data` across persistence, reconciliation, and read-only retrieval.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+import hashlib
+import logging
+import re
+from pathlib import Path
+from typing import Any, Dict, FrozenSet, List, Optional, Protocol, Sequence, Tuple
+from uuid import UUID
+
+from pydantic import ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+from app.core.config import Settings
+from app.core.logging import sanitize_log_text
+from app.core.threat_sanitization import (
+    evaluate_retrieved_chunk_operational_eligibility,
+    find_forbidden_knowledge_key,
+    normalize_tag_list,
+    normalize_utc_timestamp_strict,
+    utc_now_canonical_iso,
+    validate_curated_reference_url,
+)
+from app.events.query_contract import (
+    DEFAULT_QUERY_LIMIT,
+    DEFAULT_QUERY_OFFSET,
+    MAX_QUERY_LIMIT,
+    MAX_QUERY_OFFSET,
+    MAX_SEARCH_LENGTH,
+    SortOrderEnum,
+)
+from app.events.schemas import BaseModel, PYDANTIC_V2
+from app.events.validation import has_unsafe_control_chars
+from app.knowledge.contracts import (
+    DEFAULT_COLLECTION_VERSION,
+    DEFAULT_TENANT_ID,
+    KnowledgeChunk,
+    KnowledgeCollectionDiagnostics,
+    KnowledgeCollectionsOverview,
+    KnowledgeDiagnosticsStateEnum,
+    KnowledgeDocumentInput,
+    KnowledgeDomainEnum,
+    KnowledgeValidationError,
+    QdrantCollectionConfig,
+    RAGMetadataFilter,
+    RAGQueryRequest,
+    RAGRetrievalResult,
+    RAGRetrievedChunk,
+)
+from app.knowledge.embeddings import inspect_embedding_compatibility
+from app.knowledge.retrieval import RAGRetrievalService
+from app.knowledge.storage import QdrantKnowledgeStore
+from app.mitre.contracts import normalize_mitre_tactic_id, normalize_mitre_technique_id
+from app.threat_intelligence.persistence import (
+    DuplicatePersistenceRecordError,
+    PersistenceApprovalRequiredError,
+    PersistenceTimeoutError,
+    PersistenceUnavailableError,
+    PersistenceValidationError,
+    Phase3MigrationGovernanceStatus,
+    Phase3PersistenceError,
+    _safe_rollback,
+    assess_phase3_migration_readiness,
+    sanitize_and_validate_text,
+    validate_sha256_hex,
+    validate_strict_optional_bool,
+)
+
+logger = logging.getLogger("autosoc")
+
+_COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
+_SAFE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
+_SAFE_DOC_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$")
+
+ALLOWED_QDRANT_SYNC_STATUSES: FrozenSet[str] = frozenset(
+    {"pending", "upserted", "failed", "deleted"}
+)
+ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS: FrozenSet[str] = frozenset(
+    {"collected_at", "ingested_at", "title", "domain"}
+)
+
+
+def _validate_uuid_or_safe_id(value: str, *, field_name: str, require_uuid: bool = False) -> str:
+    if not isinstance(value, str) or has_unsafe_control_chars(value):
+        raise ValueError(f"{field_name} contains disallowed characters")
+    cleaned = value.strip()
+    if require_uuid:
+        try:
+            return str(UUID(cleaned))
+        except ValueError as exc:
+            raise ValueError(f"{field_name} must be a valid UUID string") from exc
+    if not _SAFE_DOC_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"{field_name} must be a safe bounded identifier")
+    return cleaned
+
+
+def _parse_utc(value: str) -> datetime:
+    normalized = normalize_utc_timestamp_strict(value, field_name="timestamp")
+    return datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+
+
+class KnowledgeDocumentPersistenceRecord(BaseModel):
+    """
+    Validated pre-persistence `knowledge_documents` row preserving provenance,
+    run linkage, collection parity, and nullable tri-state lifecycle/trust flags.
+    """
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    document_id: str = Field(min_length=8, max_length=36)
+    tenant_id: str = Field(default=DEFAULT_TENANT_ID, max_length=64)
+    source_id: str = Field(min_length=2, max_length=64)
+    ingestion_run_id: Optional[str] = Field(default=None, max_length=64)
+    external_id: Optional[str] = Field(default=None, max_length=128)
+    title: str = Field(min_length=1, max_length=256)
+    domain: KnowledgeDomainEnum
+    source_uri: Optional[str] = Field(default=None, max_length=512)
+    source_version: Optional[str] = Field(default=None, max_length=32)
+    content_sha256: str = Field(min_length=64, max_length=64)
+    total_chunks: int = Field(ge=1, le=512)
+    collection_name: str = Field(max_length=63)
+    collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
+    is_expired: Optional[bool] = None
+    revoked: Optional[bool] = None
+    is_untrusted_data: Optional[bool] = None
+    summary: Optional[str] = Field(default=None, max_length=1024)
+    mitre_tactics: List[str] = Field(default_factory=list, max_length=16)
+    mitre_techniques: List[str] = Field(default_factory=list, max_length=64)
+    ioc_refs: List[str] = Field(default_factory=list, max_length=64)
+    tags: List[str] = Field(default_factory=list, max_length=32)
+    collected_at: str = Field(min_length=10, max_length=64)
+    ingested_at: str = Field(default_factory=utc_now_canonical_iso, max_length=64)
+
+    @field_validator("document_id")
+    @classmethod
+    def _val_doc_id(cls, value: str) -> str:
+        return _validate_uuid_or_safe_id(value, field_name="document_id", require_uuid=True)
+
+    @field_validator("tenant_id", "source_id")
+    @classmethod
+    def _val_id_slug(cls, value: str, info: Any) -> str:
+        cleaned = value.strip().lower()
+        if not _SAFE_ID_RE.fullmatch(cleaned):
+            raise ValueError(f"{info.field_name} must match ^[a-z0-9][a-z0-9._:-]{{1,63}}$")
+        return cleaned
+
+    @field_validator("collection_name")
+    @classmethod
+    def _val_collection(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _COLLECTION_NAME_RE.fullmatch(cleaned):
+            raise ValueError("collection_name must match ^[a-z][a-z0-9_]{2,62}$")
+        return cleaned
+
+    @field_validator("content_sha256")
+    @classmethod
+    def _val_sha(cls, value: str) -> str:
+        return validate_sha256_hex(value, field_name="content_sha256") or ""
+
+    @field_validator("source_uri")
+    @classmethod
+    def _val_source_uri(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        return validate_curated_reference_url(value, field_name="source_uri")
+
+    @field_validator("title")
+    @classmethod
+    def _val_title(cls, value: str) -> str:
+        return sanitize_and_validate_text(value, field_name="title", max_length=256) or ""
+
+    @field_validator("summary")
+    @classmethod
+    def _val_summary(cls, value: Optional[str]) -> Optional[str]:
+        return sanitize_and_validate_text(
+            value, field_name="summary", max_length=1024, allow_none=True
+        )
+
+    @field_validator("tags")
+    @classmethod
+    def _val_tags(cls, value: List[str]) -> List[str]:
+        return normalize_tag_list(value, max_items=32)
+
+    @field_validator("mitre_tactics")
+    @classmethod
+    def _val_tactics(cls, value: List[str]) -> List[str]:
+        return [normalize_mitre_tactic_id(t) for t in value[:16]]
+
+    @field_validator("mitre_techniques")
+    @classmethod
+    def _val_techs(cls, value: List[str]) -> List[str]:
+        return [normalize_mitre_technique_id(t) for t in value[:64]]
+
+    @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
+    @classmethod
+    def _val_tri_state(cls, value: Any, info: Any) -> Optional[bool]:
+        return validate_strict_optional_bool(value, field_name=str(info.field_name))
+
+    @field_validator("collected_at", "ingested_at")
+    @classmethod
+    def _val_ts(cls, value: str, info: Any) -> str:
+        return normalize_utc_timestamp_strict(value, field_name=str(info.field_name))
+
+    @property
+    def dedup_key(self) -> Tuple[str, str, str]:
+        return (self.tenant_id, self.source_id, self.content_sha256)
+
+    def evaluate_operational_eligibility(self) -> Tuple[bool, str]:
+        return evaluate_retrieved_chunk_operational_eligibility(
+            is_expired=self.is_expired,
+            revoked=self.revoked,
+            is_untrusted_data=self.is_untrusted_data,
+            source_id=self.source_id,
+            collected_at=self.collected_at,
+        )
+
+
+class KnowledgeChunkReconciliationRecord(BaseModel):
+    """
+    Validated SQL-to-Qdrant reconciliation record (`knowledge_document_chunks`).
+    Dense embedding vectors are explicitly prohibited (`extra="forbid"`).
+    """
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    chunk_id: str = Field(min_length=8, max_length=36)
+    document_id: str = Field(min_length=8, max_length=36)
+    chunk_index: int = Field(ge=0, le=511)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    chunk_sha256: str = Field(min_length=64, max_length=64)
+    qdrant_collection: str = Field(max_length=63)
+    collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
+    embedding_provider: str = Field(min_length=1, max_length=32)
+    embedding_model: str = Field(min_length=1, max_length=128)
+    vector_size: int = Field(ge=1, le=4096)
+    qdrant_sync_status: str = Field(default="pending")
+
+    @field_validator("chunk_id", "document_id")
+    @classmethod
+    def _val_uuid(cls, value: str, info: Any) -> str:
+        return _validate_uuid_or_safe_id(value, field_name=str(info.field_name), require_uuid=True)
+
+    @field_validator("chunk_sha256")
+    @classmethod
+    def _val_sha(cls, value: str) -> str:
+        return validate_sha256_hex(value, field_name="chunk_sha256") or ""
+
+    @field_validator("qdrant_collection")
+    @classmethod
+    def _val_col(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _COLLECTION_NAME_RE.fullmatch(cleaned):
+            raise ValueError("qdrant_collection must match ^[a-z][a-z0-9_]{2,62}$")
+        return cleaned
+
+    @field_validator("qdrant_sync_status")
+    @classmethod
+    def _val_sync_status(cls, value: str) -> str:
+        if value not in ALLOWED_QDRANT_SYNC_STATUSES:
+            raise ValueError(f"Unsupported qdrant_sync_status: {value}")
+        return value
+
+    @model_validator(mode="after")
+    def _val_offsets(self) -> "KnowledgeChunkReconciliationRecord":
+        if self.char_end <= self.char_start:
+            raise ValueError("char_end must be > char_start")
+        return self
+
+
+class KnowledgeBatchPersistResult(BaseModel):
+    """Structured result for atomic `knowledge_documents` + chunk persistence."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    document_id: str
+    content_sha256: str
+    chunks_committed: int
+    deduplicated: bool = False
+
+
+class KnowledgeReconciliationReport(BaseModel):
+    """Non-destructive parity report between SQL reconciliation rows and Qdrant."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    collection_name: str
+    diagnostic_state: KnowledgeDiagnosticsStateEnum
+    expected_vector_size: int
+    actual_vector_size: Optional[int] = None
+    total_sql_chunks: int = 0
+    matched_chunks: int = 0
+    mismatched_collection_chunks: int = 0
+    mismatched_dimension_chunks: int = 0
+    unsynced_chunks: int = 0
+    reconciled: bool = False
+    warnings: List[str] = Field(default_factory=list)
+
+
+def verify_chunk_qdrant_payload_consistency(
+    chunk: KnowledgeChunk,
+    *,
+    expected_collection: str,
+    expected_vector_size: Optional[int] = None,
+    vector: Optional[Sequence[float]] = None,
+) -> Dict[str, Any]:
+    """
+    Validate a `KnowledgeChunk`'s Qdrant payload via the shared forbidden-key scanner,
+    preserve provenance/lifecycle/trust fields, and check collection/vector dimensions
+    without invoking any destructive Qdrant operation.
+    """
+    if not _COLLECTION_NAME_RE.fullmatch(expected_collection.strip().lower()):
+        raise KnowledgeValidationError("Invalid expected Qdrant collection name")
+
+    payload = chunk.to_qdrant_payload()
+    bad_key = find_forbidden_knowledge_key(payload)
+    if bad_key is not None:
+        raise KnowledgeValidationError(
+            f"Knowledge chunk payload rejected for forbidden key: {bad_key}"
+        )
+
+    if not chunk.metadata.source_id or not chunk.metadata.collected_at:
+        raise KnowledgeValidationError("Knowledge chunk missing required source_id or collected_at")
+
+    if vector is not None and expected_vector_size is not None:
+        if len(vector) != expected_vector_size:
+            raise KnowledgeValidationError(
+                f"Vector dimension mismatch: got {len(vector)}, expected {expected_vector_size}"
+            )
+
+    return payload
+
+
+def build_knowledge_persistence_records(
+    document: KnowledgeDocumentInput,
+    chunks: Sequence[KnowledgeChunk],
+    *,
+    collection_name: str,
+    embedding_provider: str,
+    embedding_model: str,
+    vector_size: int,
+    ingestion_run_id: Optional[str] = None,
+    qdrant_sync_status: str = "pending",
+    collection_version: str = DEFAULT_COLLECTION_VERSION,
+) -> Tuple[KnowledgeDocumentPersistenceRecord, List[KnowledgeChunkReconciliationRecord]]:
+    """
+    Convert a validated `KnowledgeDocumentInput` + deterministic `KnowledgeChunk` sequence
+    into transactional SQL pre-persistence & Qdrant reconciliation records.
+    """
+    if not chunks:
+        raise PersistenceValidationError("At least one deterministic chunk is required")
+    doc_id = document.document_id()
+    content_sha = document.content_sha256()
+    meta = document.metadata
+    summary_text = sanitize_and_validate_text(
+        document.content[:512], field_name="summary", max_length=1024, allow_none=True
+    )
+
+    doc_rec = KnowledgeDocumentPersistenceRecord(
+        document_id=doc_id,
+        tenant_id=meta.tenant_id,
+        source_id=meta.source_id,
+        ingestion_run_id=ingestion_run_id,
+        external_id=meta.external_id,
+        title=meta.title,
+        domain=meta.domain,
+        source_uri=meta.source_uri,
+        source_version=meta.source_version,
+        content_sha256=content_sha,
+        total_chunks=len(chunks),
+        collection_name=collection_name,
+        collection_version=collection_version,
+        is_expired=meta.is_expired,
+        revoked=meta.revoked,
+        is_untrusted_data=meta.is_untrusted_data,
+        summary=summary_text,
+        mitre_tactics=list(meta.mitre_tactics),
+        mitre_techniques=list(meta.mitre_techniques),
+        ioc_refs=list(meta.ioc_refs),
+        tags=list(meta.tags),
+        collected_at=meta.collected_at,
+    )
+
+    chunk_recs: List[KnowledgeChunkReconciliationRecord] = []
+    for idx, ch in enumerate(chunks):
+        meta_ch = ch.metadata
+        if meta_ch.document_id != doc_id:
+            raise PersistenceValidationError(
+                f"Chunk document_id {meta_ch.document_id} does not match parent {doc_id}"
+            )
+        if meta_ch.chunk_index != idx:
+            raise PersistenceValidationError(
+                f"Chunk index sequence mismatch: expected {idx}, got {meta_ch.chunk_index}"
+            )
+        verify_chunk_qdrant_payload_consistency(ch, expected_collection=collection_name)
+        chunk_sha = meta_ch.chunk_sha256 or hashlib.sha256(ch.text.encode("utf-8")).hexdigest()
+        chunk_recs.append(
+            KnowledgeChunkReconciliationRecord(
+                chunk_id=ch.chunk_id,
+                document_id=doc_id,
+                chunk_index=meta_ch.chunk_index,
+                char_start=meta_ch.char_start,
+                char_end=meta_ch.char_end,
+                chunk_sha256=chunk_sha,
+                qdrant_collection=collection_name,
+                collection_version=collection_version,
+                embedding_provider=embedding_provider,
+                embedding_model=embedding_model,
+                vector_size=vector_size,
+                qdrant_sync_status=qdrant_sync_status,
+            )
+        )
+    return doc_rec, chunk_recs
+
+
+class KnowledgePersistenceRepositoryProtocol(Protocol):
+    """Repository boundary for `knowledge_documents` & `knowledge_document_chunks`."""
+
+    async def upsert_document_and_chunks(
+        self,
+        document: KnowledgeDocumentPersistenceRecord,
+        chunks: Sequence[KnowledgeChunkReconciliationRecord],
+        *,
+        allow_duplicate_document: bool = True,
+    ) -> KnowledgeBatchPersistResult: ...
+
+    async def list_documents(
+        self,
+        *,
+        domain: Optional[KnowledgeDomainEnum] = None,
+        source_id: Optional[str] = None,
+        mitre_technique: Optional[str] = None,
+        mitre_tactic: Optional[str] = None,
+        ioc_ref: Optional[str] = None,
+        search: Optional[str] = None,
+        exclude_expired: bool = False,
+        exclude_revoked: bool = False,
+        exclude_untrusted: bool = False,
+        sort_by: str = "collected_at",
+        sort_order: SortOrderEnum = SortOrderEnum.DESC,
+        limit: int = DEFAULT_QUERY_LIMIT,
+        offset: int = DEFAULT_QUERY_OFFSET,
+    ) -> Tuple[List[KnowledgeDocumentPersistenceRecord], int]: ...
+
+    async def get_document_with_chunks(
+        self, document_id: str
+    ) -> Optional[Tuple[KnowledgeDocumentPersistenceRecord, List[KnowledgeChunkReconciliationRecord]]]: ...
+
+
+class PostgresKnowledgePersistenceRepository:
+    """
+    Parameterized SQL repository for approved Migration 014+ knowledge tables.
+    Enforces atomic `commit()` / `rollback()` transactions with zero ORM registration.
+    """
+
+    def __init__(self, session: Any, *, timeout_seconds: float = 5.0) -> None:
+        self._session = session
+        self._timeout_seconds = max(0.5, float(timeout_seconds))
+
+    async def _exec(self, sql: str, params: Dict[str, Any]) -> Any:
+        return await asyncio.wait_for(
+            self._session.execute(text(sql), params),
+            timeout=self._timeout_seconds,
+        )
+
+    async def upsert_document_and_chunks(
+        self,
+        document: KnowledgeDocumentPersistenceRecord,
+        chunks: Sequence[KnowledgeChunkReconciliationRecord],
+        *,
+        allow_duplicate_document: bool = True,
+    ) -> KnowledgeBatchPersistResult:
+        if len(chunks) != document.total_chunks:
+            raise PersistenceValidationError(
+                f"total_chunks={document.total_chunks} does not match chunk count={len(chunks)}"
+            )
+
+        doc_sql = (
+            """
+            INSERT INTO knowledge_documents (
+                document_id, tenant_id, source_id, ingestion_run_id, external_id,
+                title, domain, source_uri, source_version, content_sha256,
+                total_chunks, collection_name, collection_version,
+                is_expired, revoked, is_untrusted_data, collected_at, ingested_at
+            ) VALUES (
+                :document_id, :tenant_id, :source_id, :ingestion_run_id, :external_id,
+                :title, :domain, :source_uri, :source_version, :content_sha256,
+                :total_chunks, :collection_name, :collection_version,
+                :is_expired, :revoked, :is_untrusted_data, :collected_at, :ingested_at
+            )
+            ON CONFLICT (tenant_id, source_id, content_sha256) DO UPDATE SET
+                ingestion_run_id = EXCLUDED.ingestion_run_id,
+                title = EXCLUDED.title,
+                is_expired = EXCLUDED.is_expired,
+                revoked = EXCLUDED.revoked,
+                is_untrusted_data = EXCLUDED.is_untrusted_data,
+                total_chunks = EXCLUDED.total_chunks,
+                ingested_at = EXCLUDED.ingested_at
+            """
+            if allow_duplicate_document
+            else """
+            INSERT INTO knowledge_documents (
+                document_id, tenant_id, source_id, ingestion_run_id, external_id,
+                title, domain, source_uri, source_version, content_sha256,
+                total_chunks, collection_name, collection_version,
+                is_expired, revoked, is_untrusted_data, collected_at, ingested_at
+            ) VALUES (
+                :document_id, :tenant_id, :source_id, :ingestion_run_id, :external_id,
+                :title, :domain, :source_uri, :source_version, :content_sha256,
+                :total_chunks, :collection_name, :collection_version,
+                :is_expired, :revoked, :is_untrusted_data, :collected_at, :ingested_at
+            )
+            """
+        )
+
+        chunk_sql = """
+            INSERT INTO knowledge_document_chunks (
+                chunk_id, document_id, chunk_index, char_start, char_end,
+                chunk_sha256, qdrant_collection, collection_version,
+                embedding_provider, embedding_model, vector_size,
+                qdrant_sync_status, updated_at
+            ) VALUES (
+                :chunk_id, :document_id, :chunk_index, :char_start, :char_end,
+                :chunk_sha256, :qdrant_collection, :collection_version,
+                :embedding_provider, :embedding_model, :vector_size,
+                :qdrant_sync_status, NOW()
+            )
+            ON CONFLICT (document_id, chunk_index) DO UPDATE SET
+                chunk_sha256 = EXCLUDED.chunk_sha256,
+                qdrant_collection = EXCLUDED.qdrant_collection,
+                collection_version = EXCLUDED.collection_version,
+                embedding_provider = EXCLUDED.embedding_provider,
+                embedding_model = EXCLUDED.embedding_model,
+                vector_size = EXCLUDED.vector_size,
+                qdrant_sync_status = EXCLUDED.qdrant_sync_status,
+                updated_at = NOW()
+        """
+
+        try:
+            await self._exec(
+                doc_sql,
+                {
+                    "document_id": document.document_id,
+                    "tenant_id": document.tenant_id,
+                    "source_id": document.source_id,
+                    "ingestion_run_id": document.ingestion_run_id,
+                    "external_id": document.external_id,
+                    "title": document.title,
+                    "domain": document.domain.value,
+                    "source_uri": document.source_uri,
+                    "source_version": document.source_version,
+                    "content_sha256": document.content_sha256,
+                    "total_chunks": document.total_chunks,
+                    "collection_name": document.collection_name,
+                    "collection_version": document.collection_version,
+                    "is_expired": document.is_expired,
+                    "revoked": document.revoked,
+                    "is_untrusted_data": document.is_untrusted_data,
+                    "collected_at": _parse_utc(document.collected_at),
+                    "ingested_at": _parse_utc(document.ingested_at),
+                },
+            )
+            for ch in chunks:
+                await self._exec(
+                    chunk_sql,
+                    {
+                        "chunk_id": ch.chunk_id,
+                        "document_id": ch.document_id,
+                        "chunk_index": ch.chunk_index,
+                        "char_start": ch.char_start,
+                        "char_end": ch.char_end,
+                        "chunk_sha256": ch.chunk_sha256,
+                        "qdrant_collection": ch.qdrant_collection,
+                        "collection_version": ch.collection_version,
+                        "embedding_provider": ch.embedding_provider,
+                        "embedding_model": ch.embedding_model,
+                        "vector_size": ch.vector_size,
+                        "qdrant_sync_status": ch.qdrant_sync_status,
+                    },
+                )
+            await self._session.commit()
+            return KnowledgeBatchPersistResult(
+                document_id=document.document_id,
+                content_sha256=document.content_sha256,
+                chunks_committed=len(chunks),
+            )
+        except IntegrityError as exc:
+            await _safe_rollback(self._session)
+            raise DuplicatePersistenceRecordError(
+                "Duplicate knowledge document or chunk uniqueness conflict"
+            ) from exc
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            await _safe_rollback(self._session)
+            raise PersistenceTimeoutError("Postgres knowledge persistence timed out") from exc
+        except (SQLAlchemyError, OSError) as exc:
+            await _safe_rollback(self._session)
+            raise PersistenceUnavailableError(
+                f"Postgres knowledge persistence failed ({type(exc).__name__})"
+            ) from exc
+
+    async def list_documents(
+        self,
+        *,
+        domain: Optional[KnowledgeDomainEnum] = None,
+        source_id: Optional[str] = None,
+        mitre_technique: Optional[str] = None,
+        mitre_tactic: Optional[str] = None,
+        ioc_ref: Optional[str] = None,
+        search: Optional[str] = None,
+        exclude_expired: bool = False,
+        exclude_revoked: bool = False,
+        exclude_untrusted: bool = False,
+        sort_by: str = "collected_at",
+        sort_order: SortOrderEnum = SortOrderEnum.DESC,
+        limit: int = DEFAULT_QUERY_LIMIT,
+        offset: int = DEFAULT_QUERY_OFFSET,
+    ) -> Tuple[List[KnowledgeDocumentPersistenceRecord], int]:
+        if sort_by not in ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS:
+            raise PersistenceValidationError(f"Unsupported knowledge sort_by: {sort_by}")
+        bounded_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
+        bounded_offset = max(0, min(int(offset), MAX_QUERY_OFFSET))
+        clauses = ["1 = 1"]
+        params: Dict[str, Any] = {"limit": bounded_limit, "offset": bounded_offset}
+        if domain is not None:
+            clauses.append("domain = :domain")
+            params["domain"] = domain.value
+        if source_id is not None:
+            clauses.append("source_id = :source_id")
+            params["source_id"] = source_id.strip().lower()
+        if search is not None and search.strip():
+            clauses.append("(title ILIKE :search_pat OR COALESCE(external_id, '') ILIKE :search_pat)")
+            params["search_pat"] = f"%{search.strip()[:MAX_SEARCH_LENGTH]}%"
+        if exclude_expired:
+            clauses.append("is_expired IS FALSE")
+        if exclude_revoked:
+            clauses.append("revoked IS FALSE")
+        if exclude_untrusted:
+            clauses.append("is_untrusted_data IS FALSE")
+
+        order_dir = "ASC" if sort_order == SortOrderEnum.ASC else "DESC"
+        where_sql = " AND ".join(clauses)
+        sql = f"""
+            SELECT document_id, tenant_id, source_id, ingestion_run_id, external_id,
+                   title, domain, source_uri, source_version, content_sha256,
+                   total_chunks, collection_name, collection_version,
+                   is_expired, revoked, is_untrusted_data, collected_at, ingested_at,
+                   COUNT(*) OVER() AS total_count
+            FROM knowledge_documents
+            WHERE {where_sql}
+            ORDER BY {sort_by} {order_dir}, document_id ASC
+            LIMIT :limit OFFSET :offset
+        """
+        try:
+            result = await self._exec(sql, params)
+            rows = list(result.mappings().all()) if hasattr(result, "mappings") else []
+            total = int(rows[0]["total_count"]) if rows else 0
+            docs = [_row_to_knowledge_doc(r) for r in rows]
+            return docs, total
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise PersistenceTimeoutError("Postgres knowledge list timed out") from exc
+        except (SQLAlchemyError, OSError) as exc:
+            raise PersistenceUnavailableError(
+                f"Postgres knowledge list failed ({type(exc).__name__})"
+            ) from exc
+
+    async def get_document_with_chunks(
+        self, document_id: str
+    ) -> Optional[Tuple[KnowledgeDocumentPersistenceRecord, List[KnowledgeChunkReconciliationRecord]]]:
+        doc_uuid = _validate_uuid_or_safe_id(document_id, field_name="document_id", require_uuid=True)
+        doc_sql = """
+            SELECT document_id, tenant_id, source_id, ingestion_run_id, external_id,
+                   title, domain, source_uri, source_version, content_sha256,
+                   total_chunks, collection_name, collection_version,
+                   is_expired, revoked, is_untrusted_data, collected_at, ingested_at
+            FROM knowledge_documents
+            WHERE document_id = :document_id
+            LIMIT 1
+        """
+        chunk_sql = """
+            SELECT chunk_id, document_id, chunk_index, char_start, char_end,
+                   chunk_sha256, qdrant_collection, collection_version,
+                   embedding_provider, embedding_model, vector_size, qdrant_sync_status
+            FROM knowledge_document_chunks
+            WHERE document_id = :document_id
+            ORDER BY chunk_index ASC
+            LIMIT 512
+        """
+        try:
+            res_doc = await self._exec(doc_sql, {"document_id": doc_uuid})
+            doc_row = res_doc.mappings().first() if hasattr(res_doc, "mappings") else None
+            if doc_row is None:
+                return None
+            res_chunks = await self._exec(chunk_sql, {"document_id": doc_uuid})
+            chunk_rows = list(res_chunks.mappings().all()) if hasattr(res_chunks, "mappings") else []
+            return _row_to_knowledge_doc(doc_row), [_row_to_knowledge_chunk(c) for c in chunk_rows]
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise PersistenceTimeoutError("Postgres knowledge detail lookup timed out") from exc
+        except (SQLAlchemyError, OSError) as exc:
+            raise PersistenceUnavailableError(
+                f"Postgres knowledge detail lookup failed ({type(exc).__name__})"
+            ) from exc
+
+
+def _row_to_knowledge_doc(row: Dict[str, Any]) -> KnowledgeDocumentPersistenceRecord:
+    return KnowledgeDocumentPersistenceRecord(
+        document_id=row["document_id"],
+        tenant_id=row.get("tenant_id") or DEFAULT_TENANT_ID,
+        source_id=row["source_id"],
+        ingestion_run_id=row.get("ingestion_run_id"),
+        external_id=row.get("external_id"),
+        title=row["title"],
+        domain=KnowledgeDomainEnum(row["domain"]),
+        source_uri=row.get("source_uri"),
+        source_version=row.get("source_version"),
+        content_sha256=row["content_sha256"],
+        total_chunks=int(row["total_chunks"]),
+        collection_name=row["collection_name"],
+        collection_version=row.get("collection_version") or DEFAULT_COLLECTION_VERSION,
+        is_expired=row.get("is_expired"),
+        revoked=row.get("revoked"),
+        is_untrusted_data=row.get("is_untrusted_data"),
+        collected_at=row["collected_at"],
+        ingested_at=row.get("ingested_at") or utc_now_canonical_iso(),
+    )
+
+
+def _row_to_knowledge_chunk(row: Dict[str, Any]) -> KnowledgeChunkReconciliationRecord:
+    return KnowledgeChunkReconciliationRecord(
+        chunk_id=row["chunk_id"],
+        document_id=row["document_id"],
+        chunk_index=int(row["chunk_index"]),
+        char_start=int(row["char_start"]),
+        char_end=int(row["char_end"]),
+        chunk_sha256=row["chunk_sha256"],
+        qdrant_collection=row["qdrant_collection"],
+        collection_version=row.get("collection_version") or DEFAULT_COLLECTION_VERSION,
+        embedding_provider=row["embedding_provider"],
+        embedding_model=row["embedding_model"],
+        vector_size=int(row["vector_size"]),
+        qdrant_sync_status=row["qdrant_sync_status"],
+    )
+
+
+class InMemoryKnowledgePersistenceRepository:
+    """
+    Transactional in-memory reference repository for `knowledge_documents` and
+    `knowledge_document_chunks` with atomic rollback on error.
+    """
+
+    def __init__(self, *, fail_on_chunk_write: bool = False) -> None:
+        self.documents: Dict[str, KnowledgeDocumentPersistenceRecord] = {}
+        self.doc_dedup_index: Dict[Tuple[str, str, str], str] = {}
+        self.chunks_by_doc: Dict[str, List[KnowledgeChunkReconciliationRecord]] = {}
+        self._fail_on_chunk_write = fail_on_chunk_write
+
+    async def upsert_document_and_chunks(
+        self,
+        document: KnowledgeDocumentPersistenceRecord,
+        chunks: Sequence[KnowledgeChunkReconciliationRecord],
+        *,
+        allow_duplicate_document: bool = True,
+    ) -> KnowledgeBatchPersistResult:
+        if len(chunks) != document.total_chunks:
+            raise PersistenceValidationError("total_chunks must match chunks length")
+
+        docs_snap = dict(self.documents)
+        dedup_snap = dict(self.doc_dedup_index)
+        chunks_snap = {k: list(v) for k, v in self.chunks_by_doc.items()}
+
+        try:
+            dkey = document.dedup_key
+            existing_id = self.doc_dedup_index.get(dkey)
+            dedup = False
+            if existing_id is not None:
+                if not allow_duplicate_document:
+                    raise DuplicatePersistenceRecordError(
+                        f"Duplicate knowledge document {dkey} rejected"
+                    )
+                dedup = True
+
+            self.documents[document.document_id] = document.model_copy(deep=True)
+            self.doc_dedup_index[dkey] = document.document_id
+            if self._fail_on_chunk_write:
+                raise PersistenceUnavailableError("Simulated knowledge chunk transaction failure")
+            self.chunks_by_doc[document.document_id] = [
+                ch.model_copy(deep=True) for ch in chunks
+            ]
+            return KnowledgeBatchPersistResult(
+                document_id=document.document_id,
+                content_sha256=document.content_sha256,
+                chunks_committed=len(chunks),
+                deduplicated=dedup,
+            )
+        except Exception:
+            self.documents = docs_snap
+            self.doc_dedup_index = dedup_snap
+            self.chunks_by_doc = chunks_snap
+            raise
+
+    async def list_documents(
+        self,
+        *,
+        domain: Optional[KnowledgeDomainEnum] = None,
+        source_id: Optional[str] = None,
+        mitre_technique: Optional[str] = None,
+        mitre_tactic: Optional[str] = None,
+        ioc_ref: Optional[str] = None,
+        search: Optional[str] = None,
+        exclude_expired: bool = False,
+        exclude_revoked: bool = False,
+        exclude_untrusted: bool = False,
+        sort_by: str = "collected_at",
+        sort_order: SortOrderEnum = SortOrderEnum.DESC,
+        limit: int = DEFAULT_QUERY_LIMIT,
+        offset: int = DEFAULT_QUERY_OFFSET,
+    ) -> Tuple[List[KnowledgeDocumentPersistenceRecord], int]:
+        if sort_by not in ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS:
+            raise PersistenceValidationError(f"Unsupported knowledge sort_by: {sort_by}")
+        norm_src = source_id.strip().lower() if source_id else None
+        norm_tech = normalize_mitre_technique_id(mitre_technique) if mitre_technique else None
+        norm_tac = normalize_mitre_tactic_id(mitre_tactic) if mitre_tactic else None
+        norm_ioc = ioc_ref.strip().lower() if ioc_ref else None
+        norm_search = search.strip().lower() if search else None
+
+        filtered: List[KnowledgeDocumentPersistenceRecord] = []
+        for doc in self.documents.values():
+            if domain is not None and doc.domain != domain:
+                continue
+            if norm_src is not None and doc.source_id != norm_src:
+                continue
+            if norm_tech is not None and norm_tech not in doc.mitre_techniques:
+                continue
+            if norm_tac is not None and norm_tac not in doc.mitre_tactics:
+                continue
+            if norm_ioc is not None and norm_ioc not in [i.lower() for i in doc.ioc_refs]:
+                continue
+            if exclude_expired and doc.is_expired is not False:
+                continue
+            if exclude_revoked and doc.revoked is not False:
+                continue
+            if exclude_untrusted and doc.is_untrusted_data is not False:
+                continue
+            if norm_search and (
+                norm_search not in doc.title.lower()
+                and norm_search not in (doc.external_id or "").lower()
+                and norm_search not in (doc.summary or "").lower()
+            ):
+                continue
+            filtered.append(doc)
+
+        reverse = sort_order == SortOrderEnum.DESC
+        if sort_by == "title":
+            filtered.sort(key=lambda d: (d.title.lower(), d.document_id), reverse=reverse)
+        elif sort_by == "domain":
+            filtered.sort(key=lambda d: (d.domain.value, d.document_id), reverse=reverse)
+        elif sort_by == "ingested_at":
+            filtered.sort(key=lambda d: (d.ingested_at, d.document_id), reverse=reverse)
+        else:
+            filtered.sort(key=lambda d: (d.collected_at, d.document_id), reverse=reverse)
+
+        return filtered[offset : offset + limit], len(filtered)
+
+    async def get_document_with_chunks(
+        self, document_id: str
+    ) -> Optional[Tuple[KnowledgeDocumentPersistenceRecord, List[KnowledgeChunkReconciliationRecord]]]:
+        doc = self.documents.get(document_id.strip())
+        if doc is None:
+            return None
+        return doc, list(self.chunks_by_doc.get(doc.document_id, []))
+
+
+class ApprovalGatedKnowledgePersistenceService:
+    """
+    Approval-gated PostgreSQL persistence & Qdrant reconciliation service for
+    `knowledge_documents` and `knowledge_document_chunks`.
+    """
+
+    def __init__(
+        self,
+        repository: Optional[KnowledgePersistenceRepositoryProtocol] = None,
+        *,
+        qdrant_store: Optional[QdrantKnowledgeStore] = None,
+        migrations_dir: Optional[Path] = None,
+        persistence_enabled: Optional[bool] = None,
+        approval_record_verified: bool = False,
+    ) -> None:
+        self._repository = repository
+        self._qdrant_store = qdrant_store
+        self._migrations_dir = migrations_dir
+        self._persistence_enabled = persistence_enabled
+        self._approval_record_verified = approval_record_verified
+
+    def readiness_status(self) -> Phase3MigrationGovernanceStatus:
+        return assess_phase3_migration_readiness(
+            migrations_dir=self._migrations_dir,
+            persistence_enabled=self._persistence_enabled,
+            approval_record_verified=self._approval_record_verified,
+        )
+
+    def _require_approved_execution(self, operation: str) -> KnowledgePersistenceRepositoryProtocol:
+        status_report = self.readiness_status()
+        if not status_report.execution_enabled:
+            logger.warning(
+                "Phase 3 knowledge persistence blocked",
+                extra={
+                    "operation": operation,
+                    "reasons": "; ".join(status_report.blocking_reasons),
+                },
+            )
+            raise PersistenceApprovalRequiredError(
+                "Phase 3 knowledge persistence disabled pending approval: "
+                + "; ".join(status_report.blocking_reasons)
+            )
+        if self._repository is None:
+            raise PersistenceUnavailableError("Knowledge persistence repository is not configured")
+        return self._repository
+
+    async def persist_document_and_chunks(
+        self,
+        document: KnowledgeDocumentPersistenceRecord,
+        chunks: Sequence[KnowledgeChunkReconciliationRecord],
+        *,
+        allow_duplicate_document: bool = True,
+    ) -> KnowledgeBatchPersistResult:
+        repo = self._require_approved_execution("persist_document_and_chunks")
+        validated_doc = KnowledgeDocumentPersistenceRecord.model_validate(document.model_dump())
+        validated_chunks = [
+            KnowledgeChunkReconciliationRecord.model_validate(c.model_dump()) for c in chunks
+        ]
+        if len(validated_chunks) != validated_doc.total_chunks:
+            raise PersistenceValidationError(
+                "Chunk reconciliation count must match document total_chunks"
+            )
+        for ch in validated_chunks:
+            if ch.document_id != validated_doc.document_id:
+                raise PersistenceValidationError("Chunk document_id mismatch")
+            if ch.qdrant_collection != validated_doc.collection_name:
+                raise PersistenceValidationError("Chunk collection mismatch with parent document")
+
+        try:
+            result = await repo.upsert_document_and_chunks(
+                validated_doc,
+                validated_chunks,
+                allow_duplicate_document=allow_duplicate_document,
+            )
+        except Phase3PersistenceError:
+            raise
+        except Exception as exc:
+            raise PersistenceUnavailableError(
+                f"Knowledge persistence failed ({type(exc).__name__})"
+            ) from exc
+
+        logger.info(
+            "Persisted knowledge document and Qdrant reconciliation chunks",
+            extra={
+                "document_id": sanitize_log_text(validated_doc.document_id),
+                "chunks": result.chunks_committed,
+            },
+        )
+        return result
+
+    async def reconcile_chunks_with_qdrant(
+        self,
+        config: QdrantCollectionConfig,
+        chunks: Sequence[KnowledgeChunkReconciliationRecord],
+    ) -> KnowledgeReconciliationReport:
+        """
+        Verify read-only parity between SQL chunk reconciliation rows and live/mocked
+        Qdrant collection metadata without recreating or deleting collections.
+        """
+        store = self._qdrant_store or QdrantKnowledgeStore()
+        diag: KnowledgeCollectionDiagnostics = await store.get_collection_status(
+            config, enabled=True
+        )
+        warnings: List[str] = []
+        matched = 0
+        mismatched_col = 0
+        mismatched_dim = 0
+        unsynced = 0
+
+        for ch in chunks:
+            col_ok = ch.qdrant_collection == config.collection_name
+            dim_ok = ch.vector_size == config.vector_size
+            sync_ok = ch.qdrant_sync_status == "upserted"
+            if not col_ok:
+                mismatched_col += 1
+            if not dim_ok:
+                mismatched_dim += 1
+            if not sync_ok:
+                unsynced += 1
+            if col_ok and dim_ok and sync_ok:
+                matched += 1
+
+        if diag.state == KnowledgeDiagnosticsStateEnum.MISMATCH:
+            warnings.append(diag.message)
+        elif diag.state in (
+            KnowledgeDiagnosticsStateEnum.MISSING,
+            KnowledgeDiagnosticsStateEnum.UNCONFIGURED,
+            KnowledgeDiagnosticsStateEnum.TIMEOUT,
+            KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
+        ):
+            warnings.append(diag.message)
+
+        reconciled = (
+            diag.state == KnowledgeDiagnosticsStateEnum.HEALTHY
+            and mismatched_col == 0
+            and mismatched_dim == 0
+            and unsynced == 0
+            and matched == len(chunks)
+        )
+        return KnowledgeReconciliationReport(
+            collection_name=config.collection_name,
+            diagnostic_state=diag.state,
+            expected_vector_size=config.vector_size,
+            actual_vector_size=diag.actual_vector_size,
+            total_sql_chunks=len(chunks),
+            matched_chunks=matched,
+            mismatched_collection_chunks=mismatched_col,
+            mismatched_dimension_chunks=mismatched_dim,
+            unsynced_chunks=unsynced,
+            reconciled=reconciled,
+            warnings=warnings,
+        )
+
+
+class KnowledgeDocumentReadDTO(BaseModel):
+    """Sanitized read-only Knowledge document DTO preserving nullable lifecycle/trust flags."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    document_id: str
+    tenant_id: str = DEFAULT_TENANT_ID
+    source_id: str
+    source_name: Optional[str] = None
+    external_id: Optional[str] = None
+    title: str
+    domain: KnowledgeDomainEnum
+    source_uri: Optional[str] = None
+    source_version: Optional[str] = None
+    collection_name: Optional[str] = None
+    collection_version: str = DEFAULT_COLLECTION_VERSION
+    content_sha256: str
+    total_chunks: int = Field(ge=0)
+    mitre_tactics: List[str] = Field(default_factory=list)
+    mitre_techniques: List[str] = Field(default_factory=list)
+    ioc_refs: List[str] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+    summary: Optional[str] = None
+    provenance: Optional[str] = None
+    collected_at: str
+    ingested_at: Optional[str] = None
+    is_expired: Optional[bool] = None
+    revoked: Optional[bool] = None
+    is_untrusted_data: Optional[bool] = None
+    is_operational_eligible: Optional[bool] = None
+    operational_status_reason: Optional[str] = None
+    chunks: List[KnowledgeChunkReconciliationRecord] = Field(default_factory=list)
+
+
+class KnowledgeDocumentListResponse(BaseModel):
+    """Bounded paginated response for `/api/v1/knowledge/documents`."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    items: List[KnowledgeDocumentReadDTO]
+    count: int
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class ReadOnlyKnowledgeService:
+    """
+    Bounded read-only backend service powering `/api/v1/knowledge/status`,
+    `/api/v1/knowledge/documents*`, and `/api/v1/knowledge/retrieve`.
+    """
+
+    def __init__(
+        self,
+        *,
+        qdrant_store: Optional[QdrantKnowledgeStore] = None,
+        retrieval_service: Optional[RAGRetrievalService] = None,
+        repository: Optional[KnowledgePersistenceRepositoryProtocol] = None,
+        rag_enabled: Optional[bool] = None,
+        settings: Optional[Settings] = None,
+    ) -> None:
+        self._settings = settings or Settings()
+        self._qdrant_store = qdrant_store or QdrantKnowledgeStore(
+            timeout_seconds=float(
+                getattr(self._settings, "KNOWLEDGE_QDRANT_TIMEOUT_SECONDS", 5.0)
+            )
+        )
+        self._retrieval_service = retrieval_service or RAGRetrievalService(
+            store=self._qdrant_store,
+            settings_obj=self._settings,
+            enabled=rag_enabled,
+        )
+        self._repository = repository
+        self._rag_enabled_override = rag_enabled
+        self._in_memory_docs: Dict[str, KnowledgeDocumentReadDTO] = {}
+
+    @property
+    def rag_enabled(self) -> bool:
+        if self._rag_enabled_override is not None:
+            return bool(self._rag_enabled_override)
+        return bool(getattr(self._settings, "KNOWLEDGE_RAG_ENABLED", False))
+
+    def register_read_only_document(
+        self,
+        record: KnowledgeDocumentPersistenceRecord,
+        *,
+        chunks: Sequence[KnowledgeChunkReconciliationRecord] = (),
+        source_name: Optional[str] = None,
+        provenance: Optional[str] = None,
+    ) -> KnowledgeDocumentReadDTO:
+        """Register an in-memory validated document snapshot for read-only inspection."""
+        dto = self._to_read_dto(
+            record,
+            chunks=list(chunks),
+            source_name=source_name,
+            provenance=provenance,
+        )
+        self._in_memory_docs[dto.document_id] = dto
+        return dto
+
+    def _to_read_dto(
+        self,
+        record: KnowledgeDocumentPersistenceRecord,
+        *,
+        chunks: Optional[List[KnowledgeChunkReconciliationRecord]] = None,
+        source_name: Optional[str] = None,
+        provenance: Optional[str] = None,
+    ) -> KnowledgeDocumentReadDTO:
+        eligible, reason = record.evaluate_operational_eligibility()
+        return KnowledgeDocumentReadDTO(
+            document_id=record.document_id,
+            tenant_id=record.tenant_id,
+            source_id=record.source_id,
+            source_name=source_name,
+            external_id=record.external_id,
+            title=record.title,
+            domain=record.domain,
+            source_uri=record.source_uri,
+            source_version=record.source_version,
+            collection_name=record.collection_name,
+            collection_version=record.collection_version,
+            content_sha256=record.content_sha256,
+            total_chunks=record.total_chunks,
+            mitre_tactics=list(record.mitre_tactics),
+            mitre_techniques=list(record.mitre_techniques),
+            ioc_refs=list(record.ioc_refs),
+            tags=list(record.tags),
+            summary=record.summary,
+            provenance=provenance or f"source:{record.source_id}",
+            collected_at=record.collected_at,
+            ingested_at=record.ingested_at,
+            is_expired=record.is_expired,
+            revoked=record.revoked,
+            is_untrusted_data=record.is_untrusted_data,
+            is_operational_eligible=eligible,
+            operational_status_reason=reason,
+            chunks=chunks or [],
+        )
+
+    async def get_status_overview(
+        self, *, collection_name: Optional[str] = None
+    ) -> KnowledgeCollectionsOverview:
+        target_collection = collection_name or self._settings.KNOWLEDGE_QDRANT_COLLECTION
+        if not _COLLECTION_NAME_RE.fullmatch(target_collection.strip().lower()):
+            raise PersistenceValidationError("Invalid collection_name parameter")
+
+        config = QdrantCollectionConfig(
+            collection_name=target_collection.strip().lower(),
+            vector_size=self._settings.KNOWLEDGE_EMBEDDING_DIMENSION,
+            collection_version=self._settings.KNOWLEDGE_COLLECTION_VERSION,
+        )
+        compat = await inspect_embedding_compatibility(
+            settings_obj=self._settings, probe_live=False
+        )
+        overview = await self._qdrant_store.list_knowledge_collections(
+            expected_configs=(config,),
+            settings_obj=self._settings,
+            enabled=self.rag_enabled,
+        )
+        if compat.provider_id and not overview.embedding_provider:
+            overview = overview.model_copy(update={"embedding_provider": compat.provider_id})
+        return overview
+
+    async def list_documents(
+        self,
+        *,
+        domain: Optional[KnowledgeDomainEnum] = None,
+        source_id: Optional[str] = None,
+        mitre_technique: Optional[str] = None,
+        mitre_tactic: Optional[str] = None,
+        ioc_ref: Optional[str] = None,
+        search: Optional[str] = None,
+        exclude_expired: bool = False,
+        exclude_revoked: bool = False,
+        exclude_untrusted: bool = False,
+        sort_by: str = "collected_at",
+        sort_order: SortOrderEnum = SortOrderEnum.DESC,
+        limit: int = DEFAULT_QUERY_LIMIT,
+        offset: int = DEFAULT_QUERY_OFFSET,
+    ) -> KnowledgeDocumentListResponse:
+        if not self.rag_enabled:
+            raise PersistenceUnavailableError(
+                "Knowledge documents endpoint is disabled (KNOWLEDGE_RAG_ENABLED=false)"
+            )
+        if sort_by not in ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS:
+            raise PersistenceValidationError(f"Unsupported sort_by field: {sort_by}")
+
+        bounded_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
+        bounded_offset = max(0, min(int(offset), MAX_QUERY_OFFSET))
+
+        if self._repository is not None:
+            records, total = await self._repository.list_documents(
+                domain=domain,
+                source_id=source_id,
+                mitre_technique=mitre_technique,
+                mitre_tactic=mitre_tactic,
+                ioc_ref=ioc_ref,
+                search=search,
+                exclude_expired=exclude_expired,
+                exclude_revoked=exclude_revoked,
+                exclude_untrusted=exclude_untrusted,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                limit=bounded_limit,
+                offset=bounded_offset,
+            )
+            dtos = [self._to_read_dto(r) for r in records]
+            return KnowledgeDocumentListResponse(
+                items=dtos,
+                count=len(dtos),
+                total=total,
+                limit=bounded_limit,
+                offset=bounded_offset,
+                has_more=(bounded_offset + len(dtos)) < total,
+            )
+
+        norm_src = source_id.strip().lower() if source_id else None
+        norm_tech = normalize_mitre_technique_id(mitre_technique) if mitre_technique else None
+        norm_tac = normalize_mitre_tactic_id(mitre_tactic) if mitre_tactic else None
+        norm_ioc = ioc_ref.strip().lower() if ioc_ref else None
+        norm_search = search.strip().lower()[:MAX_SEARCH_LENGTH] if search else None
+
+        filtered: List[KnowledgeDocumentReadDTO] = []
+        for doc in self._in_memory_docs.values():
+            if domain is not None and doc.domain != domain:
+                continue
+            if norm_src is not None and doc.source_id != norm_src:
+                continue
+            if norm_tech is not None and norm_tech not in doc.mitre_techniques:
+                continue
+            if norm_tac is not None and norm_tac not in doc.mitre_tactics:
+                continue
+            if norm_ioc is not None and norm_ioc not in [i.lower() for i in doc.ioc_refs]:
+                continue
+            if exclude_expired and doc.is_expired is not False:
+                continue
+            if exclude_revoked and doc.revoked is not False:
+                continue
+            if exclude_untrusted and doc.is_untrusted_data is not False:
+                continue
+            if norm_search and (
+                norm_search not in doc.title.lower()
+                and norm_search not in (doc.external_id or "").lower()
+                and norm_search not in (doc.summary or "").lower()
+            ):
+                continue
+            filtered.append(doc)
+
+        reverse = sort_order == SortOrderEnum.DESC
+        if sort_by == "title":
+            filtered.sort(key=lambda d: (d.title.lower(), d.document_id), reverse=reverse)
+        elif sort_by == "domain":
+            filtered.sort(key=lambda d: (d.domain.value, d.document_id), reverse=reverse)
+        elif sort_by == "ingested_at":
+            filtered.sort(key=lambda d: (d.ingested_at or "", d.document_id), reverse=reverse)
+        else:
+            filtered.sort(key=lambda d: (d.collected_at, d.document_id), reverse=reverse)
+
+        total = len(filtered)
+        page = filtered[bounded_offset : bounded_offset + bounded_limit]
+        return KnowledgeDocumentListResponse(
+            items=page,
+            count=len(page),
+            total=total,
+            limit=bounded_limit,
+            offset=bounded_offset,
+            has_more=(bounded_offset + len(page)) < total,
+        )
+
+    async def get_document_detail(self, document_id: str) -> Optional[KnowledgeDocumentReadDTO]:
+        if not self.rag_enabled:
+            raise PersistenceUnavailableError(
+                "Knowledge document detail is disabled (KNOWLEDGE_RAG_ENABLED=false)"
+            )
+        doc_uuid = _validate_uuid_or_safe_id(document_id, field_name="document_id", require_uuid=True)
+        if self._repository is not None:
+            res = await self._repository.get_document_with_chunks(doc_uuid)
+            if res is None:
+                return None
+            doc_rec, chunk_recs = res
+            return self._to_read_dto(doc_rec, chunks=chunk_recs)
+        return self._in_memory_docs.get(doc_uuid)
+
+    async def retrieve_chunks(self, request: RAGQueryRequest) -> RAGRetrievalResult:
+        if not self.rag_enabled:
+            raise PersistenceUnavailableError(
+                "Knowledge RAG retrieval is disabled (KNOWLEDGE_RAG_ENABLED=false)"
+            )
+        return await self._retrieval_service.retrieve(request)
+
+
+__all__ = [
+    "ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS",
+    "ALLOWED_QDRANT_SYNC_STATUSES",
+    "ApprovalGatedKnowledgePersistenceService",
+    "InMemoryKnowledgePersistenceRepository",
+    "KnowledgeBatchPersistResult",
+    "KnowledgeChunkReconciliationRecord",
+    "KnowledgeDocumentListResponse",
+    "KnowledgeDocumentPersistenceRecord",
+    "KnowledgeDocumentReadDTO",
+    "KnowledgePersistenceRepositoryProtocol",
+    "KnowledgeReconciliationReport",
+    "PostgresKnowledgePersistenceRepository",
+    "ReadOnlyKnowledgeService",
+    "build_knowledge_persistence_records",
+    "verify_chunk_qdrant_payload_consistency",
+]

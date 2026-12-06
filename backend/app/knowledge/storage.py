@@ -158,6 +158,10 @@ def _build_qdrant_filter(filters: Optional[RAGMetadataFilter]) -> Optional[qm.Fi
         must.append(
             qm.FieldCondition(key="revoked", match=qm.MatchValue(value=False))
         )
+    if effective.exclude_untrusted:
+        must.append(
+            qm.FieldCondition(key="is_untrusted_data", match=qm.MatchValue(value=False))
+        )
     return qm.Filter(must=must) if must else None
 
 
@@ -298,6 +302,7 @@ class QdrantKnowledgeStore:
             enabled_override=enabled,
         )
         if pre_state is not None:
+            raw_provider = str(getattr(cfg_obj, "KNOWLEDGE_EMBEDDING_PROVIDER", "") or "").strip().lower() or None
             return KnowledgeCollectionDiagnostics(
                 state=pre_state,
                 diagnostic_code=pre_code,
@@ -308,6 +313,7 @@ class QdrantKnowledgeStore:
                 expected_distance=target.distance,
                 collection_version=target.collection_version,
                 message=pre_msg,
+                embedding_provider=raw_provider,
             )
 
         timeout = self._effective_timeout(timeout_seconds)
@@ -474,6 +480,7 @@ class QdrantKnowledgeStore:
             cfg_obj=cfg_obj,
             enabled_override=enabled,
         )
+        raw_provider = str(getattr(cfg_obj, "KNOWLEDGE_EMBEDDING_PROVIDER", "") or "").strip().lower() or None
         if pre_state is not None:
             return KnowledgeCollectionsOverview(
                 state=pre_state,
@@ -483,6 +490,7 @@ class QdrantKnowledgeStore:
                 collection_count=0,
                 collections=[],
                 message=pre_msg,
+                embedding_provider=raw_provider,
             )
 
         timeout = self._effective_timeout(timeout_seconds)
@@ -566,6 +574,7 @@ class QdrantKnowledgeStore:
             collection_count=len(names),
             collections=statuses,
             message=f"Found {len(names)} Qdrant collection(s) read-only",
+            embedding_provider=raw_provider,
         )
 
     async def ensure_collection(
@@ -760,7 +769,9 @@ class QdrantKnowledgeStore:
             expected_count=1,
             expected_dimension=config.vector_size,
         )
-        bounded_k = max(1, min(50, int(top_k)))
+        if isinstance(top_k, bool) or not isinstance(top_k, int):
+            raise KnowledgeValidationError("top_k must be an integer")
+        bounded_k = max(1, min(50, top_k))
         client = self._require_client()
         timeout = self._effective_timeout(timeout_seconds)
         qdrant_filter = _build_qdrant_filter(filters)
@@ -799,10 +810,19 @@ class QdrantKnowledgeStore:
                 )
             try:
                 domain_val = KnowledgeDomainEnum(str(payload.get("domain", "")))
+                raw_chunk_index = payload["chunk_index"]
+                raw_total_chunks = payload["total_chunks"]
+                if (
+                    isinstance(raw_chunk_index, bool)
+                    or not isinstance(raw_chunk_index, int)
+                    or isinstance(raw_total_chunks, bool)
+                    or not isinstance(raw_total_chunks, int)
+                ):
+                    raise ValueError("chunk_index and total_chunks must be strict integers")
                 chunk = RAGRetrievedChunk(
                     chunk_id=str(payload.get("chunk_id") or getattr(point, "id", "")),
                     document_id=str(payload["document_id"]),
-                    score=float(getattr(point, "score", 0.0)),
+                    score=getattr(point, "score", None),
                     text=str(payload["text"]),
                     source_id=str(payload["source_id"]),
                     external_id=payload.get("external_id"),
@@ -810,8 +830,8 @@ class QdrantKnowledgeStore:
                     domain=domain_val,
                     source_uri=payload.get("source_uri"),
                     tenant_id=str(payload.get("tenant_id") or DEFAULT_TENANT_ID),
-                    chunk_index=int(payload["chunk_index"]),
-                    total_chunks=int(payload["total_chunks"]),
+                    chunk_index=raw_chunk_index,
+                    total_chunks=raw_total_chunks,
                     mitre_tactics=list(payload.get("mitre_tactics") or []),
                     mitre_techniques=list(payload.get("mitre_techniques") or []),
                     ioc_refs=list(payload.get("ioc_refs") or []),
@@ -831,9 +851,7 @@ class QdrantKnowledgeStore:
                     continue
                 if effective.exclude_revoked and chunk.revoked is not False:
                     continue
-                if (effective.exclude_expired or effective.exclude_revoked) and (
-                    chunk.is_untrusted_data is not True
-                ):
+                if effective.exclude_untrusted and chunk.is_untrusted_data is not False:
                     continue
                 results.append(chunk)
             except Exception as exc:

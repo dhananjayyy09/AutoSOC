@@ -26,6 +26,7 @@ import re
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Set, Tuple, Union
 
 from app.core.logging import sanitize_log_text
+from app.core.threat_sanitization import evaluate_retrieved_chunk_operational_eligibility
 from app.events.schemas import PYDANTIC_V2, BaseModel, Field
 from app.events.validation import ValidationErrorCategory, ValidationIssue, has_unsafe_control_chars
 from app.mitre.knowledge import MitreAttackKnowledgeBase
@@ -785,6 +786,13 @@ class ThreatIntelKnowledgeIngestionService:
                 operational_status=src.operational_status,
                 configured_by_default=src.configured_by_default,
                 live_network_required=src.live_network_required,
+                provenance=src.provenance,
+                supported_ioc_types=[
+                    IOCTypeEnum(t.value)
+                    for t in src.expected_ioc_types
+                    if t.value in IOCTypeEnum._value2member_map_
+                ],
+                description=src.license_or_usage_constraints,
             )
             for src in APPROVED_TI_SOURCE_INVENTORY
         }
@@ -1147,29 +1155,42 @@ class ThreatIntelKnowledgeIngestionService:
 
         total = len(filtered)
         page = filtered[bounded_offset : bounded_offset + bounded_limit]
-        items = [
-            IOCListItemDTO(
-                ioc_id=r.ioc_id,
-                ioc_type=r.ioc_type,
-                canonical_value=r.canonical_value,
-                verdict=r.verdict,
-                confidence=r.confidence,
-                severity=r.severity,
-                source_id=r.source_id,
-                source_ids=list(r.source_ids),
-                tags=list(r.tags),
-                related_mitre_techniques=list(r.related_mitre_techniques),
-                related_mitre_tactics=list(r.related_mitre_tactics),
-                first_seen=r.first_seen,
-                last_seen=r.last_seen,
-                expires_at=r.expires_at,
+        items = []
+        for r in page:
+            collected_at = max((p.ingested_at for p in r.provenance), default=r.last_seen)
+            is_untrusted = r.untrusted_data_flags.is_untrusted_data
+            eligible, reason = evaluate_retrieved_chunk_operational_eligibility(
                 is_expired=r.is_expired,
-                is_private_or_reserved=r.is_private_or_reserved,
-                reserved_guard_applied=r.reserved_guard_applied,
-                is_untrusted_data=True,
+                revoked=False,
+                is_untrusted_data=is_untrusted,
+                source_id=r.source_id,
+                collected_at=collected_at,
             )
-            for r in page
-        ]
+            items.append(
+                IOCListItemDTO(
+                    ioc_id=r.ioc_id,
+                    ioc_type=r.ioc_type,
+                    canonical_value=r.canonical_value,
+                    verdict=r.verdict,
+                    confidence=r.confidence,
+                    severity=r.severity,
+                    source_id=r.source_id,
+                    source_ids=list(r.source_ids),
+                    tags=list(r.tags),
+                    related_mitre_techniques=list(r.related_mitre_techniques),
+                    related_mitre_tactics=list(r.related_mitre_tactics),
+                    first_seen=r.first_seen,
+                    last_seen=r.last_seen,
+                    expires_at=r.expires_at,
+                    is_expired=r.is_expired,
+                    revoked=False,
+                    is_private_or_reserved=r.is_private_or_reserved,
+                    reserved_guard_applied=r.reserved_guard_applied,
+                    is_untrusted_data=is_untrusted,
+                    is_operational_eligible=eligible,
+                    operational_status_reason=reason,
+                )
+            )
         return IOCListResponse(
             items=items,
             count=len(items),
@@ -1185,6 +1206,15 @@ class ThreatIntelKnowledgeIngestionService:
         r = self._iocs.get(ioc_id.strip().lower())
         if r is None:
             return None
+        collected_at = max((p.ingested_at for p in r.provenance), default=r.last_seen)
+        is_untrusted = r.untrusted_data_flags.is_untrusted_data
+        eligible, reason = evaluate_retrieved_chunk_operational_eligibility(
+            is_expired=r.is_expired,
+            revoked=False,
+            is_untrusted_data=is_untrusted,
+            source_id=r.source_id,
+            collected_at=collected_at,
+        )
         return IOCDetailDTO(
             ioc_id=r.ioc_id,
             ioc_type=r.ioc_type,
@@ -1201,9 +1231,12 @@ class ThreatIntelKnowledgeIngestionService:
             last_seen=r.last_seen,
             expires_at=r.expires_at,
             is_expired=r.is_expired,
+            revoked=False,
             is_private_or_reserved=r.is_private_or_reserved,
             reserved_guard_applied=r.reserved_guard_applied,
-            is_untrusted_data=True,
+            is_untrusted_data=is_untrusted,
+            is_operational_eligible=eligible,
+            operational_status_reason=reason,
             original_values=list(r.original_values),
             description=r.description,
             evidence_summary=r.evidence_summary,
