@@ -84,45 +84,41 @@ Per [Week7_Implementation_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/
 
 ---
 
-## Day 46 â€” Week 7 REST APIs (`/events`, `/alerts`, `/incidents`, `/stats/pipeline`, `/auth`)
+## Day 46 — Authentication Readiness, RBAC/Audit Hardening & Rate Limiting (`VERIFIED — Approval-Gated Readiness`)
 
 ### Daily Objectives
-1. **Auth Endpoints (`app/api/v1/endpoints/auth.py`):**
-   - `POST /api/v1/auth/login` (rate-limited `10/min/IP` + lockout/backoff after 5 consecutive failures per `REQ-AUTH-006`)
-   - `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`
-   - Optional `POST /api/v1/auth/ws-ticket` (if Option B WebSocket approved on Day 43).
-2. **Events Route Compatibility (`app/api/v1/endpoints/events.py`):**
-   - Mount `GET /api/v1/events` and `GET /api/v1/events/{event_id}` (registered cleanly **after** static `/ingest`, `/ingested`, `/normalized`, `/enrichments`, `/threat-intelligence/providers`) sharing full validation, FTS filters (`command_line`, `domain`, `host`, `source`, `event_type`, `source_ip`, `destination_ip`, `severity`, `start_time`, `end_time`, `search`), pagination bounds (`limit` `1..100`, `offset` `0..10000`), and `/api/v1/events/normalized*` backward compatibility.
-3. **Alerts & Incidents Endpoints (`app/api/v1/endpoints/alerts.py`, `incidents.py`):**
-   - `GET /api/v1/alerts` (filters: `status`, `severity`, `min_severity`, `host`, `detector_id`, `rule_family`, `start_time`, `end_time`, `since`, `search`, deterministic sort & bounded pagination).
-   - `GET /api/v1/alerts/{alert_id}` (returns enriched Alert + linked normalized event summaries + lifecycle history).
-   - `PATCH /api/v1/alerts/{alert_id}/status` (requires `Analyst`+ role; enforces valid status transition `open -> acknowledged -> closed|false_positive`, `acknowledged -> closed|false_positive`, records `alert_lifecycle_history` & `audit_logs`, returns `409 Conflict` on illegal transition or concurrent conflict).
-   - `GET /api/v1/incidents`, `GET /api/v1/incidents/{incident_id}` (returns Incident with linked Alerts, linked Events, affected hosts/users, timeline, lifecycle history), and `PATCH /api/v1/incidents/{incident_id}/status` (`Analyst`/`Senior Analyst`+ authorization per policy, `new -> investigating -> contained -> closed` & `investigating -> false_positive`).
-4. **Pipeline Throughput Stats (`app/api/v1/endpoints/stats.py`):**
-   - `GET /api/v1/stats/pipeline` returning bounded, aggregated PostgreSQL/Redis operational counts (raw envelopes, normalized events, detection results, open/critical alerts, open incidents, recent throughput metrics, window counts) â€” zero raw payloads, read-only `Read-Only` role permitted.
-5. **Global Wire-up (`app/api/v1/router.py`, `main.py`):** Enforce `reject_unknown_query_params`, UUID path validation (`422` / `404`), secret-free error handling, `CORSMiddleware` methods (`PATCH`/`POST`/`GET`/`OPTIONS`), and rate-limit middleware/dependencies across API v1.
+1. **Authentication Architecture & DTO/Service Readiness (`app/auth/contracts.py`, `app/auth/service.py` — `/api/v1/auth/*` UNMOUNTED Pending Decision #6):**
+   - Preserve fail-closed `get_token_verifier() -> None` (`HTTP 401`) and keep production `/api/v1/auth/*` routes and Migration `013` (`users`, `audit_logs`) **unmounted/unapplied** until the project owner approves Decision #6 (`Local JWT + password hashing` vs `External OIDC/JWKS`) and Decision #10 (`HttpOnly` refresh vs in-memory token).
+   - Provide frontend-aligned request/response DTO contracts (`AuthLoginRequest`, `AuthLoginResponse`, `AuthRefreshRequest`, `AuthLogoutResponse`, `AuthUserDTO`), `MIGRATION_013_SPEC` schema blueprint, fail-closed `UnconfiguredAuthService`, and `build_unmounted_auth_router` for isolated contract testing (`POST /login` & `/refresh` `10/min` IP rate limit, `logout`, `me`).
+2. **RBAC, Audit Redaction & Fault-Isolation Hardening (`app/auth/rbac.py`, `app/audit/logger.py`, `app/core/rate_limit.py`):**
+   - Enforce strict server-side principal identity validation (`is_active=True`, bounded whitespace/control-char-free `user_id`/`username`, verified `AuthRoleEnum`, ignoring `X-Role`/`X-User`).
+   - Add sensitive-key redaction (`password`, `refresh_token`, `access_token`, `jwt_secret`, `token`, `authorization`, etc.) and disallowed raw telemetry/evidence omission (`raw_payload`, `command_line`, `evidence`, `matched_indicators`, `feature_snapshot`) inside `build_audit_event_record`.
+   - Wrap RBAC, rate-limit, and Alert/Incident lifecycle audit calls with `safe_emit_audit_event` so audit sink failures never bypass `HTTP 401`, `HTTP 403`, or `HTTP 429`.
+   - Add per-IP fixed-window Redis rate limiter helper `enforce_ip_rate_limit` (`WEEK7_AUTH_RATE_LIMIT_PER_MINUTE = 10`, returning `429 + Retry-After` and failing open on Redis unavailability).
+3. **Incident Mutation Gate Preserved (`app/api/v1/endpoints/incidents.py`):**
+   - Preserve read-only `/api/v1/incidents` and `/api/v1/incidents/{incident_id}` (`PATCH /api/v1/incidents/{incident_id}/status` remains unmounted pending Decision #8 approval).
 
 ### Acceptance Criteria
-- Every Week 7 endpoint (`phase2-implementation-plan.md` Week 7 table + `/auth/*`) passes contract validation, pagination bounds (`limit=0` -> `422`), RBAC enforcement (`401`/`403`), rate limit (`429` + `Retry-After`), and sanitized JSON serialization.
+- Unauthenticated or forged-header requests fail closed `HTTP 401`; audit sink failure never weakens `401`/`403`/`429`; credentials and telemetry payloads never leak in audit JSON; `/api/v1/auth/*`, Migration `013`, and `PATCH /api/v1/incidents/{id}/status` remain safely withheld pending owner sign-off.
 
 ---
 
-## Day 47 â€” End-to-End Pipeline Hook Chain & Real-Time Alert Delivery
+## Day 47 — Staged Event Auth Rollout & Gated Alert/Incident Orchestration (`VERIFIED — Gated Off by Default`)
 
 ### Daily Objectives
-1. **Detection -> Alert -> Incident Pipeline Hook Integration:**
-   - Attach `AlertGenerationService` + `IncidentGroupingService` cleanly downstream of `DetectionResultPipelineService.process_normalized_event()` (in HTTP `POST /api/v1/events/ingest` background/post-persist detection hook **and** `KafkaIngestionBridge`) with strict fault isolation (Alert/Incident error never rolls back `raw_event_envelopes`, `normalized_events`, or `detection_results`).
-   - Add an idempotent internal service method/admin endpoint (or startup/backfill utility) for processing unlinked historical `detection_results` if needed during controlled testing, while keeping `SIGMA_DETECTION_ENABLED = False` by default in `.env` / `Settings`.
-   - Optionally publish lightweight sanitized alert-notification payloads to Kafka topic `autosoc.alerts` (`KafkaTopic.ALERTS`) if enabled/configured, failing open safely when Kafka is unavailable.
-2. **Real-Time Alert Channel (`GET /api/v1/alerts?since=` + Confirmed Protocol):**
-   - Verify high-precision monotonic/tie-broken `?since=` incremental polling semantics (inclusive/exclusive timestamp boundary + `alert_id` tie-breaker so rapid same-millisecond alerts are never skipped or duplicated).
-   - **If Option B WebSocket was locked on Day 43:** Implement `WS /api/v1/ws/alerts` with pre-accept single-use Redis ticket validation (`REQ-RBAC` + `Origin` check), Redis Pub/Sub subscriber fan-out triggered after PostgreSQL Alert commit, ping/pong heartbeat, bounded connection registry, and clean shutdown teardown in `backend/app/core/lifespan.py`.
+1. **Gated Detection -> Alert -> Incident Runtime Orchestration (`app/alerts/orchestrator.py`, `app/detection/result_service.py`, `app/detection/sigma_factory.py`, `app/events/kafka_bridge.py`, `app/events/ingestion_service.py`):**
+   - Implement `AlertIncidentOrchestrationService` strictly downstream of committed `DetectionResultRecord`s using existing `AlertService` (`detection_result_to_alert_candidate` single mapping source) and `IncidentService`, gated behind **`WEEK7_ALERT_ORCHESTRATION_ENABLED = False`** and **`SIGMA_DETECTION_ENABLED = False`**.
+   - Snapshot ORM attributes and re-hydrate `NormalizedEvent` cleanly before downstream hook execution so `AsyncSession(expire_on_commit=True)` commits inside enrichment/detection/alerting never trigger `MissingGreenlet` or roll back `RawEventEnvelope`, `NormalizedEvent`, or `DetectionResultRecord` state on downstream Alert/Incident failures.
+   - Expose optional `build_kafka_ingestion_bridge_from_settings(...)` while leaving global `kafka_ingestion_bridge` (`detection_hook=None`) disabled by default.
+2. **Staged Event Route Authentication Readiness (`AUTH_ENFORCE_EVENT_ROUTES`, `app/core/rate_limit.py`, `app/api/v1/endpoints/events.py`):**
+   - Gate all `/api/v1/events*` routes behind configurable **`AUTH_ENFORCE_EVENT_ROUTES: bool = False`** (`get_event_auth_enforced`): Compatibility mode (`False`) preserves all Day 27–45 behavior; Enforced mode (`True`) fails closed `401`, restricts `POST /api/v1/events/ingest` to `INGESTION_ROLES` (`admin | service | agent`), restricts `POST /normalized/{id}/enrich` to `ENRICHMENT_WRITE_ROLES`, and enforces `READ_ACCESS_ROLES` + Redis rate limiting across read routes.
+3. **PG GIN FTS & Wire Alignment Check:** Verify live PostgreSQL `'simple'` GIN FTS (`command_line`, `domain`/`search`), bounded pagination (`422` out-of-range), and preserved `X-01` Alert filter validation (`source_ip` rejected `422`).
 
 ### Dependencies
-- Shreyash consuming `/api/v1/alerts?since=` (and WS ticket/socket if Option B chosen).
+- Unratified Decisions `#1–#10` remain configurable without silent policy lock-in; runtime activation flags remain `False` by default.
 
 ### Acceptance Criteria
-- Controlled end-to-end flow (`POST /api/v1/events/ingest` or Kafka message -> normalized -> Sigma `DetectionResult` -> deduplicated `Alert` -> grouped `Incident` -> delivered via confirmed real-time channel) works end-to-end with zero regression to default `SIGMA_DETECTION_ENABLED = False`.
+- Day 46–47 verification suite (`test_day46_47_auth_orchestration_events.py`) verifies compatibility + enforced `/events*` modes, RBAC/audit/rate-limit failure isolation, auth DTO/route readiness, and isolated PostgreSQL end-to-end Ingestion -> Normalization -> Sigma -> DetectionResult -> Alert -> Incident orchestration with zero failures.
 
 ---
 

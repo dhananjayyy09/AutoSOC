@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.alerts.dedup_contract import format_canonical_utc_iso
 from app.alerts.models import AlertRecord
 from app.alerts.service import _to_linked_event_summary, to_alert_response
-from app.audit.logger import emit_audit_event
+from app.audit.logger import emit_audit_event, safe_emit_audit_event
 from app.core.config import settings
 from app.incidents.models import IncidentLifecycleHistoryRecord, IncidentRecord
 from app.incidents.repository import (
@@ -208,7 +208,8 @@ class IncidentService:
             else IncidentStatusEnum(record.status)
         )
         if history_entry is not None:
-            emit_audit_event(
+            safe_emit_audit_event(
+                emitter=emit_audit_event,
                 event_type="data.update",
                 actor=actor,
                 resource_type="incident",
