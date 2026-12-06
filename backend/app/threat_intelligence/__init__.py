@@ -340,6 +340,7 @@ from app.threat_intelligence.ioc_lifecycle import (
     build_ioc_source_observation,
     classify_trust_metadata,
     evaluate_ioc_observation_lifecycle,
+    evaluate_observation_operational_eligibility,
 )
 from app.threat_intelligence.correlation import (
     CorrelatedIOCEvidence,
@@ -443,5 +444,6 @@ __all__.extend(
         "build_ioc_source_observation",
         "classify_trust_metadata",
         "evaluate_ioc_observation_lifecycle",
+        "evaluate_observation_operational_eligibility",
     ]
 )

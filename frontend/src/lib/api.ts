@@ -96,6 +96,7 @@ import type {
   KnowledgeCollectionStatusRecord,
   KnowledgeCollectionsOverviewRecord,
   KnowledgeDiagnosticsState,
+  KnowledgeDocumentChunkItem,
   KnowledgeDocumentDetailResult,
   KnowledgeDocumentQueryParams,
   KnowledgeDocumentRecord,
@@ -5642,6 +5643,7 @@ export const VALID_TI_IOC_SORT_FIELDS = new Set<ThreatIntelIocSortField>([
   "first_seen",
   "confidence",
   "canonical_value",
+  "severity",
   "created_at",
 ]);
 
@@ -5657,9 +5659,13 @@ const VALID_SORT_ORDERS: ReadonlySet<"asc" | "desc"> = new Set(["asc", "desc"]);
 const VALID_TI_IOC_QUERY_KEYS: ReadonlySet<string> = new Set([
   "ioc_type",
   "source",
+  "source_id",
   "verdict",
   "mitre_technique",
   "search",
+  "exclude_expired",
+  "exclude_revoked",
+  "exclude_untrusted",
   "sort_by",
   "sort_order",
   "limit",
@@ -5673,6 +5679,8 @@ const VALID_MITRE_TECHNIQUE_QUERY_KEYS: ReadonlySet<string> = new Set([
   "subtechnique_id",
   "search",
   "include_subtechniques",
+  "include_deprecated",
+  "exclude_revoked",
   "source_version",
   "limit",
   "offset",
@@ -5935,6 +5943,65 @@ function parseOptionalStrictBooleanField(
   return { ok: true, value: obj[key] };
 }
 
+/**
+ * Authoritative client-side operational eligibility fallback & validation helper.
+ * Matches backend `evaluate_retrieved_chunk_operational_eligibility` semantics:
+ *   - Explicitly requires `is_expired === false && revoked === false && is_untrusted_data === false`
+ *   - Rejects contradictory timestamps (`last_seen < first_seen`, `expires_at < first_seen`, or `expires_at <= now` with `is_expired === false`)
+ *   - Fails closed (`false`) on unknown/missing lifecycle or trust flags and preserves explicit backend `false`.
+ */
+export function resolveConservativeOperationalEligibility(input: {
+  explicitEligible: boolean | null;
+  isExpired: boolean | null;
+  revoked: boolean | null;
+  isUntrustedData: boolean | null;
+  firstSeen?: string | null;
+  lastSeen?: string | null;
+  expiresAt?: string | null;
+  referenceNowMs?: number;
+}): boolean {
+  const {
+    explicitEligible,
+    isExpired,
+    revoked,
+    isUntrustedData,
+    firstSeen,
+    lastSeen,
+    expiresAt,
+    referenceNowMs,
+  } = input;
+
+  if (explicitEligible === false) {
+    return false;
+  }
+
+  let hasLifecycleConflict = false;
+  const firstMs = firstSeen ? Date.parse(firstSeen) : Number.NaN;
+  const lastMs = lastSeen ? Date.parse(lastSeen) : Number.NaN;
+  const expiresMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+  if (!Number.isNaN(firstMs) && !Number.isNaN(lastMs) && lastMs < firstMs) {
+    hasLifecycleConflict = true;
+  }
+  if (!Number.isNaN(firstMs) && !Number.isNaN(expiresMs) && expiresMs < firstMs) {
+    hasLifecycleConflict = true;
+  }
+  const nowMs = typeof referenceNowMs === "number" ? referenceNowMs : Date.now();
+  if (!Number.isNaN(expiresMs) && expiresMs <= nowMs && isExpired === false) {
+    hasLifecycleConflict = true;
+  }
+
+  if (
+    hasLifecycleConflict ||
+    isExpired !== false ||
+    revoked !== false ||
+    isUntrustedData !== false
+  ) {
+    return false;
+  }
+
+  return explicitEligible !== null ? explicitEligible : true;
+}
+
 function parseStrictPositiveIntQueryValue(
   rawValue: unknown,
   fieldName: string,
@@ -5983,7 +6050,7 @@ function normalizeKnowledgeExternalReferences(raw: unknown): KnowledgeExternalRe
   const refs: KnowledgeExternalReference[] = [];
   for (const item of raw) {
     if (refs.length >= 25) break;
-    if (!isPlainJsonObject(item) || hasForbiddenKeys(item)) continue;
+    if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) continue;
     const sourceName = sanitizeSafeDisplayText(item.source_name, 128);
     if (!sourceName) continue;
     const referenceId = sanitizeSafeIdentifierField(item.reference_id, 128) ?? null;
@@ -6004,7 +6071,7 @@ function normalizeMitreExternalReferences(raw: unknown): MitreExternalReference[
   const refs: MitreExternalReference[] = [];
   for (const item of raw) {
     if (refs.length >= 25) break;
-    if (!isPlainJsonObject(item) || hasForbiddenKeys(item)) continue;
+    if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) continue;
     const sourceName = sanitizeSafeDisplayText(item.source_name, 128);
     if (!sourceName) continue;
     const externalId = sanitizeSafeIdentifierField(item.external_id, 128) ?? null;
@@ -6032,7 +6099,7 @@ function normalizeIocProvenanceList(raw: unknown): {
   }
   const items: ThreatIntelIocProvenanceRecord[] = [];
   for (const entry of raw.slice(0, 32)) {
-    if (!isPlainJsonObject(entry) || hasForbiddenKeys(entry)) {
+    if (!isPlainJsonObject(entry) || hasForbiddenPayloadKeysDeep(entry)) {
       return { ok: false, items: [] };
     }
     const sourceId = sanitizeSafeIdentifierField(entry.source_id, 64);
@@ -6068,7 +6135,7 @@ function normalizeIocValidationWarnings(raw: unknown): ThreatIntelValidationWarn
   const items: ThreatIntelValidationWarning[] = [];
   for (const entry of raw) {
     if (items.length >= 32) break;
-    if (!isPlainJsonObject(entry) || hasForbiddenKeys(entry)) continue;
+    if (!isPlainJsonObject(entry) || hasForbiddenPayloadKeysDeep(entry)) continue;
     const message = sanitizeSafeDisplayText(entry.message, 256);
     if (!message) continue;
     items.push({
@@ -6540,15 +6607,21 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
     last_seen: lastSeenTs.value,
     expires_at: expiresTs.value,
     is_expired: isExpiredCheck.value,
-    ...("revoked" in raw ? { revoked: revokedCheck.value } : {}),
+    revoked: revokedCheck.value,
     is_private_or_reserved:
       typeof raw.is_private_or_reserved === "boolean" ? raw.is_private_or_reserved : null,
     reserved_guard_applied:
       typeof raw.reserved_guard_applied === "boolean" ? raw.reserved_guard_applied : false,
     is_untrusted_data: isUntrustedCheck.value,
-    ...("is_operational_eligible" in raw
-      ? { is_operational_eligible: eligibleCheck.value }
-      : {}),
+    is_operational_eligible: resolveConservativeOperationalEligibility({
+      explicitEligible: eligibleCheck.value,
+      isExpired: isExpiredCheck.value,
+      revoked: revokedCheck.value,
+      isUntrustedData: isUntrustedCheck.value,
+      firstSeen: firstSeenTs.value,
+      lastSeen: lastSeenTs.value,
+      expiresAt: expiresTs.value,
+    }),
     ...("operational_status_reason" in raw
       ? { operational_status_reason: sanitizeSafeDisplayText(raw.operational_status_reason, 256) }
       : {}),
@@ -6606,6 +6679,9 @@ export function validateThreatIntelIocQueryParams(params: Record<string, unknown
     verdict?: ThreatIntelVerdict;
     mitre_technique?: string;
     search?: string;
+    exclude_expired?: boolean;
+    exclude_revoked?: boolean;
+    exclude_untrusted?: boolean;
     sort_by?: ThreatIntelIocSortField;
     sort_order?: "asc" | "desc";
   };
@@ -6639,11 +6715,20 @@ export function validateThreatIntelIocQueryParams(params: Record<string, unknown
   }
 
   let safeSource: string | undefined;
-  if (params.source !== undefined && params.source !== "") {
-    if (typeof params.source !== "string" || hasUnsafeControlChars(params.source)) {
+  const rawSource = params.source_id !== undefined && params.source_id !== "" ? params.source_id : params.source;
+  if (
+    params.source_id !== undefined &&
+    params.source_id !== "" &&
+    params.source !== undefined &&
+    params.source !== "" &&
+    params.source_id !== params.source
+  ) {
+    errors.push("Conflicting source and source_id query values");
+  } else if (rawSource !== undefined && rawSource !== "") {
+    if (typeof rawSource !== "string" || hasUnsafeControlChars(rawSource)) {
       errors.push("source must be a valid string without control characters");
-    } else if (params.source.trim()) {
-      safeSource = params.source.trim().slice(0, 128);
+    } else if (rawSource.trim()) {
+      safeSource = rawSource.trim().slice(0, 128);
     }
   }
 
@@ -6674,6 +6759,33 @@ export function validateThreatIntelIocQueryParams(params: Record<string, unknown
       errors.push("search must be a valid string without control characters");
     } else if (params.search.trim()) {
       safeSearch = params.search.trim().slice(0, MAX_SEARCH_LENGTH);
+    }
+  }
+
+  let excludeExpired: boolean | undefined;
+  if (params.exclude_expired !== undefined) {
+    if (typeof params.exclude_expired !== "boolean") {
+      errors.push("exclude_expired must be a boolean");
+    } else {
+      excludeExpired = params.exclude_expired;
+    }
+  }
+
+  let excludeRevoked: boolean | undefined;
+  if (params.exclude_revoked !== undefined) {
+    if (typeof params.exclude_revoked !== "boolean") {
+      errors.push("exclude_revoked must be a boolean");
+    } else {
+      excludeRevoked = params.exclude_revoked;
+    }
+  }
+
+  let excludeUntrusted: boolean | undefined;
+  if (params.exclude_untrusted !== undefined) {
+    if (typeof params.exclude_untrusted !== "boolean") {
+      errors.push("exclude_untrusted must be a boolean");
+    } else {
+      excludeUntrusted = params.exclude_untrusted;
     }
   }
 
@@ -6710,6 +6822,9 @@ export function validateThreatIntelIocQueryParams(params: Record<string, unknown
       ...(safeVerdict ? { verdict: safeVerdict } : {}),
       ...(safeTechnique ? { mitre_technique: safeTechnique } : {}),
       ...(safeSearch ? { search: safeSearch } : {}),
+      ...(excludeExpired !== undefined ? { exclude_expired: excludeExpired } : {}),
+      ...(excludeRevoked !== undefined ? { exclude_revoked: excludeRevoked } : {}),
+      ...(excludeUntrusted !== undefined ? { exclude_untrusted: excludeUntrusted } : {}),
       ...(safeSortBy ? { sort_by: safeSortBy } : {}),
       ...(safeSortOrder ? { sort_order: safeSortOrder } : {}),
     },
@@ -6740,6 +6855,9 @@ export function buildThreatIntelIocsQueryString(
   if (s.verdict) searchParams.set("verdict", s.verdict);
   if (s.mitre_technique) searchParams.set("mitre_technique", s.mitre_technique);
   if (s.search) searchParams.set("search", s.search);
+  if (s.exclude_expired !== undefined) searchParams.set("exclude_expired", String(s.exclude_expired));
+  if (s.exclude_revoked !== undefined) searchParams.set("exclude_revoked", String(s.exclude_revoked));
+  if (s.exclude_untrusted !== undefined) searchParams.set("exclude_untrusted", String(s.exclude_untrusted));
   if (s.sort_by) searchParams.set("sort_by", s.sort_by);
   if (s.sort_order) searchParams.set("sort_order", s.sort_order);
   return searchParams.toString();
@@ -6904,7 +7022,7 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
   if (Array.isArray(raw.related_iocs)) {
     for (const item of raw.related_iocs) {
       if (relatedIocs.length >= 100) break;
-      if (!isPlainJsonObject(item) || hasForbiddenKeys(item)) return null;
+      if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) return null;
       const iocType = normalizeCanonicalIocType(item.ioc_type ?? item.type);
       const canonicalValue = sanitizeSafeDisplayText(item.canonical_value ?? item.value, 512);
       if (!iocType || !canonicalValue) return null;
@@ -7027,6 +7145,8 @@ export function validateMitreTechniqueQueryParams(params: Record<string, unknown
     subtechnique_id?: string;
     search?: string;
     include_subtechniques?: boolean;
+    include_deprecated?: boolean;
+    exclude_revoked?: boolean;
     source_version?: string;
   };
 } {
@@ -7097,6 +7217,24 @@ export function validateMitreTechniqueQueryParams(params: Record<string, unknown
     }
   }
 
+  let includeDep: boolean | undefined;
+  if (params.include_deprecated !== undefined) {
+    if (typeof params.include_deprecated !== "boolean") {
+      errors.push("include_deprecated must be a boolean");
+    } else {
+      includeDep = params.include_deprecated;
+    }
+  }
+
+  let excludeRev: boolean | undefined;
+  if (params.exclude_revoked !== undefined) {
+    if (typeof params.exclude_revoked !== "boolean") {
+      errors.push("exclude_revoked must be a boolean");
+    } else {
+      excludeRev = params.exclude_revoked;
+    }
+  }
+
   let safeVersion: string | undefined;
   if (params.source_version !== undefined && params.source_version !== "") {
     const trimmedVer =
@@ -7119,6 +7257,8 @@ export function validateMitreTechniqueQueryParams(params: Record<string, unknown
       ...(safeSubId ? { subtechnique_id: safeSubId } : {}),
       ...(safeSearch ? { search: safeSearch } : {}),
       ...(includeSubs !== undefined ? { include_subtechniques: includeSubs } : {}),
+      ...(includeDep !== undefined ? { include_deprecated: includeDep } : {}),
+      ...(excludeRev !== undefined ? { exclude_revoked: excludeRev } : {}),
       ...(safeVersion ? { source_version: safeVersion } : {}),
     },
   };
@@ -7148,6 +7288,12 @@ export function buildMitreTechniquesQueryString(
   if (s.search) searchParams.set("search", s.search);
   if (s.include_subtechniques !== undefined) {
     searchParams.set("include_subtechniques", String(s.include_subtechniques));
+  }
+  if (s.include_deprecated !== undefined) {
+    searchParams.set("include_deprecated", String(s.include_deprecated));
+  }
+  if (s.exclude_revoked !== undefined) {
+    searchParams.set("exclude_revoked", String(s.exclude_revoked));
   }
   if (s.source_version) searchParams.set("source_version", s.source_version);
   return searchParams.toString();
@@ -7211,8 +7357,7 @@ export const queryMitreTechniquesProvisional = async (
 export function normalizeKnowledgeCollectionStatus(
   raw: unknown
 ): KnowledgeCollectionStatusRecord | null {
-  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const collectionName = sanitizeSafeIdentifierField(raw.collection_name, 64);
   if (!collectionName || typeof raw.exists !== "boolean" || typeof raw.created !== "boolean") {
     return null;
@@ -7271,6 +7416,13 @@ export const VALID_KNOWLEDGE_DOMAINS: ReadonlySet<KnowledgeDomain> = new Set([
   "vendor_advisory",
 ]);
 
+export const VALID_KNOWLEDGE_DOC_SORT_FIELDS: ReadonlySet<string> = new Set([
+  "collected_at",
+  "ingested_at",
+  "title",
+  "total_chunks",
+]);
+
 const VALID_KNOWLEDGE_DOCUMENT_QUERY_KEYS: ReadonlySet<string> = new Set([
   "domain",
   "source_id",
@@ -7280,6 +7432,9 @@ const VALID_KNOWLEDGE_DOCUMENT_QUERY_KEYS: ReadonlySet<string> = new Set([
   "search",
   "exclude_expired",
   "exclude_revoked",
+  "exclude_untrusted",
+  "sort_by",
+  "sort_order",
   "limit",
   "offset",
 ]);
@@ -7348,14 +7503,13 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
   ) {
     return null;
   }
-  const computedEligible =
-    eligibleCheck.value !== null
-      ? eligibleCheck.value
-      : Boolean(
-          isUntrustedCheck.value === true &&
-            isExpiredCheck.value === false &&
-            revokedCheck.value === false
-        );
+  const computedEligible = resolveConservativeOperationalEligibility({
+    explicitEligible: eligibleCheck.value,
+    isExpired: isExpiredCheck.value,
+    revoked: revokedCheck.value,
+    isUntrustedData: isUntrustedCheck.value,
+    referenceNowMs: Date.now(),
+  });
   return {
     chunk_id: chunkId,
     document_id: docId,
@@ -7661,25 +7815,79 @@ export function normalizeKnowledgeDocumentRecord(raw: unknown): KnowledgeDocumen
   const safeUri = uriResolution.sourceUri;
   const unsafeUriBlocked = uriResolution.unsafeBlocked;
 
-  const chunks: RagRetrievedChunkRecord[] = [];
+  const chunks: KnowledgeDocumentChunkItem[] = [];
   if (Array.isArray(raw.chunks)) {
     for (const chunkRaw of raw.chunks.slice(0, 64)) {
-      const normalized = normalizeRagRetrievedChunk(chunkRaw);
-      if (!normalized) return null;
-      chunks.push(normalized);
+      if (!isPlainJsonObject(chunkRaw) || hasForbiddenPayloadKeysDeep(chunkRaw)) return null;
+      const fullChunk = normalizeRagRetrievedChunk(chunkRaw);
+      if (fullChunk) {
+        chunks.push(fullChunk);
+        continue;
+      }
+      // Support backend `KnowledgeChunkReconciliationRecord` summary items (`knowledge/persistence.py`)
+      const chunkId = sanitizeSafeIdentifierField(chunkRaw.chunk_id, 128);
+      const docId = sanitizeSafeIdentifierField(chunkRaw.document_id, 128);
+      const chunkIndex = parseStrictNonNegativeIntField(chunkRaw.chunk_index);
+      const chunkSha = sanitizeSafeIdentifierField(chunkRaw.chunk_sha256, 128);
+      if (!chunkId || !docId || chunkIndex === null || !chunkSha) {
+        return null;
+      }
+      const chunkExpCheck = parseOptionalStrictBooleanField(chunkRaw, "is_expired");
+      const chunkRevCheck = parseOptionalStrictBooleanField(chunkRaw, "revoked");
+      const chunkUntrustedCheck = parseOptionalStrictBooleanField(chunkRaw, "is_untrusted_data");
+      const chunkEligCheck = parseOptionalStrictBooleanField(chunkRaw, "is_operational_eligible");
+      if (
+        !chunkExpCheck.ok ||
+        !chunkRevCheck.ok ||
+        !chunkUntrustedCheck.ok ||
+        !chunkEligCheck.ok
+      ) {
+        return null;
+      }
+      const effExp = chunkExpCheck.value ?? isExpiredCheck.value;
+      const effRev = chunkRevCheck.value ?? revokedCheck.value;
+      const effUntrusted = chunkUntrustedCheck.value ?? isUntrustedCheck.value;
+      chunks.push({
+        chunk_id: chunkId,
+        document_id: docId,
+        chunk_index: chunkIndex,
+        char_start:
+          chunkRaw.char_start !== undefined ? parseStrictNonNegativeIntField(chunkRaw.char_start) : null,
+        char_end:
+          chunkRaw.char_end !== undefined ? parseStrictNonNegativeIntField(chunkRaw.char_end) : null,
+        chunk_sha256: chunkSha,
+        qdrant_collection: sanitizeSafeIdentifierField(chunkRaw.qdrant_collection, 64) ?? null,
+        collection_version: sanitizeSafeDisplayText(chunkRaw.collection_version, 32),
+        embedding_provider: sanitizeSafeIdentifierField(chunkRaw.embedding_provider, 32) ?? null,
+        embedding_model: sanitizeSafeDisplayText(chunkRaw.embedding_model, 128),
+        vector_size:
+          chunkRaw.vector_size !== undefined ? parseStrictNonNegativeIntField(chunkRaw.vector_size) : null,
+        qdrant_sync_status: sanitizeSafeIdentifierField(chunkRaw.qdrant_sync_status, 32) ?? null,
+        mitre_tactics: [],
+        mitre_techniques: [],
+        ioc_refs: [],
+        tags: [],
+        is_expired: effExp,
+        revoked: effRev,
+        is_untrusted_data: effUntrusted,
+        is_operational_eligible: resolveConservativeOperationalEligibility({
+          explicitEligible: chunkEligCheck.value,
+          isExpired: effExp,
+          revoked: effRev,
+          isUntrustedData: effUntrusted,
+        }),
+        operational_status_reason: sanitizeSafeDisplayText(chunkRaw.operational_status_reason, 256),
+      });
     }
   }
 
-  const computedEligible =
-    eligibleCheck.value !== null
-      ? eligibleCheck.value
-      : isUntrustedCheck.value === null || isExpiredCheck.value === null || revokedCheck.value === null
-        ? null
-        : Boolean(
-            isUntrustedCheck.value === true &&
-              isExpiredCheck.value === false &&
-              revokedCheck.value === false
-          );
+  const computedEligible = resolveConservativeOperationalEligibility({
+    explicitEligible: eligibleCheck.value,
+    isExpired: isExpiredCheck.value,
+    revoked: revokedCheck.value,
+    isUntrustedData: isUntrustedCheck.value,
+    referenceNowMs: Date.now(),
+  });
 
   return {
     document_id: documentId,
@@ -7732,6 +7940,9 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
     search?: string;
     exclude_expired?: boolean;
     exclude_revoked?: boolean;
+    exclude_untrusted?: boolean;
+    sort_by?: string;
+    sort_order?: "asc" | "desc";
   };
 } {
   const errors: string[] = [];
@@ -7832,6 +8043,37 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
     }
   }
 
+  let excludeUntrusted: boolean | undefined;
+  if (params.exclude_untrusted !== undefined) {
+    if (typeof params.exclude_untrusted !== "boolean") {
+      errors.push("exclude_untrusted must be a boolean");
+    } else {
+      excludeUntrusted = params.exclude_untrusted;
+    }
+  }
+
+  let safeSortBy: string | undefined;
+  if (params.sort_by !== undefined && params.sort_by !== "") {
+    const cleanedSortBy =
+      typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
+    if (!VALID_KNOWLEDGE_DOC_SORT_FIELDS.has(cleanedSortBy)) {
+      errors.push("Unsupported sort_by field");
+    } else {
+      safeSortBy = cleanedSortBy;
+    }
+  }
+
+  let safeSortOrder: "asc" | "desc" | undefined;
+  if (params.sort_order !== undefined && params.sort_order !== "") {
+    const cleanedOrder =
+      typeof params.sort_order === "string" ? params.sort_order.trim().toLowerCase() : "";
+    if (!VALID_SORT_ORDERS.has(cleanedOrder as "asc" | "desc")) {
+      errors.push("Unsupported sort_order; expected asc or desc");
+    } else {
+      safeSortOrder = cleanedOrder as "asc" | "desc";
+    }
+  }
+
   return {
     valid: errors.length === 0,
     errors,
@@ -7846,6 +8088,9 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
       ...(safeSearch ? { search: safeSearch } : {}),
       ...(excludeExpired !== undefined ? { exclude_expired: excludeExpired } : {}),
       ...(excludeRevoked !== undefined ? { exclude_revoked: excludeRevoked } : {}),
+      ...(excludeUntrusted !== undefined ? { exclude_untrusted: excludeUntrusted } : {}),
+      ...(safeSortBy ? { sort_by: safeSortBy } : {}),
+      ...(safeSortOrder ? { sort_order: safeSortOrder } : {}),
     },
   };
 }
@@ -7871,6 +8116,9 @@ export function buildKnowledgeDocumentsQueryString(
   if (s.search) sp.set("search", s.search);
   if (s.exclude_expired !== undefined) sp.set("exclude_expired", String(s.exclude_expired));
   if (s.exclude_revoked !== undefined) sp.set("exclude_revoked", String(s.exclude_revoked));
+  if (s.exclude_untrusted !== undefined) sp.set("exclude_untrusted", String(s.exclude_untrusted));
+  if (s.sort_by) sp.set("sort_by", s.sort_by);
+  if (s.sort_order) sp.set("sort_order", s.sort_order);
   return sp.toString();
 }
 

@@ -785,7 +785,7 @@ def build_ioc_persistence_record(
     record: CanonicalIOCRecord,
     *,
     ingestion_run_id: Optional[str] = None,
-    revoked: Optional[bool] = None,
+    revoked: Any = _UNSET,
     is_expired: Any = _UNSET,
     is_untrusted_data: Any = _UNSET,
 ) -> IOCPersistenceRecord:
@@ -796,6 +796,7 @@ def build_ioc_persistence_record(
     primary = record.provenance[0]
     effective_run_id = ingestion_run_id if ingestion_run_id is not None else primary.feed_batch_id
     effective_expired = record.is_expired if is_expired is _UNSET else is_expired
+    effective_revoked = record.revoked if revoked is _UNSET else revoked
     effective_untrusted = (
         record.untrusted_data_flags.is_untrusted_data
         if is_untrusted_data is _UNSET
@@ -829,7 +830,7 @@ def build_ioc_persistence_record(
         last_seen=record.last_seen,
         expires_at=record.expires_at,
         is_expired=effective_expired,
-        revoked=revoked,
+        revoked=effective_revoked,
         is_untrusted_data=effective_untrusted,
     )
 

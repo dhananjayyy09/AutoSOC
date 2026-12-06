@@ -471,3 +471,12 @@ def evaluate_retrieved_chunk_operational_eligibility(
     ):
         return False, "Missing required source attribution"
     return True, None
+
+
+def validate_strict_optional_bool(value: Any, *, field_name: str) -> Optional[bool]:
+    """Validate strict tri-state bool-or-None metadata, rejecting strings/ints."""
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"{field_name} must be an explicit boolean or None")
+    return value

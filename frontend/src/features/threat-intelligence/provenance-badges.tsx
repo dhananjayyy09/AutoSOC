@@ -107,9 +107,7 @@ export function resolveLifecyclePresentation(input: {
   const isExplicitlyActive =
     mode === "mitre"
       ? revoked === false && deprecated === false
-      : mode === "ioc"
-        ? isExpired === false && revoked !== null
-        : isExpired === false && revoked === false
+      : isExpired === false && revoked === false
 
   if (isExplicitlyActive) {
     return {
@@ -183,22 +181,44 @@ export function resolveOperationalEligibilityPresentation(input: {
   operationalStatusReason?: string | null
   isExpired?: boolean | null
   revoked?: boolean | null
+  isUntrustedData?: boolean | null
 }): OperationalEligibilityPresentation {
-  const { isOperationalEligible, operationalStatusReason, isExpired, revoked } = input
+  const {
+    isOperationalEligible,
+    operationalStatusReason,
+    isExpired,
+    revoked,
+    isUntrustedData,
+  } = input
 
-  if (revoked === true || isExpired === true) {
+  if (revoked === true || isExpired === true || isUntrustedData === true) {
     return {
       status: "not_eligible",
       label: "Not Operationally Eligible",
-      ariaLabel: "Operational eligibility: Not eligible due to lifecycle state",
+      ariaLabel: "Operational eligibility: Not eligible due to lifecycle or trust state",
       className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
       reason:
         operationalStatusReason ??
-        (revoked === true ? "Record is revoked" : "Record is expired"),
+        (revoked === true
+          ? "Record is revoked"
+          : isExpired === true
+            ? "Record is expired"
+            : "Untrusted external record excluded from trusted operational intelligence"),
     }
   }
 
   if (isOperationalEligible === true) {
+    if (isExpired === null || revoked === null || isUntrustedData === null) {
+      return {
+        status: "not_eligible",
+        label: "Not Operationally Eligible",
+        ariaLabel: "Operational eligibility: Not eligible due to incomplete lifecycle or trust metadata",
+        className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+        reason:
+          operationalStatusReason ??
+          "Missing or unverified lifecycle/trust metadata excludes entry from trusted operational intelligence",
+      }
+    }
     return {
       status: "eligible",
       label: "Operationally Eligible",
@@ -261,6 +281,7 @@ export function ProvenanceLifecycleBadges({
         operationalStatusReason,
         isExpired,
         revoked,
+        isUntrustedData,
       })
     : null
 

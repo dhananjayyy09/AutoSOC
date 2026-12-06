@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence,
 from app.core.logging import sanitize_log_text
 from app.core.threat_sanitization import (
     UntrustedTextFlags,
+    evaluate_retrieved_chunk_operational_eligibility,
     find_forbidden_knowledge_key,
     normalize_utc_timestamp_strict,
     sanitize_untrusted_threat_text,
@@ -780,9 +781,17 @@ class ReadOnlyThreatCorrelationService:
             or any(m.trust_classification != TrustClassificationEnum.TRUST_FLAG_FALSE for m in (active_mitre + hist_mitre))
         )
 
-        # Conservative trust counting: external/unknown/trust_flag_false are not counted as verified trusted
-        trusted_op_count = sum(1 for m in op_ioc_matches if m.is_trusted_curated)
-        untrusted_op_count = len(op_ioc_matches) - trusted_op_count
+        # Count strictly trusted operational matches vs active-lifecycle matches lacking trusted provenance
+        trusted_op_count = len(op_ioc_matches)
+        untrusted_op_count = sum(
+            1
+            for m in hist_ioc_matches
+            if m.is_lifecycle_active
+            and any(
+                tc in (TrustClassificationEnum.UNTRUSTED_EXTERNAL, TrustClassificationEnum.UNKNOWN_TRUST)
+                for tc in m.trust_classifications
+            )
+        )
 
         cid_seed = f"{subject_type.value}|{subject_id}|{eval_ts}|{len(all_ioc_matches)}|{len(op_refs)}"
         correlation_id = "corr_" + hashlib.sha256(cid_seed.encode("utf-8")).hexdigest()[:24]
@@ -844,11 +853,22 @@ class ReadOnlyThreatCorrelationService:
             # MITRE knowledge records carry strict boolean `revoked` & `deprecated`
             is_revoked = tech.revoked
             is_active = (is_revoked is False)
-            reason: Optional[str] = None
+            op_ok, op_reason = evaluate_retrieved_chunk_operational_eligibility(
+                is_expired=False,
+                revoked=is_revoked,
+                is_untrusted_data=trust.is_untrusted_data,
+                source_id=tech.provenance.source_id,
+                collected_at=tech.provenance.ingested_at,
+            )
+            reason_parts: List[str] = []
             if is_revoked is True:
-                reason = "Revoked ATT&CK technique retained strictly as historical context"
-            elif tech.deprecated is True:
-                reason = "Deprecated ATT&CK technique retained with deprecation caution"
+                reason_parts.append("Revoked ATT&CK technique retained strictly as historical context")
+            if tech.deprecated is True:
+                reason_parts.append("Deprecated ATT&CK technique retained with deprecation caution")
+            if not op_ok and op_reason and is_revoked is not True:
+                reason_parts.append(op_reason)
+            is_mitre_op_eligible = bool(is_active and tech.deprecated is not True and op_ok)
+            reason = None if is_mitre_op_eligible else "; ".join(reason_parts) or None
 
             ref = MitreCorrelationRef(
                 technique_id=tech.technique_id,
@@ -865,7 +885,7 @@ class ReadOnlyThreatCorrelationService:
                 source_id=tech.provenance.source_id,
                 source_version=tech.source_version,
                 is_lifecycle_active=is_active,
-                is_operationally_eligible=is_active,
+                is_operationally_eligible=is_mitre_op_eligible,
                 eligibility_reason=reason,
             )
             if is_active:
@@ -921,6 +941,17 @@ class ReadOnlyThreatCorrelationService:
                     reference_now_iso=eval_ts,
                 )
                 trust = classify_trust_metadata(pb.is_untrusted_data, flags=pb.untrusted_data_flags)
+                op_ok, op_reason = evaluate_retrieved_chunk_operational_eligibility(
+                    is_expired=life.is_expired,
+                    revoked=life.revoked,
+                    is_untrusted_data=trust.is_untrusted_data,
+                    source_id=pb.source_id,
+                    collected_at=pb.provenance.ingested_at or pb.provenance.updated_at,
+                )
+                is_ref_op = bool(life.is_lifecycle_active and op_ok)
+                ref_reason = None
+                if not is_ref_op:
+                    ref_reason = "; ".join(life.reasons) if not life.is_lifecycle_active else op_reason
                 ref = KnowledgePlaybookCorrelationRef(
                     reference_kind="curated_playbook",
                     document_id=pb.document_id,
@@ -940,8 +971,8 @@ class ReadOnlyThreatCorrelationService:
                     is_untrusted_data=trust.is_untrusted_data,
                     trust_classification=trust.trust_classification,
                     trust_label=trust.trust_label,
-                    is_operationally_eligible=life.is_lifecycle_active,
-                    eligibility_reason=None if life.is_lifecycle_active else "; ".join(life.reasons),
+                    is_operationally_eligible=is_ref_op,
+                    eligibility_reason=ref_reason,
                 )
                 if ref.is_operationally_eligible:
                     op_refs.append(ref)
@@ -965,6 +996,17 @@ class ReadOnlyThreatCorrelationService:
                 reference_now_iso=eval_ts,
             )
             trust = classify_trust_metadata(meta.is_untrusted_data)
+            op_ok, op_reason = evaluate_retrieved_chunk_operational_eligibility(
+                is_expired=life.is_expired,
+                revoked=life.revoked,
+                is_untrusted_data=trust.is_untrusted_data,
+                source_id=meta.source_id,
+                collected_at=meta.collected_at,
+            )
+            is_doc_op = bool(life.is_lifecycle_active and op_ok)
+            doc_reason = None
+            if not is_doc_op:
+                doc_reason = "; ".join(life.reasons) if not life.is_lifecycle_active else op_reason
             ref = KnowledgePlaybookCorrelationRef(
                 reference_kind="knowledge_document",
                 document_id=doc.document_id(),
@@ -990,8 +1032,8 @@ class ReadOnlyThreatCorrelationService:
                 is_untrusted_data=trust.is_untrusted_data,
                 trust_classification=trust.trust_classification,
                 trust_label=trust.trust_label,
-                is_operationally_eligible=life.is_lifecycle_active,
-                eligibility_reason=None if life.is_lifecycle_active else "; ".join(life.reasons),
+                is_operationally_eligible=is_doc_op,
+                eligibility_reason=doc_reason,
             )
             if ref.is_operationally_eligible:
                 op_refs.append(ref)
@@ -1021,6 +1063,17 @@ class ReadOnlyThreatCorrelationService:
                 reference_now_iso=eval_ts,
             )
             trust = classify_trust_metadata(ch.is_untrusted_data)
+            op_ok, op_reason = evaluate_retrieved_chunk_operational_eligibility(
+                is_expired=life.is_expired,
+                revoked=life.revoked,
+                is_untrusted_data=trust.is_untrusted_data,
+                source_id=ch.source_id,
+                collected_at=ch.collected_at,
+            )
+            is_chunk_op = bool(life.is_lifecycle_active and op_ok)
+            chunk_reason = None
+            if not is_chunk_op:
+                chunk_reason = "; ".join(life.reasons) if not life.is_lifecycle_active else op_reason
             ref = KnowledgePlaybookCorrelationRef(
                 reference_kind="qdrant_chunk",
                 document_id=ch.document_id,
@@ -1047,9 +1100,8 @@ class ReadOnlyThreatCorrelationService:
                 is_untrusted_data=trust.is_untrusted_data,
                 trust_classification=trust.trust_classification,
                 trust_label=trust.trust_label,
-                # Lifecycle eligibility follows strict expiry/revocation state without conflating `is_untrusted_data`
-                is_operationally_eligible=life.is_lifecycle_active,
-                eligibility_reason=None if life.is_lifecycle_active else "; ".join(life.reasons),
+                is_operationally_eligible=is_chunk_op,
+                eligibility_reason=chunk_reason,
             )
             if ref.is_operationally_eligible:
                 op_refs.append(ref)
@@ -1119,8 +1171,11 @@ def _build_correlated_ioc_evidence(
         is_historical=assessment.is_historical,
         trust_classifications=list(assessment.trust_classifications),
         trust_label=_summarize_trust_label(assessment.trust_classifications),
-        # Untrusted or unverified external evidence is never auto-certified as trusted curated intel
-        is_trusted_curated=False,
+        is_trusted_curated=bool(
+            assessment.is_operationally_eligible
+            and bool(assessment.observations)
+            and all(o.is_untrusted_data is False for o in assessment.observations)
+        ),
         is_operationally_eligible=assessment.is_operationally_eligible,
         eligibility_reasons=list(assessment.eligibility_reasons),
         related_mitre_techniques=sorted(mitre_set)[:32],

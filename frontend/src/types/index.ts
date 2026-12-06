@@ -1880,15 +1880,20 @@ export type ThreatIntelIocSortField =
   | "first_seen"
   | "confidence"
   | "canonical_value"
+  | "severity"
   | "created_at";
 
 /** Validated query parameters planned for provisional `GET /api/v1/threat-intelligence/iocs`. */
 export interface ThreatIntelIocQueryParams {
   ioc_type?: ThreatIntelIocType | ThreatIndicatorType | "ipv4" | "ipv6" | string;
   source?: string;
+  source_id?: string;
   verdict?: ThreatIntelVerdict | string;
   mitre_technique?: string;
   search?: string;
+  exclude_expired?: boolean;
+  exclude_revoked?: boolean;
+  exclude_untrusted?: boolean;
   sort_by?: ThreatIntelIocSortField;
   sort_order?: "asc" | "desc";
   limit?: number;
@@ -2033,6 +2038,8 @@ export interface MitreTechniqueQueryParams {
   subtechnique_id?: string;
   search?: string;
   include_subtechniques?: boolean;
+  include_deprecated?: boolean;
+  exclude_revoked?: boolean;
   source_version?: string;
   limit?: number;
   offset?: number;
@@ -2193,6 +2200,13 @@ export interface KnowledgeStatusResult {
   overview: KnowledgeCollectionsOverviewRecord | null;
 }
 
+/** Supported sort fields for provisional `GET /api/v1/knowledge/documents`. */
+export type KnowledgeDocumentSortField =
+  | "collected_at"
+  | "ingested_at"
+  | "title"
+  | "total_chunks";
+
 /** Validated query parameters planned for provisional `GET /api/v1/knowledge/documents`. */
 export interface KnowledgeDocumentQueryParams {
   domain?: KnowledgeDomain | string;
@@ -2203,13 +2217,59 @@ export interface KnowledgeDocumentQueryParams {
   search?: string;
   exclude_expired?: boolean;
   exclude_revoked?: boolean;
+  exclude_untrusted?: boolean;
+  sort_by?: KnowledgeDocumentSortField | string;
+  sort_order?: "asc" | "desc";
   limit?: number;
   offset?: number;
 }
 
 /**
+ * Unified chunk view item supporting both retrieved RAG excerpts (`RAGRetrievedChunk`)
+ * and SQL-to-Qdrant reconciliation summaries (`KnowledgeChunkReconciliationRecord`).
+ * @provisional Pending DJ/Pranjal `/api/v1/knowledge/documents*` route mount.
+ */
+export interface KnowledgeDocumentChunkItem {
+  chunk_id: string;
+  document_id: string;
+  chunk_index: number;
+  score?: number | null;
+  text?: string | null;
+  source_id?: string | null;
+  external_id?: string | null;
+  title?: string | null;
+  domain?: string | null;
+  source_uri?: string | null;
+  curated_source_uri?: string | null;
+  unsafe_url_blocked?: boolean;
+  total_chunks?: number | null;
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  ioc_refs: string[];
+  tags: string[];
+  collected_at?: string | null;
+  source_version?: string | null;
+  char_start?: number | null;
+  char_end?: number | null;
+  chunk_sha256?: string | null;
+  qdrant_collection?: string | null;
+  collection_version?: string | null;
+  embedding_provider?: string | null;
+  embedding_model?: string | null;
+  vector_size?: number | null;
+  qdrant_sync_status?: string | null;
+  is_expired: boolean | null;
+  revoked: boolean | null;
+  is_untrusted_data: boolean | null;
+  is_operational_eligible?: boolean | null;
+  operational_status_reason?: string | null;
+  ioc_type?: string | null;
+  verdict?: string | null;
+}
+
+/**
  * Normalized knowledge document / curated advisory record aligned with `KnowledgeDocumentInput`,
- * `CuratedThreatPlaybookRecord`, and `knowledge_documents` Day 53 frozen schema.
+ * `CuratedThreatPlaybookRecord`, `KnowledgeDocumentReadDTO`, and `knowledge_documents` Day 53 frozen schema.
  * @provisional Pending DJ/Pranjal `/api/v1/knowledge/documents*` route mount.
  */
 export interface KnowledgeDocumentRecord {
@@ -2243,7 +2303,7 @@ export interface KnowledgeDocumentRecord {
   is_untrusted_data: boolean | null;
   is_operational_eligible?: boolean | null;
   operational_status_reason?: string | null;
-  chunks: RagRetrievedChunkRecord[];
+  chunks: KnowledgeDocumentChunkItem[];
   external_references: KnowledgeExternalReference[];
 }
 
