@@ -351,9 +351,19 @@ async def group_alert_into_incident(
             matched.mitre_techniques = _merge_unique_bounded(
                 matched.mitre_techniques or [], incoming_techs, limit=128
             )
-            if alert_ts < matched.first_seen.astimezone(timezone.utc):
-                matched.first_seen = alert_ts
-            if alert_ts > matched.last_seen.astimezone(timezone.utc):
+            matched_first = (
+                matched.first_seen.replace(tzinfo=timezone.utc)
+                if matched.first_seen.tzinfo is None
+                else matched.first_seen.astimezone(timezone.utc)
+            )
+            matched_last = (
+                matched.last_seen.replace(tzinfo=timezone.utc)
+                if matched.last_seen.tzinfo is None
+                else matched.last_seen.astimezone(timezone.utc)
+            )
+            if alert_first_dt < matched_first:
+                matched.first_seen = alert_first_dt
+            if alert_ts > matched_last:
                 matched.last_seen = alert_ts
             matched.timeline = _append_timeline_event(
                 matched.timeline or [],
@@ -406,8 +416,8 @@ async def group_alert_into_incident(
                     detector_id=db_alert.detector_id,
                     severity=db_alert.severity,
                 ),
-                first_seen=alert_ts,
-                last_seen=alert_ts,
+                first_seen=min(alert_first_dt, alert_ts),
+                last_seen=max(alert_first_dt, alert_ts),
                 closed_at=None,
                 status_updated_at=None,
                 status_updated_by=None,
