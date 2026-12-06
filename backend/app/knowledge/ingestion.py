@@ -1,0 +1,203 @@
+"""
+AutoSOC — Phase 3 Week 8 Day 51 Controlled Knowledge Ingestion Boundary.
+
+Accepts validated untrusted documents -> verifies feature gating -> checks duplicate
+content digests -> splits into deterministic chunks -> embeds in bounded batches ->
+upserts into Qdrant with explicit vector dimension verification.
+Never invokes LLMs or agents synchronously during event/knowledge ingestion.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, List, Optional, Set, Tuple
+
+from app.core.config import settings
+from app.knowledge.chunker import chunk_knowledge_document
+from app.knowledge.contracts import (
+    EmbeddingAdapterProtocol,
+    KnowledgeCollectionMismatchError,
+    KnowledgeDocumentInput,
+    KnowledgeError,
+    KnowledgeIngestResult,
+    KnowledgeIngestStatusEnum,
+    QdrantCollectionConfig,
+)
+from app.knowledge.embeddings import build_embedding_adapter
+from app.knowledge.storage import QdrantKnowledgeStore
+
+
+class KnowledgeIngestionService:
+    """Controlled, gated boundary converting validated documents into Qdrant vector chunks."""
+
+    def __init__(
+        self,
+        *,
+        store: Optional[QdrantKnowledgeStore] = None,
+        embedding_adapter: Optional[EmbeddingAdapterProtocol] = None,
+        collection_config: Optional[QdrantCollectionConfig] = None,
+        settings_obj: Optional[Any] = None,
+        enabled: Optional[bool] = None,
+    ) -> None:
+        cfg = settings_obj if settings_obj is not None else settings
+        self._settings = cfg
+        self._enabled_override = enabled
+        self._store = store if store is not None else QdrantKnowledgeStore()
+        self._explicit_adapter = embedding_adapter
+        self._collection_config = collection_config or QdrantCollectionConfig(
+            collection_name=str(getattr(cfg, "KNOWLEDGE_QDRANT_COLLECTION", "autosoc_knowledge_v1")),
+            vector_size=int(getattr(cfg, "KNOWLEDGE_EMBEDDING_DIMENSION", 384)),
+            collection_version=str(getattr(cfg, "KNOWLEDGE_COLLECTION_VERSION", "1.0.0")),
+        )
+        self._seen_doc_hashes: Set[Tuple[str, str]] = set()
+
+    @property
+    def enabled(self) -> bool:
+        if self._enabled_override is not None:
+            return bool(self._enabled_override)
+        return bool(getattr(self._settings, "KNOWLEDGE_RAG_ENABLED", False))
+
+    def resolve_embedding_adapter(self) -> Optional[EmbeddingAdapterProtocol]:
+        if self._explicit_adapter is not None:
+            return self._explicit_adapter
+        return build_embedding_adapter(self._settings, require_enabled=False)
+
+    async def ingest_document(
+        self,
+        document: KnowledgeDocumentInput,
+        *,
+        allow_duplicate: bool = False,
+    ) -> KnowledgeIngestResult:
+        """
+        Ingest one validated knowledge document cleanly under configured size, batch,
+        duplicate, embedding-dimension, and Qdrant timeout boundaries.
+        """
+        start = time.perf_counter()
+        if not self.enabled:
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.SKIPPED_DISABLED,
+                collection_name=self._collection_config.collection_name,
+                warnings=["Knowledge RAG ingestion is disabled by configuration"],
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        max_doc_bytes = int(getattr(self._settings, "KNOWLEDGE_MAX_DOCUMENT_BYTES", 262_144))
+        doc_bytes = len(document.content.encode("utf-8"))
+        if doc_bytes > max_doc_bytes:
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.FAILED,
+                collection_name=self._collection_config.collection_name,
+                error_message=f"Document size {doc_bytes} bytes exceeds configured limit {max_doc_bytes}",
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        adapter = self.resolve_embedding_adapter()
+        if adapter is None:
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.FAILED,
+                collection_name=self._collection_config.collection_name,
+                error_message="Embedding adapter is not configured",
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        if adapter.vector_size != self._collection_config.vector_size:
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.FAILED,
+                collection_name=self._collection_config.collection_name,
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                error_message=(
+                    f"Embedding dimension {adapter.vector_size} does not match "
+                    f"collection dimension {self._collection_config.vector_size}"
+                ),
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        doc_id = document.document_id()
+        content_sha = document.content_sha256()
+        doc_key = (doc_id, content_sha)
+
+        try:
+            await self._store.ensure_collection(self._collection_config)
+
+            if not allow_duplicate:
+                already_present = doc_key in self._seen_doc_hashes
+                if not already_present:
+                    already_present = await self._store.has_document_with_sha(
+                        self._collection_config,
+                        document_id=doc_id,
+                        content_sha256=content_sha,
+                    )
+                if already_present:
+                    self._seen_doc_hashes.add(doc_key)
+                    return KnowledgeIngestResult(
+                        status=KnowledgeIngestStatusEnum.DEDUPLICATED,
+                        document_id=doc_id,
+                        content_sha256=content_sha,
+                        collection_name=self._collection_config.collection_name,
+                        deduplicated=True,
+                        embedding_provider=adapter.provider_id,
+                        embedding_model=adapter.model_name,
+                        duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+                    )
+
+            chunks = chunk_knowledge_document(
+                document,
+                chunk_size=int(getattr(self._settings, "KNOWLEDGE_CHUNK_SIZE_CHARS", 800)),
+                chunk_overlap=int(getattr(self._settings, "KNOWLEDGE_CHUNK_OVERLAP_CHARS", 100)),
+                max_chunks=int(getattr(self._settings, "KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT", 64)),
+                collection_version=self._collection_config.collection_version,
+            )
+
+            batch_size = min(
+                int(getattr(self._settings, "KNOWLEDGE_EMBED_BATCH_SIZE", 16)),
+                adapter.max_batch_size,
+            )
+            all_vectors: List[List[float]] = []
+            for offset in range(0, len(chunks), batch_size):
+                batch_texts = [c.text for c in chunks[offset : offset + batch_size]]
+                embed_resp = await adapter.embed_texts(batch_texts)
+                all_vectors.extend(embed_resp.vectors)
+
+            upserted = await self._store.upsert_chunks(
+                self._collection_config,
+                chunks,
+                all_vectors,
+                max_batch_size=batch_size,
+            )
+            self._seen_doc_hashes.add(doc_key)
+
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.INGESTED,
+                document_id=doc_id,
+                content_sha256=content_sha,
+                collection_name=self._collection_config.collection_name,
+                chunk_count=len(chunks),
+                chunks_upserted=upserted,
+                deduplicated=False,
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+        except (KnowledgeCollectionMismatchError, KnowledgeError) as exc:
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.FAILED,
+                document_id=doc_id,
+                content_sha256=content_sha,
+                collection_name=self._collection_config.collection_name,
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                error_message=str(exc)[:256] or type(exc).__name__,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+        except Exception as exc:
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.FAILED,
+                document_id=doc_id,
+                content_sha256=content_sha,
+                collection_name=self._collection_config.collection_name,
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                error_message=f"Knowledge ingestion failed ({type(exc).__name__})",
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )

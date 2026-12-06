@@ -1,0 +1,724 @@
+"""
+AutoSOC — Phase 3 Week 8 Day 50–51 Frozen Knowledge, Embedding & Qdrant RAG Contracts.
+
+Defines provider-neutral, versionable, untrusted-input-safe Pydantic schemas and
+explicit error hierarchy for:
+  - Knowledge documents & document metadata
+  - Deterministic document/chunk identifiers & provenance payloads
+  - Embedding adapter protocol, request/response validation & vector dimension checks
+  - Qdrant collection configuration & attributed-only RAG retrieval contracts
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+import hashlib
+import math
+import re
+from typing import Any, Dict, FrozenSet, List, Optional, Protocol, Sequence, runtime_checkable
+import uuid
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.alerts.dedup_contract import parse_alert_utc_timestamp
+from app.llm.schemas import sanitize_base_url
+from app.threat_intelligence.provider_contract import _scrub_secret_text
+from app.threat_intelligence.schemas import contains_forbidden_ti_keys
+
+KNOWLEDGE_CONTRACT_SCHEMA_VERSION = "1.0.0"
+DEFAULT_COLLECTION_VERSION = "1.0.0"
+DEFAULT_TENANT_ID = "default"
+MAX_KNOWLEDGE_DOCUMENT_BYTES_CEILING = 1_048_576
+MAX_RAG_QUERY_LENGTH = 1000
+MAX_RAG_TOP_K_CEILING = 50
+
+_COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
+_SAFE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
+_MITRE_TACTIC_RE = re.compile(r"^TA\d{4}$")
+_MITRE_TECHNIQUE_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+# Allow \n, \r, \t in document body text while blocking NUL and dangerous control bytes
+_UNSAFE_DOC_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufeff]")
+_UNSAFE_SINGLELINE_CONTROL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]"
+)
+
+FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
+    {
+        "raw_payload",
+        "raw_event",
+        "api_key",
+        "apikey",
+        "secret",
+        "secret_key",
+        "token",
+        "access_token",
+        "refresh_token",
+        "password",
+        "credentials",
+        "authorization",
+        "private_key",
+    }
+)
+
+
+class KnowledgeError(Exception):
+    """Base error for Phase 3 Knowledge Storage, Embedding, Ingestion, and RAG retrieval."""
+
+
+class KnowledgeValidationError(KnowledgeError, ValueError):
+    """Raised when untrusted knowledge input, metadata, or query parameters fail validation."""
+
+
+class KnowledgeCollectionMismatchError(KnowledgeError):
+    """Raised when an existing Qdrant collection has incompatible vector size or distance."""
+
+
+class KnowledgeStorageUnavailableError(KnowledgeError):
+    """Raised when the vector database service is unreachable or uninitialized."""
+
+
+class KnowledgeStorageTimeoutError(KnowledgeError):
+    """Raised when a vector database operation exceeds configured timeout bounds."""
+
+
+class EmbeddingError(KnowledgeError):
+    """Base error raised by embedding adapters or vector validators."""
+
+
+class EmbeddingConfigurationError(EmbeddingError):
+    """Raised when embedding adapter configuration is invalid or disabled."""
+
+
+class EmbeddingDimensionMismatchError(EmbeddingError):
+    """Raised when returned embeddings do not match the expected vector dimensionality."""
+
+
+class EmbeddingTimeoutError(EmbeddingError):
+    """Raised when an embedding request exceeds configured timeout bounds."""
+
+
+class EmbeddingUnavailableError(EmbeddingError):
+    """Raised when an embedding service is unreachable or returns malformed payloads."""
+
+
+class KnowledgeDomainEnum(str, Enum):
+    """Supported curated/external security knowledge domains stored in Qdrant."""
+
+    THREAT_PLAYBOOK = "threat_playbook"
+    MITRE_ATTACK = "mitre_attack"
+    IOC_CONTEXT = "ioc_context"
+    INCIDENT_POSTMORTEM = "incident_postmortem"
+    DETECTION_GUIDANCE = "detection_guidance"
+    VENDOR_ADVISORY = "vendor_advisory"
+
+
+class EmbeddingDistanceEnum(str, Enum):
+    """Qdrant vector distance metrics matching qdrant-client Distance enum."""
+
+    COSINE = "Cosine"
+    DOT = "Dot"
+    EUCLID = "Euclid"
+
+
+class KnowledgeIngestStatusEnum(str, Enum):
+    """Outcome disposition for a controlled knowledge document ingestion request."""
+
+    INGESTED = "ingested"
+    DEDUPLICATED = "deduplicated"
+    SKIPPED_DISABLED = "skipped_disabled"
+    FAILED = "failed"
+
+
+class RAGRetrievalStatusEnum(str, Enum):
+    """Explicit retrieval outcome without silent swallowing or synthetic conclusions."""
+
+    SUCCESS = "success"
+    EMPTY = "empty"
+    DISABLED = "disabled"
+    UNCONFIGURED = "unconfigured"
+    INVALID_QUERY = "invalid_query"
+    TIMEOUT = "timeout"
+    UNAVAILABLE = "unavailable"
+    ERROR = "error"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def normalize_knowledge_text(text: str) -> str:
+    """Normalize line endings and strip leading/trailing whitespace safely."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def compute_content_sha256(text: str) -> str:
+    """Compute SHA-256 hex digest of normalized UTF-8 knowledge text."""
+    return hashlib.sha256(normalize_knowledge_text(text).encode("utf-8")).hexdigest()
+
+
+def compute_deterministic_document_id(
+    *,
+    source_id: str,
+    external_id: Optional[str],
+    content_sha256: str,
+    tenant_id: str = DEFAULT_TENANT_ID,
+) -> str:
+    """
+    Derive a stable deterministic UUID v5 identifier for a KnowledgeDocument.
+    Uses `(tenant_id, source_id, external_id)` when `external_id` is supplied, or
+    falls back cleanly to `content_sha256`.
+    """
+    key_anchor = (external_id or "").strip() or content_sha256.strip().lower()
+    canonical_seed = f"autosoc:knowledge:doc:{tenant_id.strip().lower()}:{source_id.strip().lower()}:{key_anchor}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, canonical_seed))
+
+
+def compute_deterministic_chunk_id(
+    *,
+    document_id: str,
+    chunk_index: int,
+    chunk_sha256: str,
+) -> str:
+    """
+    Derive a stable deterministic UUID v5 string valid natively as a Qdrant point ID.
+    """
+    canonical_seed = f"autosoc:knowledge:chunk:{document_id}:{int(chunk_index)}:{chunk_sha256.strip().lower()}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, canonical_seed))
+
+
+def _sanitize_single_line(value: Any, *, field_name: str, max_length: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    if _UNSAFE_SINGLELINE_CONTROL_RE.search(value):
+        raise ValueError(f"{field_name} must not contain unsafe control characters")
+    cleaned = _scrub_secret_text(value)
+    if not cleaned:
+        raise ValueError(f"{field_name} must not be blank")
+    return cleaned[:max_length].rstrip()
+
+
+def _sanitize_identifier_list(
+    raw_items: List[str], *, pattern: re.Pattern[str], field_name: str, max_items: int
+) -> List[str]:
+    out: List[str] = []
+    for raw in raw_items[:max_items]:
+        tok = str(raw or "").strip().upper()
+        if not pattern.fullmatch(tok):
+            raise ValueError(f"Invalid {field_name} entry: {raw!r}")
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+class KnowledgeDocumentMetadata(BaseModel):
+    """Structured provenance and classification metadata for a security knowledge document."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str = Field(min_length=2, max_length=64)
+    external_id: Optional[str] = Field(default=None, max_length=128)
+    title: str = Field(min_length=1, max_length=256)
+    domain: KnowledgeDomainEnum
+    source_uri: Optional[str] = Field(default=None, max_length=512)
+    tenant_id: str = Field(default=DEFAULT_TENANT_ID, min_length=2, max_length=64)
+    mitre_tactics: List[str] = Field(default_factory=list, max_length=16)
+    mitre_techniques: List[str] = Field(default_factory=list, max_length=32)
+    ioc_refs: List[str] = Field(default_factory=list, max_length=64)
+    tags: List[str] = Field(default_factory=list, max_length=32)
+    collected_at: str = Field(default_factory=_utc_now_iso, min_length=10, max_length=64)
+    source_version: Optional[str] = Field(default=None, max_length=32)
+    is_expired: bool = False
+    revoked: bool = False
+    is_untrusted_data: bool = True
+    ioc_type: Optional[str] = Field(default=None, max_length=32)
+    verdict: Optional[str] = Field(default=None, max_length=32)
+    schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+
+    @field_validator("source_id", "tenant_id")
+    @classmethod
+    def _validate_safe_id(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _SAFE_ID_RE.fullmatch(cleaned):
+            raise ValueError("Identifier must match ^[a-z0-9][a-z0-9._:-]{1,63}$")
+        return cleaned
+
+    @field_validator("external_id")
+    @classmethod
+    def _validate_external_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        return _sanitize_single_line(value, field_name="external_id", max_length=128)
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str) -> str:
+        return _sanitize_single_line(value, field_name="title", max_length=256)
+
+    @field_validator("source_uri")
+    @classmethod
+    def _validate_source_uri(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        raw = value.strip()
+        if _UNSAFE_SINGLELINE_CONTROL_RE.search(raw):
+            raise ValueError("source_uri must not contain control characters")
+        if raw.lower().startswith("curated://"):
+            cleaned = _scrub_secret_text(raw)
+            if any(ch.isspace() for ch in cleaned):
+                raise ValueError("source_uri must not contain whitespace")
+            return cleaned[:512]
+        sanitized = sanitize_base_url(raw)
+        if not sanitized:
+            raise ValueError("source_uri must be a valid http(s) or curated:// URI")
+        return sanitized[:512]
+
+    @field_validator("mitre_tactics")
+    @classmethod
+    def _validate_tactics(cls, value: List[str]) -> List[str]:
+        return _sanitize_identifier_list(
+            value, pattern=_MITRE_TACTIC_RE, field_name="mitre_tactics", max_items=16
+        )
+
+    @field_validator("mitre_techniques")
+    @classmethod
+    def _validate_techniques(cls, value: List[str]) -> List[str]:
+        return _sanitize_identifier_list(
+            value, pattern=_MITRE_TECHNIQUE_RE, field_name="mitre_techniques", max_items=32
+        )
+
+    @field_validator("ioc_refs", "tags")
+    @classmethod
+    def _validate_string_lists(cls, value: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for item in value[:64]:
+            tok = _sanitize_single_line(item, field_name="metadata_tag", max_length=128)
+            if tok not in cleaned:
+                cleaned.append(tok)
+        return cleaned
+
+    @field_validator("collected_at")
+    @classmethod
+    def _validate_collected_at(cls, value: str) -> str:
+        _, canonical, _ = parse_alert_utc_timestamp(value, field_name="collected_at")
+        return canonical
+
+
+class KnowledgeDocumentInput(BaseModel):
+    """Validated untrusted document payload entering the controlled knowledge ingestion boundary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metadata: KnowledgeDocumentMetadata
+    content: str = Field(min_length=1)
+    max_bytes: int = Field(default=262_144, ge=1024, le=MAX_KNOWLEDGE_DOCUMENT_BYTES_CEILING)
+    extra_metadata: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("max_bytes", mode="before")
+    @classmethod
+    def _reject_bool_max_bytes(cls, value: Any) -> Any:
+        if isinstance(value, (bool, float)):
+            raise ValueError("max_bytes must be an integer")
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def _validate_content(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("content must be a UTF-8 string")
+        if _UNSAFE_DOC_CONTROL_RE.search(value):
+            raise ValueError("content must not contain NUL or unsafe binary control bytes")
+        normalized = normalize_knowledge_text(value)
+        if not normalized:
+            raise ValueError("content must not be empty or whitespace-only")
+        return _scrub_secret_text_multiline(normalized)
+
+    @model_validator(mode="after")
+    def _validate_size_and_extra(self) -> "KnowledgeDocumentInput":
+        encoded = self.content.encode("utf-8")
+        if len(encoded) > self.max_bytes:
+            raise ValueError(
+                f"Document content size {len(encoded)} bytes exceeds max_bytes={self.max_bytes}"
+            )
+        if contains_forbidden_ti_keys(self.extra_metadata):
+            raise ValueError("Forbidden credential or raw telemetry key in extra_metadata")
+        for key in self.extra_metadata.keys():
+            if str(key).strip().lower() in FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS:
+                raise ValueError(f"Forbidden knowledge metadata key: {key!r}")
+        return self
+
+    def content_sha256(self) -> str:
+        return compute_content_sha256(self.content)
+
+    def document_id(self) -> str:
+        return compute_deterministic_document_id(
+            source_id=self.metadata.source_id,
+            external_id=self.metadata.external_id,
+            content_sha256=self.content_sha256(),
+            tenant_id=self.metadata.tenant_id,
+        )
+
+
+def _scrub_secret_text_multiline(text: str) -> str:
+    """Apply secret redaction line-by-line while preserving normalized newlines."""
+    lines = text.split("\n")
+    scrubbed_lines = [_scrub_secret_text(line) if line.strip() else "" for line in lines]
+    return "\n".join(scrubbed_lines).strip()
+
+
+class KnowledgeChunkMetadata(BaseModel):
+    """Typed Qdrant-serializable chunk metadata preserving complete source provenance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str = Field(min_length=32, max_length=64)
+    chunk_index: int = Field(ge=0)
+    total_chunks: int = Field(ge=1)
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    chunk_sha256: str = Field(min_length=64, max_length=64)
+    content_sha256: str = Field(min_length=64, max_length=64)
+    source_id: str = Field(min_length=2, max_length=64)
+    external_id: Optional[str] = Field(default=None, max_length=128)
+    title: str = Field(min_length=1, max_length=256)
+    domain: KnowledgeDomainEnum
+    source_uri: Optional[str] = Field(default=None, max_length=512)
+    tenant_id: str = Field(default=DEFAULT_TENANT_ID, min_length=2, max_length=64)
+    mitre_tactics: List[str] = Field(default_factory=list, max_length=16)
+    mitre_techniques: List[str] = Field(default_factory=list, max_length=32)
+    ioc_refs: List[str] = Field(default_factory=list, max_length=64)
+    tags: List[str] = Field(default_factory=list, max_length=32)
+    collected_at: str = Field(min_length=10, max_length=64)
+    source_version: Optional[str] = Field(default=None, max_length=32)
+    is_expired: bool = False
+    revoked: bool = False
+    is_untrusted_data: bool = True
+    ioc_type: Optional[str] = Field(default=None, max_length=32)
+    verdict: Optional[str] = Field(default=None, max_length=32)
+    collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
+    schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+
+    @field_validator("chunk_sha256", "content_sha256")
+    @classmethod
+    def _validate_hashes(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _SHA256_HEX_RE.fullmatch(cleaned):
+            raise ValueError("Hash must be a 64-character lowercase SHA-256 hex digest")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _check_span(self) -> "KnowledgeChunkMetadata":
+        if self.char_end <= self.char_start:
+            raise ValueError("char_end must be strictly greater than char_start")
+        if self.chunk_index >= self.total_chunks:
+            raise ValueError("chunk_index must be strictly less than total_chunks")
+        return self
+
+
+class KnowledgeChunk(BaseModel):
+    """Deterministic document chunk with UUID v5 ID and bounded Qdrant payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_id: str = Field(min_length=36, max_length=36)
+    text: str = Field(min_length=1, max_length=8000)
+    metadata: KnowledgeChunkMetadata
+
+    def to_qdrant_payload(self) -> Dict[str, Any]:
+        """Serialize strictly allowlisted provenance metadata + chunk text for Qdrant storage."""
+        payload = self.metadata.model_dump(mode="json")
+        payload["chunk_id"] = self.chunk_id
+        payload["text"] = self.text
+        return payload
+
+
+class EmbeddingRequest(BaseModel):
+    """Bounded batch request sent to an `EmbeddingAdapterProtocol` implementation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    texts: List[str] = Field(min_length=1, max_length=128)
+    expected_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
+    timeout_seconds: Optional[float] = Field(default=None, gt=0.0, le=120.0)
+
+    @field_validator("texts")
+    @classmethod
+    def _validate_texts(cls, value: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for idx, item in enumerate(value):
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(f"texts[{idx}] must be a non-empty string")
+            if _UNSAFE_DOC_CONTROL_RE.search(item):
+                raise ValueError(f"texts[{idx}] contains unsafe control bytes")
+            cleaned.append(item)
+        return cleaned
+
+
+class EmbeddingResponse(BaseModel):
+    """Validated embedding adapter response enforcing explicit dimension & finite vectors."""
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    provider_id: str = Field(min_length=1, max_length=64)
+    model_name: str = Field(min_length=1, max_length=128)
+    vector_size: int = Field(ge=1, le=4096)
+    vectors: List[List[float]] = Field(min_length=1, max_length=128)
+    is_deterministic_fixture: bool = False
+    duration_ms: float = Field(default=0.0, ge=0.0)
+
+    @model_validator(mode="after")
+    def _validate_vectors(self) -> "EmbeddingResponse":
+        for idx, vec in enumerate(self.vectors):
+            if len(vec) != self.vector_size:
+                raise ValueError(
+                    f"vectors[{idx}] dimension mismatch: expected {self.vector_size}, got {len(vec)}"
+                )
+            for j, val in enumerate(vec):
+                if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    raise ValueError(f"vectors[{idx}][{j}] must be a finite float")
+                if math.isnan(float(val)) or math.isinf(float(val)):
+                    raise ValueError(f"vectors[{idx}][{j}] must be finite")
+        return self
+
+
+@runtime_checkable
+class EmbeddingAdapterProtocol(Protocol):
+    """Provider-neutral async interface for dense text embedding generation."""
+
+    @property
+    def provider_id(self) -> str:
+        ...
+
+    @property
+    def model_name(self) -> str:
+        ...
+
+    @property
+    def vector_size(self) -> int:
+        ...
+
+    @property
+    def is_deterministic_fixture(self) -> bool:
+        ...
+
+    @property
+    def max_batch_size(self) -> int:
+        ...
+
+    async def embed_texts(
+        self,
+        texts: Sequence[str],
+        *,
+        timeout_seconds: Optional[float] = None,
+    ) -> EmbeddingResponse:
+        ...
+
+
+class QdrantCollectionConfig(BaseModel):
+    """Authoritative Qdrant collection configuration matching verified vector dimensions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    collection_name: str = Field(default="autosoc_knowledge_v1", min_length=3, max_length=63)
+    vector_size: int = Field(ge=1, le=4096)
+    distance: EmbeddingDistanceEnum = EmbeddingDistanceEnum.COSINE
+    collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
+    on_disk_payload: bool = True
+    tenant_isolation_field: str = Field(default="tenant_id", min_length=1, max_length=64)
+
+    @field_validator("vector_size", mode="before")
+    @classmethod
+    def _reject_bool_vector_size(cls, value: Any) -> Any:
+        if isinstance(value, (bool, float)):
+            raise ValueError("vector_size must be an integer")
+        return value
+
+    @field_validator("collection_name")
+    @classmethod
+    def _validate_collection_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _COLLECTION_NAME_RE.fullmatch(cleaned):
+            raise ValueError(
+                "collection_name must match ^[a-z][a-z0-9_]{2,62}$"
+            )
+        return cleaned
+
+
+class KnowledgeCollectionStatus(BaseModel):
+    """Sanitized status snapshot for a Qdrant knowledge collection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    collection_name: str
+    exists: bool
+    created: bool = False
+    vector_size: int
+    distance: EmbeddingDistanceEnum
+    points_count: Optional[int] = Field(default=None, ge=0)
+    collection_version: str = DEFAULT_COLLECTION_VERSION
+    checked_at: str = Field(default_factory=_utc_now_iso)
+
+
+class KnowledgeIngestResult(BaseModel):
+    """Controlled ingestion boundary summary for a submitted knowledge document."""
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    status: KnowledgeIngestStatusEnum
+    document_id: Optional[str] = None
+    content_sha256: Optional[str] = None
+    collection_name: Optional[str] = None
+    chunk_count: int = Field(default=0, ge=0)
+    chunks_upserted: int = Field(default=0, ge=0)
+    deduplicated: bool = False
+    embedding_provider: Optional[str] = None
+    embedding_model: Optional[str] = None
+    warnings: List[str] = Field(default_factory=list)
+    error_message: Optional[str] = Field(default=None, max_length=256)
+    duration_ms: float = Field(default=0.0, ge=0.0)
+
+
+class RAGMetadataFilter(BaseModel):
+    """Typed equality metadata filters passed safely into Qdrant retrieval queries."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    domain: Optional[KnowledgeDomainEnum] = None
+    source_id: Optional[str] = Field(default=None, max_length=64)
+    tenant_id: Optional[str] = Field(default=None, max_length=64)
+    document_id: Optional[str] = Field(default=None, max_length=64)
+    mitre_technique: Optional[str] = Field(default=None, max_length=16)
+    mitre_tactic: Optional[str] = Field(default=None, max_length=16)
+    ioc_type: Optional[str] = Field(default=None, max_length=32)
+    verdict: Optional[str] = Field(default=None, max_length=32)
+    exclude_expired: bool = True
+    exclude_revoked: bool = True
+
+    @field_validator("source_id", "tenant_id")
+    @classmethod
+    def _validate_safe_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip().lower()
+        if not _SAFE_ID_RE.fullmatch(cleaned):
+            raise ValueError("Filter identifier must match ^[a-z0-9][a-z0-9._:-]{1,63}$")
+        return cleaned
+
+    @field_validator("mitre_technique")
+    @classmethod
+    def _validate_tech(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        tok = value.strip().upper()
+        if not _MITRE_TECHNIQUE_RE.fullmatch(tok):
+            raise ValueError("Invalid MITRE technique filter")
+        return tok
+
+    @field_validator("mitre_tactic")
+    @classmethod
+    def _validate_tactic(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        tok = value.strip().upper()
+        if not _MITRE_TACTIC_RE.fullmatch(tok):
+            raise ValueError("Invalid MITRE tactic filter")
+        return tok
+
+
+class RAGQueryRequest(BaseModel):
+    """Bounded semantic retrieval query over the AutoSOC knowledge store."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=MAX_RAG_QUERY_LENGTH)
+    top_k: int = Field(default=5, ge=1, le=MAX_RAG_TOP_K_CEILING)
+    min_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    filters: Optional[RAGMetadataFilter] = None
+    timeout_seconds: Optional[float] = Field(default=None, gt=0.0, le=60.0)
+
+    @field_validator("top_k", mode="before")
+    @classmethod
+    def _reject_bool_top_k(cls, value: Any) -> Any:
+        if isinstance(value, (bool, float)):
+            raise ValueError("top_k must be an integer")
+        return value
+
+    @field_validator("min_score", mode="before")
+    @classmethod
+    def _reject_bad_min_score(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("min_score must be numeric in [0.0, 1.0]")
+        fval = float(value)
+        if math.isnan(fval) or math.isinf(fval):
+            raise ValueError("min_score must be finite")
+        return fval
+
+    @field_validator("query")
+    @classmethod
+    def _validate_query(cls, value: str) -> str:
+        return _sanitize_single_line(value, field_name="query", max_length=MAX_RAG_QUERY_LENGTH)
+
+
+class RAGRetrievedChunk(BaseModel):
+    """Single retrieved knowledge chunk with strict source attribution and zero LLM synthesis."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_id: str
+    document_id: str
+    score: float
+    text: str
+    source_id: str
+    external_id: Optional[str] = None
+    title: str
+    domain: KnowledgeDomainEnum
+    source_uri: Optional[str] = None
+    tenant_id: str = DEFAULT_TENANT_ID
+    chunk_index: int = Field(ge=0)
+    total_chunks: int = Field(ge=1)
+    mitre_tactics: List[str] = Field(default_factory=list)
+    mitre_techniques: List[str] = Field(default_factory=list)
+    ioc_refs: List[str] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+    collected_at: str
+    source_version: Optional[str] = None
+    is_expired: bool = False
+    revoked: bool = False
+    is_untrusted_data: bool = True
+    ioc_type: Optional[str] = None
+    verdict: Optional[str] = None
+    collection_version: str = DEFAULT_COLLECTION_VERSION
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _validate_score(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("Similarity score must be numeric")
+        fval = float(value)
+        if math.isnan(fval) or math.isinf(fval):
+            raise ValueError("Similarity score must be finite")
+        return fval
+
+
+class RAGRetrievalResult(BaseModel):
+    """
+    Bounded retrieval result containing strictly source-attributed knowledge evidence.
+    Never generates natural-language incident conclusions or remediation commands.
+    """
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    status: RAGRetrievalStatusEnum
+    collection_name: Optional[str] = None
+    query_length: int = Field(default=0, ge=0)
+    top_k_requested: int = Field(default=0, ge=0)
+    result_count: int = Field(default=0, ge=0)
+    results: List[RAGRetrievedChunk] = Field(default_factory=list)
+    embedding_provider: Optional[str] = None
+    embedding_model: Optional[str] = None
+    error_message: Optional[str] = Field(default=None, max_length=256)
+    duration_ms: float = Field(default=0.0, ge=0.0)
+    schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
