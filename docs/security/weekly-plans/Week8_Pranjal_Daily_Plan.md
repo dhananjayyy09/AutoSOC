@@ -1,12 +1,12 @@
 # AutoSOC — Week 8 Daily Implementation Plan (Pranjal: Threat Intelligence, IOC Processing, MITRE ATT&CK & Security QA)
 
-**Status:** `DAYS_50_51_COMPLETED | DAYS_52_56_PLANNED` *(Phase 2 Accepted Baseline: `develop` `fe20e93` merging `integration/day48-49` `71c17c6`)*
+**Status:** `DAYS_50_53_COMPLETED | DAYS_54_56_PLANNED` *(Integrated Day 50–51 Baseline: `develop` @ `33064e4` merging `integration/day50-51` `ebb2a33`; Accepted Phase 2 Baseline: `fe20e93`)*
 **Owner:** Pranjal (Cybersecurity Pipeline, Threat Intelligence, IOC Processing, MITRE Mapping & Security Evaluation)
 **Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77)* | Week 8 *(Days 50–56)*
-**Active Branch:** `feature/pranjal/day50-51` *(branched from accepted baseline `develop` @ `fe20e93`; Phase 2 formally completed & accepted)*
-**Previous Phase Reference:** [day48-49_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day48-49_pranjal_implementation_report.md)
+**Active Branch:** `feature/pranjal/day52-53` *(branched cleanly from `develop` @ `33064e4`; zero commits/pushes)*
+**Previous Reports:** [day50-51_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day50-51_pranjal_implementation_report.md) | [day50-51_integration_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day50-51_integration_report.md) | [day52-53_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day52-53_pranjal_implementation_report.md)
 
-> **Scope & Roadmap Discipline:** Week 8 spans **Days 50–56** inside **Phase 3 (Threat Intelligence and Knowledge Layer)**. Days 50–51 are implemented and verified offline; Days 52–56 below define the planned Week 8 progression subject to maintainer review and central integration gates, with **zero** Phase 4+ capabilities (ML scoring activation, SHAP, autonomous containment/SOAR, Neo4j graph orchestration, or live unconfigured TI feeds) introduced prematurely.
+> **Scope & Roadmap Discipline:** Week 8 spans **Days 50–56** inside **Phase 3 (Threat Intelligence and Knowledge Layer)**. Days 50–51 are integrated at `develop @ 33064e4`, and Days 52–53 are implemented and verified on `feature/pranjal/day52-53`; Days 54–56 remain planned ahead without introducing any Phase 4+ capabilities (ML scoring activation, SHAP, autonomous containment/SOAR, LLM triage, Neo4j graph orchestration, live web scraping, or unapproved migrations).
 
 ---
 
@@ -42,26 +42,22 @@ Following formal maintainer acceptance of Phase 2 (`Days 22–49`, ending at `fe
   3. Implemented offline deterministic MITRE knowledge ingestion & bounded STIX 2.1 Enterprise bundle parser in [knowledge.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/mitre/knowledge.py) (`MitreAttackKnowledgeBase`, `ingest_stix_bundle`, `validate_technique_ids`) covering all `14` Enterprise tactics and parent + sub-technique validation against AutoSOC's Sigma rule ATT&CK IDs.
   4. Created deterministic synthetic fixture & adversarial test suite [test_day50_51_ioc_mitre_knowledge.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day50_51_ioc_mitre_knowledge.py) and ran full focused + Phase 2 regression verification.
 
-### Day 52 — Threat-Report & Curated SOC Playbook Knowledge Contracts (`PLANNED — PENDING MAINTAINER APPROVAL`)
-- **Objective:** Extend Pranjal's Day 50–51 source inventory by formalizing validation, chunking, and sanitization contracts for the `verified_threat_reports_playbooks` source category (`STRUCTURED_MARKDOWN_JSON`).
-- **Planned Tasks:**
-  1. Define typed schema contracts for curated incident-response playbooks and vetted DFIR threat advisories (authoritative source provenance, versioning, referenced ATT&CK IDs validated via `MitreAttackKnowledgeBase`, and referenced IOCs validated via `canonicalize_ioc_record`).
-  2. Enforce bounded section chunking with `content_sha256`, `is_untrusted_data=True`, HTML/script/credential stripping, and prompt-injection tagging prior to any vector storage.
-  3. Build deterministic offline fixture playbooks (e.g., LSASS Credential Dump `T1003.001`, PowerShell Staging `T1059.001`, DNS Tunneling/DGA `T1071.004`/`T1568.002`) with unit tests verifying invalid/hallucinated ATT&CK IDs inside playbooks fail validation cleanly (`REQ-OUTPUT-004`).
-- **Dependencies:** Accepted Day 50–51 TI/MITRE foundation.
-- **Explicit Exclusions:** Live web scraping, arbitrary external PDF uploads without sandboxed parser controls, LLM summarization/execution, SOAR playbook auto-execution.
+### Day 52 — Threat-Report & Curated SOC Playbook Knowledge Contracts (`COMPLETED`)
+- **Objective:** Extend `APPROVED_TI_SOURCE_INVENTORY` for `verified_threat_reports_playbooks` (`STRUCTURED_MARKDOWN_JSON`) with typed validation, hierarchical section chunking, untrusted-data neutralization, and deterministic offline synthetic fixtures reusing canonical IOC/MITRE/Knowledge contracts.
+- **Implementation Delivered:**
+  1. Added `sanitize_untrusted_markdown_text` and `validate_curated_reference_url` in [threat_sanitization.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/threat_sanitization.py) (re-exported cleanly via [_security_utils.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/_security_utils.py)), preserving multiline forensic paragraphs while stripping HTML/script blocks, event handlers, Bidi/control chars, neutralizing fenced shell blocks/`$(...)`/backtick command strings into passive evidence blocks, redacting secrets line-by-line, and tagging prompt injections (`is_untrusted_data=True`).
+  2. Implemented [playbook_contracts.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/playbook_contracts.py): `PlaybookProvenance`, `PlaybookExternalReference`, `PlaybookSectionInput`/`PlaybookSectionRecord` (strict monotonic `section_order` & `level`/`parent_section_id` hierarchy checks), `CuratedThreatPlaybookInput`/`CuratedThreatPlaybookRecord` (`source_version`, `license_info`, `tlp_marking`, `content_sha256` digest check, `MitreAttackKnowledgeBase` `REQ-OUTPUT-004` technique validation, canonical `canonicalize_ioc_record` IOC validation, zero `is_untrusted_data=False` bypass), `CuratedPlaybookCorpusService` with secret-scrubbed `QuarantinedPlaybookRecord` and duplicate `content_sha256` rejection, and `chunk_curated_playbook` adapting DJ's `chunker._compute_spans` into canonical `KnowledgeChunk` + `PlaybookSectionChunkMeta` records.
+  3. Built `DEFAULT_SYNTHETIC_PLAYBOOK_FIXTURES` (LSASS Credential Dump `T1003.001`, PowerShell Staging `T1059.001`/`T1105`, DNS Tunneling/DGA `T1071.004`/`T1568.002`) using exclusively RFC 2606/5737 synthetic indicators and defensive triage guidance; updated `verified_threat_reports_playbooks` status (`READY_FIXTURE`) and `CanonicalIOCRecord.to_knowledge_document(..., source_version)` in [knowledge_contracts.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/knowledge_contracts.py).
+- **Tests Verified:** Day 52 suite inside [test_day52_53_playbook_rag_security.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day52_53_playbook_rag_security.py) verified fixture load/digest parity, deterministic chunking, `REQ-OUTPUT-004` rejections, invalid IOCs/private-IP guard, missing provenance, timestamp order, size ceilings, hierarchy errors, duplicate digests, script/secret/injection sanitization, and DJ `KnowledgeIngestionService` deduplication.
+- **Limitations & Dependencies:** Live web scraping, arbitrary PDF ingestion, SOAR execution, and database migrations `014+` remain excluded (`KNOWLEDGE_RAG_ENABLED=False`, `TI_FEED_INGESTION_ENABLED=False`).
 
-### Day 53 — Qdrant RAG Chunk Provenance & Prompt-Injection Security Validation (`PLANNED — PENDING MAINTAINER APPROVAL`)
-- **Objective:** Verify end-to-end security boundaries between Pranjal's validated TI/MITRE/playbook chunks and DJ's Day 52+ Qdrant RAG indexing/retrieval layer.
-- **Planned Tasks:**
-  1. Coordinate contract validation tests verifying DJ's Qdrant payload indexing preserves `ThreatIntelKnowledgeChunkContract`, `MitreKnowledgeChunkContract`, and `QdrantPayloadFilterContract` (`source_id`, `source_version`, `ingested_at`, `content_sha256`, `exclude_expired`, `is_untrusted_data`).
-  2. Author adversarial RAG poisoning & injection security tests verifying:
-     - Embedded prompt-injection instructions inside IOC comments, MISP attributes, or ATT&CK descriptions remain flagged as untrusted passive data across chunking & retrieval.
-     - Forbidden raw telemetry keys (`raw_payload`, `raw_event`) and secrets (`Bearer`, API keys) cannot pass into vector payloads or retrieval diagnostics.
-     - Expired IOCs (`is_expired=True`) and revoked ATT&CK techniques (`revoked=True`) are excluded by default filter policies.
-  3. Run isolated local integration check against `QdrantService` once DJ lands Qdrant collection initialization.
-- **Dependencies:** DJ's Day 52–53 Qdrant indexing & storage PR/branch.
-- **Explicit Exclusions:** Building a competing `QdrantService`, autonomous LLM agent reasoning, or unapproved external embedding API calls.
+### Day 53 — Qdrant RAG Chunk Provenance & Prompt-Injection Security Validation (`COMPLETED`)
+- **Objective:** Verify end-to-end security boundaries between validated TI/MITRE/playbook chunks and DJ's Qdrant indexing/retrieval layer (`app.knowledge`) without building a competing vector store or calling any LLM.
+- **Implementation & Validation Delivered:**
+  1. Enhanced `QdrantPayloadFilterContract` in [knowledge_contracts.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/knowledge_contracts.py) with strict boolean `exclude_revoked=True`, `is_operational_filter_safe()`, and complete `to_rag_filter()` mapping (`threat_playbook`, `vendor_advisory`, `detection_guidance`, `ioc_type`, `verdict`, `exclude_expired`, `exclude_revoked`).
+  2. Implemented Day 53 boundary verifiers `assess_qdrant_payload_security(...)`, `contains_raw_secret_pattern(...)`, and `evaluate_retrieval_operational_status(...)` in [playbook_contracts.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/playbook_contracts.py), verifying full Qdrant payload provenance (`chunk_id`, `document_id`, `domain`, `source_id`, `source_version`, `collected_at`, `content_sha256`, `mitre_tactics`, `mitre_techniques`, `is_untrusted_data=True`, `is_expired`, `revoked`).
+  3. Executed adversarial poisoning tests across all `6` untrusted vectors (IOC comments, MISP attributes, STIX 2.1 ATT&CK descriptions, playbook sections, threat-report metadata, external reference descriptions) through all `7` pipeline stages, verified zero secret/telemetry leakage across validation errors, quarantine records, `caplog`, Qdrant payloads, and retrieval diagnostics, verified conservative expiry/revocation/missing-expiry behavior, and ran controlled isolated live Qdrant round-trips (`127.0.0.1:6333`, ephemeral collection `autosoc_pranjal_day53_*` cleaned up afterward).
+- **Limitations & Dependencies:** Coordinated notes recorded for DJ (`storage.py` line 405 checks `raw_payload`/`raw_event` and strips extra credential keys via `RAGRetrievedChunk` rather than explicitly checking all `FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS`, plus `payload.get("is_expired", False)` on raw payload decode) and Shreyash (`MitreAttackTechniqueRecord` optional `deprecated`/`revoked`/`is_untrusted_data` fields); Ollama daemon remains unavailable on host (`KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"`).
 
 ### Day 54 — Read-Only Detection / Alert TI & ATT&CK Context Correlation Validation (`PLANNED — PENDING MAINTAINER APPROVAL`)
 - **Objective:** Validate offline deterministic read-only matching between AutoSOC detections/alerts (`DetectionResult` / `Alert`) and Pranjal's ingested TI/MITRE knowledge base without altering Phase 2 detection or dedup behavior.
@@ -126,18 +122,19 @@ Following formal maintainer acceptance of Phase 2 (`Days 22–49`, ending at `fe
 
 ---
 
-## 6. Execution Log & Test Evidence *(Updated Through Day 51)*
+## 6. Execution Log & Test Evidence *(Updated Through Day 53)*
 
-- **Implemented Scope Verification Status:** `DAYS_50_51_COMPLETED` | `DAYS_52_56_PLANNED` (not yet implemented/executed)
-- **Python Compilation:** `.\.venv\Scripts\python.exe -m compileall -q app tests` -> exit code `0`
-- **Focused Day 50–51 Suite:** `.\.venv\Scripts\python.exe -m pytest tests/test_day50_51_ioc_mitre_knowledge.py -v -rs --tb=short` -> **`38 passed` (`0` failed, `0` skipped) in `12.07s`** *(hermetic offline synthetic/STIX 2.1/MISP JSON fixtures; zero live external network calls)*
-- **TI & Enrichment Regression Suite:** `.\.venv\Scripts\python.exe -m pytest tests/test_day50_51_ioc_mitre_knowledge.py tests/test_enrichment.py tests/test_enrichment_foundation.py tests/test_threat_intelligence_day10.py tests/test_ti_provider_contract.py tests/test_ti_reliability_day11.py tests/test_day15_ti_reliability.py -q -rs --tb=short` -> **`112 passed` (`0` failed, `0` skipped) in `28.86s`**
-- **Sigma, Normalization & Phase 2 Closure Regressions:** `.\.venv\Scripts\python.exe -m pytest tests/test_normalization.py tests/test_day34_parsers_normalization.py tests/test_day38_sigma_config_loader_factory.py tests/test_day39_detection_results_sigma_api.py tests/test_day42_week6_verification.py tests/test_day46_alert_pipeline_security_audit.py tests/test_day47_incident_auth_search_conservation_security.py tests/test_day48_49_phase2_security_closure.py -q -rs --tb=short` -> **`125 passed` (`0` failed, `0` skipped) in `231.14s`**
-- **Workspace Cleanliness:** `git diff --check` -> exit code `0`
-- **Day 50–51 Completion Report:** [day50-51_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day50-51_pranjal_implementation_report.md)
+- **Implemented Scope Verification Status:** `DAYS_50_53_COMPLETED` | `DAYS_54_56_PLANNED` (not yet implemented)
+- **Python Compilation:** `.\backend\.venv\Scripts\python.exe -m compileall -q backend/app backend/tests` -> Exit `0`
+- **Dedicated Day 52–53 Suite:** `.\backend\.venv\Scripts\python.exe -m pytest backend/tests/test_day52_53_playbook_rag_security.py -v -rs --tb=short` -> **`12 passed` (`0` failed, `0` skipped, `11` `httpx` warnings) in `8.37s`** *(includes live Qdrant round-trip against `127.0.0.1:6333`; `collections: []` verified clean afterward)*
+- **Combined Day 50–53 TI/MITRE/Knowledge Suites (`4` files):** `.\backend\.venv\Scripts\python.exe -m pytest backend/tests/test_day52_53_playbook_rag_security.py backend/tests/test_day50_51_knowledge_ti_contracts.py backend/tests/test_day50_51_ioc_mitre_knowledge.py backend/tests/test_day50_51_central_integration_contracts.py -v -rs --tb=short` -> **`61 passed` (`0` failed, `0` skipped, `30` `httpx` warnings) in `16.54s`**
+- **TI, Enrichment, Sigma, Normalization & Phase 2 Security Closure Suite (`14` files):** -> **`199 passed` (`0` failed, `0` skipped) in `280.87s (0:04:40)`**
+- **Full Backend Regression Suite:** `.\backend\.venv\Scripts\python.exe -m pytest backend/tests -q -rs --tb=short` -> **`1073 passed` (`0` failed, `0` skipped, `30` `httpx` warnings) in `935.55s (0:15:35)`**
+- **Infrastructure & Feature-Flag Verification:** `.\backend\.venv\Scripts\python.exe backend/verify.py` (`Postgres: True 129.38ms`, `Redis: True 1.12ms`, `Qdrant: True 8.92ms`, `Kafka: True 2.68ms`); `git diff --check` Exit `0`.
+- **Implementation Reports:** [day50-51_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day50-51_pranjal_implementation_report.md) | [day52-53_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day52-53_pranjal_implementation_report.md)
 
 ---
 
-## 7. Immediate Next Step (Day 52–53 Advisory Only)
+## 7. Immediate Next Step *(Day 54–55 Advisory Only)*
 
-Proceed to **Day 52–53** above upon maintainer approval of Day 50–51: deliver `verified_threat_reports_playbooks` advisory/playbook sanitization & chunking validation contracts and coordinate Qdrant chunk provenance & prompt-injection boundary security verification with DJ and Shreyash.
+Upon review of Day 52–53, recommend advancing to **Day 54** (read-only offline correlation bridging `DetectionResult` / `Alert` observables & ATT&CK tags to validated TI/MITRE/Playbook knowledge without modifying Phase 2 detection/dedup hashes) and **Day 55** (expiration/revocation lifecycle transitions, multi-source conflict stress fixtures, and alignment with DJ's `014+` query interfaces & Shreyash's frontend DTO contracts).
