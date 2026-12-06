@@ -343,3 +343,21 @@ npx jest --runInBand --no-cache
 - Full Backend Suite (`88` `test_*.py` files): **`996 passed in 827.38s (0:13:47)`** (`0` failed, `0` skipped)
 - Frontend Verification (`npx tsc --noEmit`, `npm run lint`, `npm test -- --runInBand --no-cache`): **Exit `0`**, **`42 passed, 42 total` suites; `462 passed, 462 total` tests** (`0` failed, `0` skipped)
 - Live Services (`verify.py`): `Postgres: True (96.79ms)`, `Redis: True (1.29ms)`, `Qdrant: True (7.62ms)`, `Kafka: True (5.13ms)`; all `5` containers healthy; `pg_database` contains strictly `autosoc_db` (`0` orphaned test DBs); `34` FastAPI routes (`SIGMA_DETECTION_ENABLED = False`, `ALERT_MIN_SEVERITY = 2`); `git diff --check` **Exit `0`**.
+
+---
+
+## Day 48 & Day 49 — Phase 2 Final Security Verification & Closure Readiness *(Completed)*
+
+- **Branch / Baseline:** `feature/pranjal/day48-49` created cleanly from verified accepted Day 46–47 integration baseline `develop` (`4e2eec0`, tree-identical `e260abda279a4d38a1c6dd72e03e62f70d36e325` with `integration/day46-47` `3fa503a` atop `4d686ec`). Uncommitted working tree preserved (`0` commits, `0` pushes, `0` merges).
+- **Detailed Implementation & Closure Report:** [day48-49_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day48-49_pranjal_implementation_report.md)
+- **Code Hardening Applied (`1` backend compatibility/integrity fix):**
+  - [backend/app/incidents/repository.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/incidents/repository.py#L201-L405): Added `_sync_linked_active_incident` inside `group_alert_into_incident` so that when an already-linked Alert expands via out-of-order arrival or severity escalation in `deduplicated` mode, active (`new` / `investigating`) linked Incidents synchronize monotonic `severity`, `first_seen = min(...)`, `last_seen = max(...)` (bounded by `window_seconds = 900` under `fixed_first_seen`), `affected_hosts`, `affected_users`, `event_ids`, `mitre_tactics`, and `mitre_techniques` without incrementing `alert_count` and while keeping terminal/frozen Incidents (`contained`, `closed`, `false_positive`) immutable.
+- **Security Closure Test Suite Added (`1` file, `4` tests on isolated PG + live Redis):**
+  - [backend/tests/test_day48_49_phase2_security_closure.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day48_49_phase2_security_closure.py): Live end-to-end orchestration (`Ingestion -> Normalization -> Detection -> DetectionResult Persistence -> Alert Eligibility -> AlertService -> IncidentService -> ?since= Polling`), `32`-event benign corpus (`0` detections/alerts/incidents), malformed XML & malicious synthetic inert fixtures, out-of-order + severity escalation Incident sync vs terminal `closed` freeze, stale valid-UUID Redis cache repair, failed Redis write PG durability, `event_timestamp=None` fallback chain, concurrent `5`-Alert / `6`-worker Incident convergence, `40` Sigma + `4` `DET-*` rule families + invalid YAML fault isolation + `64` ceiling (`65`th rejected) + `6` retained telemetry gaps, and cross-developer RBAC/Audit/OCC/`404` route checks.
+- **Post-Edit Execution Log (`feature/pranjal/day48-49`):**
+  - `compileall -q app tests`: **Exit `0`**
+  - Day 46–49 Combined Security Suites (`4` files): **`22 passed in 89.98s (0:01:29)`** (`0` failed, `0` skipped)
+  - Focused Phase 2 Security, Sigma, Normalization, Concurrency & Live Kafka Regression (`26` files): **`340 passed in 337.14s (0:05:37)`** (`0` failed, `0` skipped)
+  - Full Backend Suite (`90` `test_*.py` files): **`1008 passed in 804.16s (0:13:24)`** (`0` failed, `0` skipped)
+  - Live Infrastructure (`verify.py`): `Postgres: True (104.76ms)`, `Redis: True (0.95ms)`, `Qdrant: True (7.49ms)`, `Kafka: True (2.07ms)`; PG DB list strictly `autosoc_db` (`0` leftover test DBs, `12` Phase 1–2 tables); Redis `autosoc:dedup:alert:*` empty (`0` leaked keys); all `10` Project-Owner Decisions & `6` retained telemetry limitations preserved intact.
+- **Phase 2 Readiness Status:** **`CONDITIONALLY_READY_FOR_PHASE2_CENTRAL_CLOSURE`** *(pending central Day 48–49 integration across DJ/Pranjal/Shreyash and explicit Project-Owner Decisions `#1–#10` sign-off before production auth/mutation rollout or Day 50 Phase 3 start).*
