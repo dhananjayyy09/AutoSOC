@@ -30,6 +30,7 @@ import shutil
 import sys
 import uuid
 
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
 
@@ -548,10 +549,35 @@ def test_security_behavior_injection_pagination_leakage_and_rbac_posture() -> No
     assert safe_wild.search == "powershell%_' OR 1=1--"
     assert IncidentQueryParams(search="%_\\").search == "%_\\"
 
-    # 4. Unauthorized mutation / RBAC posture check: app.auth empty stub, zero unauthenticated /alerts or /incidents routes
+    # 4. Unauthorized mutation / RBAC posture check: auth & ws routes remain unmounted while mounted Week 7 routes fail closed with 401
     mounted_paths = {getattr(route, "path", "") for route in autosoc_main.app.routes}
-    for protected_prefix in ("/api/v1/alerts", "/api/v1/incidents", "/api/v1/stats/pipeline", "/api/v1/auth", "/ws"):
-        assert not any(path.startswith(protected_prefix) for path in mounted_paths)
+    for unmounted_prefix in ("/api/v1/auth", "/ws"):
+        assert not any(path.startswith(unmounted_prefix) for path in mounted_paths)
+    assert not any(
+        getattr(route, "path", "").startswith("/api/v1/incidents")
+        and "PATCH" in (getattr(route, "methods", None) or set())
+        for route in autosoc_main.app.routes
+    )
+    unauth_client = TestClient(autosoc_main.app)
+    probe_id = str(uuid.uuid4())
+    for protected_get in (
+        "/api/v1/alerts",
+        f"/api/v1/alerts/{probe_id}",
+        "/api/v1/incidents",
+        f"/api/v1/incidents/{probe_id}",
+        "/api/v1/stats/pipeline",
+    ):
+        resp = unauth_client.get(
+            protected_get,
+            headers={"Authorization": "Bearer forged-token", "X-Role": "admin"},
+        )
+        assert resp.status_code == 401
+    resp_patch = unauth_client.patch(
+        f"/api/v1/alerts/{probe_id}/status",
+        json={"status": "acknowledged"},
+        headers={"Authorization": "Bearer forged-token", "X-Role": "admin"},
+    )
+    assert resp_patch.status_code == 401
 
 
 def test_retained_telemetry_gaps_and_40_rule_pagination_boundary() -> None:

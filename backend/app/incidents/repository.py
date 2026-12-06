@@ -33,6 +33,7 @@ from app.core.logging import sanitize_log_text
 from app.events.models import NormalizedEvent
 from app.events.query_contract import SortOrderEnum, escape_like_pattern
 from app.events.validation import _UUID_V4_CANONICAL_RE
+from app.incidents.grouping import aggregate_incident_severity
 from app.incidents.models import (
     IncidentAlertRecord,
     IncidentLifecycleHistoryRecord,
@@ -223,8 +224,16 @@ async def group_alert_into_incident(
             "Cannot group alert lacking deterministic rule_family"
         )
 
-    alert_ts = (alert.last_seen or alert.first_seen or alert.created_at).astimezone(
-        timezone.utc
+    alert_ts = (alert.last_seen or alert.first_seen or alert.created_at)
+    if alert_ts.tzinfo is None:
+        alert_ts = alert_ts.replace(tzinfo=timezone.utc)
+    else:
+        alert_ts = alert_ts.astimezone(timezone.utc)
+    alert_first_raw = alert.first_seen or alert_ts
+    alert_first_dt = (
+        alert_first_raw.replace(tzinfo=timezone.utc)
+        if alert_first_raw.tzinfo is None
+        else alert_first_raw.astimezone(timezone.utc)
     )
 
     dialect_name = (
@@ -285,13 +294,30 @@ async def group_alert_into_incident(
         candidates = list((await session.scalars(candidates_stmt)).all())
         matched: Optional[IncidentRecord] = None
         for inc in candidates:
-            anchor_dt = (
-                inc.first_seen
-                if anchor_policy == IncidentGroupingAnchorPolicy.FIXED_FIRST_SEEN
-                else inc.last_seen
+            inc_first = (
+                inc.first_seen.replace(tzinfo=timezone.utc)
+                if inc.first_seen.tzinfo is None
+                else inc.first_seen.astimezone(timezone.utc)
             )
-            if is_within_incident_grouping_window(
-                anchor_dt, alert_ts, window_seconds=window_seconds
+            inc_last = (
+                inc.last_seen.replace(tzinfo=timezone.utc)
+                if inc.last_seen.tzinfo is None
+                else inc.last_seen.astimezone(timezone.utc)
+            )
+            if anchor_policy == IncidentGroupingAnchorPolicy.FIXED_FIRST_SEEN:
+                if not is_within_incident_grouping_window(
+                    inc_first, alert_ts, window_seconds=window_seconds
+                ):
+                    continue
+                span_seconds = (
+                    max(inc_last, alert_ts).timestamp()
+                    - min(inc_first, alert_first_dt).timestamp()
+                )
+                if span_seconds <= float(window_seconds):
+                    matched = inc
+                    break
+            elif is_within_incident_grouping_window(
+                inc_last, alert_ts, window_seconds=window_seconds
             ):
                 matched = inc
                 break
@@ -304,7 +330,9 @@ async def group_alert_into_incident(
 
         if matched is not None:
             matched.alert_count = int(matched.alert_count) + 1
-            matched.severity = max(int(matched.severity), int(db_alert.severity))
+            matched.severity = aggregate_incident_severity(
+                int(matched.severity), int(db_alert.severity)
+            )
             matched.affected_hosts = _merge_unique_bounded(
                 matched.affected_hosts or [], [canonical_host], limit=256
             )

@@ -4228,8 +4228,6 @@ export function buildAlertsQueryString(params: AlertQueryParams = {}): string {
   appendValidSeverityQueryParam(searchParams, "severity", params.severity);
   appendValidSeverityQueryParam(searchParams, "min_severity", params.min_severity);
   appendSafeStringQueryParam(searchParams, "host", params.host, MAX_HOST_LENGTH);
-  appendSafeStringQueryParam(searchParams, "source_ip", params.source_ip, MAX_IP_LENGTH);
-  appendSafeStringQueryParam(searchParams, "destination_ip", params.destination_ip, MAX_IP_LENGTH);
   if (
     params.rule_id &&
     !UNSAFE_CONTROL_CHAR_RE.test(params.rule_id) &&

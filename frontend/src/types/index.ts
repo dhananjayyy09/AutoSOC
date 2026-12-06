@@ -847,9 +847,8 @@ export interface AlertDetailResponse extends AlertResponse {
 }
 
 /**
- * Validated query parameters planned for GET /api/v1/alerts.
- * Matches `backend/app/alerts/schemas.py::AlertQueryParams` including `since` cursor.
- * @provisional Pending cross-developer policy lock and route wiring.
+ * Validated query parameters matching `backend/app/alerts/schemas.py::AlertQueryParams`
+ * (`extra="forbid"`), including incremental `?since=` cursor.
  */
 export interface AlertQueryParams {
   limit?: number;
@@ -858,8 +857,6 @@ export interface AlertQueryParams {
   severity?: number;
   min_severity?: number;
   host?: string;
-  source_ip?: string;
-  destination_ip?: string;
   rule_id?: string;
   detector_id?: string;
   rule_family?: string;
