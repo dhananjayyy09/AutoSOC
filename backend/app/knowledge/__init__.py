@@ -45,6 +45,9 @@ from app.knowledge.contracts import (
     compute_content_sha256,
     compute_deterministic_chunk_id,
     compute_deterministic_document_id,
+    contains_forbidden_knowledge_keys,
+    evaluate_retrieved_chunk_operational_eligibility,
+    find_forbidden_knowledge_key,
 )
 from app.knowledge.embeddings import (
     DeterministicFixtureEmbeddingAdapter,
@@ -109,6 +112,9 @@ __all__ = [
     "compute_content_sha256",
     "compute_deterministic_chunk_id",
     "compute_deterministic_document_id",
+    "contains_forbidden_knowledge_keys",
+    "evaluate_retrieved_chunk_operational_eligibility",
+    "find_forbidden_knowledge_key",
     "inspect_embedding_compatibility",
     "validate_embedding_vectors",
 ]

@@ -64,7 +64,7 @@ export function MitreTechniqueDetailPanel({
                 {tactic}
               </Badge>
             ))}
-            {technique.revoked && (
+            {technique.revoked === true && (
               <Badge
                 variant="outline"
                 className="border-red-500/40 bg-red-500/10 font-mono text-[11px] text-red-300"
@@ -72,7 +72,7 @@ export function MitreTechniqueDetailPanel({
                 Revoked
               </Badge>
             )}
-            {technique.deprecated && (
+            {technique.deprecated === true && (
               <Badge
                 variant="outline"
                 className="border-amber-500/40 bg-amber-500/10 font-mono text-[11px] text-amber-300"
@@ -80,12 +80,27 @@ export function MitreTechniqueDetailPanel({
                 Deprecated
               </Badge>
             )}
-            {technique.is_untrusted_data && (
+            {(technique.revoked === null || technique.deprecated === null) && (
+              <Badge
+                variant="outline"
+                className="border-slate-500/40 bg-slate-500/10 font-mono text-[11px] text-slate-300"
+              >
+                Lifecycle Status Unknown
+              </Badge>
+            )}
+            {technique.is_untrusted_data !== false ? (
               <Badge
                 variant="outline"
                 className="border-slate-500/40 bg-slate-500/10 text-[11px] text-slate-300"
               >
                 Untrusted External Data
+              </Badge>
+            ) : (
+              <Badge
+                variant="outline"
+                className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-300"
+              >
+                Provenance Flag False (Verify Source)
               </Badge>
             )}
           </div>

@@ -648,7 +648,7 @@ export function MitreExplorerDashboard({
                               <TableRow key={`${tech.technique_id}-${tech.sub_technique_id ?? "root"}`}>
                                 <TableCell className="font-mono text-xs">
                                   <div>{displayId}</div>
-                                  {tech.revoked && (
+                                  {tech.revoked === true && (
                                     <Badge
                                       variant="outline"
                                       className="mt-1 border-red-500/40 bg-red-500/10 text-[10px] text-red-300"
@@ -656,12 +656,20 @@ export function MitreExplorerDashboard({
                                       Revoked
                                     </Badge>
                                   )}
-                                  {tech.deprecated && (
+                                  {tech.deprecated === true && (
                                     <Badge
                                       variant="outline"
                                       className="mt-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300"
                                     >
                                       Deprecated
+                                    </Badge>
+                                  )}
+                                  {(tech.revoked === null || tech.deprecated === null) && (
+                                    <Badge
+                                      variant="outline"
+                                      className="mt-1 border-slate-500/40 bg-slate-500/10 text-[10px] text-slate-300"
+                                    >
+                                      Lifecycle Status Unknown
                                     </Badge>
                                   )}
                                 </TableCell>

@@ -22,6 +22,11 @@ import re
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from app.core.logging import sanitize_log_text
+from app.core.threat_sanitization import (
+    FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS,
+    evaluate_retrieved_chunk_operational_eligibility,
+    find_forbidden_knowledge_key,
+)
 from app.events.schemas import PYDANTIC_V2, BaseModel, Field
 from app.events.validation import ValidationErrorCategory, ValidationIssue, has_unsafe_control_chars
 from app.mitre.contracts import (
@@ -45,7 +50,6 @@ from app.threat_intelligence.knowledge_contracts import (
     ThreatIntelSourceFormatEnum,
     canonicalize_ioc_record,
 )
-from app.threat_intelligence.schemas import contains_forbidden_ti_keys
 
 if PYDANTIC_V2:
     from pydantic import ConfigDict, field_validator, model_validator
@@ -66,23 +70,7 @@ MAX_PLAYBOOK_TITLE_LENGTH = 256
 MAX_PLAYBOOK_SUMMARY_LENGTH = 2048
 MAX_PLAYBOOK_REF_DESC_LENGTH = 512
 
-_FORBIDDEN_PLAYBOOK_KEYS: FrozenSet[str] = frozenset(
-    {
-        "raw_payload",
-        "raw_event",
-        "api_key",
-        "apikey",
-        "secret",
-        "secret_key",
-        "token",
-        "access_token",
-        "refresh_token",
-        "password",
-        "credentials",
-        "authorization",
-        "private_key",
-    }
-)
+_FORBIDDEN_PLAYBOOK_KEYS: FrozenSet[str] = FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS
 
 _SAFE_PLAYBOOK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
 _SAFE_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
@@ -153,23 +141,8 @@ class PlaybookValidationError(ValueError):
 
 
 def _contains_forbidden_keys_deep(obj: Any) -> Optional[str]:
-    """Recursively detect forbidden raw-telemetry or credential keys cleanly."""
-    if contains_forbidden_ti_keys(obj):
-        return "raw_payload/raw_event"
-    if isinstance(obj, dict):
-        for raw_key, val in obj.items():
-            key_norm = str(raw_key).strip().lower()
-            if key_norm in _FORBIDDEN_PLAYBOOK_KEYS:
-                return key_norm
-            nested = _contains_forbidden_keys_deep(val)
-            if nested:
-                return nested
-    elif isinstance(obj, (list, tuple)):
-        for item in obj:
-            nested = _contains_forbidden_keys_deep(item)
-            if nested:
-                return nested
-    return None
+    """Recursively detect forbidden raw-telemetry or credential keys via shared core helper."""
+    return find_forbidden_knowledge_key(obj)
 
 
 def _require_strict_int(value: Any, *, field_name: str, minimum: int, maximum: int) -> int:
@@ -1291,17 +1264,15 @@ def assess_qdrant_payload_security(payload: Any) -> List[str]:
 def evaluate_retrieval_operational_status(chunk: Any) -> Tuple[bool, Optional[str]]:
     """
     Determine conservatively whether a retrieved Qdrant chunk is eligible as active
-    operational intelligence rather than expired/revoked historical evidence.
+    operational intelligence rather than expired/revoked/incomplete historical evidence.
     """
-    if chunk.is_untrusted_data is not True:
-        return False, "Missing or tampered is_untrusted_data=True invariant"
-    if chunk.is_expired is True:
-        return False, "Historical expired IOC/knowledge evidence excluded from active intelligence"
-    if chunk.revoked is True:
-        return False, "Revoked ATT&CK/knowledge entry excluded from active intelligence"
-    if not chunk.source_id or not chunk.collected_at:
-        return False, "Missing required source attribution"
-    return True, None
+    return evaluate_retrieved_chunk_operational_eligibility(
+        is_expired=getattr(chunk, "is_expired", None),
+        revoked=getattr(chunk, "revoked", None),
+        is_untrusted_data=getattr(chunk, "is_untrusted_data", None),
+        source_id=getattr(chunk, "source_id", None),
+        collected_at=getattr(chunk, "collected_at", None),
+    )
 
 
 # ---------------------------------------------------------------------------

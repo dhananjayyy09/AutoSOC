@@ -1925,10 +1925,10 @@ export interface ThreatIntelIocRecord {
   first_seen?: string | null;
   last_seen?: string | null;
   expires_at?: string | null;
-  is_expired?: boolean;
+  is_expired?: boolean | null;
   is_private_or_reserved?: boolean | null;
   reserved_guard_applied?: boolean;
-  is_untrusted_data?: boolean;
+  is_untrusted_data?: boolean | null;
   is_synthetic_fixture?: boolean;
   validation_state?: string | null;
   validation_warnings: ThreatIntelValidationWarning[];
@@ -2009,11 +2009,11 @@ export interface MitreAttackTechniqueRecord {
   platforms: string[];
   data_sources: string[];
   source_version?: string | null;
-  deprecated: boolean;
-  revoked: boolean;
+  deprecated: boolean | null;
+  revoked: boolean | null;
   source_id?: string | null;
   source_provenance?: string | null;
-  is_untrusted_data: boolean;
+  is_untrusted_data: boolean | null;
   external_references: MitreExternalReference[];
   related_ioc_count?: number | null;
   related_ioc_ids: string[];
@@ -2102,9 +2102,11 @@ export interface RagRetrievedChunkRecord {
   tags: string[];
   collected_at: string;
   source_version?: string | null;
-  is_expired: boolean;
-  revoked: boolean;
-  is_untrusted_data: boolean;
+  is_expired: boolean | null;
+  revoked: boolean | null;
+  is_untrusted_data: boolean | null;
+  is_operational_eligible?: boolean;
+  operational_status_reason?: string | null;
   ioc_type?: string | null;
   verdict?: string | null;
 }

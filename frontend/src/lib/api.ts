@@ -5853,8 +5853,55 @@ function parseStrictUnitConfidenceField(
   return { ok: true, value: obj.confidence };
 }
 
+const FORBIDDEN_KNOWLEDGE_KEYS: ReadonlySet<string> = new Set([
+  "raw_payload",
+  "raw_event",
+  "api_key",
+  "apikey",
+  "secret",
+  "secret_key",
+  "token",
+  "access_token",
+  "refresh_token",
+  "password",
+  "credentials",
+  "authorization",
+  "private_key",
+]);
+
 function hasForbiddenKeys(obj: Record<string, unknown>): boolean {
   return Object.keys(obj).some((k) => FORBIDDEN_OBJECT_KEYS.has(k));
+}
+
+function hasForbiddenPayloadKeysDeep(obj: unknown, depth = 0): boolean {
+  if (depth > MAX_METADATA_SANITIZE_DEPTH) return false;
+  if (Array.isArray(obj)) {
+    return obj.some((item) => hasForbiddenPayloadKeysDeep(item, depth + 1));
+  }
+  if (!isPlainJsonObject(obj)) return false;
+  for (const key of Object.keys(obj)) {
+    const normalized = key.trim().toLowerCase();
+    if (FORBIDDEN_OBJECT_KEYS.has(key) || FORBIDDEN_KNOWLEDGE_KEYS.has(normalized)) {
+      return true;
+    }
+    if (hasForbiddenPayloadKeysDeep(obj[key], depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseOptionalStrictBooleanField(
+  obj: Record<string, unknown>,
+  key: string
+): { ok: true; value: boolean | null } | { ok: false } {
+  if (!(key in obj) || obj[key] === undefined || obj[key] === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof obj[key] !== "boolean") {
+    return { ok: false };
+  }
+  return { ok: true, value: obj[key] };
 }
 
 function parseStrictPositiveIntQueryValue(
@@ -6434,6 +6481,12 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
           )
         : [];
 
+  const isExpiredCheck = parseOptionalStrictBooleanField(raw, "is_expired");
+  const isUntrustedCheck = parseOptionalStrictBooleanField(raw, "is_untrusted_data");
+  if (!isExpiredCheck.ok || !isUntrustedCheck.ok) {
+    return null;
+  }
+
   return {
     ioc_id: iocId,
     ioc_type: iocType,
@@ -6455,13 +6508,12 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
     first_seen: firstSeenTs.value,
     last_seen: lastSeenTs.value,
     expires_at: expiresTs.value,
-    is_expired: typeof raw.is_expired === "boolean" ? raw.is_expired : false,
+    is_expired: isExpiredCheck.value,
     is_private_or_reserved:
       typeof raw.is_private_or_reserved === "boolean" ? raw.is_private_or_reserved : null,
     reserved_guard_applied:
       typeof raw.reserved_guard_applied === "boolean" ? raw.reserved_guard_applied : false,
-    is_untrusted_data:
-      typeof raw.is_untrusted_data === "boolean" ? raw.is_untrusted_data : true,
+    is_untrusted_data: isUntrustedCheck.value,
     is_synthetic_fixture:
       typeof raw.is_synthetic_fixture === "boolean" ? raw.is_synthetic_fixture : undefined,
     validation_state: sanitizeSafeIdentifierField(raw.validation_state, 64) ?? null,
@@ -6765,8 +6817,7 @@ export function normalizeMitreTacticRecord(raw: unknown): MitreAttackTacticRecor
  * Preserves platforms, revoked/deprecated flags, provenance, and strict IOC type/confidence checks.
  */
 export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqueRecord | null {
-  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const techniqueId = normalizeMitreTechniqueIdParam(raw.technique_id ?? raw.id);
   const name = sanitizeSafeDisplayText(raw.name, 200);
   if (!techniqueId || !name) return null;
@@ -6841,6 +6892,13 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
       ? [{ source_name: "mitre-attack", external_id: techniqueId, url: raw.external_reference }]
       : [];
 
+  const deprecatedCheck = parseOptionalStrictBooleanField(raw, "deprecated");
+  const revokedCheck = parseOptionalStrictBooleanField(raw, "revoked");
+  const isUntrustedCheck = parseOptionalStrictBooleanField(raw, "is_untrusted_data");
+  if (!deprecatedCheck.ok || !revokedCheck.ok || !isUntrustedCheck.ok) {
+    return null;
+  }
+
   return {
     technique_id: techniqueId,
     sub_technique_id: subTechniqueId,
@@ -6857,12 +6915,11 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
     platforms: sanitizeBoundedDisplayStringList(raw.platforms, 32, 64),
     data_sources: sanitizeBoundedDisplayStringList(raw.data_sources, 64, 128),
     source_version: sanitizeSafeDisplayText(raw.source_version, 64),
-    deprecated: typeof raw.deprecated === "boolean" ? raw.deprecated : false,
-    revoked: typeof raw.revoked === "boolean" ? raw.revoked : false,
+    deprecated: deprecatedCheck.value,
+    revoked: revokedCheck.value,
     source_id: sourceId,
     source_provenance: sourceProvenance,
-    is_untrusted_data:
-      typeof raw.is_untrusted_data === "boolean" ? raw.is_untrusted_data : true,
+    is_untrusted_data: isUntrustedCheck.value,
     external_references: normalizeMitreExternalReferences(rawExtRefs),
     related_ioc_count: relatedIocCount,
     related_ioc_ids: sanitizeBoundedDisplayStringList(raw.related_ioc_ids, 256, 64),
@@ -7154,8 +7211,7 @@ export function normalizeKnowledgeCollectionStatus(
  * @provisional Pending DJ Week 8 Day 55 knowledge retrieval endpoint mount.
  */
 export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRecord | null {
-  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const statusRaw = sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase();
   if (!statusRaw || !VALID_RAG_STATUSES.has(statusRaw as RagRetrievalStatus)) {
     return null;
@@ -7177,8 +7233,7 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
   const results: RagRetrievedChunkRecord[] = [];
   if (Array.isArray(raw.results)) {
     for (const item of raw.results.slice(0, 50)) {
-      if (!isPlainJsonObject(item) || hasForbiddenKeys(item)) return null;
-      if ("raw_payload" in item || "raw_event" in item) return null;
+      if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) return null;
       const chunkId = sanitizeSafeIdentifierField(item.chunk_id, 128);
       const docId = sanitizeSafeIdentifierField(item.document_id, 128);
       const sourceId = sanitizeSafeIdentifierField(item.source_id, 64);
@@ -7207,6 +7262,26 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
       }
       const hasRawUri = typeof item.source_uri === "string" && item.source_uri.trim().length > 0;
       const safeUri = validateSafeExternalHttpUrl(item.source_uri);
+      const isExpiredCheck = parseOptionalStrictBooleanField(item, "is_expired");
+      const revokedCheck = parseOptionalStrictBooleanField(item, "revoked");
+      const isUntrustedCheck = parseOptionalStrictBooleanField(item, "is_untrusted_data");
+      const eligibleCheck = parseOptionalStrictBooleanField(item, "is_operational_eligible");
+      if (
+        !isExpiredCheck.ok ||
+        !revokedCheck.ok ||
+        !isUntrustedCheck.ok ||
+        !eligibleCheck.ok
+      ) {
+        return null;
+      }
+      const computedEligible =
+        eligibleCheck.value !== null
+          ? eligibleCheck.value
+          : Boolean(
+              isUntrustedCheck.value === true &&
+                isExpiredCheck.value === false &&
+                revokedCheck.value === false
+            );
       results.push({
         chunk_id: chunkId,
         document_id: docId,
@@ -7226,9 +7301,11 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
         tags: sanitizeBoundedDisplayStringList(item.tags, 32, 64),
         collected_at: collectedCheck.value,
         source_version: sanitizeSafeDisplayText(item.source_version, 32),
-        is_expired: typeof item.is_expired === "boolean" ? item.is_expired : false,
-        revoked: typeof item.revoked === "boolean" ? item.revoked : false,
-        is_untrusted_data: typeof item.is_untrusted_data === "boolean" ? item.is_untrusted_data : true,
+        is_expired: isExpiredCheck.value,
+        revoked: revokedCheck.value,
+        is_untrusted_data: isUntrustedCheck.value,
+        is_operational_eligible: computedEligible,
+        operational_status_reason: sanitizeSafeDisplayText(item.operational_status_reason, 256),
         ioc_type: normalizeCanonicalIocType(item.ioc_type),
         verdict: sanitizeSafeIdentifierField(item.verdict, 32)?.toLowerCase() ?? null,
       });

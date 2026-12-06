@@ -35,11 +35,11 @@ from app.knowledge.contracts import (
     QdrantCollectionConfig,
     RAGMetadataFilter,
     RAGRetrievedChunk,
+    find_forbidden_knowledge_key,
 )
 from app.knowledge.embeddings import validate_embedding_vectors
 from app.services.qdrant_client import QdrantService, qdrant_service
 from app.threat_intelligence.provider_contract import _scrub_secret_text
-from app.threat_intelligence.schemas import contains_forbidden_ti_keys
 
 _DISTANCE_MAP = {
     EmbeddingDistanceEnum.COSINE: qm.Distance.COSINE,
@@ -705,14 +705,21 @@ class QdrantKnowledgeStore:
         client = self._require_client()
         timeout = self._effective_timeout(timeout_seconds)
 
-        points = [
-            qm.PointStruct(
-                id=chunk.chunk_id,
-                vector=vec,
-                payload=chunk.to_qdrant_payload(),
+        points = []
+        for chunk, vec in zip(chunks, validated_vecs):
+            payload = chunk.to_qdrant_payload()
+            bad_key = find_forbidden_knowledge_key(payload)
+            if bad_key is not None:
+                raise KnowledgeValidationError(
+                    f"Forbidden raw telemetry or credential key blocked before Qdrant upsert: {bad_key}"
+                )
+            points.append(
+                qm.PointStruct(
+                    id=chunk.chunk_id,
+                    vector=vec,
+                    payload=payload,
+                )
             )
-            for chunk, vec in zip(chunks, validated_vecs)
-        ]
 
         upserted = 0
         try:
@@ -757,6 +764,7 @@ class QdrantKnowledgeStore:
         client = self._require_client()
         timeout = self._effective_timeout(timeout_seconds)
         qdrant_filter = _build_qdrant_filter(filters)
+        effective = filters or RAGMetadataFilter()
 
         try:
             hits = await asyncio.wait_for(
@@ -784,9 +792,10 @@ class QdrantKnowledgeStore:
             payload = getattr(point, "payload", None)
             if not isinstance(payload, dict):
                 continue
-            if contains_forbidden_ti_keys(payload):
+            bad_key = find_forbidden_knowledge_key(payload)
+            if bad_key is not None:
                 raise KnowledgeValidationError(
-                    "Forbidden raw telemetry or credential key returned in Qdrant payload"
+                    f"Forbidden raw telemetry or credential key returned in Qdrant payload: {bad_key}"
                 )
             try:
                 domain_val = KnowledgeDomainEnum(str(payload.get("domain", "")))
@@ -809,15 +818,23 @@ class QdrantKnowledgeStore:
                     tags=list(payload.get("tags") or []),
                     collected_at=str(payload["collected_at"]),
                     source_version=payload.get("source_version"),
-                    is_expired=bool(payload.get("is_expired", False)),
-                    revoked=bool(payload.get("revoked", False)),
-                    is_untrusted_data=bool(payload.get("is_untrusted_data", True)),
+                    is_expired=payload.get("is_expired"),
+                    revoked=payload.get("revoked"),
+                    is_untrusted_data=payload.get("is_untrusted_data"),
                     ioc_type=payload.get("ioc_type"),
                     verdict=payload.get("verdict"),
                     collection_version=str(
                         payload.get("collection_version") or DEFAULT_COLLECTION_VERSION
                     ),
                 )
+                if effective.exclude_expired and chunk.is_expired is not False:
+                    continue
+                if effective.exclude_revoked and chunk.revoked is not False:
+                    continue
+                if (effective.exclude_expired or effective.exclude_revoked) and (
+                    chunk.is_untrusted_data is not True
+                ):
+                    continue
                 results.append(chunk)
             except Exception as exc:
                 raise KnowledgeValidationError(

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-from typing import Any, List, Optional, Tuple
+from typing import Any, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from app.alerts.dedup_contract import AlertContractValidationError, parse_alert_utc_timestamp
@@ -373,3 +373,83 @@ def normalize_tag_list(
             seen.add(tag)
             result.append(tag)
     return result
+
+
+FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
+    {
+        "raw_payload",
+        "raw_event",
+        "api_key",
+        "apikey",
+        "secret",
+        "secret_key",
+        "token",
+        "access_token",
+        "refresh_token",
+        "password",
+        "credentials",
+        "authorization",
+        "private_key",
+    }
+)
+
+
+def find_forbidden_knowledge_key(obj: Any) -> Optional[str]:
+    """
+    Recursively inspect dicts/lists/tuples/sets (case-insensitive keys) for forbidden
+    raw-telemetry or credential keys. Returns only the normalized offending key name
+    (never secret values), or None when clean.
+    """
+    if isinstance(obj, dict):
+        for raw_key, val in obj.items():
+            key_norm = str(raw_key).strip().lower()
+            if key_norm in FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS:
+                return key_norm
+            nested = find_forbidden_knowledge_key(val)
+            if nested is not None:
+                return nested
+    elif isinstance(obj, (list, tuple, set)):
+        for item in obj:
+            nested = find_forbidden_knowledge_key(item)
+            if nested is not None:
+                return nested
+    return None
+
+
+def contains_forbidden_knowledge_keys(obj: Any) -> bool:
+    """Return True when obj contains any forbidden raw-telemetry or credential key."""
+    return find_forbidden_knowledge_key(obj) is not None
+
+
+def evaluate_retrieved_chunk_operational_eligibility(
+    *,
+    is_expired: Optional[bool],
+    revoked: Optional[bool],
+    is_untrusted_data: Optional[bool],
+    source_id: Optional[str],
+    collected_at: Optional[str],
+) -> Tuple[bool, Optional[str]]:
+    """
+    Conservatively evaluate whether a retrieved knowledge chunk satisfies active
+    operational intelligence requirements. Missing (`None`) expiry/revocation flags
+    or missing/False `is_untrusted_data` are NEVER promoted to active eligibility.
+    """
+    if is_untrusted_data is not True:
+        return False, "Missing or tampered is_untrusted_data=True invariant"
+    if is_expired is True:
+        return False, "Historical expired IOC/knowledge evidence excluded from active intelligence"
+    if is_expired is not False:
+        return False, (
+            "Missing or unverified expiry metadata (is_expired) excludes entry "
+            "from active intelligence"
+        )
+    if revoked is True:
+        return False, "Revoked ATT&CK/knowledge entry excluded from active intelligence"
+    if revoked is not False:
+        return False, (
+            "Missing or unverified revocation metadata (revoked) excludes entry "
+            "from active intelligence"
+        )
+    if not source_id or not collected_at:
+        return False, "Missing required source attribution"
+    return True, None

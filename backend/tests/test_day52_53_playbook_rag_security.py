@@ -864,8 +864,8 @@ def test_forbidden_telemetry_and_secret_redaction_across_all_5_surfaces(caplog):
         with pytest.raises(KnowledgeValidationError, match="Forbidden"):
             await store.search_chunks(cfg, [0.1] * 64)
 
-        # Even if a compromised backend returns extra credential keys alongside valid fields,
-        # RAGRetrievedChunk strips unallowlisted keys cleanly AND assess_qdrant_payload_security flags the raw payload
+        # Compromised backend returning forbidden credential keys in payload fails closed
+        # in QdrantKnowledgeStore.search_chunks AND assess_qdrant_payload_security without leaking secret values
         cred_point = SimpleNamespace(
             id="pt-cred-1",
             score=0.88,
@@ -873,10 +873,14 @@ def test_forbidden_telemetry_and_secret_redaction_across_all_5_surfaces(caplog):
         )
         assert any("authorization" in v for v in assess_qdrant_payload_security(cred_point.payload))
         fake_client.search = AsyncMock(return_value=[cred_point])
+        with pytest.raises(KnowledgeValidationError, match="authorization") as exc_info:
+            await store.search_chunks(cfg, [0.1] * 64)
+        assert "SuperSecretBearer98765" not in str(exc_info.value)
         adapter = DeterministicFixtureEmbeddingAdapter(vector_size=64)
         rag = RAGRetrievalService(store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True)
         res = await rag.retrieve(RAGQueryRequest(query="secret test", top_k=3))
-        assert res.status == RAGRetrievalStatusEnum.SUCCESS
+        assert res.status == RAGRetrievalStatusEnum.ERROR
+        assert res.results == []
         serialized_res = json.dumps(res.model_dump(mode="json"))
         for sec in secrets:
             assert sec not in serialized_res
