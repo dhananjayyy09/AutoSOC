@@ -181,6 +181,7 @@ export function useRealtimeAlerts(
   const onUpdatedRef = React.useRef(options.onAlertsUpdated)
   const initialAlertsRef = React.useRef(options.initialAlerts)
   const connectionStateRef = React.useRef<RealtimeConnectionState>(connectionState)
+  const prevCursorScopeRef = React.useRef<string>(cursorScopeKey)
 
   React.useEffect(() => {
     enabledRef.current = enabled
@@ -375,12 +376,22 @@ export function useRealtimeAlerts(
   React.useEffect(() => {
     clearScheduledTimer()
     abortInFlight()
-    cursorSinceRef.current = options.initialSinceIso ?? null
+    if (prevCursorScopeRef.current !== cursorScopeKey) {
+      prevCursorScopeRef.current = cursorScopeKey
+      cursorSinceRef.current = options.initialSinceIso ?? null
+    }
 
     if (!enabled || isPaused) {
       return
     }
     if (deferInitialPoll) {
+      if (
+        hasSucceededRef.current &&
+        connectionStateRef.current !== "unauthorized" &&
+        connectionStateRef.current !== "unavailable"
+      ) {
+        setConnectionState("live")
+      }
       scheduleNextTick(baseIntervalMs)
       return () => {
         clearScheduledTimer()
@@ -392,7 +403,7 @@ export function useRealtimeAlerts(
       clearScheduledTimer()
       abortInFlight()
     }
-  }, [enabled, deferInitialPoll, baseIntervalMs, isPaused, filterKey, options.initialSinceIso, executePoll, scheduleNextTick, clearScheduledTimer, abortInFlight])
+  }, [enabled, deferInitialPoll, baseIntervalMs, isPaused, cursorScopeKey, options.initialSinceIso, executePoll, scheduleNextTick, clearScheduledTimer, abortInFlight])
 
   const effectiveConnectionState: RealtimeConnectionState =
     !enabled || isPaused ? "paused" : connectionState

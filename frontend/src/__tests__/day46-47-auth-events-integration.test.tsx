@@ -336,6 +336,11 @@ describe("Day 46 Alerts 409 Auto-Refresh & Day 47 Incident Read-Only Posture", (
       expect(fetchDetailSpy).toHaveBeenCalledTimes(2)
     })
     expect(initialDetail.status).toBe("open")
+
+    // Returning to queue must reflect server-refreshed "Acknowledged" status immediately
+    await user.click(screen.getByRole("button", { name: /back to alerts/i }))
+    expect(await screen.findByText("Suspicious Encoded PowerShell on wkst-01")).toBeInTheDocument()
+    expect(screen.getAllByText(/^Acknowledged$/i).length).toBeGreaterThanOrEqual(1)
   })
 
   it("keeps IncidentsDashboard read-only with distinct 401 Sign In and 403 Access Denied states", async () => {
@@ -522,6 +527,53 @@ describe("Day 47 Realtime Polling Burst Limit, Overlap & 401/403 Halt", () => {
       jest.advanceTimersByTime(20000)
     })
     expect(getSpy).toHaveBeenCalledTimes(7)
+    unmount()
+  })
+
+  it("preserves ?since= cursor and restores live state across enabled toggles with deferInitialPoll", async () => {
+    const getSpy = jest.spyOn(ApiClient, "get").mockResolvedValue({
+      items: [],
+      count: 0,
+      total: 0,
+      limit: 100,
+      offset: 0,
+      has_more: false,
+    })
+
+    const seededAlert = makeWireAlert({
+      updated_at: "2026-12-06T12:10:00Z",
+    }) as unknown as AlertResponse
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useRealtimeAlerts({
+          enabled,
+          deferInitialPoll: true,
+          baseIntervalMs: 10_000,
+        }),
+      { initialProps: { enabled: true } }
+    )
+
+    act(() => {
+      result.current.seedAlerts([seededAlert])
+    })
+    expect(result.current.cursorSince).toBe("2026-12-06T12:09:58.000Z")
+    expect(result.current.connectionState).toBe("live")
+
+    // Inspect alert -> disables polling temporarily; Back to Alerts -> re-enables with deferInitialPoll
+    rerender({ enabled: false })
+    expect(result.current.connectionState).toBe("paused")
+    rerender({ enabled: true })
+
+    expect(result.current.cursorSince).toBe("2026-12-06T12:09:58.000Z")
+    expect(result.current.connectionState).toBe("live")
+
+    await act(async () => {
+      jest.advanceTimersByTime(10_000)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(getSpy).toHaveBeenCalledTimes(1)
+    expect(getSpy.mock.calls[0][0]).toContain("since=2026-12-06T12%3A09%3A58.000Z")
     unmount()
   })
 })

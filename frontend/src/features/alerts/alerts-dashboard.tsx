@@ -312,6 +312,11 @@ export function AlertsDashboard({
     }, []),
   })
 
+  const upsertLocalAlertRef = React.useRef(realtime.upsertLocalAlert)
+  React.useEffect(() => {
+    upsertLocalAlertRef.current = realtime.upsertLocalAlert
+  }, [realtime.upsertLocalAlert])
+
   const buildApiParams = React.useCallback((state: AlertsFilterState): AlertQueryParams => {
     const parsedSeverity = state.severity ? Number(state.severity) : undefined
     const parsedMinSeverity = state.min_severity ? Number(state.min_severity) : undefined
@@ -441,6 +446,17 @@ export function AlertsDashboard({
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
         setSelectedAlert(detail)
         setDetailError(null)
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((item) =>
+                  item.alert_id === detail.alert_id ? { ...item, ...detail } : item
+                ),
+              }
+            : prev
+        )
+        upsertLocalAlertRef.current(detail)
       } catch (err) {
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
         if (err instanceof ApiError && err.status === 404) {
@@ -508,6 +524,17 @@ export function AlertsDashboard({
         setLoadedDetailId(selectedAlertId)
         setDetailError(null)
         setIsDetailLoading(false)
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((item) =>
+                  item.alert_id === detail.alert_id ? { ...item, ...detail } : item
+                ),
+              }
+            : prev
+        )
+        upsertLocalAlertRef.current(detail)
       })
       .catch((err) => {
         if (controller.signal.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) {
