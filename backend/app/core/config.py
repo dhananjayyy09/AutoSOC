@@ -500,6 +500,7 @@ class Settings(BaseSettings):
 
     # Phase 3 Threat Intelligence Feeds & Knowledge / Qdrant RAG Foundation (Week 8 Day 50-51 - disabled by default)
     TI_FEED_INGESTION_ENABLED: bool = False
+    TI_PERSISTENCE_ENABLED: bool = False
     KNOWLEDGE_RAG_ENABLED: bool = False
     KNOWLEDGE_QDRANT_COLLECTION: str = "autosoc_knowledge_v1"
     KNOWLEDGE_COLLECTION_VERSION: str = "1.0.0"
@@ -516,7 +517,12 @@ class Settings(BaseSettings):
     KNOWLEDGE_RAG_TOP_K_DEFAULT: int = Field(default=5, ge=1, le=20)
     KNOWLEDGE_RAG_TOP_K_MAX: int = Field(default=20, ge=1, le=50)
 
-    @field_validator("TI_FEED_INGESTION_ENABLED", "KNOWLEDGE_RAG_ENABLED", mode="before")
+    @field_validator(
+        "TI_FEED_INGESTION_ENABLED",
+        "TI_PERSISTENCE_ENABLED",
+        "KNOWLEDGE_RAG_ENABLED",
+        mode="before",
+    )
     @classmethod
     def _validate_phase3_knowledge_bools(cls, value: object) -> bool:
         if isinstance(value, bool):

@@ -27,6 +27,7 @@ from app.knowledge.contracts import (
 )
 from app.knowledge.embeddings import build_embedding_adapter
 from app.knowledge.storage import QdrantKnowledgeStore
+from app.threat_intelligence.provider_contract import _scrub_secret_text
 
 
 class RAGRetrievalService:
@@ -162,7 +163,7 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=str(exc)[:256] or "Knowledge retrieval timed out",
+                error_message=_scrub_secret_text(str(exc))[:256] or "Knowledge retrieval timed out",
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
         except (EmbeddingUnavailableError, KnowledgeStorageUnavailableError) as exc:
@@ -175,7 +176,7 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=str(exc)[:256] or "Knowledge retrieval service unavailable",
+                error_message=_scrub_secret_text(str(exc))[:256] or "Knowledge retrieval service unavailable",
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
         except (EmbeddingDimensionMismatchError, KnowledgeValidationError) as exc:
@@ -188,7 +189,7 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=str(exc)[:256] or type(exc).__name__,
+                error_message=_scrub_secret_text(str(exc))[:256] or type(exc).__name__,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
         except Exception as exc:

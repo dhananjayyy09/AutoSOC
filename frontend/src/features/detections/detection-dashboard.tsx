@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { Info, ShieldAlert } from "lucide-react"
 import { PageContainer } from "@/components/layout/page-container"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -40,6 +41,12 @@ import {
   updateDetectionStatus,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
+import {
+  buildDetectionsHref,
+  buildReturnToLabel,
+  validateSafeInternalReturnPath,
+  type DetectionsUrlState,
+} from "@/navigation/phase3-navigation"
 import type {
   DetectionLifecycleHistoryEntry,
   DetectionResponse,
@@ -88,12 +95,26 @@ function parseTimestampMs(raw?: string | null): number | null {
   return Number.isNaN(ms) ? null : ms
 }
 
-export function DetectionDashboard() {
-  const [activeTab, setActiveTab] = React.useState<DetectionWorkspaceTab>("legacy")
-  const [listSnapshot, setListSnapshot] = React.useState<DetectionListSnapshot>(INITIAL_LIST_SNAPSHOT)
-  const [listFilters, setListFilters] = React.useState<DetectionListFilterState>(
-    DEFAULT_DETECTION_LIST_FILTERS
+export interface DetectionDashboardProps {
+  initialUrlState?: DetectionsUrlState
+  urlQueryKey?: string
+  onUrlPathSync?: (nextHref: string) => void
+}
+
+export function DetectionDashboard({
+  initialUrlState,
+  urlQueryKey,
+  onUrlPathSync,
+}: DetectionDashboardProps = {}) {
+  const safeReturnTo = validateSafeInternalReturnPath(initialUrlState?.returnTo ?? null)
+  const [activeTab, setActiveTab] = React.useState<DetectionWorkspaceTab>(
+    () => initialUrlState?.tab ?? "legacy"
   )
+  const [listSnapshot, setListSnapshot] = React.useState<DetectionListSnapshot>(INITIAL_LIST_SNAPSHOT)
+  const [listFilters, setListFilters] = React.useState<DetectionListFilterState>(() => ({
+    ...DEFAULT_DETECTION_LIST_FILTERS,
+    ...(initialUrlState?.rule_id ? { appliedRuleId: initialUrlState.rule_id } : {}),
+  }))
   const [listRefreshTrigger, setListRefreshTrigger] = React.useState(0)
 
   const [rules, setRules] = React.useState<DetectionRuleSummary[]>([])
@@ -138,9 +159,14 @@ export function DetectionDashboard() {
   const [resultDetailErrorCorrelationId, setResultDetailErrorCorrelationId] = React.useState<
     string | null
   >(null)
-  const [resultsFilters, setResultsFilters] = React.useState<DetectionResultsFilterState>(
-    DEFAULT_DETECTION_RESULTS_FILTERS
-  )
+  const [resultsFilters, setResultsFilters] = React.useState<DetectionResultsFilterState>(() => ({
+    ...DEFAULT_DETECTION_RESULTS_FILTERS,
+    ...(initialUrlState?.detector_id ? { detector_id: initialUrlState.detector_id } : {}),
+    ...(initialUrlState?.source_event_id ? { source_event_id: initialUrlState.source_event_id } : {}),
+  }))
+
+  const lastSyncedHrefRef = React.useRef<string | null>(null)
+  const appliedDeepLinkKeyRef = React.useRef<string | null>(null)
 
   const isMountedRef = React.useRef(true)
   const rulesRequestCounterRef = React.useRef(0)
@@ -648,6 +674,53 @@ export function DetectionDashboard() {
     setResultDetailErrorCorrelationId(null)
   }, [])
 
+  React.useEffect(() => {
+    if (!initialUrlState) return
+    const key = `${initialUrlState.tab}|${initialUrlState.detectionId ?? ""}|${initialUrlState.resultId ?? ""}|${initialUrlState.rule_id}`
+    if (appliedDeepLinkKeyRef.current === key) return
+    appliedDeepLinkKeyRef.current = key
+    if (initialUrlState.detectionId) {
+      void loadDetectionDetail(initialUrlState.detectionId)
+    } else if (initialUrlState.tab === "results" && initialUrlState.resultId) {
+      void loadDetectionResultDetail(initialUrlState.resultId)
+    }
+  }, [initialUrlState, loadDetectionDetail, loadDetectionResultDetail])
+
+  React.useEffect(() => {
+    if (!onUrlPathSync) return
+    const nextHref = buildDetectionsHref({
+      tab: activeTab,
+      ruleId: initialUrlState?.rule_id || listFilters.appliedRuleId || null,
+      detectorId: resultsFilters.detector_id || null,
+      detectionId: selectedDetectionId,
+      resultId: selectedResultId,
+      returnTo: safeReturnTo,
+    })
+    lastSyncedHrefRef.current = nextHref
+    onUrlPathSync(nextHref)
+  }, [
+    onUrlPathSync,
+    activeTab,
+    initialUrlState?.rule_id,
+    listFilters.appliedRuleId,
+    resultsFilters.detector_id,
+    selectedDetectionId,
+    selectedResultId,
+    safeReturnTo,
+  ])
+
+  React.useEffect(() => {
+    if (!initialUrlState || urlQueryKey === undefined) return
+    const incomingHref = urlQueryKey ? `/detections?${urlQueryKey}` : "/detections"
+    if (lastSyncedHrefRef.current === incomingHref) return
+    setActiveTab(initialUrlState.tab)
+    if (initialUrlState.detectionId) {
+      void loadDetectionDetail(initialUrlState.detectionId)
+    } else if (initialUrlState.tab === "results" && initialUrlState.resultId) {
+      void loadDetectionResultDetail(initialUrlState.resultId)
+    }
+  }, [initialUrlState, urlQueryKey, loadDetectionDetail, loadDetectionResultDetail])
+
   const kpiMetrics = React.useMemo(() => {
     const res = listSnapshot.result
     if (listSnapshot.error || !res) {
@@ -753,6 +826,29 @@ export function DetectionDashboard() {
       title="Deterministic Detections"
       description="Inspect persisted deterministic detection findings, manage analyst triage lifecycle states, review registered rules, and run controlled evaluation."
     >
+      {(safeReturnTo || (initialUrlState?.invalidParams.length ?? 0) > 0) && (
+        <div className="space-y-2">
+          {safeReturnTo && (
+            <div className="rounded-md border bg-muted/20 px-3 py-2 text-xs">
+              <Link
+                href={safeReturnTo}
+                className="font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {buildReturnToLabel(safeReturnTo)}
+              </Link>
+            </div>
+          )}
+          {(initialUrlState?.invalidParams.length ?? 0) > 0 && (
+            <div
+              role="alert"
+              className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+            >
+              Ignored invalid URL query parameters: {initialUrlState?.invalidParams.join(", ")}.
+            </div>
+          )}
+        </div>
+      )}
+
       <div
         role="tablist"
         aria-label="Detection workspace sections"
@@ -854,7 +950,7 @@ export function DetectionDashboard() {
           role="tabpanel"
           aria-labelledby="detection-tab-sigma"
         >
-          <SigmaCatalogPanel />
+          <SigmaCatalogPanel initialRuleId={initialUrlState?.rule_id ?? null} />
         </div>
       )}
 

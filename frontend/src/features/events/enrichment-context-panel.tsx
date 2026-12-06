@@ -1,12 +1,17 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { AlertTriangle, RotateCcw, Shield, Sparkles } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/empty-state"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { sanitizeFailureCategory } from "@/lib/api"
+import {
+  buildThreatIntelHref,
+  extractSafeIocDeepLinkTarget,
+} from "@/navigation/phase3-navigation"
 import { EnrichmentStatusBadge } from "./enrichment-status-badge"
 import { ThreatLookupStatusBadge, ThreatVerdictBadge } from "./threat-intel-status-badge"
 import type { EventEnrichmentContext } from "@/types"
@@ -426,6 +431,23 @@ export function EnrichmentContextPanel({
                         orig: {obs.original_value}
                       </div>
                     )}
+                    {(() => {
+                      const safeTarget = extractSafeIocDeepLinkTarget(obs.observable)
+                      return safeTarget ? (
+                        <div className="mt-1">
+                          <Link
+                            href={buildThreatIntelHref({
+                              search: safeTarget.search,
+                              iocType: safeTarget.iocType,
+                              returnTo: "/events",
+                            })}
+                            className="font-sans text-[11px] font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            Lookup in TI
+                          </Link>
+                        </div>
+                      ) : null
+                    })()}
                     {obs.cached === true && (
                       <Badge
                         variant="outline"

@@ -1,14 +1,15 @@
 # AutoSOC — Week 8 Shreyash Implementation Plan (Frontend, Threat Intelligence & MITRE ATT&CK)
 
-- **Document Status:** `DAY 50–53 EXECUTED ON feature/shreyash/day52-53 (CONDITIONAL LIVE INTEGRATION: TI/MITRE ROUTES UNMOUNTED) | DAYS 54–56 PLANNED (NOT STARTED)`
-- **Owner:** Shreyash *(Next.js Frontend, TypeScript Contracts, Threat Intelligence Visualization, MITRE ATT&CK Explorer, Accessibility & Testing)*
-- **Roadmap Phase / Week:** Phase 3 — Threat Intelligence and Knowledge Layer | Week 8, Days 50–56 *(Days 50–53 Executed; Days 54–56 Planned Upcoming Schedule)*
-- **Baseline Verified:** `develop` / `origin/develop` at `33064e4` (`merge: integrate AutoSOC Day 50-51` atop `integration/day50-51` `ebb2a33`, integrating `fe20e93`)
+- **Document Status:** `DAY 50–55 EXECUTED ON feature/shreyash/day54-55 (CONDITIONAL LIVE INTEGRATION: TI/MITRE/KNOWLEDGE ROUTES UNMOUNTED) | DAY 56 PLANNED (NOT STARTED)`
+- **Owner:** Shreyash *(Next.js Frontend, TypeScript Contracts, Threat Intelligence Visualization, MITRE ATT&CK Explorer, Knowledge Base, Accessibility & Testing)*
+- **Roadmap Phase / Week:** Phase 3 — Threat Intelligence and Knowledge Layer | Week 8, Days 50–56 *(Days 50–55 Executed; Day 56 Central Integration & Closure Planned)*
+- **Baseline Verified:** `develop` / `origin/develop` at `c1aebd0` (`merge: integrate AutoSOC Day 52-53`, treating Day 52–53 as `CONDITIONALLY_READY_FOR_ACCEPTANCE`)
 - **Daily / Integration Implementation Records:**
   - [Day50_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day50_Shreyash_Implementation.md) *(Completed)*
   - [Day51_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day51_Shreyash_Implementation.md) *(Completed)*
   - [day52-53_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day52-53_shreyash_implementation_report.md) *(Day 52–53 Combined Implementation Report)*
-  - `Day54`–`Day56` remain planned and unstarted.
+  - [day54-55_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_shreyash_implementation_report.md) *(Day 54–55 Implementation Report)*
+  - `Day56` remains planned and unstarted.
 
 ---
 
@@ -20,7 +21,8 @@
     1. Live mounted backend contracts already in `fe20e93` (`GET /api/v1/events/threat-intelligence/providers`, `GET /api/v1/events/enrichments`, `GET /api/v1/detections/rules/sigma`).
     2. Explicit `@provisional` Phase 3 Week 8 API boundaries (`GET /api/v1/threat-intelligence/sources`, `GET /api/v1/threat-intelligence/iocs`, `GET /api/v1/threat-intelligence/iocs/{ioc_id}`, `GET /api/v1/mitre/tactics`, `GET /api/v1/mitre/techniques`) clearly flagged as pending DJ/Pranjal backend implementation when `404`/`501`.
   - **Days 52–53 (Executed — Conditional Live Integration):** Reconcile `@provisional` TypeScript contracts against merged Day 50–51 backend schemas in `develop @ 33064e4`, tighten bounded query validation/allowlists, verify FastAPI OpenAPI readiness (`30` mounted routes; no TI/MITRE/Knowledge routes mounted yet), harden partial degradation/timeouts/focus restoration across `/threat-intelligence` and `/mitre`, and keep genuine `404` pending states honest without fabricating data.
-  - **Days 54–56 (Planned):** Add read-only deep links from existing Phase 2 routes (`/alerts`, `/incidents`, `/detections`, `/events`), complete Day 55 security/accessibility hardening, and deliver verified Week 8 central integration ready for Week 9 (`Days 57–63`).
+  - **Days 54–55 (Executed — Read-Only Cross-Route Knowledge Navigation & Security/Accessibility Hardening):** Delivered [phase3-navigation.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/navigation/phase3-navigation.ts), Knowledge Base UI ([`/knowledge`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/knowledge/page.tsx)), TI source/IOC deep linking, MITRE ATT&CK deep linking & cross-route links from `/alerts`, `/incidents`, `/detections`, and `/events`, separated Lifecycle (`Active`/`Expired`/`Revoked`/`Deprecated`/`Lifecycle Status Unknown`) vs Trust (`Trusted Provenance` for `is_untrusted_data=false`, `Untrusted External Data`, `Trust Status Unknown`) vs Operational Eligibility (`ProvenanceLifecycleBadges`), deep recursive forbidden-key blocking, `curated://` passive handling, and verified full Jest (`48/48` suites, `499/499` tests), ESLint (`0` errors, `0` warnings), `next build` (`18/18` routes), and headless Edge CDP checks.
+  - **Day 56 (Planned):** Week 8 central integration verification and closure gate before Week 9 (`Days 57–63`).
 - **Phase Boundaries Enforced:** Zero Phase 4 LLM triage summaries/recommended actions/reasoning timelines, zero Phase 5 multi-agent or SOAR controls, zero SHAP plots, and zero Neo4j attack graphs across the entire Week 8 (`Days 50–56`) schedule.
 
 ---
@@ -124,25 +126,31 @@
 
 ---
 
-## 7. Actual Completed Work *(Days 50–53 Executed — Days 54–56 Not Started)*
+## 7. Actual Completed Work *(Days 50–55 Executed — Day 56 Not Started)*
 
 - **Day 50–51 (`develop @ 33064e4`):** Created [Week8_Shreyash_Daily_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week8_Shreyash_Daily_Plan.md), [Day50_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day50_Shreyash_Implementation.md), [Day51_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day51_Shreyash_Implementation.md); implemented Phase 3 contracts & `/threat-intelligence` + `/mitre` UI foundation.
 - **Day 52–53 (`feature/shreyash/day52-53` atop `develop @ 33064e4`):**
   - Reconciled [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts) and [lib/api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) (`normalizeCanonicalIocType` strict rejection, legacy `"hash" -> "file_hash"` & `"ipv4"/"ipv6" -> "ip"`, source provenance & trust/format fields, IOC provenance/warnings/expiration/classification, MITRE platforms/revoked/deprecated/provenance, Knowledge/RAG normalizers, and explicit bounded query validators).
   - Upgraded `KnowledgeSourceStatusPanel`, `IocDetailPanel`, `ThreatIntelDashboard`, `MitreTechniqueDetailPanel`, and `MitreExplorerDashboard` with extended query controls, true partial degradation, timeout `ErrorState` rendering, and deterministic focus restoration on `Escape`/Back.
   - Added [day52-53-contracts-degradation.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day52-53-contracts-degradation.test.tsx) (`7` mocked tests in `1` suite) and [day52-53_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day52-53_shreyash_implementation_report.md).
+- **Day 54–55 (`feature/shreyash/day54-55` atop `develop @ c1aebd0`):**
+  - Added [phase3-navigation.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/navigation/phase3-navigation.ts) (strict ID, MITRE, IOC, open-redirect, secret-param, and `returnTo` validators) outside Python-ignored `lib/` directory.
+  - Added Knowledge Base Explorer (`/knowledge`) with `KnowledgeStatusPanel`, `KnowledgeDocumentDetailPanel`, `KnowledgeExplorerDashboard`, and [sidebar.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/components/layout/sidebar.tsx) navigation entry.
+  - Added shared [provenance-badges.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/threat-intelligence/provenance-badges.tsx) (`ProvenanceLifecycleBadges`, cleanly separating Lifecycle from Trust `is_untrusted_data=false -> Trusted Provenance` and Operational Eligibility) plus `SourceDetailPanel` and URL deep-link sync across `/threat-intelligence`, `/mitre`, `/knowledge`, and `/detections` (`Suspense` + `popstate` + async lookup state).
+  - Wired read-only Phase 3 deep links from `/alerts`, `/incidents`, `/detections` (Detections detail, Results detail, Sigma catalog), and `/events` (Normalized Event & Enrichment Context), rejecting raw command lines / unsafe values from query strings.
+  - Hardened [lib/api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) (`hasForbiddenPayloadKeysDeep`, `resolveSafeAndCuratedSourceUri`, canonical `/api/v1/knowledge/*` & `/api/v1/threat-intelligence/*` & `/api/v1/mitre/*` contracts) and heading/table accessibility (`<h1>`, `<h2>`, `<th scope="col">`, `:focus-visible`).
+  - Added [day54-55-navigation-security-a11y.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day54-55-navigation-security-a11y.test.tsx) and [day54-55_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_shreyash_implementation_report.md).
   - **Verification Observed After Final Edit:**
     - `npx tsc --noEmit`: Exit `0` (`0` errors)
-    - `npm run lint`: Exit `0` (`0` errors, `0` warnings)
-    - Full Jest (`46` suites): `46/46` suites, `489/489` tests passed (`76.663s`; mocked API tests separated from live backend checks; pre-existing `act(...)` warnings only in `day36-week6-readiness.test.tsx`)
-    - `npm run build` (`Next.js 16.4.6` Turbopack): Exit `0`, `17/17` static pages generated
-    - Backend OpenAPI (`app.openapi()`): `3.1.0`, `30` registered paths (`0` TI/MITRE/Knowledge routes mounted)
-    - Unmodified `uvicorn main:app` + `next start` + Edge Chromium `Edg/158.0.4370.61` CDP (with Docker DB services stopped -> `/ready` `503`, `/enrichments` `500` handled gracefully): Exit `0`, `/providers` `200`, `/detections/rules/sigma` `200` (`45 -> 7` rows on `TA0001`), `/mitre?technique=T1059.001` (`1` Sigma row), `/threat-intelligence/*` & `/mitre/*` genuine `404` pending banners, `Tab` focus visible (`matchesFocusVisible: true`), `0` overflow (`1440`/`768`/`390`), `0` runtime exceptions, `0` unexpected console errors.
+    - `npm run lint` (`eslint`): Exit `0` (`0` errors, `0` warnings)
+    - Full Jest (`48` suites, `npx jest --runInBand --no-cache`): `48/48` suites, `499/499` tests passed (`114.825 s`, mocked API tests)
+    - `npm run build` (`Next.js 16.4.6` Turbopack): Exit `0`, `18/18` static pages generated (including `/knowledge`)
+    - Live unmodified `uvicorn main:app` (`127.0.0.1:8000`) + `next start` (`localhost:3000`) via headless Microsoft Edge (`Edg/158.0.4370.61`) CDP: `0` runtime exceptions, `0` horizontal overflow at `1440x900`, `768x1024`, and `390x844`; verified live `200` on mounted routes (`/events/threat-intelligence/providers`, `/events/enrichments`, `/detections/rules/sigma*`, `/events*`), genuine `401` on `/alerts` & `/incidents`, and genuine `404` pending handling on `/threat-intelligence/*`, `/mitre/*`, `/knowledge/*`.
 
 ---
 
-## 8. Execution Gates & Week 9 Handoff Rules *(Days 54–56 Advisory / Upcoming Only — Do Not Implement Until Assigned)*
+## 8. Execution Gates & Week 9 Handoff Rules *(Day 56 Advisory / Upcoming Only — Do Not Implement Until Assigned)*
 
-1. **Contract & Endpoint Gate (Before Removing Pending `404` Banners):** Keep `@provisional` markers and `404`/`501` pending fallbacks until DJ & Pranjal finalize exact path naming and mount live PostgreSQL/Qdrant endpoints.
-2. **Day 54–55 Recommended Progression:** Execute **Day 54** (read-only cross-route deep links from `/alerts`, `/incidents`, `/detections`, and `/events` into `/mitre` and `/threat-intelligence` from backend-returned `mitre_techniques`, `matched_indicators`, and persisted observables) and **Day 55** (expanded XSS/URL/adversarial input, keyboard/ARIA, and responsive QA hardening) plus full-stack live E2E once Docker DBs & Week 8 routes are mounted.
+1. **Contract & Endpoint Gate (Before Removing Pending `404` Banners):** Keep `@provisional` markers and `404`/`501` pending fallbacks until DJ & Pranjal mount live PostgreSQL/Qdrant Phase 3 routes (`/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, `/api/v1/knowledge/*`) on the FastAPI router (`backend/app/api/v1/router.py`).
+2. **Day 56 Verification Gate:** Complete central Week 8 integration check against mounted backend endpoints once DJ/Pranjal branches are integrated, verifying live non-empty TI/MITRE/Knowledge detail views without mocks.
 3. **Phase Boundary & Week 9 Transition (Day 56 -> Day 57):** After Week 8 central integration verification passes on Day 56, Week 9 (`Days 57–63`) continues Phase 3 — Threat Intelligence and Knowledge Layer (e.g., Qdrant semantic/vector knowledge retrieval & threat context views) while keeping Phase 4 LLM triage/reasoning UI and Phase 5 multi-agent/SOAR/attack-graph features out of scope.

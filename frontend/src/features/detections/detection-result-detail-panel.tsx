@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { ArrowLeft, Cpu, ExternalLink, FileCode2, ShieldCheck } from "lucide-react"
+import { ArrowLeft, BookOpen, Cpu, ExternalLink, FileCode2, Shield, ShieldCheck } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -16,7 +16,16 @@ import {
   extractSafeFeatureSnapshotGroups,
   extractSafeRuleProvenance,
   formatSafeDetectionEvidenceValue,
+  normalizeMitreTacticQueryParam,
+  normalizeMitreTechniqueIdParam,
 } from "@/lib/api"
+import {
+  buildKnowledgeHref,
+  buildMitreHref,
+  buildThreatIntelHref,
+  extractSafeIocDeepLinkTarget,
+  type SafeIocDeepLinkTarget,
+} from "@/navigation/phase3-navigation"
 import type { DetectionResult } from "@/types"
 
 interface DetectionResultDetailPanelProps {
@@ -179,21 +188,52 @@ export function DetectionResultDetailPanel({
                 </div>
                 <div>
                   <dt className="font-medium text-muted-foreground">MITRE Tactics</dt>
-                  <dd className="break-words font-mono">
+                  <dd className="mt-0.5 flex flex-wrap gap-1.5 font-mono">
                     {result.mitre_tactics.length > 0
-                      ? result.mitre_tactics
-                          .map((t) => formatSafeDetectionEvidenceValue(t, 64))
-                          .join(", ")
+                      ? result.mitre_tactics.map((t, idx) => {
+                          const safeTactic = normalizeMitreTacticQueryParam(t)
+                          const label = formatSafeDetectionEvidenceValue(t, 64)
+                          return safeTactic ? (
+                            <Link
+                              key={`${t}-${idx}`}
+                              href={buildMitreHref({
+                                tactic: safeTactic,
+                                returnTo: `/detections?tab=results&resultId=${encodeURIComponent(result.detection_id)}`,
+                              })}
+                              className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <Shield className="h-3 w-3" aria-hidden="true" />
+                              <span>{label}</span>
+                            </Link>
+                          ) : (
+                            <span key={`${t}-${idx}`}>{label}</span>
+                          )
+                        })
                       : "—"}
                   </dd>
                 </div>
                 <div>
                   <dt className="font-medium text-muted-foreground">MITRE Techniques</dt>
-                  <dd className="break-words font-mono">
+                  <dd className="mt-0.5 flex flex-wrap gap-1.5 font-mono">
                     {result.mitre_techniques.length > 0
-                      ? result.mitre_techniques
-                          .map((t) => formatSafeDetectionEvidenceValue(t, 64))
-                          .join(", ")
+                      ? result.mitre_techniques.map((t, idx) => {
+                          const safeTech = normalizeMitreTechniqueIdParam(t)
+                          const label = formatSafeDetectionEvidenceValue(t, 64)
+                          return safeTech ? (
+                            <Link
+                              key={`${t}-${idx}`}
+                              href={buildMitreHref({
+                                techniqueId: safeTech,
+                                returnTo: `/detections?tab=results&resultId=${encodeURIComponent(result.detection_id)}`,
+                              })}
+                              className="inline-flex items-center rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[11px] text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {label}
+                            </Link>
+                          ) : (
+                            <span key={`${t}-${idx}`}>{label}</span>
+                          )
+                        })
                       : "—"}
                   </dd>
                 </div>
@@ -330,15 +370,60 @@ export function DetectionResultDetailPanel({
               <h3 className="border-b pb-2 text-sm font-semibold">
                 Evidence &amp; Matched Indicators ({result.evidence.length})
               </h3>
-              {result.matched_indicators.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {result.matched_indicators.map((ind, idx) => (
-                    <Badge key={`${ind}-${idx}`} variant="outline" className="font-mono text-[11px]">
-                      {formatSafeDetectionEvidenceValue(ind, 180)}
-                    </Badge>
-                  ))}
-                </div>
-              )}
+              {result.matched_indicators.length > 0 && (() => {
+                const returnHref = `/detections?tab=results&resultId=${encodeURIComponent(result.detection_id)}`
+                const firstSafeTech =
+                  result.mitre_techniques
+                    .map((t) => normalizeMitreTechniqueIdParam(t))
+                    .find((t): t is string => t !== null) ?? null
+                const firstSafeIoc: SafeIocDeepLinkTarget | null =
+                  result.matched_indicators
+                    .map((ind) => extractSafeIocDeepLinkTarget(ind))
+                    .find((t): t is SafeIocDeepLinkTarget => t !== null) ?? null
+
+                return (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {result.matched_indicators.map((ind, idx) => {
+                        const safeTarget = extractSafeIocDeepLinkTarget(ind)
+                        const label = formatSafeDetectionEvidenceValue(ind, 180)
+                        return safeTarget ? (
+                          <Link
+                            key={`${ind}-${idx}`}
+                            href={buildThreatIntelHref({
+                              search: safeTarget.search,
+                              iocType: safeTarget.iocType,
+                              mitreTechnique: firstSafeTech,
+                              returnTo: returnHref,
+                            })}
+                            className="inline-flex items-center rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            title={`Inspect ${safeTarget.search} in Threat Intelligence`}
+                          >
+                            {label}
+                          </Link>
+                        ) : (
+                          <Badge key={`${ind}-${idx}`} variant="outline" className="font-mono text-[11px]">
+                            {label}
+                          </Badge>
+                        )
+                      })}
+                    </div>
+                    {(firstSafeTech || firstSafeIoc) && (
+                      <Link
+                        href={buildKnowledgeHref({
+                          mitreTechnique: firstSafeTech,
+                          iocRef: firstSafeIoc?.search ?? null,
+                          returnTo: returnHref,
+                        })}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Related Knowledge Docs</span>
+                      </Link>
+                    )}
+                  </div>
+                )
+              })()}
               {result.evidence.length > 0 ? (
                 <div className="max-h-[420px] overflow-auto rounded-md border bg-background">
                   <table className="w-full text-left text-xs">

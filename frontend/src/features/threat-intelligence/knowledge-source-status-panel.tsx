@@ -42,6 +42,8 @@ interface KnowledgeSourceStatusPanelProps {
   isLoadingSources: boolean
   sourcesError: PanelApiFailure | null
   onRetrySources?: () => void
+  onInspectSource?: (source: ThreatIntelSourceRecord) => void
+  onFilterIocsBySource?: (sourceId: string) => void
   providerStatusResult: ThreatIntelProvidersStatusResult | null
   isLoadingProviders: boolean
   providersError: ClassifiedApiError | null
@@ -92,6 +94,8 @@ export function KnowledgeSourceStatusPanel({
   isLoadingSources,
   sourcesError,
   onRetrySources,
+  onInspectSource,
+  onFilterIocsBySource,
   providerStatusResult,
   isLoadingProviders,
   providersError,
@@ -212,6 +216,9 @@ export function KnowledgeSourceStatusPanel({
                     <TableHead>IOC Count</TableHead>
                     <TableHead>Validation &amp; Errors</TableHead>
                     <TableHead>Retry Status</TableHead>
+                    {(onInspectSource || onFilterIocsBySource) && (
+                      <TableHead className="text-right">Details</TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -338,6 +345,35 @@ export function KnowledgeSourceStatusPanel({
                             <div className="text-[11px]">Next: {src.next_retry_at}</div>
                           )}
                         </TableCell>
+                        {(onInspectSource || onFilterIocsBySource) && (
+                          <TableCell className="text-right">
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              {onInspectSource && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  data-focus-restore-key={`source:${src.source_id}`}
+                                  aria-label={`Inspect source ${src.source_id}`}
+                                  onClick={() => onInspectSource(src)}
+                                >
+                                  Source Details
+                                </Button>
+                              )}
+                              {onFilterIocsBySource && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  aria-label={`Filter IOCs from ${src.source_id}`}
+                                  onClick={() => onFilterIocsBySource(src.source_id)}
+                                >
+                                  Filter IOCs
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        )}
                       </TableRow>
                     )
                   })}

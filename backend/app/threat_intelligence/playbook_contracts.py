@@ -1226,10 +1226,18 @@ def contains_raw_secret_pattern(text: Optional[str]) -> bool:
     return any(pat.search(text) for pat in _RAW_SECRET_DETECTION_RE)
 
 
-def assess_qdrant_payload_security(payload: Any) -> List[str]:
+def assess_qdrant_payload_security(
+    payload: Any,
+    *,
+    require_untrusted: bool = True,
+) -> List[str]:
     """
     Verify a raw Qdrant chunk payload dictionary preserves mandatory Day 53 provenance,
-    `is_untrusted_data=True`, strict expiry/revocation flags, and zero forbidden keys/secrets.
+    explicit trust classification (`is_untrusted_data` bool), strict expiry/revocation flags,
+    and zero forbidden keys/secrets.
+    When `require_untrusted=True` (default for untrusted external playbook/TI ingestion),
+    verifies `is_untrusted_data` remains `True`. When `require_untrusted=False`, validates
+    that `is_untrusted_data` is an explicit boolean (`True` or `False`).
     Returns an empty list when compliant, or explicit violation reasons.
     """
     violations: List[str] = []
@@ -1244,8 +1252,11 @@ def assess_qdrant_payload_security(payload: Any) -> List[str]:
     if missing:
         violations.append(f"Missing required provenance keys: {', '.join(missing)}")
 
-    if payload.get("is_untrusted_data") is not True:
-        violations.append("is_untrusted_data must strictly equal boolean True")
+    if require_untrusted:
+        if payload.get("is_untrusted_data") is not True:
+            violations.append("is_untrusted_data must strictly equal boolean True")
+    elif not isinstance(payload.get("is_untrusted_data"), bool):
+        violations.append("is_untrusted_data must be an explicit boolean (cannot be missing or non-bool)")
 
     if not isinstance(payload.get("is_expired"), bool):
         violations.append("is_expired must be an explicit boolean (cannot be missing or non-bool)")

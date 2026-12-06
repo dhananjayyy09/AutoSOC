@@ -756,8 +756,9 @@ def test_adversarial_poisoning_all_6_vectors_persist_untrusted_across_all_7_stag
         assert rag_res.result_count >= 4
         for hit in rag_res.results:
             assert hit.is_untrusted_data is True
+            # External untrusted adversarial playbooks remain passive/historical only (never trusted operational intel)
             ok, reason = evaluate_retrieval_operational_status(hit)
-            assert ok is True and reason is None
+            assert ok is False and reason is not None and "untrusted" in reason.lower()
         # Retrieval diagnostics carry zero secrets and zero instruction execution metadata
         diag_json = json.dumps(rag_res.model_dump(mode="json"))
         assert contains_raw_secret_pattern(diag_json) is False
@@ -946,9 +947,13 @@ def test_expiration_and_revocation_filter_semantics_and_conservative_eligibility
     eligible_rev, reason_rev = evaluate_retrieval_operational_status(revoked_chunk)
     assert eligible_rev is False and "revoked" in reason_rev.lower()
 
-    tampered_chunk = expired_chunk.model_copy(update={"is_expired": False, "is_untrusted_data": False})
-    eligible_tampered, _ = evaluate_retrieval_operational_status(tampered_chunk)
-    assert eligible_tampered is False
+    untrusted_chunk = expired_chunk.model_copy(update={"is_expired": False, "is_untrusted_data": True})
+    eligible_untrusted, reason_untrusted = evaluate_retrieval_operational_status(untrusted_chunk)
+    assert eligible_untrusted is False and reason_untrusted is not None and "untrusted" in reason_untrusted.lower()
+
+    trusted_chunk = expired_chunk.model_copy(update={"is_expired": False, "revoked": False, "is_untrusted_data": False})
+    eligible_trusted, reason_trusted = evaluate_retrieval_operational_status(trusted_chunk)
+    assert eligible_trusted is True and reason_trusted is None
 
 
 def test_live_qdrant_isolated_playbook_ioc_mitre_security_and_cleanup():
@@ -1083,8 +1088,8 @@ def test_live_qdrant_isolated_playbook_ioc_mitre_security_and_cleanup():
             for hit in default_res.results:
                 assert hit.is_untrusted_data is True
                 assert hit.source_version == "1.0.0" or hit.domain == KnowledgeDomainEnum.MITRE_ATTACK
-                ok, _ = evaluate_retrieval_operational_status(hit)
-                assert ok is True
+                ok, reason = evaluate_retrieval_operational_status(hit)
+                assert ok is False and reason is not None
 
             # Historical opt-in retrieves expired IOC & revoked ATT&CK while keeping them non-operational
             hist_res = await rag.retrieve(

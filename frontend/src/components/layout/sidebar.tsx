@@ -12,6 +12,7 @@ import {
   ShieldAlert, 
   Search, 
   BrainCircuit,
+  BookOpen,
   Crosshair,
   Server,
   Activity,
@@ -35,6 +36,7 @@ const navigation = [
   { name: "Threat Intelligence", href: "/threat-intelligence", icon: BrainCircuit },
   { name: "Threat Hunting", href: "/threat-hunting", icon: Crosshair },
   { name: "MITRE ATT&CK", href: "/mitre", icon: Shield },
+  { name: "Knowledge Base", href: "/knowledge", icon: BookOpen },
   { name: "Agents", href: "/agents", icon: Server },
   { name: "Audit Logs", href: "/audit", icon: FileText },
   { name: "Settings", href: "/settings", icon: Settings },
@@ -78,7 +80,7 @@ export function Sidebar({ className, onNavigate }: SidebarProps) {
                 href={item.href}
                 onClick={onNavigate}
                 className={cn(
-                  "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                  "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isActive 
                     ? "bg-primary/10 text-primary" 
                     : "text-muted-foreground hover:bg-sidebar-hover hover:text-foreground"

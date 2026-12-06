@@ -25,6 +25,7 @@ from app.knowledge.contracts import (
 )
 from app.knowledge.embeddings import build_embedding_adapter
 from app.knowledge.storage import QdrantKnowledgeStore
+from app.threat_intelligence.provider_contract import _scrub_secret_text
 
 
 class KnowledgeIngestionService:
@@ -187,7 +188,7 @@ class KnowledgeIngestionService:
                 collection_name=self._collection_config.collection_name,
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=str(exc)[:256] or type(exc).__name__,
+                error_message=_scrub_secret_text(str(exc))[:256] or type(exc).__name__,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
         except Exception as exc:

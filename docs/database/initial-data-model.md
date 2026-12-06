@@ -25,10 +25,10 @@
 
 ## Phase 3 Threat Intelligence & Knowledge Layer — Frozen Relational Schema Specification (`Proposed Migration 014+`)
 
-> **Governance & Status (`Day 53 Design Freeze — NOT EXECUTED`):**
+> **Governance & Status (`Day 53 Design Freeze / Day 54 Readiness Audit — NOT EXECUTED`):**
 > - **Migrations `001`–`012` (`backend/app/db/migrations/`):** Immutable accepted Phase 2 schema (`12` `.sql` files, `12` ORM tables in `backend/app/db/session.py`).
 > - **Migration `013`:** Reserved exclusively for unresolved Phase 2 Project-Owner **Decision `#6`** (`users` & `audit_logs`, specified in `backend/app/auth/contracts.py::MIGRATION_013_SPEC`). **Do NOT create or apply Migration `013` here.**
-> - **Migration `014+`:** Proposed additive Phase 3 schema below requires explicit project-owner & team sign-off prior to SQL file creation or execution. This section freezes the relational design and PostgreSQL-vs-Qdrant boundary cleanly.
+> - **Migration `014+`:** Explicit project-owner approval remains **ABSENT** as of Day 54 (`INT-11: BLOCKED_APPROVAL`). Zero `.sql` files or `Base.metadata` ORM tables have been created or executed. This section freezes the Day 54-audited relational design, lifecycle/trust nullability semantics, and PostgreSQL-vs-Qdrant boundary cleanly.
 
 ---
 
@@ -115,14 +115,15 @@ Aligned with [`knowledge_contracts.py::CanonicalIOCRecord`](file:///c:/Users/ALG
 | `first_seen` | `TIMESTAMPTZ` | `NOT NULL` | Earliest observation UTC timestamp |
 | `last_seen` | `TIMESTAMPTZ` | `NOT NULL`, `CHECK (last_seen >= first_seen)` | Latest observation UTC timestamp |
 | `expires_at` | `TIMESTAMPTZ` | `NULL`, `CHECK (expires_at IS NULL OR expires_at >= first_seen)` | TTL expiration UTC timestamp |
-| `is_expired` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Computed/materialized freshness state (`expires_at <= now`) |
-| `is_untrusted_data` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Explicit untrusted-content marker |
+| `is_expired` | `BOOLEAN` | `NULL` *(default `NULL`)* | Lifecycle expiry flag (`NULL` = unknown; operational eligibility requires `is_expired IS FALSE`) |
+| `revoked` | `BOOLEAN` | `NULL` *(default `NULL`)* | Lifecycle revocation flag distinct from expiry (`NULL` = unknown; operational eligibility requires `revoked IS FALSE`) |
+| `is_untrusted_data` | `BOOLEAN` | `NULL` *(default `NULL`)* | Trust classification (`TRUE` = untrusted external source; `NULL` = unknown; trusted operational eligibility requires `is_untrusted_data IS FALSE`) |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | DB insert UTC |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | DB update UTC |
 
 **Constraints & Indexes:**
 - `CONSTRAINT uq_ioc_source_type_value UNIQUE (source_id, ioc_type, normalized_value)`
-- `idx_ioc_lookup_type_val_exp ON ioc_records (ioc_type, normalized_value, is_expired, expires_at)`
+- `idx_ioc_lookup_type_val_exp ON ioc_records (ioc_type, normalized_value, is_expired, revoked, is_untrusted_data, expires_at)`
 - `idx_ioc_verdict_severity ON ioc_records (verdict, severity, last_seen DESC)`
 - `idx_ioc_mitre_gin ON ioc_records USING GIN (mitre_techniques)`
 
@@ -144,9 +145,11 @@ Aligned with [`mitre/contracts.py`](file:///c:/Users/ALG/Documents/vs%20code/pro
 | `data_sources` | `JSONB` | `NOT NULL DEFAULT '[]'::jsonb`, `CHECK (jsonb_typeof(data_sources) = 'array')` | Bounded array (`<= 32`) of data sources |
 | `external_reference` | `VARCHAR(512)` | `NULL` | Validated `http(s)` ATT&CK URL |
 | `source_id` | `VARCHAR(64)` | `NOT NULL`, `CONSTRAINT fk_mitre_source_id REFERENCES ti_sources(source_id) ON DELETE RESTRICT` | Source provenance FK |
+| `ingestion_run_id` | `VARCHAR(64)` | `NULL`, `CONSTRAINT fk_mitre_run_id REFERENCES ti_ingestion_runs(run_id) ON DELETE SET NULL` | Audit link to creating/updating ingestion run |
 | `source_version` | `VARCHAR(32)` | `NOT NULL DEFAULT '16.1'` | ATT&CK release version (`v16.1`, etc.) |
-| `deprecated` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | ATT&CK deprecation flag |
-| `revoked` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | ATT&CK revocation flag |
+| `deprecated` | `BOOLEAN` | `NULL` *(default `NULL`)* | ATT&CK deprecation flag (`NULL` = unknown) |
+| `revoked` | `BOOLEAN` | `NULL` *(default `NULL`)* | ATT&CK revocation lifecycle flag (`NULL` = unknown; operational use requires `IS FALSE`) |
+| `is_untrusted_data` | `BOOLEAN` | `NULL` *(default `NULL`)* | Explicit trust classification (`NULL` = unknown; curated ATT&CK = `FALSE`, untrusted STIX import = `TRUE`; operational use requires `IS FALSE`) |
 | `description` | `VARCHAR(4096)` | `NULL` | Sanitized untrusted description |
 | `content_sha256` | `CHAR(64)` | `NOT NULL`, `CHECK (content_sha256 ~ '^[0-9a-f]{64}$')` | Canonical record digest |
 | `ingested_at` | `TIMESTAMPTZ` | `NOT NULL` | Version ingestion UTC timestamp |
@@ -167,6 +170,7 @@ Aligned with [`knowledge/contracts.py::KnowledgeDocumentInput`](file:///c:/Users
 | `document_id` | `VARCHAR(36)` | `NOT NULL`, `CONSTRAINT uq_kdoc_document_id UNIQUE` | Deterministic UUID v5 (`compute_deterministic_document_id`) & **Qdrant payload `document_id` key** |
 | `tenant_id` | `VARCHAR(64)` | `NOT NULL DEFAULT 'default'` | Multi-tenant isolation anchor |
 | `source_id` | `VARCHAR(64)` | `NOT NULL`, `CONSTRAINT fk_kdoc_source_id REFERENCES ti_sources(source_id) ON DELETE RESTRICT` | Source registry FK |
+| `ingestion_run_id` | `VARCHAR(64)` | `NULL`, `CONSTRAINT fk_kdoc_run_id REFERENCES ti_ingestion_runs(run_id) ON DELETE SET NULL` | Audit link to creating/updating ingestion run |
 | `external_id` | `VARCHAR(128)` | `NULL` | Canonical external ID (e.g. `T1059.001` for MITRE docs) |
 | `title` | `VARCHAR(256)` | `NOT NULL` | Sanitized document title |
 | `domain` | `VARCHAR(32)` | `NOT NULL`, `CHECK IN ('threat_playbook','mitre_attack','ioc_context','incident_postmortem','detection_guidance','vendor_advisory')` | `KnowledgeDomainEnum` |
@@ -176,15 +180,15 @@ Aligned with [`knowledge/contracts.py::KnowledgeDocumentInput`](file:///c:/Users
 | `total_chunks` | `INTEGER` | `NOT NULL`, `CHECK (total_chunks >= 1 AND total_chunks <= 512)` | Exact chunk count matching child rows |
 | `collection_name` | `VARCHAR(63)` | `NOT NULL`, `CHECK (collection_name ~ '^[a-z][a-z0-9_]{2,62}$')` | Target Qdrant collection (`autosoc_knowledge_v1`) |
 | `collection_version` | `VARCHAR(32)` | `NOT NULL DEFAULT '1.0.0'` | Schema/collection version stamp |
-| `is_expired` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Synchronized expiry filter state |
-| `revoked` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Synchronized revocation filter state |
-| `is_untrusted_data` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Explicit untrusted-content marker |
+| `is_expired` | `BOOLEAN` | `NULL` *(default `NULL`)* | Synchronized expiry lifecycle state (`NULL` = unknown; operational eligibility requires `is_expired IS FALSE`) |
+| `revoked` | `BOOLEAN` | `NULL` *(default `NULL`)* | Synchronized revocation lifecycle state (`NULL` = unknown; operational eligibility requires `revoked IS FALSE`) |
+| `is_untrusted_data` | `BOOLEAN` | `NULL` *(default `NULL`)* | Explicit trust classification (`NULL` = unknown; operational eligibility requires `is_untrusted_data IS FALSE`) |
 | `collected_at` | `TIMESTAMPTZ` | `NOT NULL` | Provenance collection timestamp |
 | `ingested_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Ingestion completion UTC |
 
 **Constraints & Indexes:**
 - `CONSTRAINT uq_kdoc_tenant_source_sha UNIQUE (tenant_id, source_id, content_sha256)`
-- `idx_kdoc_domain_active ON knowledge_documents (tenant_id, domain, is_expired, revoked)`
+- `idx_kdoc_domain_active ON knowledge_documents (tenant_id, domain, is_expired, revoked, is_untrusted_data)`
 - `idx_kdoc_external_id ON knowledge_documents (source_id, external_id)`
 
 #### 2.6 `knowledge_document_chunks` — PostgreSQL-to-Qdrant Chunk Reconciliation Table
@@ -212,6 +216,8 @@ Aligned 1:1 with [`knowledge/contracts.py::KnowledgeChunk`](file:///c:/Users/ALG
 - `CONSTRAINT uq_kchunk_doc_idx UNIQUE (document_id, chunk_index)`
 - `idx_kchunk_collection_sync ON knowledge_document_chunks (qdrant_collection, qdrant_sync_status, vector_size)`
 
+> **Chunk Reconciliation & Nullability Note:** `knowledge_document_chunks` intentionally does **not** store dense float embedding vectors (`vector_float[]`) or duplicate raw chunk text. Lifecycle (`is_expired`, `revoked`) and trust (`is_untrusted_data`) states remain nullable (`Optional[bool]`, `None` = unknown) in Qdrant payload metadata and are reconciled against parent `knowledge_documents` rows.
+
 ---
 
 ### 3. Upgrade Idempotency, Retention Constraints & Reverse-Order Rollback DDL (`Design Only`)
@@ -233,3 +239,35 @@ Aligned 1:1 with [`knowledge/contracts.py::KnowledgeChunk`](file:///c:/Users/ALG
   DROP TABLE IF EXISTS ti_ingestion_runs;
   DROP TABLE IF EXISTS ti_sources;
   ```
+
+---
+
+### 4. Day 54 Migration-Readiness Assessment (Approval-Gated — 9-Point Review)
+
+> **Approval Dependency:** `Migration 013` is reserved for Phase 2 Decision `#6` (`users`, `audit_logs`), and **explicit Project-Owner approval for Migration `014+` is ABSENT**. Consequently, `TI_PERSISTENCE_ENABLED` remains `false`, zero `.sql` DDL files exist for `013`/`014+`, and `backend/app/db/session.py::Base.metadata.tables` remains frozen at the `12` Phase 2 tables.
+
+1. **Required Tables & Relationships:**
+   - `ti_sources` (parent registry) → referenced by `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, and `knowledge_documents`.
+   - `ti_ingestion_runs` (batch execution log) → referenced via nullable `ingestion_run_id` from `ioc_records`, `mitre_knowledge_refs`, and `knowledge_documents`.
+   - `knowledge_documents` (corpus parent) → referenced by `knowledge_document_chunks` (SQL-to-Qdrant point reconciliation table).
+2. **Primary & Foreign Keys:**
+   - Surrogate `SERIAL` / `BIGSERIAL` `id` PKs paired with stable canonical `UNIQUE` business identifiers (`source_id`, `run_id`, `ioc_id`, `ref_id`, `document_id`, `chunk_id`).
+   - Owning source FKs (`fk_ti_runs_source_id`, `fk_ioc_source_id`, `fk_mitre_source_id`, `fk_kdoc_source_id`) and parent document FK (`fk_kchunk_document_id`) enforce `ON DELETE RESTRICT`.
+   - Audit run FKs (`fk_ioc_run_id`, `fk_mitre_run_id`, `fk_kdoc_run_id`) enforce `ON DELETE SET NULL` so run pruning never invalidates cataloged records, while provenance `source_id` stays intact.
+3. **Unique Constraints (Duplicate Prevention):**
+   - `uq_ti_sources_source_id (source_id)`, `uq_ti_runs_run_id (run_id)`, `uq_ti_runs_source_batch_sha (source_id, batch_sha256)`, `uq_ioc_records_ioc_id (ioc_id)`, `uq_ioc_source_type_value (source_id, ioc_type, normalized_value)`, `uq_mitre_refs_ref_id (ref_id)`, `uq_mitre_type_id_version (ref_type, mitre_id, source_version)`, `uq_kdoc_document_id (document_id)`, `uq_kdoc_tenant_source_sha (tenant_id, source_id, content_sha256)`, `uq_kchunk_chunk_id (chunk_id)`, `uq_kchunk_doc_idx (document_id, chunk_index)`.
+4. **Indexes:**
+   - Lookup/filter indexes cover `(source_id, collected_at DESC)`, `(ioc_type, normalized_value, is_expired, revoked, is_untrusted_data, expires_at)`, `(verdict, severity, last_seen DESC)`, `(ref_type, mitre_id, revoked, deprecated)`, `(tenant_id, domain, is_expired, revoked, is_untrusted_data)`, `(source_id, external_id)`, `(qdrant_collection, qdrant_sync_status, vector_size)`, plus GIN indexes on JSONB `mitre_techniques` and `tactic_ids`.
+5. **Nullability & Conservative Tri-State Semantics:**
+   - `is_expired` (lifecycle expiry), `revoked` (lifecycle revocation), and `is_untrusted_data` (trust classification) are `BOOLEAN NULL` with default `NULL` across `ioc_records`, `mitre_knowledge_refs`, and `knowledge_documents`.
+   - Unknown/missing (`NULL`) metadata **never** coerces silently to `FALSE` (eligible/trusted). Operational queries and runtime eligibility checks require explicit `is_expired IS FALSE AND revoked IS FALSE AND is_untrusted_data IS FALSE`.
+   - `ioc_records.confidence` must remain `NULL` whenever `verdict = 'unknown'`.
+6. **Retention & Deletion Behavior:**
+   - `ON DELETE RESTRICT` prevents cascading destruction of referenced sources or indexed knowledge documents; expired indicators transition via `is_expired = TRUE` for forensic traceability alongside Phase 2 incidents/alerts.
+   - Knowledge deletion must mark/remove Qdrant vectors (`qdrant_sync_status = 'deleted'`) and purge `knowledge_document_chunks` prior to deleting parent `knowledge_documents`.
+7. **Provenance, Lifecycle & Trust Fields:**
+   - Preserves `source_id`, `ingestion_run_id`, sanitized `feed_uri_sanitized` / `source_uri` / `external_reference`, `content_sha256` / `evidence_hash` / `chunk_sha256`, UTC `collected_at` / `first_seen` / `last_seen` / `expires_at`, and strictly separated `is_expired`, `revoked`, `is_untrusted_data`.
+8. **Compatibility with Existing Phase 2 Data:**
+   - Strictly additive; zero FK coupling or alterations to Phase 2 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_results`, `alerts`, `incidents`, etc.), leaving Migrations `001`–`012` immutable and slot `013` untouched.
+9. **Rollback Considerations:**
+   - Reverse-order `DROP TABLE IF EXISTS` script cleans up only the 6 Phase 3 tables cleanly, with Qdrant collection cleanup executed separately (`knowledge_documents` / `knowledge_document_chunks` deleted in coordination with Qdrant points so Phase 2 operational tables remain wholly unaffected).

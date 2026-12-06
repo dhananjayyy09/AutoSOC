@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { ArrowLeft, ExternalLink, ShieldAlert } from "lucide-react"
+import { ArrowLeft, BookOpen, ExternalLink, Shield, ShieldAlert } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -10,7 +10,19 @@ import { SeverityBadge } from "@/components/ui/severity-badge"
 import { LoadingState } from "@/components/ui/loading-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { EmptyState } from "@/components/ui/empty-state"
-import { formatSafeDetectionEvidenceValue } from "@/lib/api"
+import {
+  formatSafeDetectionEvidenceValue,
+  normalizeMitreTacticQueryParam,
+  normalizeMitreTechniqueIdParam,
+} from "@/lib/api"
+import {
+  buildDetectionsHref,
+  buildKnowledgeHref,
+  buildMitreHref,
+  buildThreatIntelHref,
+  extractSafeIocDeepLinkTarget,
+  type SafeIocDeepLinkTarget,
+} from "@/navigation/phase3-navigation"
 import {
   AlertStatusBadge,
   formatAlertUtcTimestamp,
@@ -275,20 +287,130 @@ export function AlertDetailPanel({
                 </div>
               )}
 
-              {((alert.mitre_tactics?.length ?? 0) > 0 || (alert.mitre_techniques?.length ?? 0) > 0) && (
-                <div className="flex flex-wrap gap-1.5 border-t pt-3">
-                  {(alert.mitre_tactics ?? []).map((tactic) => (
-                    <Badge key={`tac-${tactic}`} variant="secondary" className="font-mono text-[11px]">
-                      {tactic}
-                    </Badge>
-                  ))}
-                  {(alert.mitre_techniques ?? []).map((tech) => (
-                    <Badge key={`tech-${tech}`} variant="outline" className="font-mono text-[11px]">
-                      {tech}
-                    </Badge>
-                  ))}
-                </div>
-              )}
+              {(() => {
+                const currentAlertHref = `/alerts?alertId=${encodeURIComponent(alert.alert_id)}`
+                const safeTactics = (alert.mitre_tactics ?? []).map((tactic) => ({
+                  raw: tactic,
+                  safe: normalizeMitreTacticQueryParam(tactic),
+                }))
+                const safeTechniques = (alert.mitre_techniques ?? []).map((tech) => ({
+                  raw: tech,
+                  safe: normalizeMitreTechniqueIdParam(tech),
+                }))
+                const iocCandidates = [
+                  alert.source_ip,
+                  alert.destination_ip,
+                  ...evidenceItems.flatMap((item) => [
+                    item.indicator,
+                    typeof item.value === "string" ? item.value : null,
+                  ]),
+                ]
+                const safeIocTargets: SafeIocDeepLinkTarget[] = []
+                const seenIocs = new Set<string>()
+                for (const candidate of iocCandidates) {
+                  const target = extractSafeIocDeepLinkTarget(candidate)
+                  if (target && !seenIocs.has(target.search)) {
+                    seenIocs.add(target.search)
+                    safeIocTargets.push(target)
+                  }
+                }
+                const firstSafeTech = safeTechniques.find((entry) => entry.safe !== null)?.safe ?? null
+                const firstSafeTactic = safeTactics.find((entry) => entry.safe !== null)?.safe ?? null
+                const firstSafeIoc = safeIocTargets[0]?.search ?? null
+                const hasPivotStrip =
+                  safeTactics.length > 0 ||
+                  safeTechniques.length > 0 ||
+                  safeIocTargets.length > 0 ||
+                  Boolean(alert.latest_detection_result_id)
+
+                if (!hasPivotStrip) return null
+
+                return (
+                  <div className="space-y-2 border-t pt-3">
+                    {(safeTactics.length > 0 || safeTechniques.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {safeTactics.map(({ raw, safe }) =>
+                          safe ? (
+                            <Link
+                              key={`tac-${raw}`}
+                              href={buildMitreHref({ tactic: safe, returnTo: currentAlertHref })}
+                              className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <Shield className="h-3 w-3" aria-hidden="true" />
+                              <span>{raw}</span>
+                            </Link>
+                          ) : (
+                            <Badge key={`tac-${raw}`} variant="secondary" className="font-mono text-[11px]">
+                              {raw}
+                            </Badge>
+                          )
+                        )}
+                        {safeTechniques.map(({ raw, safe }) =>
+                          safe ? (
+                            <Link
+                              key={`tech-${raw}`}
+                              href={buildMitreHref({
+                                techniqueId: safe,
+                                returnTo: currentAlertHref,
+                              })}
+                              className="inline-flex items-center rounded-md border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {raw}
+                            </Link>
+                          ) : (
+                            <Badge key={`tech-${raw}`} variant="outline" className="font-mono text-[11px]">
+                              {raw}
+                            </Badge>
+                          )
+                        )}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {safeIocTargets.slice(0, 4).map((ioc) => (
+                        <Link
+                          key={`ti-${ioc.search}`}
+                          href={buildThreatIntelHref({
+                            search: ioc.search,
+                            iocType: ioc.iocType,
+                            mitreTechnique: firstSafeTech,
+                            returnTo: currentAlertHref,
+                          })}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-primary hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          TI Lookup: {ioc.search}
+                        </Link>
+                      ))}
+                      {(firstSafeTech || firstSafeTactic || firstSafeIoc) && (
+                        <Link
+                          href={buildKnowledgeHref({
+                            mitreTechnique: firstSafeTech,
+                            mitreTactic: firstSafeTactic,
+                            iocRef: firstSafeIoc,
+                            returnTo: currentAlertHref,
+                          })}
+                          className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Related Knowledge Docs</span>
+                        </Link>
+                      )}
+                      {alert.latest_detection_result_id && (
+                        <Link
+                          href={buildDetectionsHref({
+                            tab: "results",
+                            resultId: alert.latest_detection_result_id,
+                            returnTo: currentAlertHref,
+                          })}
+                          className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span>Inspect Latest Detection Result</span>
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                )
+              })()}
             </section>
 
             {/* Status Workflow Controls */}

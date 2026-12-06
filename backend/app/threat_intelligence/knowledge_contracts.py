@@ -677,19 +677,28 @@ class QdrantPayloadFilterContract(BaseModel):
     min_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     exclude_expired: bool = True
     exclude_revoked: bool = True
+    exclude_untrusted: bool = False
 
     if PYDANTIC_V2:
 
-        @field_validator("exclude_expired", "exclude_revoked", mode="before")
+        @field_validator("exclude_expired", "exclude_revoked", "exclude_untrusted", mode="before")
         @classmethod
         def _require_strict_bool_filters(cls, value: Any) -> bool:
             if not isinstance(value, bool):
-                raise ValueError("exclude_expired and exclude_revoked must be strict booleans")
+                raise ValueError("exclude_expired, exclude_revoked, and exclude_untrusted must be strict booleans")
             return value
 
     def is_operational_filter_safe(self) -> bool:
         """True only when expired IOCs and revoked ATT&CK entries remain excluded."""
         return self.exclude_expired is True and self.exclude_revoked is True
+
+    def is_trusted_operational_filter_safe(self) -> bool:
+        """True only when expired, revoked, AND untrusted records are excluded."""
+        return (
+            self.exclude_expired is True
+            and self.exclude_revoked is True
+            and self.exclude_untrusted is True
+        )
 
     def to_rag_filter(self) -> Any:
         """Convert Pranjal allowlisted filter contract into DJ's Qdrant `RAGMetadataFilter`."""
@@ -715,6 +724,7 @@ class QdrantPayloadFilterContract(BaseModel):
             verdict=self.verdict.value if self.verdict is not None else None,
             exclude_expired=self.exclude_expired,
             exclude_revoked=self.exclude_revoked,
+            exclude_untrusted=self.exclude_untrusted,
         )
 
 
@@ -769,10 +779,30 @@ class IOCListItemDTO(BaseModel):
     first_seen: str
     last_seen: str
     expires_at: Optional[str] = None
-    is_expired: bool = False
+    is_expired: Optional[bool] = None
+    revoked: Optional[bool] = None
     is_private_or_reserved: Optional[bool] = None
     reserved_guard_applied: bool = False
-    is_untrusted_data: bool = True
+    is_untrusted_data: Optional[bool] = True
+    is_operational_eligible: Optional[bool] = None
+    operational_status_reason: Optional[str] = None
+
+    if PYDANTIC_V2:
+
+        @field_validator(
+            "is_expired",
+            "revoked",
+            "is_untrusted_data",
+            "is_operational_eligible",
+            mode="before",
+        )
+        @classmethod
+        def _validate_optional_bool_flags(cls, value: Any) -> Optional[bool]:
+            if value is None:
+                return None
+            if not isinstance(value, bool):
+                raise ValueError("IOC lifecycle and trust flags must be explicit boolean or None")
+            return value
 
 
 class IOCDetailDTO(IOCListItemDTO):
@@ -817,6 +847,9 @@ class ThreatIntelSourceStatusDTO(BaseModel):
     last_ingested_at: Optional[str] = None
     records_ingested: int = 0
     records_rejected: int = 0
+    provenance: Optional[str] = None
+    supported_ioc_types: List[IOCTypeEnum] = Field(default_factory=list)
+    description: Optional[str] = None
 
 
 def canonicalize_ioc_record(

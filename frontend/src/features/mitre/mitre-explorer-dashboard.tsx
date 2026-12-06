@@ -3,6 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import {
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -28,6 +29,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { useAuth } from "@/features/auth"
+import { ProvenanceLifecycleBadges } from "@/features/threat-intelligence/provenance-badges"
 import {
   classifyContextualApiFailure,
   type ClassifiedApiError,
@@ -38,11 +40,21 @@ import {
   MAX_SEARCH_LENGTH,
   fetchSigmaRules,
   hasUnsafeControlChars,
+  normalizeMitreTechniqueIdParam,
   queryMitreTacticsProvisional,
   queryMitreTechniquesProvisional,
   validateMitreTechniqueQueryParams,
   validateSafeExternalHttpUrl,
 } from "@/lib/api"
+import {
+  buildDetectionsHref,
+  buildKnowledgeHref,
+  buildMitreHref,
+  buildReturnToLabel,
+  parseMitreUrlState,
+  validateSafeInternalReturnPath,
+  type MitreUrlState,
+} from "@/navigation/phase3-navigation"
 import type {
   AuthSessionStatus,
   MitreAttackTacticRecord,
@@ -107,33 +119,52 @@ function buildSigmaDerivedCoverage(rules: SigmaRuleCatalogItem[]): {
 
 export interface MitreExplorerDashboardProps {
   initialTechniqueId?: string | null
+  initialUrlState?: MitreUrlState
+  urlQueryKey?: string
+  onUrlPathSync?: (nextHref: string) => void
   authStatusOverride?: AuthSessionStatus
 }
 
 export function MitreExplorerDashboard({
   initialTechniqueId = null,
+  initialUrlState,
+  urlQueryKey,
+  onUrlPathSync,
   authStatusOverride,
 }: MitreExplorerDashboardProps = {}) {
   const auth = useAuth()
   const effectiveAuthStatus: AuthSessionStatus = authStatusOverride ?? auth.status
 
-  const safeInitialSearch =
-    initialTechniqueId && !hasUnsafeControlChars(initialTechniqueId)
+  const safeInitialSearch = initialUrlState
+    ? initialUrlState.search
+    : initialTechniqueId && !hasUnsafeControlChars(initialTechniqueId)
       ? initialTechniqueId.trim().slice(0, MAX_SEARCH_LENGTH)
       : ""
 
-  const [selectedTactic, setSelectedTactic] = React.useState<string>("")
+  const safeReturnTo = validateSafeInternalReturnPath(initialUrlState?.returnTo ?? null)
+  const [selectedTactic, setSelectedTactic] = React.useState<string>(
+    () => initialUrlState?.tactic ?? ""
+  )
   const [searchInput, setSearchInput] = React.useState<string>(safeInitialSearch)
   const [appliedSearch, setAppliedSearch] = React.useState<string>(safeInitialSearch)
-  const [includeSubtechniques, setIncludeSubtechniques] = React.useState<boolean>(true)
-  const [sourceVersionInput, setSourceVersionInput] = React.useState<string>("")
-  const [appliedSourceVersion, setAppliedSourceVersion] = React.useState<string>("")
+  const [includeSubtechniques, setIncludeSubtechniques] = React.useState<boolean>(
+    () => initialUrlState?.include_subtechniques ?? true
+  )
+  const [sourceVersionInput, setSourceVersionInput] = React.useState<string>(
+    () => initialUrlState?.source_version ?? ""
+  )
+  const [appliedSourceVersion, setAppliedSourceVersion] = React.useState<string>(
+    () => initialUrlState?.source_version ?? ""
+  )
   const [validationError, setValidationError] = React.useState<string | null>(
     initialTechniqueId && hasUnsafeControlChars(initialTechniqueId)
       ? "Ignored invalid control characters in URL technique filter."
       : null
   )
-  const [offset, setOffset] = React.useState(0)
+  const [offset, setOffset] = React.useState<number>(() => initialUrlState?.offset ?? 0)
+  const [requestedTechniqueId, setRequestedTechniqueId] = React.useState<string | null>(
+    () => initialUrlState?.techniqueId ?? null
+  )
 
   const [tacticsResult, setTacticsResult] = React.useState<MitreTacticsListResult | null>(null)
   const [isLoadingTactics, setIsLoadingTactics] = React.useState(true)
@@ -150,6 +181,12 @@ export function MitreExplorerDashboard({
 
   const [selectedTechnique, setSelectedTechnique] =
     React.useState<MitreAttackTechniqueRecord | null>(null)
+  const [deepLinkLookup, setDeepLinkLookup] = React.useState<{
+    id: string
+    technique: MitreAttackTechniqueRecord | null
+    error: string | null
+    notMountedNotice: string | null
+  } | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
   const listContainerRef = React.useRef<HTMLDivElement | null>(null)
   const restoreFocusTechKeyRef = React.useRef<string | null>(null)
@@ -251,8 +288,156 @@ export function MitreExplorerDashboard({
     setTacticsError(null)
     setTechniquesError(null)
     setSigmaError(null)
+    setDeepLinkLookup(null)
     setRefreshTick((n) => n + 1)
   }
+
+  const matchedTechniqueInList = React.useMemo(() => {
+    if (!requestedTechniqueId || !techniquesResult?.items) return null
+    const targetLower = requestedTechniqueId.toLowerCase()
+    return (
+      techniquesResult.items.find((item) => {
+        const sub = (item.sub_technique_id ?? item.subtechnique_id ?? "").toLowerCase()
+        return sub === targetLower || item.technique_id.toLowerCase() === targetLower
+      }) ?? null
+    )
+  }, [requestedTechniqueId, techniquesResult])
+
+  const effectiveSelectedTechnique = React.useMemo(() => {
+    if (selectedTechnique) return selectedTechnique
+    if (matchedTechniqueInList) return matchedTechniqueInList
+    if (requestedTechniqueId && deepLinkLookup?.id === requestedTechniqueId) {
+      return deepLinkLookup.technique
+    }
+    return null
+  }, [selectedTechnique, matchedTechniqueInList, requestedTechniqueId, deepLinkLookup])
+
+  const isLoadingDeepLink = Boolean(
+    requestedTechniqueId &&
+      !effectiveSelectedTechnique &&
+      deepLinkLookup?.id !== requestedTechniqueId
+  )
+  const deepLinkError =
+    requestedTechniqueId && deepLinkLookup?.id === requestedTechniqueId
+      ? deepLinkLookup.error
+      : null
+  const deepLinkNotMountedNotice =
+    requestedTechniqueId && deepLinkLookup?.id === requestedTechniqueId
+      ? deepLinkLookup.notMountedNotice
+      : null
+
+  const currentContextHref = React.useMemo(
+    () =>
+      buildMitreHref({
+        techniqueId: requestedTechniqueId,
+        tactic: selectedTactic || null,
+        search: appliedSearch || null,
+        sourceVersion: appliedSourceVersion || null,
+        includeSubtechniques,
+        offset: offset > 0 ? offset : null,
+      }),
+    [
+      requestedTechniqueId,
+      selectedTactic,
+      appliedSearch,
+      appliedSourceVersion,
+      includeSubtechniques,
+      offset,
+    ]
+  )
+
+  React.useEffect(() => {
+    if (!onUrlPathSync) return
+    const nextHref = buildMitreHref({
+      techniqueId: requestedTechniqueId,
+      tactic: selectedTactic || null,
+      search: appliedSearch || null,
+      sourceVersion: appliedSourceVersion || null,
+      includeSubtechniques,
+      offset: offset > 0 ? offset : null,
+      returnTo: safeReturnTo,
+    })
+    onUrlPathSync(nextHref)
+  }, [
+    onUrlPathSync,
+    requestedTechniqueId,
+    selectedTactic,
+    appliedSearch,
+    appliedSourceVersion,
+    includeSubtechniques,
+    offset,
+    safeReturnTo,
+  ])
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || !urlQueryKey) return
+    const handlePopState = () => {
+      const parsed = parseMitreUrlState(new URLSearchParams(window.location.search))
+      setSelectedTactic(parsed.tactic)
+      setSearchInput(parsed.search)
+      setAppliedSearch(parsed.search)
+      setIncludeSubtechniques(parsed.include_subtechniques)
+      setSourceVersionInput(parsed.source_version)
+      setAppliedSourceVersion(parsed.source_version)
+      setOffset(parsed.offset)
+      setRequestedTechniqueId(parsed.techniqueId)
+      if (!parsed.techniqueId) {
+        setSelectedTechnique(null)
+        setDeepLinkLookup(null)
+      }
+    }
+    window.addEventListener("popstate", handlePopState)
+    return () => window.removeEventListener("popstate", handlePopState)
+  }, [urlQueryKey])
+
+  React.useEffect(() => {
+    if (!requestedTechniqueId || effectiveSelectedTechnique) return
+
+    const controller = new AbortController()
+    const targetLower = requestedTechniqueId.toLowerCase()
+
+    queryMitreTechniquesProvisional(
+      requestedTechniqueId.includes(".")
+        ? { subtechnique_id: requestedTechniqueId, include_subtechniques: true, limit: 25 }
+        : { technique_id: requestedTechniqueId, include_subtechniques: true, limit: 25 },
+      { signal: controller.signal }
+    )
+      .then((res) => {
+        if (controller.signal.aborted || !isMountedRef.current) return
+        if (!res.supported) {
+          setDeepLinkLookup({
+            id: requestedTechniqueId,
+            technique: null,
+            error: null,
+            notMountedNotice: `Dedicated MITRE ATT&CK backend routes (/api/v1/mitre/*) returned HTTP 404 (not mounted yet). Curated Sigma coverage for ${requestedTechniqueId} remains available below.`,
+          })
+          return
+        }
+        const matched = res.items.find((item) => {
+          const sub = (item.sub_technique_id ?? item.subtechnique_id ?? "").toLowerCase()
+          return sub === targetLower || item.technique_id.toLowerCase() === targetLower
+        })
+        setDeepLinkLookup({
+          id: requestedTechniqueId,
+          technique: matched ?? null,
+          error: null,
+          notMountedNotice: matched
+            ? null
+            : `No MITRE ATT&CK record matching "${requestedTechniqueId}" was returned by the backend.`,
+        })
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || !isMountedRef.current) return
+        setDeepLinkLookup({
+          id: requestedTechniqueId,
+          technique: null,
+          error: classifyContextualApiFailure(err, "resource").userMessage,
+          notMountedNotice: null,
+        })
+      })
+
+    return () => controller.abort()
+  }, [requestedTechniqueId, effectiveSelectedTechnique, refreshTick])
 
   const sigmaCoverage = React.useMemo(
     () => buildSigmaDerivedCoverage(sigmaCatalog?.items ?? []),
@@ -311,11 +496,24 @@ export function MitreExplorerDashboard({
 
   const handleCloseTechniqueDetail = () => {
     shouldRestoreFocusRef.current = true
+    setRequestedTechniqueId(null)
     setSelectedTechnique(null)
+    setDeepLinkLookup(null)
+  }
+
+  const handleSelectTacticFromDetail = (tactic: string) => {
+    shouldRestoreFocusRef.current = false
+    setRequestedTechniqueId(null)
+    setSelectedTechnique(null)
+    setDeepLinkLookup(null)
+    setSelectedTactic(tactic)
+    setOffset(0)
   }
 
   React.useEffect(() => {
-    if (selectedTechnique !== null || !shouldRestoreFocusRef.current) return
+    if (effectiveSelectedTechnique !== null || requestedTechniqueId !== null || !shouldRestoreFocusRef.current) {
+      return
+    }
     shouldRestoreFocusRef.current = false
     const key = restoreFocusTechKeyRef.current
     if (!key) return
@@ -326,7 +524,7 @@ export function MitreExplorerDashboard({
     if (target) {
       target.focus()
     }
-  }, [selectedTechnique])
+  }, [effectiveSelectedTechnique, requestedTechniqueId])
 
   const isTacticsPending = Boolean(!tacticsError && tacticsResult && !tacticsResult.supported)
   const isTechniquesPending = Boolean(
@@ -338,18 +536,23 @@ export function MitreExplorerDashboard({
   const matrixVersion = techniquesResult?.source_version ?? tacticsResult?.source_version ?? null
 
   const matchingRulesForSelected = React.useMemo(() => {
-    if (!selectedTechnique || !sigmaCatalog) return []
-    const needleId = (
-      selectedTechnique.sub_technique_id ?? selectedTechnique.technique_id
+    const activeTargetId = effectiveSelectedTechnique
+      ? effectiveSelectedTechnique.sub_technique_id ?? effectiveSelectedTechnique.technique_id
+      : requestedTechniqueId
+    if (!activeTargetId || !sigmaCatalog) return []
+    const needleId = activeTargetId.toLowerCase()
+    const parentId = (
+      effectiveSelectedTechnique?.technique_id ?? activeTargetId.split(".")[0]
     ).toLowerCase()
-    const parentId = selectedTechnique.technique_id.toLowerCase()
     return sigmaCatalog.items.filter((rule) =>
       rule.mitre_techniques.some((t) => {
         const tl = t.toLowerCase()
         return tl === needleId || tl === parentId
       })
     )
-  }, [selectedTechnique, sigmaCatalog])
+  }, [effectiveSelectedTechnique, requestedTechniqueId, sigmaCatalog])
+
+  const invalidUrlParams = initialUrlState?.invalidParams ?? []
 
   return (
     <PageContainer
@@ -358,25 +561,65 @@ export function MitreExplorerDashboard({
     >
       <div ref={listContainerRef} className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-          <span>
-            {effectiveAuthStatus === "authenticated" && auth.user
-              ? `Signed in as ${auth.user.role.replace(/_/g, " ")} · Read-only ATT&CK explorer`
-              : effectiveAuthStatus === "unmounted"
-                ? "Auth endpoints unmounted · Read-only ATT&CK view"
-                : "Read-only MITRE ATT&CK explorer"}
-          </span>
-          {matrixVersion && (
-            <Badge variant="outline" className="font-mono text-[11px]">
-              ATT&amp;CK Version: {matrixVersion}
-            </Badge>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              {effectiveAuthStatus === "authenticated" && auth.user
+                ? `Signed in as ${auth.user.role.replace(/_/g, " ")} · Read-only ATT&CK explorer`
+                : effectiveAuthStatus === "unmounted"
+                  ? "Auth endpoints unmounted · Read-only ATT&CK view"
+                  : "Read-only MITRE ATT&CK explorer"}
+            </span>
+            {safeReturnTo && (
+              <Link
+                href={safeReturnTo}
+                className="font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {buildReturnToLabel(safeReturnTo)}
+              </Link>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={buildKnowledgeHref({
+                mitreTechnique: requestedTechniqueId,
+                mitreTactic: selectedTactic || null,
+                search: appliedSearch || null,
+                returnTo: currentContextHref,
+              })}
+              className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Related Knowledge Docs</span>
+            </Link>
+            {matrixVersion && (
+              <Badge variant="outline" className="font-mono text-[11px]">
+                ATT&amp;CK Version: {matrixVersion}
+              </Badge>
+            )}
+          </div>
         </div>
 
-        {selectedTechnique ? (
+        {invalidUrlParams.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          >
+            Ignored invalid URL query parameters: {invalidUrlParams.join(", ")}.
+          </div>
+        )}
+
+        {effectiveSelectedTechnique || requestedTechniqueId ? (
           <MitreTechniqueDetailPanel
-            technique={selectedTechnique}
+            technique={effectiveSelectedTechnique}
+            requestedTechniqueId={requestedTechniqueId}
             matchingSigmaRules={matchingRulesForSelected}
             onBack={handleCloseTechniqueDetail}
+            onSelectTactic={handleSelectTacticFromDetail}
+            returnTo={safeReturnTo}
+            currentContextHref={currentContextHref}
+            isLoadingDetail={isLoadingDeepLink}
+            detailError={deepLinkError}
+            detailNotMountedNotice={deepLinkNotMountedNotice}
           />
         ) : (
           <>
@@ -647,31 +890,14 @@ export function MitreExplorerDashboard({
                             return (
                               <TableRow key={`${tech.technique_id}-${tech.sub_technique_id ?? "root"}`}>
                                 <TableCell className="font-mono text-xs">
-                                  <div>{displayId}</div>
-                                  {tech.revoked === true && (
-                                    <Badge
-                                      variant="outline"
-                                      className="mt-1 border-red-500/40 bg-red-500/10 text-[10px] text-red-300"
-                                    >
-                                      Revoked
-                                    </Badge>
-                                  )}
-                                  {tech.deprecated === true && (
-                                    <Badge
-                                      variant="outline"
-                                      className="mt-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300"
-                                    >
-                                      Deprecated
-                                    </Badge>
-                                  )}
-                                  {(tech.revoked === null || tech.deprecated === null) && (
-                                    <Badge
-                                      variant="outline"
-                                      className="mt-1 border-slate-500/40 bg-slate-500/10 text-[10px] text-slate-300"
-                                    >
-                                      Lifecycle Status Unknown
-                                    </Badge>
-                                  )}
+                                  <div className="mb-1">{displayId}</div>
+                                  <ProvenanceLifecycleBadges
+                                    revoked={tech.revoked}
+                                    deprecated={tech.deprecated}
+                                    isUntrustedData={tech.is_untrusted_data}
+                                    mode="mitre"
+                                    compact
+                                  />
                                 </TableCell>
                                 <TableCell className="text-xs font-medium text-foreground">
                                   <div>{tech.name}</div>
@@ -703,7 +929,7 @@ export function MitreExplorerDashboard({
                                       href={safeRefUrl}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
+                                      className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     >
                                       <span>{primaryRef.source_name}</span>
                                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -725,6 +951,7 @@ export function MitreExplorerDashboard({
                                     onClick={() => {
                                       restoreFocusTechKeyRef.current = displayId
                                       shouldRestoreFocusRef.current = false
+                                      setRequestedTechniqueId(displayId)
                                       setSelectedTechnique(tech)
                                     }}
                                   >
@@ -785,8 +1012,11 @@ export function MitreExplorerDashboard({
                     </Badge>
                   </CardTitle>
                   <Link
-                    href="/detections"
-                    className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+                    href={buildDetectionsHref({
+                      tab: "sigma",
+                      returnTo: currentContextHref,
+                    })}
+                    className="text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     Open Full Sigma Catalog
                   </Link>
@@ -874,40 +1104,72 @@ export function MitreExplorerDashboard({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {filteredSigmaTechniques.map((row) => (
-                          <TableRow key={row.techniqueId}>
-                            <TableCell className="font-mono text-xs">{row.techniqueId}</TableCell>
-                            <TableCell className="text-xs">
-                              <div className="flex flex-wrap gap-1">
-                                {row.tactics.length > 0 ? (
-                                  row.tactics.map((tac) => (
-                                    <Badge
-                                      key={`${row.techniqueId}-${tac}`}
-                                      variant="outline"
-                                      className="font-mono text-[10px]"
-                                    >
-                                      {tac}
-                                    </Badge>
-                                  ))
+                        {filteredSigmaTechniques.map((row) => {
+                          const normalizedTechId = normalizeMitreTechniqueIdParam(row.techniqueId)
+                          return (
+                            <TableRow key={row.techniqueId}>
+                              <TableCell className="font-mono text-xs">
+                                {normalizedTechId ? (
+                                  <button
+                                    type="button"
+                                    data-focus-restore-key={`sigma:${normalizedTechId}`}
+                                    onClick={() => {
+                                      restoreFocusTechKeyRef.current = `sigma:${normalizedTechId}`
+                                      shouldRestoreFocusRef.current = false
+                                      setRequestedTechniqueId(normalizedTechId)
+                                      setSelectedTechnique(null)
+                                    }}
+                                    className="font-mono text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    title={`Inspect ${normalizedTechId} details and Knowledge docs`}
+                                  >
+                                    {row.techniqueId}
+                                  </button>
                                 ) : (
-                                  <span className="text-muted-foreground">—</span>
+                                  row.techniqueId
                                 )}
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-xs">
-                              <ul className="space-y-1">
-                                {row.rules.map((r) => (
-                                  <li key={r.rule_id} className="flex flex-wrap items-center gap-1.5">
-                                    <span className="font-medium text-foreground">{r.title}</span>
-                                    <Badge variant="outline" className="font-mono text-[10px]">
-                                      {r.level}
-                                    </Badge>
-                                  </li>
-                                ))}
-                              </ul>
-                            </TableCell>
-                          </TableRow>
-                        ))}
+                              </TableCell>
+                              <TableCell className="text-xs">
+                                <div className="flex flex-wrap gap-1">
+                                  {row.tactics.length > 0 ? (
+                                    row.tactics.map((tac) => (
+                                      <Badge
+                                        key={`${row.techniqueId}-${tac}`}
+                                        variant="outline"
+                                        className="font-mono text-[10px]"
+                                      >
+                                        {tac}
+                                      </Badge>
+                                    ))
+                                  ) : (
+                                    <span className="text-muted-foreground">—</span>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-xs">
+                                <ul className="space-y-1">
+                                  {row.rules.map((r) => (
+                                    <li key={r.rule_id} className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-medium text-foreground">{r.title}</span>
+                                      <Badge variant="outline" className="font-mono text-[10px]">
+                                        {r.level}
+                                      </Badge>
+                                      <Link
+                                        href={buildDetectionsHref({
+                                          tab: "sigma",
+                                          ruleId: r.rule_id,
+                                          returnTo: currentContextHref,
+                                        })}
+                                        className="font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                      >
+                                        View Rule
+                                      </Link>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
                       </TableBody>
                     </Table>
                   </div>

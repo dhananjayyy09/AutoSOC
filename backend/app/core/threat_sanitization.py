@@ -408,7 +408,7 @@ def find_forbidden_knowledge_key(obj: Any) -> Optional[str]:
             nested = find_forbidden_knowledge_key(val)
             if nested is not None:
                 return nested
-    elif isinstance(obj, (list, tuple, set)):
+    elif isinstance(obj, (list, tuple, set, frozenset)):
         for item in obj:
             nested = find_forbidden_knowledge_key(item)
             if nested is not None:
@@ -430,26 +430,44 @@ def evaluate_retrieved_chunk_operational_eligibility(
     collected_at: Optional[str],
 ) -> Tuple[bool, Optional[str]]:
     """
-    Conservatively evaluate whether a retrieved knowledge chunk satisfies active
-    operational intelligence requirements. Missing (`None`) expiry/revocation flags
-    or missing/False `is_untrusted_data` are NEVER promoted to active eligibility.
+    Conservatively evaluate whether a retrieved knowledge/TI record satisfies active
+    trusted operational intelligence requirements:
+      - `is_expired` (lifecycle status) must be explicitly False
+      - `revoked` (lifecycle status) must be explicitly False
+      - `is_untrusted_data` (trust classification) must be explicitly False
+      - `source_id` and `collected_at` attribution must be present
+    Missing (`None`), malformed, untrusted (`is_untrusted_data=True`), expired, or
+    revoked entries are NEVER promoted to trusted operational eligibility.
     """
-    if is_untrusted_data is not True:
-        return False, "Missing or tampered is_untrusted_data=True invariant"
     if is_expired is True:
-        return False, "Historical expired IOC/knowledge evidence excluded from active intelligence"
+        return False, "Expired record excluded from active operational intelligence"
     if is_expired is not False:
         return False, (
             "Missing or unverified expiry metadata (is_expired) excludes entry "
-            "from active intelligence"
+            "from active operational intelligence"
         )
     if revoked is True:
-        return False, "Revoked ATT&CK/knowledge entry excluded from active intelligence"
+        return False, "Revoked record excluded from active operational intelligence"
     if revoked is not False:
         return False, (
             "Missing or unverified revocation metadata (revoked) excludes entry "
-            "from active intelligence"
+            "from active operational intelligence"
         )
-    if not source_id or not collected_at:
+    if is_untrusted_data is True:
+        return False, (
+            "Untrusted record (is_untrusted_data=True) excluded from trusted operational "
+            "intelligence; passive historical investigation only"
+        )
+    if is_untrusted_data is not False:
+        return False, (
+            "Missing or unverified trust metadata (is_untrusted_data) excludes entry "
+            "from trusted operational intelligence"
+        )
+    if (
+        not isinstance(source_id, str)
+        or not source_id.strip()
+        or not isinstance(collected_at, str)
+        or not collected_at.strip()
+    ):
         return False, "Missing required source attribution"
     return True, None
