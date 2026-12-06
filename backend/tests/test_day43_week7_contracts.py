@@ -1007,9 +1007,7 @@ def test_week6_contracts_and_runtime_surfaces_remain_untouched() -> None:
 
     mounted_paths = {getattr(route, "path", "") for route in autosoc_main.app.routes}
     for forbidden_prefix in (
-        "/api/v1/alerts",
-        "/api/v1/incidents",
-        "/api/v1/stats/pipeline",
         "/api/v1/auth",
+        "/ws/alerts",
     ):
         assert not any(path.startswith(forbidden_prefix) for path in mounted_paths)

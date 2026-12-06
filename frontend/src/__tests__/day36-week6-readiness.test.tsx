@@ -182,10 +182,19 @@ describe("Day 36 Week 6 Compatibility & Detection UI Readiness", () => {
     expect(searchBox).toHaveValue("")
   })
 
-  it("renders truthful empty states on AlertsPage and DashboardPage without fabricated alerts or detections", () => {
+  it("renders truthful empty states on AlertsPage and DashboardPage without fabricated alerts or detections", async () => {
+    jest.spyOn(ApiClient, "get").mockResolvedValueOnce({
+      items: [],
+      count: 0,
+      total: 0,
+      limit: 20,
+      offset: 0,
+      has_more: false,
+    })
     const { unmount } = render(<AlertsPage />)
     expect(screen.getByText("Alerts")).toBeInTheDocument()
-    expect(screen.getByText("No data available yet")).toBeInTheDocument()
+    expect(await screen.findByText("No data available yet")).toBeInTheDocument()
+    expect(screen.queryByRole("table")).not.toBeInTheDocument()
     unmount()
 
     render(<DashboardPage />)

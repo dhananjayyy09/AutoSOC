@@ -805,19 +805,50 @@ export interface AlertResponse {
 export type Alert = AlertResponse;
 
 /**
+ * Sanitized summary of a normalized security event linked to an Alert or Incident
+ * (`backend/app/alerts/schemas.py::AlertLinkedEventSummary`).
+ */
+export interface AlertLinkedEventSummary {
+  event_id: string;
+  timestamp?: string | null;
+  source_type: SecurityEventSource | string;
+  event_type?: string | null;
+  host?: string | null;
+  user?: string | null;
+  source_ip?: string | null;
+  destination_ip?: string | null;
+  destination_port?: number | null;
+}
+
+/**
+ * Immutable audit record of an Alert status transition
+ * (`backend/app/alerts/schemas.py::AlertLifecycleHistoryEntry`).
+ */
+export interface AlertLifecycleHistoryEntry {
+  history_id: string;
+  alert_id: string;
+  previous_status: AlertStatus;
+  new_status: AlertStatus;
+  changed_at: string;
+  actor?: string | null;
+  reason?: string | null;
+}
+
+/**
  * Canonical expanded Alert detail response (`backend/app/alerts/schemas.py::AlertDetailResponse`).
  * @provisional REST endpoints not yet implemented on backend.
  */
 export interface AlertDetailResponse extends AlertResponse {
   evidence_summary: DetectionEvidenceItem[];
   linked_detection_result_ids: string[];
+  linked_events?: AlertLinkedEventSummary[];
+  lifecycle_history?: AlertLifecycleHistoryEntry[];
   status_history_count: number;
 }
 
 /**
- * Validated query parameters planned for GET /api/v1/alerts.
- * Matches `backend/app/alerts/schemas.py::AlertQueryParams` including `since` cursor.
- * @provisional Pending cross-developer policy lock and route wiring.
+ * Validated query parameters matching `backend/app/alerts/schemas.py::AlertQueryParams`
+ * (`extra="forbid"`), including incremental `?since=` cursor.
  */
 export interface AlertQueryParams {
   limit?: number;
@@ -826,8 +857,6 @@ export interface AlertQueryParams {
   severity?: number;
   min_severity?: number;
   host?: string;
-  source_ip?: string;
-  destination_ip?: string;
   rule_id?: string;
   detector_id?: string;
   rule_family?: string;
@@ -876,6 +905,7 @@ export interface AlertStatusUpdateResponse {
   current_status: AlertLifecycleStatus;
   transitioned: boolean;
   idempotent: boolean;
+  history_entry?: AlertLifecycleHistoryEntry | null;
 }
 
 /** Allowlisted sortable fields matching `backend/app/incidents/schemas.py::IncidentSortFieldEnum`. */
@@ -938,12 +968,28 @@ export interface IncidentResponse {
 export type Incident = IncidentResponse;
 
 /**
+ * Immutable audit record of an Incident status transition
+ * (`backend/app/incidents/schemas.py::IncidentLifecycleHistoryEntry`).
+ */
+export interface IncidentLifecycleHistoryEntry {
+  history_id: string;
+  incident_id: string;
+  previous_status: IncidentStatus;
+  new_status: IncidentStatus;
+  changed_at: string;
+  actor?: string | null;
+  reason?: string | null;
+}
+
+/**
  * Canonical expanded Incident detail response (`backend/app/incidents/schemas.py::IncidentDetailResponse`).
  * @provisional REST routes not yet mounted.
  */
 export interface IncidentDetailResponse extends IncidentResponse {
   linked_alert_ids: string[];
   alerts: AlertResponse[];
+  linked_events?: AlertLinkedEventSummary[];
+  lifecycle_history?: IncidentLifecycleHistoryEntry[];
 }
 
 /**
@@ -989,6 +1035,7 @@ export interface IncidentStatusUpdateResponse {
   current_status: IncidentStatus;
   transitioned: boolean;
   idempotent: boolean;
+  history_entry?: IncidentLifecycleHistoryEntry | null;
 }
 
 /**
@@ -1052,6 +1099,40 @@ export interface AuthUser {
   role: AuthRole;
   is_active?: boolean;
 }
+
+/** Authentication status for UI authorization-aware rendering. */
+export type AuthSessionStatus =
+  | "checking"
+  | "authenticated"
+  | "unauthenticated"
+  | "unmounted"
+  | "error";
+
+/** Provisional operator sign-in request payload (`POST /api/v1/auth/login`). */
+export interface LoginRequest {
+  username?: string;
+  email?: string;
+  password: string;
+}
+
+/** Provisional operator sign-in response envelope (`POST /api/v1/auth/login`). */
+export interface LoginResponse {
+  access_token?: string | null;
+  token_type?: string | null;
+  expires_in?: number | null;
+  user?: AuthUser | null;
+}
+
+/** Realtime alert polling connection state indicator. */
+export type RealtimeConnectionState =
+  | "idle"
+  | "polling"
+  | "live"
+  | "paused"
+  | "reconnecting"
+  | "degraded"
+  | "unauthorized"
+  | "unavailable";
 
 /**
  * Week 7 search/filter query contract for event querying across current

@@ -1,0 +1,491 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import { ArrowLeft, ExternalLink, ShieldAlert } from "lucide-react"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
+import { SeverityBadge } from "@/components/ui/severity-badge"
+import { LoadingState } from "@/components/ui/loading-state"
+import { ErrorState } from "@/components/ui/error-state"
+import { EmptyState } from "@/components/ui/empty-state"
+import { formatSafeDetectionEvidenceValue } from "@/lib/api"
+import {
+  AlertStatusBadge,
+  formatAlertUtcTimestamp,
+  mapAlertSeverityToLevel,
+} from "./alert-status-badge"
+import { AlertStatusControls } from "./alert-status-controls"
+import type {
+  AlertDetailResponse,
+  AlertResponse,
+  AlertStatusUpdateRequest,
+  AuthSessionStatus,
+} from "@/types"
+
+interface AlertDetailPanelProps {
+  alert: AlertDetailResponse | null
+  isLoading: boolean
+  error: string | null
+  errorTitle?: string
+  errorCorrelationId?: string | null
+  canMutate?: boolean
+  authStatus?: AuthSessionStatus
+  onBack: () => void
+  onRetry?: () => void
+  onAlertUpdated?: (updatedAlert: AlertResponse) => void
+  onSubmitStatusUpdate?: (
+    alertId: string,
+    payload: AlertStatusUpdateRequest
+  ) => Promise<AlertResponse>
+}
+
+function DetailField({
+  label,
+  value,
+  mono = false,
+}: {
+  label: string
+  value?: string | number | null
+  mono?: boolean
+}) {
+  const display =
+    value !== null && value !== undefined && String(value).trim() !== ""
+      ? String(value)
+      : "—"
+  return (
+    <div className="space-y-0.5">
+      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
+      <dd
+        className={
+          mono
+            ? "break-all font-mono text-xs text-foreground"
+            : "break-words text-xs text-foreground"
+        }
+      >
+        {display}
+      </dd>
+    </div>
+  )
+}
+
+export function AlertDetailPanel({
+  alert,
+  isLoading,
+  error,
+  errorTitle = "Unable to Load Alert Detail",
+  errorCorrelationId = null,
+  canMutate = false,
+  authStatus = "unauthenticated",
+  onBack,
+  onRetry,
+  onAlertUpdated,
+  onSubmitStatusUpdate,
+}: AlertDetailPanelProps) {
+  const severityLevel = mapAlertSeverityToLevel(alert?.severity)
+  const evidenceItems = alert
+    ? alert.evidence_summary?.length
+      ? alert.evidence_summary
+      : alert.evidence ?? []
+    : []
+  const detectionRefs = alert
+    ? alert.linked_detection_result_ids?.length
+      ? alert.linked_detection_result_ids
+      : alert.detection_result_ids ?? []
+    : []
+  const eventIds = alert?.event_ids ?? []
+  const linkedEvents = alert?.linked_events ?? []
+  const lifecycleHistory = alert?.lifecycle_history ?? []
+
+  return (
+    <Card aria-label="Alert detail view">
+      <CardHeader className="flex flex-col gap-3 border-b pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onBack}
+              aria-label="Back to alerts list"
+            >
+              <ArrowLeft className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Back to Alerts
+            </Button>
+            <CardTitle className="text-lg">
+              {alert ? alert.title || alert.rule_name : "Alert Detail"}
+            </CardTitle>
+          </div>
+          <CardDescription>
+            Deduplicated alert metadata, provenance references, normalized event evidence, and backend status lifecycle.
+          </CardDescription>
+        </div>
+        {alert && (
+          <div className="flex flex-wrap items-center gap-2">
+            {severityLevel ? (
+              <SeverityBadge
+                level={severityLevel}
+                aria-label={`Severity ${alert.severity} (${severityLevel})`}
+              />
+            ) : (
+              <Badge variant="outline">Severity {alert.severity}</Badge>
+            )}
+            <AlertStatusBadge status={alert.status} />
+            <Badge variant="secondary" className="font-mono text-xs">
+              ×{alert.detection_count}
+            </Badge>
+          </div>
+        )}
+      </CardHeader>
+
+      <CardContent className="space-y-6 pt-6">
+        {isLoading && !alert && (
+          <LoadingState text="Loading alert detail record..." className="h-[260px]" />
+        )}
+
+        {!isLoading && error && !alert && (
+          <ErrorState
+            title={errorTitle}
+            description={error}
+            correlationId={errorCorrelationId}
+            onRetry={onRetry}
+            className="h-[260px]"
+          />
+        )}
+
+        {!isLoading && !error && !alert && (
+          <EmptyState
+            title="Alert record unavailable"
+            description="No alert detail record was returned for the selected alert identifier."
+            actionLabel="Back to Alerts"
+            onAction={onBack}
+            className="h-[240px]"
+          />
+        )}
+
+        {alert && (
+          <div className="space-y-6">
+            {/* Core Metadata */}
+            <section
+              aria-label="Alert core metadata"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex items-center gap-2 border-b pb-2">
+                <ShieldAlert className="h-4 w-4 text-primary" aria-hidden="true" />
+                <h3 className="text-sm font-semibold">Alert Identity, Host & Timestamps</h3>
+              </div>
+
+              <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="sm:col-span-2">
+                  <DetailField label="Alert ID" value={alert.alert_id} mono />
+                </div>
+                <DetailField label="Detector ID" value={alert.detector_id} mono />
+                <DetailField label="Detector Type" value={alert.detector_type} mono />
+                <DetailField label="Rule Name" value={alert.rule_name} />
+                <DetailField label="Rule Family" value={alert.rule_family} mono />
+                <DetailField label="Rule ID" value={alert.rule_id} mono />
+                <DetailField label="Host" value={alert.host} mono />
+                <DetailField label="User" value={alert.user} mono />
+                <DetailField label="Source IP" value={alert.source_ip} mono />
+                <DetailField
+                  label="Destination"
+                  value={
+                    alert.destination_ip
+                      ? alert.destination_port !== null && alert.destination_port !== undefined
+                        ? `${alert.destination_ip}:${alert.destination_port}`
+                        : alert.destination_ip
+                      : null
+                  }
+                  mono
+                />
+                <DetailField label="Source Type" value={alert.source_type} mono />
+                <DetailField label="Occurrence Count" value={alert.detection_count} mono />
+                <DetailField
+                  label="Confidence"
+                  value={
+                    typeof alert.confidence === "number"
+                      ? `${Math.round(alert.confidence * 100)}%`
+                      : null
+                  }
+                  mono
+                />
+                <DetailField label="Assigned To" value={alert.assigned_to} mono />
+                <div className="space-y-0.5">
+                  <dt className="text-xs font-medium text-muted-foreground">Related Incident</dt>
+                  <dd className="font-mono text-xs">
+                    {alert.incident_id ? (
+                      <Link
+                        href={`/incidents?incidentId=${encodeURIComponent(alert.incident_id)}`}
+                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        <span className="break-all">{alert.incident_id}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      </Link>
+                    ) : (
+                      "—"
+                    )}
+                  </dd>
+                </div>
+                <DetailField
+                  label="First Seen (Event)"
+                  value={formatAlertUtcTimestamp(alert.first_seen)}
+                  mono
+                />
+                <DetailField
+                  label="Last Seen (Event)"
+                  value={formatAlertUtcTimestamp(alert.last_seen)}
+                  mono
+                />
+                <DetailField
+                  label="Created At"
+                  value={formatAlertUtcTimestamp(alert.created_at)}
+                  mono
+                />
+                <DetailField
+                  label="Updated At"
+                  value={formatAlertUtcTimestamp(alert.updated_at)}
+                  mono
+                />
+                <DetailField
+                  label="Latest Detection Result"
+                  value={alert.latest_detection_result_id}
+                  mono
+                />
+                <DetailField
+                  label="Dedup Hash"
+                  value={alert.dedup_hash}
+                  mono
+                />
+              </dl>
+
+              {alert.description && (
+                <div className="border-t pt-3">
+                  <p className="text-xs font-medium text-muted-foreground">Description</p>
+                  <p className="mt-1 text-xs text-foreground break-words">{alert.description}</p>
+                </div>
+              )}
+
+              {alert.explanation && (
+                <div className="border-t pt-3">
+                  <p className="text-xs font-medium text-muted-foreground">Rule Explanation</p>
+                  <p className="mt-1 rounded border bg-background p-2.5 font-mono text-xs text-foreground break-words">
+                    {alert.explanation}
+                  </p>
+                </div>
+              )}
+
+              {((alert.mitre_tactics?.length ?? 0) > 0 || (alert.mitre_techniques?.length ?? 0) > 0) && (
+                <div className="flex flex-wrap gap-1.5 border-t pt-3">
+                  {(alert.mitre_tactics ?? []).map((tactic) => (
+                    <Badge key={`tac-${tactic}`} variant="secondary" className="font-mono text-[11px]">
+                      {tactic}
+                    </Badge>
+                  ))}
+                  {(alert.mitre_techniques ?? []).map((tech) => (
+                    <Badge key={`tech-${tech}`} variant="outline" className="font-mono text-[11px]">
+                      {tech}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Status Workflow Controls */}
+            <AlertStatusControls
+              alert={alert}
+              canMutate={canMutate}
+              authStatus={authStatus}
+              onAlertUpdated={onAlertUpdated}
+              onSubmitUpdate={onSubmitStatusUpdate}
+            />
+
+            {/* DetectionResult References & Evidence */}
+            <section
+              aria-label="Alert evidence and detection references"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                <h3 className="text-sm font-semibold">
+                  Detection Evidence & DetectionResult References
+                </h3>
+                <Link
+                  href="/detections"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <span>Open Detections</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              </div>
+
+              {detectionRefs.length > 0 ? (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Linked DetectionResult IDs ({detectionRefs.length})
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {detectionRefs.map((detId) => (
+                      <span
+                        key={detId}
+                        className="rounded border bg-background px-2 py-0.5 font-mono text-xs text-foreground"
+                      >
+                        {detId}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No additional DetectionResult references attached.
+                </p>
+              )}
+
+              {evidenceItems.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Field</th>
+                        <th className="py-2 pr-3 font-medium">Observed Value</th>
+                        <th className="py-2 font-medium">Indicator</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {evidenceItems.map((item, idx) => (
+                        <tr key={`${item.field}-${idx}`} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">{item.field}</td>
+                          <td className="py-2 pr-3 font-mono break-all">
+                            {formatSafeDetectionEvidenceValue(item.value)}
+                          </td>
+                          <td className="py-2 font-mono">{item.indicator || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  No structured evidence items were returned for this alert.
+                </p>
+              )}
+            </section>
+
+            {/* Linked Source Events */}
+            <section
+              aria-label="Alert linked event references"
+              className="space-y-3 rounded-md border bg-muted/20 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                <h3 className="text-sm font-semibold">
+                  Source Event References ({Math.max(eventIds.length, linkedEvents.length)})
+                </h3>
+                <Link
+                  href="/events"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  <span>Open Event Explorer</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              </div>
+
+              {eventIds.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {eventIds.map((eventId) => (
+                    <Link
+                      key={eventId}
+                      href={`/events?search=${encodeURIComponent(eventId)}`}
+                      className="inline-flex items-center gap-1 rounded border bg-background px-2 py-0.5 font-mono text-xs text-primary hover:underline"
+                    >
+                      <span>{eventId}</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </Link>
+                  ))}
+                </div>
+              )}
+
+              {linkedEvents.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Event ID</th>
+                        <th className="py-2 pr-3 font-medium">Timestamp</th>
+                        <th className="py-2 pr-3 font-medium">Source</th>
+                        <th className="py-2 pr-3 font-medium">Host</th>
+                        <th className="py-2 font-medium">Type</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {linkedEvents.map((evt) => (
+                        <tr key={evt.event_id} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">
+                            <Link
+                              href={`/events?search=${encodeURIComponent(evt.event_id)}`}
+                              className="text-primary hover:underline"
+                            >
+                              {evt.event_id}
+                            </Link>
+                          </td>
+                          <td className="py-2 pr-3 font-mono">
+                            {formatAlertUtcTimestamp(evt.timestamp)}
+                          </td>
+                          <td className="py-2 pr-3 font-mono">{evt.source_type}</td>
+                          <td className="py-2 pr-3 font-mono">{evt.host || "—"}</td>
+                          <td className="py-2 font-mono">{evt.event_type || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {eventIds.length === 0 && linkedEvents.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  No source event references were returned for this alert.
+                </p>
+              )}
+            </section>
+
+            {/* Lifecycle Transition Audit Trail */}
+            {lifecycleHistory.length > 0 && (
+              <section
+                aria-label="Alert lifecycle history"
+                className="space-y-2 rounded-md border bg-muted/20 p-4"
+              >
+                <h3 className="text-sm font-semibold">
+                  Lifecycle Transition History ({lifecycleHistory.length})
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Timestamp</th>
+                        <th className="py-2 pr-3 font-medium">Transition</th>
+                        <th className="py-2 pr-3 font-medium">Actor</th>
+                        <th className="py-2 font-medium">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lifecycleHistory.map((entry) => (
+                        <tr key={entry.history_id} className="border-b last:border-0">
+                          <td className="py-2 pr-3 font-mono">
+                            {formatAlertUtcTimestamp(entry.changed_at)}
+                          </td>
+                          <td className="py-2 pr-3 font-mono">
+                            {entry.previous_status} → {entry.new_status}
+                          </td>
+                          <td className="py-2 pr-3 font-mono">{entry.actor || "—"}</td>
+                          <td className="py-2 break-words">{entry.reason || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

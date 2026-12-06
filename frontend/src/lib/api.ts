@@ -12,7 +12,10 @@ import type {
   AiProviderStatus,
   AiProviderStatusResult,
   Alert,
+  AlertDetailResponse,
+  AlertLifecycleHistoryEntry,
   AlertLifecycleStatus,
+  AlertLinkedEventSummary,
   AlertListResponse,
   AlertQueryParams,
   AlertResponse,
@@ -55,14 +58,18 @@ import type {
   EventObservableEnrichment,
   FileFeatures,
   HealthCheckResponse,
-  Incident,
+  IncidentDetailResponse,
+  IncidentLifecycleHistoryEntry,
   IncidentListResponse,
   IncidentQueryParams,
   IncidentResponse,
   IncidentSortField,
   IncidentStatus,
+  IncidentStatusUpdateRequest,
   IndicatorEnrichmentContext,
   IngestedEventRecord,
+  LoginRequest,
+  LoginResponse,
   NetworkEnrichmentContext,
   NetworkFeatures,
   NormalizedEventListResult,
@@ -293,6 +300,47 @@ export class ApiError extends Error {
 }
 
 // ---------------------------------------------------------------------------
+// In-memory Auth Token Carrier (Never persisted in localStorage / logs / URLs)
+// ---------------------------------------------------------------------------
+let inMemoryAuthAccessToken: string | null = null;
+
+export function setAuthAccessToken(token: string | null | undefined): void {
+  if (token === null || token === undefined) {
+    inMemoryAuthAccessToken = null;
+    return;
+  }
+  if (typeof token !== "string") {
+    throw new Error("Invalid access token format");
+  }
+  const trimmed = token.trim();
+  if (!trimmed || UNSAFE_CONTROL_CHAR_RE.test(trimmed) || /\s/.test(trimmed) || trimmed.length > 4096) {
+    throw new Error("Invalid access token format");
+  }
+  inMemoryAuthAccessToken = trimmed;
+}
+
+export function clearAuthAccessToken(): void {
+  inMemoryAuthAccessToken = null;
+}
+
+export function hasAuthAccessToken(): boolean {
+  return inMemoryAuthAccessToken !== null;
+}
+
+/**
+ * Frontend UI visibility helper only (`read_only` / `service` / `agent` / unauthenticated
+ * sessions must not expose triage mutation buttons). Never replaces server-side RBAC.
+ */
+export function canUserPerformAlertOrIncidentMutation(user: AuthUser | null | undefined): boolean {
+  if (!user || user.is_active === false) return false;
+  return (
+    user.role === "analyst" ||
+    user.role === "senior_analyst" ||
+    user.role === "admin"
+  );
+}
+
+// ---------------------------------------------------------------------------
 // ApiClient — centralized HTTP dispatcher
 // ---------------------------------------------------------------------------
 export class ApiClient {
@@ -332,14 +380,31 @@ export class ApiClient {
       (timeoutId as unknown as { unref: () => void }).unref();
     }
 
+    const mergedHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (inMemoryAuthAccessToken) {
+      mergedHeaders.Authorization = `Bearer ${inMemoryAuthAccessToken}`;
+    }
+    if (options.headers) {
+      if (options.headers instanceof Headers) {
+        options.headers.forEach((value, key) => {
+          mergedHeaders[key] = value;
+        });
+      } else if (Array.isArray(options.headers)) {
+        for (const [key, value] of options.headers) {
+          mergedHeaders[key] = value;
+        }
+      } else {
+        Object.assign(mergedHeaders, options.headers);
+      }
+    }
+
     try {
       const response = await fetch(url, {
         ...options,
         signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...options.headers,
-        },
+        headers: mergedHeaders,
       });
 
       clearTimeout(timeoutId);
@@ -664,6 +729,10 @@ export const ALERT_STATUS_ENDPOINT_SUFFIX = "/status";
 export const INCIDENTS_ENDPOINT = "/api/v1/incidents";
 export const INCIDENT_STATUS_ENDPOINT_SUFFIX = "/status";
 export const PIPELINE_STATS_ENDPOINT = "/api/v1/stats/pipeline";
+export const AUTH_LOGIN_ENDPOINT = "/api/v1/auth/login";
+export const AUTH_LOGOUT_ENDPOINT = "/api/v1/auth/logout";
+export const AUTH_REFRESH_ENDPOINT = "/api/v1/auth/refresh";
+export const AUTH_ME_ENDPOINT = "/api/v1/auth/me";
 export const MAX_ALERT_STATUS_REASON_LENGTH = 500;
 export const MAX_ASSIGNEE_LENGTH = 128;
 export const MAX_NOTES_LENGTH = 2000;
@@ -4159,8 +4228,6 @@ export function buildAlertsQueryString(params: AlertQueryParams = {}): string {
   appendValidSeverityQueryParam(searchParams, "severity", params.severity);
   appendValidSeverityQueryParam(searchParams, "min_severity", params.min_severity);
   appendSafeStringQueryParam(searchParams, "host", params.host, MAX_HOST_LENGTH);
-  appendSafeStringQueryParam(searchParams, "source_ip", params.source_ip, MAX_IP_LENGTH);
-  appendSafeStringQueryParam(searchParams, "destination_ip", params.destination_ip, MAX_IP_LENGTH);
   if (
     params.rule_id &&
     !UNSAFE_CONTROL_CHAR_RE.test(params.rule_id) &&
@@ -4838,6 +4905,214 @@ export const queryAlertsProvisional = async (
   );
 };
 
+function normalizeLinkedEventSummaries(raw: unknown): AlertLinkedEventSummary[] | null {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_DETECTION_ARRAY_ITEMS) return null;
+  const out: AlertLinkedEventSummary[] = [];
+  for (const entry of raw) {
+    if (!isPlainJsonObject(entry)) return null;
+    const eventId = typeof entry.event_id === "string" ? entry.event_id.trim() : "";
+    const sourceType =
+      typeof entry.source_type === "string" ? entry.source_type.trim().toLowerCase() : "";
+    if (!isValidEventIdentifierString(eventId) || !sourceType) {
+      return null;
+    }
+    const timestamp =
+      entry.timestamp === undefined || entry.timestamp === null
+        ? null
+        : asSafeTimestampString(entry.timestamp);
+    if (entry.timestamp !== undefined && entry.timestamp !== null && !timestamp) {
+      return null;
+    }
+    const destPort = asOptionalIntInRange(entry.destination_port, 0, 65_535);
+    if (entry.destination_port !== undefined && entry.destination_port !== null && destPort === null) {
+      return null;
+    }
+    out.push({
+      event_id: eventId,
+      timestamp,
+      source_type: sourceType,
+      event_type: asOptionalSanitizedDisplay(entry.event_type, MAX_EVENT_TYPE_LENGTH) ?? null,
+      host: asOptionalSanitizedDisplay(entry.host, MAX_HOST_LENGTH) ?? null,
+      user: asOptionalSanitizedDisplay(entry.user, 256) ?? null,
+      source_ip: asOptionalSanitizedDisplay(entry.source_ip, MAX_IP_LENGTH) ?? null,
+      destination_ip: asOptionalSanitizedDisplay(entry.destination_ip, MAX_IP_LENGTH) ?? null,
+      ...(destPort !== undefined ? { destination_port: destPort } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeAlertLifecycleHistoryEntries(raw: unknown): AlertLifecycleHistoryEntry[] | null {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_DETECTION_LIST_ITEMS) return null;
+  const out: AlertLifecycleHistoryEntry[] = [];
+  for (const entry of raw) {
+    if (!isPlainJsonObject(entry)) return null;
+    const historyId = typeof entry.history_id === "string" ? entry.history_id.trim() : "";
+    const alertId = typeof entry.alert_id === "string" ? entry.alert_id.trim() : "";
+    const prev =
+      typeof entry.previous_status === "string" ? entry.previous_status.trim().toLowerCase() : "";
+    const next = typeof entry.new_status === "string" ? entry.new_status.trim().toLowerCase() : "";
+    const changedAt = asSafeTimestampString(entry.changed_at);
+    if (
+      !isValidEventIdentifierString(historyId) ||
+      !isValidEventIdentifierString(alertId) ||
+      !VALID_ALERT_STATUSES.has(prev as AlertStatus) ||
+      !VALID_ALERT_STATUSES.has(next as AlertStatus) ||
+      !changedAt
+    ) {
+      return null;
+    }
+    out.push({
+      history_id: historyId,
+      alert_id: alertId,
+      previous_status: prev as AlertStatus,
+      new_status: next as AlertStatus,
+      changed_at: changedAt,
+      actor: asOptionalSanitizedDisplay(entry.actor, MAX_ASSIGNEE_LENGTH) ?? null,
+      reason: asOptionalSanitizedDisplay(entry.reason, MAX_ALERT_STATUS_REASON_LENGTH) ?? null,
+    });
+  }
+  return out;
+}
+
+function normalizeIncidentLifecycleHistoryEntries(
+  raw: unknown
+): IncidentLifecycleHistoryEntry[] | null {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_DETECTION_LIST_ITEMS) return null;
+  const out: IncidentLifecycleHistoryEntry[] = [];
+  for (const entry of raw) {
+    if (!isPlainJsonObject(entry)) return null;
+    const historyId = typeof entry.history_id === "string" ? entry.history_id.trim() : "";
+    const incidentId = typeof entry.incident_id === "string" ? entry.incident_id.trim() : "";
+    const prev =
+      typeof entry.previous_status === "string" ? entry.previous_status.trim().toLowerCase() : "";
+    const next = typeof entry.new_status === "string" ? entry.new_status.trim().toLowerCase() : "";
+    const changedAt = asSafeTimestampString(entry.changed_at);
+    if (
+      !isValidEventIdentifierString(historyId) ||
+      !isValidEventIdentifierString(incidentId) ||
+      !VALID_INCIDENT_STATUSES.has(prev as IncidentStatus) ||
+      !VALID_INCIDENT_STATUSES.has(next as IncidentStatus) ||
+      !changedAt
+    ) {
+      return null;
+    }
+    out.push({
+      history_id: historyId,
+      incident_id: incidentId,
+      previous_status: prev as IncidentStatus,
+      new_status: next as IncidentStatus,
+      changed_at: changedAt,
+      actor: asOptionalSanitizedDisplay(entry.actor, MAX_ASSIGNEE_LENGTH) ?? null,
+      reason: asOptionalSanitizedDisplay(entry.reason, MAX_ALERT_STATUS_REASON_LENGTH) ?? null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Validates and normalizes `AlertDetailResponse` (`backend/app/alerts/schemas.py`)
+ * including optional evidence summary, linked normalized events, and status history.
+ */
+export function normalizeAlertDetail(raw: unknown): AlertDetailResponse | null {
+  const base = normalizeProvisionalAlert(raw);
+  if (!base || !isPlainJsonObject(raw)) return null;
+
+  const evidenceSummary: DetectionEvidenceItem[] = [];
+  if (raw.evidence_summary !== undefined && raw.evidence_summary !== null) {
+    if (!Array.isArray(raw.evidence_summary) || raw.evidence_summary.length > MAX_DETECTION_LIST_ITEMS) {
+      return null;
+    }
+    for (const entry of raw.evidence_summary) {
+      const sanitizedEntry = sanitizeBoundedDetectionJson(entry);
+      if (
+        !sanitizedEntry ||
+        typeof sanitizedEntry.field !== "string" ||
+        !sanitizedEntry.field.trim()
+      ) {
+        return null;
+      }
+      evidenceSummary.push({
+        field: sanitizeSafeDisplayText(sanitizedEntry.field, 128) ?? sanitizedEntry.field.trim(),
+        value:
+          typeof sanitizedEntry.value === "string"
+            ? redactSensitiveText(sanitizedEntry.value)
+            : sanitizedEntry.value,
+        ...(typeof sanitizedEntry.indicator === "string"
+          ? { indicator: redactSensitiveText(sanitizedEntry.indicator) }
+          : {}),
+      });
+    }
+  } else if (base.evidence) {
+    evidenceSummary.push(...base.evidence);
+  }
+
+  const linkedDetectionResultIds = extractSanitizedStringList(
+    raw.linked_detection_result_ids ?? base.detection_result_ids,
+    MAX_DETECTION_ARRAY_ITEMS,
+    128
+  );
+  const linkedEvents = normalizeLinkedEventSummaries(raw.linked_events);
+  const lifecycleHistory = normalizeAlertLifecycleHistoryEntries(raw.lifecycle_history);
+  if (!linkedDetectionResultIds || !linkedEvents || !lifecycleHistory) return null;
+
+  const historyCount =
+    raw.status_history_count === undefined
+      ? lifecycleHistory.length
+      : asOptionalIntInRange(raw.status_history_count, 0);
+  if (historyCount === null || historyCount === undefined) return null;
+
+  return {
+    ...base,
+    evidence_summary: evidenceSummary,
+    linked_detection_result_ids: linkedDetectionResultIds,
+    linked_events: linkedEvents,
+    lifecycle_history: lifecycleHistory,
+    status_history_count: historyCount,
+  };
+}
+
+/**
+ * Validates and normalizes `IncidentDetailResponse` (`backend/app/incidents/schemas.py`)
+ * including linked alerts, linked event summaries, and transition history.
+ */
+export function normalizeIncidentDetail(raw: unknown): IncidentDetailResponse | null {
+  const base = normalizeProvisionalIncident(raw);
+  if (!base || !isPlainJsonObject(raw)) return null;
+
+  const linkedAlertIds = extractSanitizedStringList(
+    raw.linked_alert_ids ?? base.alert_ids,
+    MAX_DETECTION_ARRAY_ITEMS,
+    128
+  );
+  const linkedEvents = normalizeLinkedEventSummaries(raw.linked_events);
+  const lifecycleHistory = normalizeIncidentLifecycleHistoryEntries(raw.lifecycle_history);
+  if (!linkedAlertIds || !linkedEvents || !lifecycleHistory) return null;
+
+  const alerts: AlertResponse[] = [];
+  if (raw.alerts !== undefined && raw.alerts !== null) {
+    if (!Array.isArray(raw.alerts) || raw.alerts.length > MAX_DETECTION_LIST_ITEMS) {
+      return null;
+    }
+    for (const item of raw.alerts) {
+      const normalized = normalizeProvisionalAlert(item);
+      if (!normalized) return null;
+      alerts.push(normalized);
+    }
+  }
+
+  return {
+    ...base,
+    linked_alert_ids: linkedAlertIds,
+    alerts,
+    linked_events: linkedEvents,
+    lifecycle_history: lifecycleHistory,
+  };
+}
+
 /**
  * Isolated Week 7 helper targeting GET /api/v1/alerts/{alert_id}.
  * @provisional Backend endpoint not yet implemented.
@@ -4845,13 +5120,13 @@ export const queryAlertsProvisional = async (
 export const fetchAlertByIdProvisional = async (
   alertId: string,
   options: ProvisionalRequestOptions = {}
-): Promise<Alert> => {
+): Promise<AlertDetailResponse> => {
   const trimmedId = validatePathIdentifier(alertId, "Alert");
   const res = await ApiClient.get<Record<string, unknown>>(
     buildAlertDetailEndpoint(trimmedId),
     { cache: "no-store", signal: options.signal }
   );
-  const mapped = normalizeProvisionalAlert(res);
+  const mapped = normalizeAlertDetail(res);
   if (!mapped || mapped.alert_id.toLowerCase() !== trimmedId.toLowerCase()) {
     throw new Error("Malformed response from alert detail endpoint");
   }
@@ -4988,17 +5263,196 @@ export const queryIncidentsProvisional = async (
 export const fetchIncidentByIdProvisional = async (
   incidentId: string,
   options: ProvisionalRequestOptions = {}
-): Promise<Incident> => {
+): Promise<IncidentDetailResponse> => {
   const trimmedId = validatePathIdentifier(incidentId, "Incident");
   const res = await ApiClient.get<Record<string, unknown>>(
     buildIncidentDetailEndpoint(trimmedId),
     { cache: "no-store", signal: options.signal }
   );
-  const mapped = normalizeProvisionalIncident(res);
+  const mapped = normalizeIncidentDetail(res);
   if (!mapped || mapped.incident_id.toLowerCase() !== trimmedId.toLowerCase()) {
     throw new Error("Malformed response from incident detail endpoint");
   }
   return mapped;
+};
+
+/**
+ * Isolated Week 7 helper targeting PATCH /api/v1/incidents/{incident_id}/status.
+ * Contextual HTTP 409 conflicts surface cleanly as incident_lifecycle errors.
+ * @provisional Backend endpoint not yet mounted; never fabricates success.
+ */
+export const updateIncidentStatusProvisional = async (
+  incidentId: string,
+  payload: IncidentStatusUpdateRequest,
+  options: ProvisionalRequestOptions = {}
+): Promise<IncidentResponse> => {
+  const trimmedId = validatePathIdentifier(incidentId, "Incident");
+  const rawStatus = typeof payload?.status === "string" ? payload.status.trim().toLowerCase() : "";
+  if (!VALID_INCIDENT_STATUSES.has(rawStatus as IncidentStatus)) {
+    throw new Error("Invalid incident lifecycle status requested");
+  }
+
+  const body: IncidentStatusUpdateRequest = {
+    status: rawStatus as IncidentStatus,
+  };
+  if (
+    payload.expected_previous_status !== undefined &&
+    payload.expected_previous_status !== null
+  ) {
+    const rawExpected =
+      typeof payload.expected_previous_status === "string"
+        ? payload.expected_previous_status.trim().toLowerCase()
+        : "";
+    if (!VALID_INCIDENT_STATUSES.has(rawExpected as IncidentStatus)) {
+      throw new Error("Invalid expected_previous_status requested");
+    }
+    if (!isValidIncidentTransition(rawExpected as IncidentStatus, body.status)) {
+      throw new Error(
+        `Invalid incident transition requested (${rawExpected} -> ${body.status})`
+      );
+    }
+    body.expected_previous_status = rawExpected as IncidentStatus;
+  }
+  if (typeof payload.reason === "string") {
+    if (UNSAFE_CONTROL_CHAR_RE.test(payload.reason)) {
+      throw new Error("Reason must not contain control characters");
+    }
+    if (payload.reason.length > MAX_ALERT_STATUS_REASON_LENGTH) {
+      throw new Error(`Reason must not exceed ${MAX_ALERT_STATUS_REASON_LENGTH} characters`);
+    }
+    const trimmedReason = payload.reason.trim();
+    if (trimmedReason) {
+      body.reason = trimmedReason;
+    }
+  }
+  if (typeof payload.assigned_to === "string") {
+    if (UNSAFE_CONTROL_CHAR_RE.test(payload.assigned_to)) {
+      throw new Error("Assignee must not contain control characters");
+    }
+    if (payload.assigned_to.length > MAX_ASSIGNEE_LENGTH) {
+      throw new Error(`Assignee must not exceed ${MAX_ASSIGNEE_LENGTH} characters`);
+    }
+    const trimmedAssignee = payload.assigned_to.trim();
+    if (trimmedAssignee) {
+      body.assigned_to = trimmedAssignee;
+    }
+  }
+  if (typeof payload.notes === "string") {
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(payload.notes)) {
+      throw new Error("Notes must not contain unsafe control characters");
+    }
+    if (payload.notes.length > MAX_NOTES_LENGTH) {
+      throw new Error(`Notes must not exceed ${MAX_NOTES_LENGTH} characters`);
+    }
+    const trimmedNotes = payload.notes.trim();
+    if (trimmedNotes) {
+      body.notes = trimmedNotes;
+    }
+  }
+
+  const res = await ApiClient.patch<Record<string, unknown>>(
+    buildIncidentStatusEndpoint(trimmedId),
+    body,
+    { signal: options.signal }
+  );
+  const candidateIncident =
+    isPlainJsonObject(res) && "incident" in res ? res.incident : res;
+  const mapped = normalizeProvisionalIncident(candidateIncident);
+  if (
+    !mapped ||
+    mapped.incident_id.toLowerCase() !== trimmedId.toLowerCase() ||
+    mapped.status !== body.status
+  ) {
+    throw new Error("Malformed response from incident status update endpoint");
+  }
+  return mapped;
+};
+
+/**
+ * Isolated Week 7 auth helper targeting POST /api/v1/auth/login.
+ * Stores returned Bearer token strictly in memory (never logs/localStorage).
+ * @provisional Backend `app/auth/` routes not yet mounted.
+ */
+export const loginOperatorProvisional = async (
+  payload: LoginRequest,
+  options: ProvisionalRequestOptions = {}
+): Promise<LoginResponse> => {
+  const rawIdentifier =
+    typeof payload.email === "string" && payload.email.trim()
+      ? payload.email.trim()
+      : typeof payload.username === "string"
+        ? payload.username.trim()
+        : "";
+  if (!rawIdentifier || UNSAFE_CONTROL_CHAR_RE.test(rawIdentifier) || rawIdentifier.length > 255) {
+    throw new Error("A valid operator email or username is required");
+  }
+  if (typeof payload.password !== "string" || !payload.password || payload.password.includes("\x00")) {
+    throw new Error("Password is required");
+  }
+  if (payload.password.length > 256) {
+    throw new Error("Password exceeds maximum allowed length");
+  }
+
+  const body: LoginRequest = rawIdentifier.includes("@")
+    ? { email: rawIdentifier, password: payload.password }
+    : { username: rawIdentifier, password: payload.password };
+
+  const res = await ApiClient.post<Record<string, unknown>>(AUTH_LOGIN_ENDPOINT, body, {
+    signal: options.signal,
+  });
+  if (!isPlainJsonObject(res)) {
+    throw new Error("Malformed response from login endpoint");
+  }
+  const token =
+    typeof res.access_token === "string" && res.access_token.trim()
+      ? res.access_token.trim()
+      : null;
+  if (token) {
+    setAuthAccessToken(token);
+  }
+  const user = res.user !== undefined && res.user !== null ? normalizeProvisionalAuthUser(res.user) : null;
+  if (res.user !== undefined && res.user !== null && !user) {
+    throw new Error("Malformed user identity from login endpoint");
+  }
+  return {
+    access_token: token,
+    token_type: typeof res.token_type === "string" ? sanitizeSafeDisplayText(res.token_type, 32) : null,
+    expires_in: asOptionalIntInRange(res.expires_in, 1, 86_400) ?? null,
+    user,
+  };
+};
+
+/**
+ * Retrieves current authenticated operator profile via GET /api/v1/auth/me.
+ * @provisional Backend `app/auth/` routes not yet mounted.
+ */
+export const fetchCurrentUserProvisional = async (
+  options: ProvisionalRequestOptions = {}
+): Promise<AuthUser> => {
+  const res = await ApiClient.get<Record<string, unknown>>(AUTH_ME_ENDPOINT, {
+    cache: "no-store",
+    signal: options.signal,
+  });
+  const mapped = normalizeProvisionalAuthUser(res);
+  if (!mapped) {
+    throw new Error("Malformed response from auth identity endpoint");
+  }
+  return mapped;
+};
+
+/**
+ * Ends active operator session via POST /api/v1/auth/logout and clears in-memory token.
+ * Always clears in-memory Bearer token even if backend call fails.
+ * @provisional Backend `app/auth/` routes not yet mounted.
+ */
+export const logoutOperatorProvisional = async (
+  options: ProvisionalRequestOptions = {}
+): Promise<void> => {
+  try {
+    await ApiClient.post(AUTH_LOGOUT_ENDPOINT, {}, { signal: options.signal });
+  } finally {
+    clearAuthAccessToken();
+  }
 };
 
 /**

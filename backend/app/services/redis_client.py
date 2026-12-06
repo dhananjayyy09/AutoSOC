@@ -13,7 +13,12 @@ logger = logging.getLogger("autosoc")
 
 DEDUP_RAW_HASH_PREFIX = "autosoc:dedup:raw_hash"
 DEDUP_SOURCE_EVENT_ID_PREFIX = "autosoc:dedup:source_event_id"
+ALERT_DEDUP_REDIS_PREFIX = "autosoc:dedup:alert"
+RATE_LIMIT_REDIS_PREFIX = "autosoc:ratelimit"
 _SHA256_DIGEST_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
+_UUID_HEX_VALUE_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 
 @dataclass(frozen=True)
@@ -27,6 +32,30 @@ class RedisDedupOutcome:
     degraded: bool = False
     reason: Optional[str] = None
     ttl_seconds: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class RedisAlertDedupOutcome:
+    """Result of a canonical `autosoc:dedup:alert:<hash>` cache lookup/write."""
+
+    checked: bool
+    hit: bool
+    alert_id: Optional[str] = None
+    degraded: bool = False
+    reason: Optional[str] = None
+    ttl_seconds: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class RedisRateLimitOutcome:
+    """Result of a bounded Redis sliding/fixed-window rate-limit check."""
+
+    allowed: bool
+    checked: bool
+    remaining: int
+    retry_after_seconds: int = 0
+    degraded: bool = False
+    reason: Optional[str] = None
 
 
 def build_raw_hash_dedup_key(raw_hash: str) -> str:
@@ -369,5 +398,250 @@ class RedisService:
             reason=raw_res.reason or src_reason,
             ttl_seconds=raw_res.ttl_seconds,
         )
+
+    async def get_alert_dedup_mapping(
+        self,
+        dedup_hash: str,
+        *,
+        timeout_seconds: Optional[float] = None,
+    ) -> RedisAlertDedupOutcome:
+        """
+        Look up `autosoc:dedup:alert:<hash>` -> `alert_id` in Redis without
+        ever raising on Redis outage or corrupt cache values (fails open to PostgreSQL).
+        """
+        if not settings.DEDUP_REDIS_ENABLED:
+            return RedisAlertDedupOutcome(
+                checked=False, hit=False, degraded=False, reason="redis_dedup_disabled"
+            )
+        if not isinstance(dedup_hash, str):
+            return RedisAlertDedupOutcome(
+                checked=False, hit=False, degraded=True, reason="invalid_dedup_hash"
+            )
+        match = _SHA256_DIGEST_RE.fullmatch(dedup_hash.strip())
+        if not match:
+            return RedisAlertDedupOutcome(
+                checked=False, hit=False, degraded=True, reason="invalid_dedup_hash"
+            )
+        key = f"{ALERT_DEDUP_REDIS_PREFIX}:{match.group(1).lower()}"
+        client = self.client
+        if client is None:
+            self._diagnostics.record_uninitialized("Redis client is not initialized")
+            return RedisAlertDedupOutcome(
+                checked=False, hit=False, degraded=True, reason="redis_uninitialized"
+            )
+        effective_timeout = max(
+            0.05,
+            float(
+                timeout_seconds
+                if timeout_seconds is not None
+                else settings.DEDUP_REDIS_OP_TIMEOUT_SECONDS
+            ),
+        )
+        start = time.perf_counter()
+        try:
+            raw_val = await asyncio.wait_for(
+                client.get(key), timeout=effective_timeout
+            )
+            self._diagnostics.record_success(
+                latency_ms=(time.perf_counter() - start) * 1000.0
+            )
+            if raw_val is None:
+                return RedisAlertDedupOutcome(checked=True, hit=False)
+            cleaned_id = str(raw_val).strip().lower()
+            if not _UUID_HEX_VALUE_RE.fullmatch(cleaned_id):
+                return RedisAlertDedupOutcome(
+                    checked=True, hit=False, degraded=True, reason="invalid_cached_alert_id"
+                )
+            return RedisAlertDedupOutcome(checked=True, hit=True, alert_id=cleaned_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            category = classify_exception(exc)
+            self._diagnostics.record_failure(
+                category=category,
+                error_type=type(exc).__name__,
+                summary=type(exc).__name__,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                log_failure=False,
+            )
+            logger.warning(
+                "Redis alert dedup lookup failed; relying on PostgreSQL [category=%s type=%s].",
+                category.value,
+                type(exc).__name__,
+            )
+            return RedisAlertDedupOutcome(
+                checked=False, hit=False, degraded=True, reason=category.value
+            )
+
+    async def set_alert_dedup_mapping(
+        self,
+        dedup_hash: str,
+        alert_id: str,
+        *,
+        ttl_seconds: Optional[int] = None,
+        timeout_seconds: Optional[float] = None,
+        nx: bool = False,
+    ) -> RedisAlertDedupOutcome:
+        """
+        Store `autosoc:dedup:alert:<hash>` -> `alert_id` with bounded TTL matching
+        `dedup_window_seconds`. Fails open cleanly without impacting DB durability.
+        """
+        if not settings.DEDUP_REDIS_ENABLED:
+            return RedisAlertDedupOutcome(
+                checked=False, hit=False, degraded=False, reason="redis_dedup_disabled"
+            )
+        match = (
+            _SHA256_DIGEST_RE.fullmatch(dedup_hash.strip())
+            if isinstance(dedup_hash, str)
+            else None
+        )
+        if not match or not isinstance(alert_id, str) or not _UUID_HEX_VALUE_RE.fullmatch(alert_id.strip()):
+            return RedisAlertDedupOutcome(
+                checked=False, hit=False, degraded=True, reason="invalid_dedup_mapping"
+            )
+        key = f"{ALERT_DEDUP_REDIS_PREFIX}:{match.group(1).lower()}"
+        clean_alert_id = alert_id.strip().lower()
+        effective_ttl = max(
+            1,
+            min(
+                86_400,
+                int(ttl_seconds if ttl_seconds is not None else settings.ALERT_DEDUP_WINDOW_SECONDS),
+            ),
+        )
+        client = self.client
+        if client is None:
+            self._diagnostics.record_uninitialized("Redis client is not initialized")
+            return RedisAlertDedupOutcome(
+                checked=False,
+                hit=False,
+                degraded=True,
+                reason="redis_uninitialized",
+                ttl_seconds=effective_ttl,
+            )
+        effective_timeout = max(
+            0.05,
+            float(
+                timeout_seconds
+                if timeout_seconds is not None
+                else settings.DEDUP_REDIS_OP_TIMEOUT_SECONDS
+            ),
+        )
+        start = time.perf_counter()
+        try:
+            res = await asyncio.wait_for(
+                client.set(key, clean_alert_id, ex=effective_ttl, nx=nx),
+                timeout=effective_timeout,
+            )
+            self._diagnostics.record_success(
+                latency_ms=(time.perf_counter() - start) * 1000.0
+            )
+            return RedisAlertDedupOutcome(
+                checked=True,
+                hit=(nx and not bool(res)),
+                alert_id=clean_alert_id,
+                ttl_seconds=effective_ttl,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            category = classify_exception(exc)
+            self._diagnostics.record_failure(
+                category=category,
+                error_type=type(exc).__name__,
+                summary=type(exc).__name__,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                log_failure=False,
+            )
+            logger.warning(
+                "Redis alert dedup cache write failed cleanly [category=%s type=%s].",
+                category.value,
+                type(exc).__name__,
+            )
+            return RedisAlertDedupOutcome(
+                checked=False,
+                hit=False,
+                degraded=True,
+                reason=category.value,
+                ttl_seconds=effective_ttl,
+            )
+
+    async def check_rate_limit(
+        self,
+        scope_key: str,
+        *,
+        limit: int,
+        window_seconds: int = 60,
+        timeout_seconds: Optional[float] = None,
+    ) -> RedisRateLimitOutcome:
+        """
+        Fixed-window atomic Redis counter for API rate limiting (`REQ-RATE-002/004`).
+        Fails open gracefully when Redis is unavailable without crashing handlers.
+        """
+        safe_limit = max(1, int(limit))
+        safe_window = max(1, int(window_seconds))
+        client = self.client
+        if client is None:
+            return RedisRateLimitOutcome(
+                allowed=True,
+                checked=False,
+                remaining=safe_limit,
+                degraded=True,
+                reason="redis_uninitialized",
+            )
+        digest = hashlib.sha256(str(scope_key).encode("utf-8")).hexdigest()[:32]
+        bucket = int(time.time() // safe_window)
+        redis_key = f"{RATE_LIMIT_REDIS_PREFIX}:{digest}:{bucket}"
+        effective_timeout = max(
+            0.05,
+            float(
+                timeout_seconds
+                if timeout_seconds is not None
+                else settings.DEDUP_REDIS_OP_TIMEOUT_SECONDS
+            ),
+        )
+        start = time.perf_counter()
+        try:
+            count = await asyncio.wait_for(
+                client.incr(redis_key), timeout=effective_timeout
+            )
+            if int(count) == 1:
+                await asyncio.wait_for(
+                    client.expire(redis_key, safe_window + 5),
+                    timeout=effective_timeout,
+                )
+            self._diagnostics.record_success(
+                latency_ms=(time.perf_counter() - start) * 1000.0
+            )
+            current = int(count)
+            remaining = max(0, safe_limit - current)
+            if current > safe_limit:
+                retry_after = max(1, safe_window - (int(time.time()) % safe_window))
+                return RedisRateLimitOutcome(
+                    allowed=False,
+                    checked=True,
+                    remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+            return RedisRateLimitOutcome(
+                allowed=True, checked=True, remaining=remaining
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            category = classify_exception(exc)
+            self._diagnostics.record_failure(
+                category=category,
+                error_type=type(exc).__name__,
+                summary=type(exc).__name__,
+                latency_ms=(time.perf_counter() - start) * 1000.0,
+                log_failure=False,
+            )
+            return RedisRateLimitOutcome(
+                allowed=True,
+                checked=False,
+                remaining=safe_limit,
+                degraded=True,
+                reason=category.value,
+            )
 
 redis_service = RedisService()

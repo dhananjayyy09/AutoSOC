@@ -1,10 +1,12 @@
-# AutoSOC â€” Week 7 Daily Implementation Plan (Pranjal: Cybersecurity Pipeline & Detection Semantics)
+# AutoSOC — Week 7 Daily Implementation Plan (Pranjal: Cybersecurity Pipeline & Detection Semantics)
 
-**Status:** `DRAFT â€” BLOCKED_PENDING_WEEK6_ACCEPTANCE`
+**Status:** `IN_PROGRESS — DAYS_44_45_COMBINED_IMPLEMENTATION` *(Day 43 Baseline & Remediation Accepted at `develop` `ae71479`)*
 **Owner:** Pranjal (Cybersecurity Telemetry, Alert/Incident Semantics & Adversarial/Security Validation)
-**Roadmap Position:** Phase 2 â€” Security Data Layer | Week 7 (Days 43â€“49): Alert, Incident, Search and Realtime Integration
-**Verified Starting Baseline (Pending Formal Week 6 Acceptance):** `develop` / `origin/develop` at `a4edfb5` (`merge: integrate AutoSOC Day 42`, promoting `integration/day42` `509ba25`)
+**Roadmap Position:** Phase 2 — Security Data Layer | Week 7 (Days 43–49): Alert, Incident, Search and Realtime Integration
+**Active Working Branch:** `feature/pranjal/day44-45` *(branched cleanly from `develop` `ae71479`; historical Week 6 reference: `a4edfb5`)*
 **Master Reference:** [Week7_Implementation_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week7_Implementation_Plan.md)
+
+> *Note: Historical Day 43–44 gate-hold records below are preserved verbatim as audit history prior to Week 6/Day 43 acceptance.*
 
 ---
 
@@ -271,3 +273,48 @@ Once maintainer records formal Week 6 sign-off and DJ + Pranjal + Shreyash freez
 Day 45 implementation cannot safely jump ahead of uncompleted Week 6 sign-off, Day 43 ADRs, and Day 44 schema/mapping foundations:
 1. **Prerequisite Gate & Contract Lock First:** Obtain explicit maintainer Week 6 acceptance (`Formally Accepted? Yes` + browser verification decision), then have DJ, Pranjal, and Shreyash formally freeze the Day 43 ADRs (`rule_family`, Alert/Incident DTOs/enums, host/timestamp resolution, Auth/RBAC policy, and realtime transport).
 2. **Execute Deferred Day 44 Mapping Foundation Before Day 45 Alert Replay:** Branch cleanly from accepted `develop`, let DJ land Migration `010+` (`alerts`, `incidents`, `auth`) while Pranjal implements the pure-Python `DetectionResult -> AlertPayload` canonicalization/validation helpers and deterministic deduplication/incident-grouping/search-filter vector suite (`test_day44_alert_semantics_dedup_vectors.py`), before proceeding into Day 45 alert-generation pipeline replay (`32`-event benign replay -> `0` alerts, duplicate burst -> `count` increment, and secret redaction checks).
+
+---
+
+## Days 44 & 45 Combined Implementation Plan *(Active Execution on `feature/pranjal/day44-45` from `ae71479`)*
+
+### Implementation Order
+1. **Day 44 Foundation — Pure `DetectionResult -> Alert` Security Mapping, Eligibility, Host/Timestamp Validation & Replay Idempotency Coordinator (`backend/app/alerts/mapper.py` + `app/alerts/__init__.py`):**
+   - Establish exact `DetectionResult` / `DetectionResultRecord` + `NormalizedEvent` provenance field extraction without inventing fields (`source_detection_id`, `detector_id`, `detector_version`, `rule_id`/`model_id`, `rule_family`, `source_event_ref`, `host`, `event_timestamp`/`created_at`, `severity`, `confidence`, `rule_metadata`, scrubbed `evidence`, MITRE context, and normalized event network/user enrichment).
+   - Codify severity ordering verification (`1=Informational < 2=Low < 3=Medium < 4=High < 5=Critical`), configurable `MIN_SEVERITY_TO_ALERT` eligibility evaluation (recommending `2` per `detection-pipeline.md#L477` without altering `DetectionResult` persistence or silently mutating global detection behavior), strict host precedence (`NormalizedEvent.host` -> `source_event_ref.host`) with sentinel rejection and explicit mismatch detection, and strict UTC timestamp precedence (`event_timestamp` -> `source_event_ref.timestamp` -> `created_at`).
+   - Implement protocol-driven `AlertDeduplicationCoordinator` (`AlertPersistenceStoreProtocol` + `AlertDedupCacheProtocol`) plus deterministic in-memory durable store & failure-injectable Redis cache (`autosoc:dedup:alert:<hash>`, `ttl == dedup_window_seconds`) validating all 8 replay/concurrency/failure-recovery cases without encroaching on DJ's DDL `010+` or Day 46 REST routes.
+2. **Day 45 Foundation — Incident Grouping, Severity Aggregation & Rule-Family / Telemetry Gap Verification (`backend/app/incidents/grouping.py` + `app/incidents/__init__.py`):**
+   - Implement deterministic Incident grouping evaluation (`same host` + `same rule_family` + `900s` window + non-terminal active status), supporting explicit window anchor modes (`fixed_first_seen` vs `sliding_last_seen`) and recommending fixed first-seen anchoring to prevent slow-drip unbounded chaining and duplicate cluster races.
+   - Implement monotonic severity aggregation (`aggregate_incident_severity = max(existing, incoming)`) preserving highest relevant severity across out-of-order, lower, higher, same, and duplicate alerts, plus concurrent/terminal (`closed`, `false_positive`, `contained`) guardrails.
+3. **Security Validation Suites (`backend/tests/test_day44_detection_to_alert_security.py`, `backend/tests/test_day45_incident_rule_family_and_security.py`):**
+   - Full positive, boundary, malformed, adversarial, concurrency, Redis/PG failure-injection, 40-rule Sigma family determinism + `experimental` disabled-by-default checks, 32-event benign replay (`0` alerts), RBAC/injection/pagination/leakage checks, and historical telemetry gap regression checks (`zeek notice`, `zeek conn` stateful fields, Linux `su`, Sysmon EventID 8 thread fields, DNS response size, `<= 40` rule pagination test assumption vs `64` loader ceiling).
+
+### Dependencies & Cross-Developer Boundaries
+- Builds atop reconciled Day 43 contracts in `develop` (`ae71479`) without modifying DJ's or Shreyash's plans, protected governance docs (`ChangeLog.md`, `Decisions.md`, `Flow.md`), database migrations (`001`–`009`), Sigma YAML rules (`40` rules), or starting Day 46 REST endpoints / Day 47 runtime hooks / Phase 3 features.
+- Coordinates SQL `010+` unique constraints (`UNIQUE (dedup_hash)` + `UNIQUE (detection_result_id)` + active Incident `(host, rule_family)` row locking) and `AlertQueryParams` (`source_ip`/`destination_ip` frontend filter delta) cleanly with DJ and Shreyash.
+
+### Acceptance Criteria
+- Verified 100% pass across all new Day 44 & Day 45 security suites (`test_day44_detection_to_alert_security.py`, `test_day45_incident_rule_family_and_security.py`), all Day 43 contract suites, and full backend + frontend regression suites.
+- `0` skipped/relaxed assertions, `SIGMA_DETECTION_ENABLED = False` preserved, clean `git status` & `git diff --check`, and complete Day 44–45 implementation report & traceability matrix authored.
+
+### Planned Verification Commands
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m compileall -q app tests
+.\.venv\Scripts\python.exe -m pytest tests/test_day44_detection_to_alert_security.py tests/test_day45_incident_rule_family_and_security.py tests/test_day43_week7_contracts.py -v --tb=short -rs
+.\.venv\Scripts\python.exe -m pytest -q -rs --tb=short
+cd ..\frontend
+npx tsc --noEmit
+npm run lint
+npx jest --runInBand --no-cache
+```
+
+### Execution Log & Verification Results (`feature/pranjal/day44-45` from `ae71479`)
+- **Detailed Implementation Report:** [day44_45_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day44_45_pranjal_implementation_report.md)
+- **Code & Test Deliverables:** [mapper.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/alerts/mapper.py), [alerts/__init__.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/alerts/__init__.py), [grouping.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/incidents/grouping.py), [incidents/__init__.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/incidents/__init__.py), [test_day44_detection_to_alert_security.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day44_detection_to_alert_security.py), [test_day45_incident_rule_family_and_security.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day45_incident_rule_family_and_security.py).
+- **Verified Results (After Final Code Edits):**
+  - `compileall -q app tests`: Exit `0`
+  - Focused Day 43–45 security suites: **`73 passed in 23.53s`** (`0` failed, `0` skipped)
+  - Full backend `pytest -q -rs --tb=short`: **`976 passed in 862.69s (0:14:22)`** (`0` failed, `0` skipped)
+  - Frontend `tsc --noEmit` & `npm run lint`: Exit `0`; full Jest: **`39/39` suites, `445/445` tests passed in `107.963 s`**
+  - Live `backend/verify.py`: Postgres `252.97ms`, Redis `2.61ms`, Qdrant `17.56ms`, Kafka `5.67ms`; `SIGMA_DETECTION_ENABLED = False`, `6` Week 4–6 Postgres tables intact, `26` FastAPI routes (`0` unapproved routes).

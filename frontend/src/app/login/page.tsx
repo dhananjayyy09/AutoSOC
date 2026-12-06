@@ -1,51 +1,223 @@
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { HealthCheck } from "@/components/health-check"
-import { Activity } from "lucide-react"
+"use client"
 
-export default function LoginPage() {
+import * as React from "react"
+import Link from "next/link"
+import { useRouter, useSearchParams } from "next/navigation"
+import { Activity, AlertCircle, CheckCircle2, Loader2 } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
+import { HealthCheck } from "@/components/health-check"
+import { AuthProvider, useAuth } from "@/features/auth"
+import { classifyApiFailure } from "@/hooks/error-classification"
+import { ApiError, hasUnsafeControlChars } from "@/lib/api"
+
+function sanitizeSafeNextPath(raw: string | null | undefined): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : ""
+  if (!trimmed || !trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return "/dashboard"
+  }
+  return trimmed
+}
+
+function LoginFormContent() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const nextTarget = sanitizeSafeNextPath(searchParams?.get("next"))
+  const { user, login } = useAuth()
+
+  const [identifier, setIdentifier] = React.useState("")
+  const [password, setPassword] = React.useState("")
+  const [validationError, setValidationError] = React.useState<string | null>(null)
+  const [submitError, setSubmitError] = React.useState<{
+    message: string
+    correlationId?: string
+  } | null>(null)
+  const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const [signedInMessage, setSignedInMessage] = React.useState<string | null>(null)
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    if (isSubmitting) return
+
+    setValidationError(null)
+    setSubmitError(null)
+    setSignedInMessage(null)
+
+    const trimmedIdentifier = identifier.trim()
+    if (!trimmedIdentifier || trimmedIdentifier.length > 255 || hasUnsafeControlChars(trimmedIdentifier)) {
+      setValidationError("Enter a valid operator username or email address.")
+      return
+    }
+    if (!password || password.includes("\x00") || password.length > 256) {
+      setValidationError("Enter a valid password (1-256 characters).")
+      return
+    }
+
+    setIsSubmitting(true)
+    try {
+      const payload = trimmedIdentifier.includes("@")
+        ? { email: trimmedIdentifier, password }
+        : { username: trimmedIdentifier, password }
+      const loggedIn = await login(payload)
+      setPassword("")
+      setSignedInMessage(
+        loggedIn
+          ? `Signed in as ${loggedIn.username || loggedIn.email || loggedIn.user_id} (${loggedIn.role}).`
+          : "Authentication succeeded."
+      )
+      router.push(nextTarget)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setSubmitError({
+          message: "Invalid username/email or password (HTTP 401).",
+          correlationId: err.correlationId,
+        })
+      } else if (err instanceof ApiError && err.status === 404) {
+        setSubmitError({
+          message:
+            "Authentication endpoint (/api/v1/auth/login) is not mounted on the backend yet (HTTP 404).",
+          correlationId: err.correlationId,
+        })
+      } else {
+        const classified = classifyApiFailure(err, "Unable to sign in. Please try again.")
+        setSubmitError({
+          message: classified.userMessage,
+          correlationId: classified.correlationId,
+        })
+      }
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-background p-4">
       <div className="mb-8 flex items-center gap-2 text-primary">
-        <Activity className="h-10 w-10" />
+        <Activity className="h-10 w-10" aria-hidden="true" />
         <span className="text-3xl font-bold tracking-tight">AutoSOC</span>
       </div>
-      
+
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-1 text-center">
           <CardTitle className="text-2xl font-bold">SOC Operator Login</CardTitle>
           <CardDescription>
-            Enter your credentials to access the autonomous platform
+            Sign in with backend credentials (<code className="font-mono text-xs">POST /api/v1/auth/login</code>) to access triage workflows.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-2">
-            <div className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">Email</div>
-            <input 
-              type="email" 
-              placeholder="operator@autosoc.local" 
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50" 
-            />
-          </div>
-          <div className="space-y-2">
-            <div className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">Password</div>
-            <input 
-              type="password" 
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50" 
-            />
-          </div>
-        </CardContent>
-        <CardFooter className="flex flex-col gap-4">
-          <Button className="w-full">Sign In</Button>
-          <div className="text-sm text-muted-foreground text-center">
-            (Authentication is not implemented yet)
-          </div>
-        </CardFooter>
+
+        <form onSubmit={handleSubmit} noValidate>
+          <CardContent className="space-y-4">
+            <div className="space-y-2">
+              <label
+                htmlFor="login-identifier"
+                className="text-sm font-medium leading-none"
+              >
+                Username or Email
+              </label>
+              <input
+                id="login-identifier"
+                type="text"
+                autoComplete="username"
+                disabled={isSubmitting}
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="operator@autosoc.local"
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
+            <div className="space-y-2">
+              <label
+                htmlFor="login-password"
+                className="text-sm font-medium leading-none"
+              >
+                Password
+              </label>
+              <input
+                id="login-password"
+                type="password"
+                autoComplete="current-password"
+                disabled={isSubmitting}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
+
+            {validationError && (
+              <p role="alert" className="text-xs text-destructive">
+                {validationError}
+              </p>
+            )}
+
+            {submitError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div className="space-y-0.5">
+                  <p>{submitError.message}</p>
+                  {submitError.correlationId && (
+                    <p className="font-mono text-[11px]">Request ID: {submitError.correlationId}</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {(signedInMessage || user) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {signedInMessage ||
+                    `Active session: ${user?.username || user?.email} (${user?.role}).`}
+                </span>
+              </div>
+            )}
+          </CardContent>
+
+          <CardFooter className="flex flex-col gap-3">
+            <Button type="submit" className="w-full" disabled={isSubmitting}>
+              {isSubmitting && (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
+              )}
+              {isSubmitting ? "Signing In…" : "Sign In"}
+            </Button>
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground w-full">
+              <Link href="/dashboard" className="hover:text-foreground hover:underline">
+                Return to Dashboard
+              </Link>
+              <Link href="/alerts" className="hover:text-foreground hover:underline">
+                View Alerts
+              </Link>
+            </div>
+          </CardFooter>
+        </form>
       </Card>
-      
+
       <div className="mt-8">
         <HealthCheck />
       </div>
     </div>
+  )
+}
+
+export default function LoginPage() {
+  return (
+    <AuthProvider skipInitialCheck>
+      <React.Suspense fallback={<div className="min-h-screen bg-background" />}>
+        <LoginFormContent />
+      </React.Suspense>
+    </AuthProvider>
   )
 }
