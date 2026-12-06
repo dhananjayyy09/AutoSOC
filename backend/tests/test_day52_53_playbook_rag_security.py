@@ -530,11 +530,13 @@ def test_provenance_roundtrip_and_missing_or_corrupt_payload_rejection():
     assert any("is_expired" in v for v in assess_qdrant_payload_security(no_expiry))
 
     with pytest.raises(ValidationError):
-        KnowledgeDocumentMetadata(
-            source_id="verified_threat_reports_playbooks",
-            title="Extra key check",
-            domain=KnowledgeDomainEnum.THREAT_PLAYBOOK,
-            unsupported_extra_key="forbidden",
+        KnowledgeDocumentMetadata.model_validate(
+            {
+                "source_id": "verified_threat_reports_playbooks",
+                "title": "Extra key check",
+                "domain": KnowledgeDomainEnum.THREAT_PLAYBOOK,
+                "unsupported_extra_key": "forbidden",
+            }
         )
     with pytest.raises(ValidationError):
         RAGRetrievedChunk(
@@ -550,14 +552,16 @@ def test_provenance_roundtrip_and_missing_or_corrupt_payload_rejection():
             collected_at="2026-12-06T00:00:00.000Z",
         )
     with pytest.raises(ValidationError):
-        KnowledgeDocumentInput(
-            metadata=KnowledgeDocumentMetadata(
-                source_id="verified_threat_reports_playbooks",
-                title="Oversized title check",
-                domain=KnowledgeDomainEnum.THREAT_PLAYBOOK,
-            ),
-            content="Valid content.",
-            max_bytes=True,
+        KnowledgeDocumentInput.model_validate(
+            {
+                "metadata": KnowledgeDocumentMetadata(
+                    source_id="verified_threat_reports_playbooks",
+                    title="Oversized title check",
+                    domain=KnowledgeDomainEnum.THREAT_PLAYBOOK,
+                ),
+                "content": "Valid content.",
+                "max_bytes": True,
+            }
         )
 
 
@@ -901,9 +905,9 @@ def test_expiration_and_revocation_filter_semantics_and_conservative_eligibility
 
     # Filter combinations cannot bypass defaults via string/int coercion
     with pytest.raises(ValidationError):
-        QdrantPayloadFilterContract(exclude_expired="false")
+        QdrantPayloadFilterContract.model_validate({"exclude_expired": "false"})
     with pytest.raises(ValidationError):
-        QdrantPayloadFilterContract(exclude_revoked=0)
+        QdrantPayloadFilterContract.model_validate({"exclude_revoked": 0})
 
     # _build_qdrant_filter emits strict MUST conditions on is_expired==False and revoked==False even when filters=None
     qf_default = _build_qdrant_filter(None)
