@@ -92,6 +92,7 @@ import type {
   EventEnrichmentListResult,
   EventEnrichmentRecord,
   EventFeatureNamespace,
+  KnowledgeCollectionStatusRecord,
   KnowledgeExternalReference,
   KnowledgeSourceIngestionStatus,
   MitreAttackTacticRecord,
@@ -101,6 +102,9 @@ import type {
   MitreTacticsListResult,
   MitreTechniqueQueryParams,
   MitreTechniquesListResult,
+  RagRetrievalResultRecord,
+  RagRetrievalStatus,
+  RagRetrievedChunkRecord,
   SafeExplanationSummary,
   SafeFeatureSnapshotEntry,
   SafeFeatureSnapshotGroup,
@@ -117,13 +121,17 @@ import type {
   ThreatIntelContext,
   ThreatIntelIocDetailResult,
   ThreatIntelIocListResult,
+  ThreatIntelIocProvenanceRecord,
   ThreatIntelIocQueryParams,
   ThreatIntelIocRecord,
+  ThreatIntelIocSortField,
   ThreatIntelIocType,
   ThreatIntelProviderStatus,
   ThreatIntelProvidersStatusResult,
   ThreatIntelSourceRecord,
+  ThreatIntelSourcesQueryParams,
   ThreatIntelSourcesResult,
+  ThreatIntelValidationWarning,
   ThreatIntelVerdict,
   Week7EventQueryParams,
 } from "@/types";
@@ -5595,6 +5603,7 @@ export const fetchPipelineStatsProvisional = async (
 
 // ---------------------------------------------------------------------------
 // Phase 3 / Week 8 — Threat Intelligence, IOCs, Enrichment Lists & MITRE ATT&CK
+// Reconciled Day 52–53 against canonical backend Pydantic schemas.
 // ---------------------------------------------------------------------------
 
 const MAX_EXTERNAL_URL_LENGTH = 2048;
@@ -5607,9 +5616,22 @@ export const VALID_ENRICHMENT_STATUSES: ReadonlySet<CanonicalEnrichmentStatus> =
   "failed",
 ]);
 
-export const VALID_TI_IOC_SORT_FIELDS = new Set<
-  NonNullable<ThreatIntelIocQueryParams["sort_by"]>
->(["last_seen", "first_seen", "confidence", "canonical_value", "created_at"]);
+export const VALID_TI_IOC_TYPES: ReadonlySet<ThreatIntelIocType> = new Set([
+  "ip",
+  "domain",
+  "url",
+  "file_hash",
+  "cve",
+  "email",
+]);
+
+export const VALID_TI_IOC_SORT_FIELDS = new Set<ThreatIntelIocSortField>([
+  "last_seen",
+  "first_seen",
+  "confidence",
+  "canonical_value",
+  "created_at",
+]);
 
 export const VALID_TI_IOC_VERDICTS: ReadonlySet<ThreatIntelVerdict> = new Set([
   "unknown",
@@ -5617,6 +5639,63 @@ export const VALID_TI_IOC_VERDICTS: ReadonlySet<ThreatIntelVerdict> = new Set([
   "suspicious",
   "malicious",
 ]);
+
+const VALID_SORT_ORDERS: ReadonlySet<"asc" | "desc"> = new Set(["asc", "desc"]);
+
+const VALID_TI_IOC_QUERY_KEYS: ReadonlySet<string> = new Set([
+  "ioc_type",
+  "source",
+  "verdict",
+  "mitre_technique",
+  "search",
+  "sort_by",
+  "sort_order",
+  "limit",
+  "offset",
+]);
+
+const VALID_MITRE_TECHNIQUE_QUERY_KEYS: ReadonlySet<string> = new Set([
+  "tactic",
+  "technique_id",
+  "sub_technique_id",
+  "subtechnique_id",
+  "search",
+  "include_subtechniques",
+  "source_version",
+  "limit",
+  "offset",
+]);
+
+const VALID_TI_SOURCES_QUERY_KEYS: ReadonlySet<string> = new Set(["limit", "offset"]);
+
+const MITRE_TECHNIQUE_ID_FORMAT_RE = /^T\d{4}(?:\.\d{3})?$/i;
+const MITRE_SUBTECHNIQUE_ID_FORMAT_RE = /^T\d{4}\.\d{3}$/i;
+const MITRE_TACTIC_ID_FORMAT_RE = /^TA\d{4}$/i;
+const SOURCE_VERSION_FORMAT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+
+const MITRE_TACTIC_SLUG_CANONICAL_MAP: Readonly<Record<string, string>> = {
+  reconnaissance: "reconnaissance",
+  "resource-development": "resource-development",
+  resource_development: "resource-development",
+  "initial-access": "initial-access",
+  initial_access: "initial-access",
+  execution: "execution",
+  persistence: "persistence",
+  "privilege-escalation": "privilege-escalation",
+  privilege_escalation: "privilege-escalation",
+  "defense-evasion": "defense-evasion",
+  defense_evasion: "defense-evasion",
+  "credential-access": "credential-access",
+  credential_access: "credential-access",
+  discovery: "discovery",
+  "lateral-movement": "lateral-movement",
+  lateral_movement: "lateral-movement",
+  collection: "collection",
+  "command-and-control": "command-and-control",
+  command_and_control: "command-and-control",
+  exfiltration: "exfiltration",
+  impact: "impact",
+};
 
 const LEGACY_IOC_TYPE_ALIAS_MAP: Readonly<Record<string, ThreatIntelIocType>> = {
   ip: "ip",
@@ -5635,13 +5714,75 @@ const BACKEND_SOURCE_STATUS_MAP: Readonly<Record<string, KnowledgeSourceIngestio
   ready_fixture: "healthy",
   disabled_by_default: "disabled",
   planned_deferred: "unconfigured",
+  healthy: "healthy",
+  synced: "synced",
+  ingesting: "ingesting",
+  idle: "idle",
+  degraded: "degraded",
+  failed: "failed",
+  disabled: "disabled",
+  unconfigured: "unconfigured",
 };
 
-/** Maps legacy/alias IOC type tokens (e.g. legacy `"hash"`) onto canonical backend `IOCTypeEnum`. */
+const VALID_RAG_STATUSES: ReadonlySet<RagRetrievalStatus> = new Set([
+  "success",
+  "empty",
+  "disabled",
+  "unconfigured",
+  "invalid_query",
+  "timeout",
+  "unavailable",
+  "error",
+]);
+
+/**
+ * Strictly maps canonical & explicit legacy IOC type tokens (e.g. `"hash"` -> `"file_hash"`,
+ * `"ipv4"`/`"ipv6"` -> `"ip"`) onto backend `IOCTypeEnum`.
+ * Rejects unsupported/unknown IOC types cleanly (`null`) without defaulting to `"ip"`.
+ */
 export function normalizeCanonicalIocType(rawType: unknown): ThreatIntelIocType | null {
   const cleaned = sanitizeSafeIdentifierField(rawType, 64)?.toLowerCase();
   if (!cleaned) return null;
-  return LEGACY_IOC_TYPE_ALIAS_MAP[cleaned] ?? (cleaned as ThreatIntelIocType);
+  return LEGACY_IOC_TYPE_ALIAS_MAP[cleaned] ?? null;
+}
+
+/**
+ * Validates and canonicalizes a MITRE ATT&CK technique or sub-technique ID (`Txxxx` or `Txxxx.xxx`).
+ * Strips optional case-insensitive `"attack."` prefix; rejects malformed IDs (`null`).
+ */
+export function normalizeMitreTechniqueIdParam(
+  rawId: unknown,
+  options: { subtechniqueOnly?: boolean } = {}
+): string | null {
+  const cleaned = sanitizeSafeIdentifierField(rawId, 64);
+  if (!cleaned) return null;
+  const withoutPrefix = cleaned.toLowerCase().startsWith("attack.")
+    ? cleaned.slice(7).trim()
+    : cleaned;
+  const pattern = options.subtechniqueOnly
+    ? MITRE_SUBTECHNIQUE_ID_FORMAT_RE
+    : MITRE_TECHNIQUE_ID_FORMAT_RE;
+  if (!pattern.test(withoutPrefix)) {
+    return null;
+  }
+  return withoutPrefix.toUpperCase();
+}
+
+/**
+ * Validates a MITRE ATT&CK tactic ID (`TAxxxx`) or canonical Enterprise tactic slug.
+ * Returns normalized filter value or `null` if invalid/unsupported.
+ */
+export function normalizeMitreTacticQueryParam(rawTactic: unknown): string | null {
+  const cleaned = sanitizeSafeIdentifierField(rawTactic, 64);
+  if (!cleaned) return null;
+  const withoutPrefix = cleaned.toLowerCase().startsWith("attack.")
+    ? cleaned.slice(7).trim()
+    : cleaned;
+  if (MITRE_TACTIC_ID_FORMAT_RE.test(withoutPrefix)) {
+    return withoutPrefix.toUpperCase();
+  }
+  const slug = withoutPrefix.toLowerCase().replace(/\s+/g, "-");
+  return MITRE_TACTIC_SLUG_CANONICAL_MAP[slug] ?? null;
 }
 
 /**
@@ -5676,6 +5817,20 @@ function parseStrictNonNegativeIntField(value: unknown): number | null {
   return value;
 }
 
+function parseStrictOptionalIsoTimestampField(
+  obj: Record<string, unknown>,
+  key: string
+): { ok: true; value: string | null } | { ok: false } {
+  if (!(key in obj) || obj[key] === undefined || obj[key] === null) {
+    return { ok: true, value: null };
+  }
+  const safe = asSafeTimestampString(obj[key]);
+  if (!safe || Number.isNaN(Date.parse(safe))) {
+    return { ok: false };
+  }
+  return { ok: true, value: safe };
+}
+
 function parseStrictUnitConfidenceField(
   obj: Record<string, unknown>,
   verdict: string | null
@@ -5700,6 +5855,49 @@ function parseStrictUnitConfidenceField(
 
 function hasForbiddenKeys(obj: Record<string, unknown>): boolean {
   return Object.keys(obj).some((k) => FORBIDDEN_OBJECT_KEYS.has(k));
+}
+
+function parseStrictPositiveIntQueryValue(
+  rawValue: unknown,
+  fieldName: string,
+  maxValue: number,
+  defaultValue: number
+): { ok: true; value: number; provided: boolean } | { ok: false; error: string } {
+  if (rawValue === undefined) {
+    return { ok: true, value: defaultValue, provided: false };
+  }
+  if (typeof rawValue !== "number" || !Number.isInteger(rawValue) || rawValue < 1) {
+    return {
+      ok: false,
+      error: `${fieldName} must be an integer >= 1 (booleans, floats, NaN, and Infinity are rejected)`,
+    };
+  }
+  return {
+    ok: true,
+    value: Math.min(rawValue, maxValue),
+    provided: true,
+  };
+}
+
+function parseStrictNonNegativeIntQueryValue(
+  rawValue: unknown,
+  fieldName: string,
+  maxValue: number
+): { ok: true; value: number; provided: boolean } | { ok: false; error: string } {
+  if (rawValue === undefined) {
+    return { ok: true, value: 0, provided: false };
+  }
+  if (typeof rawValue !== "number" || !Number.isInteger(rawValue) || rawValue < 0) {
+    return {
+      ok: false,
+      error: `${fieldName} must be an integer >= 0 (booleans, floats, NaN, and Infinity are rejected)`,
+    };
+  }
+  return {
+    ok: true,
+    value: Math.min(rawValue, maxValue),
+    provided: true,
+  };
 }
 
 function normalizeKnowledgeExternalReferences(raw: unknown): KnowledgeExternalReference[] {
@@ -5742,6 +5940,67 @@ function normalizeMitreExternalReferences(raw: unknown): MitreExternalReference[
     });
   }
   return refs;
+}
+
+function normalizeIocProvenanceList(raw: unknown): {
+  ok: boolean;
+  items: ThreatIntelIocProvenanceRecord[];
+} {
+  if (raw === undefined || raw === null) {
+    return { ok: true, items: [] };
+  }
+  if (!Array.isArray(raw)) {
+    return { ok: false, items: [] };
+  }
+  const items: ThreatIntelIocProvenanceRecord[] = [];
+  for (const entry of raw.slice(0, 32)) {
+    if (!isPlainJsonObject(entry) || hasForbiddenKeys(entry)) {
+      return { ok: false, items: [] };
+    }
+    const sourceId = sanitizeSafeIdentifierField(entry.source_id, 64);
+    const sourceName = sanitizeSafeDisplayText(entry.source_name ?? entry.source_id, 128);
+    if (!sourceId || !sourceName) {
+      return { ok: false, items: [] };
+    }
+    const ingestedCheck = parseStrictOptionalIsoTimestampField(entry, "ingested_at");
+    if (!ingestedCheck.ok) {
+      return { ok: false, items: [] };
+    }
+    const hasRawUrl =
+      typeof entry.reference_url === "string" && entry.reference_url.trim().length > 0;
+    const safeRefUrl = validateSafeExternalHttpUrl(entry.reference_url);
+    items.push({
+      source_id: sourceId,
+      source_name: sourceName,
+      source_category: sanitizeSafeIdentifierField(entry.source_category, 64) ?? null,
+      trust_tier: sanitizeSafeIdentifierField(entry.trust_tier, 64) ?? null,
+      feed_batch_id: sanitizeSafeIdentifierField(entry.feed_batch_id, 128) ?? null,
+      external_record_id: sanitizeSafeIdentifierField(entry.external_record_id, 128) ?? null,
+      reference_url: safeRefUrl,
+      ...(hasRawUrl && !safeRefUrl ? { unsafe_url_blocked: true } : {}),
+      ingested_at: ingestedCheck.value,
+      evidence_hash: sanitizeSafeIdentifierField(entry.evidence_hash, 128) ?? null,
+    });
+  }
+  return { ok: true, items };
+}
+
+function normalizeIocValidationWarnings(raw: unknown): ThreatIntelValidationWarning[] {
+  if (!Array.isArray(raw)) return [];
+  const items: ThreatIntelValidationWarning[] = [];
+  for (const entry of raw) {
+    if (items.length >= 32) break;
+    if (!isPlainJsonObject(entry) || hasForbiddenKeys(entry)) continue;
+    const message = sanitizeSafeDisplayText(entry.message, 256);
+    if (!message) continue;
+    items.push({
+      category: sanitizeSafeIdentifierField(entry.category, 64) ?? null,
+      field: sanitizeSafeIdentifierField(entry.field, 64) ?? null,
+      message,
+      severity: sanitizeSafeIdentifierField(entry.severity, 32) ?? null,
+    });
+  }
+  return items;
 }
 
 /**
@@ -5848,6 +6107,7 @@ export const queryEventEnrichments = async (
  */
 export function normalizeThreatIntelSourceRecord(raw: unknown): ThreatIntelSourceRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
+  if ("raw_payload" in raw || "raw_event" in raw) return null;
   const sourceId = sanitizeSafeIdentifierField(raw.source_id ?? raw.id, MAX_RESOURCE_ID_LENGTH);
   const name = sanitizeSafeDisplayText(raw.name ?? raw.source_name, 160);
   const sourceType = sanitizeSafeIdentifierField(
@@ -5862,7 +6122,10 @@ export function normalizeThreatIntelSourceRecord(raw: unknown): ThreatIntelSourc
   if (!sourceId || !name || !sourceType || !rawStatus) {
     return null;
   }
-  const mappedStatus = BACKEND_SOURCE_STATUS_MAP[rawStatus] ?? rawStatus;
+  const mappedStatus = BACKEND_SOURCE_STATUS_MAP[rawStatus];
+  if (!mappedStatus) {
+    return null;
+  }
 
   let iocCount: number | null = null;
   const rawIocCount =
@@ -5908,30 +6171,103 @@ export function normalizeThreatIntelSourceRecord(raw: unknown): ThreatIntelSourc
       : raw.trust_tier === "high_controlled_fixture" || sourceId === "autosoc_synthetic_ioc_fixture"
         ? true
         : null;
-  const lastIngestRaw = raw.last_successful_ingestion_at ?? raw.last_ingested_at;
+
+  const lastIngestKey =
+    "last_successful_ingestion_at" in raw ? "last_successful_ingestion_at" : "last_ingested_at";
+  const lastIngestTs = parseStrictOptionalIsoTimestampField(raw, lastIngestKey);
+  const lastAttemptTs = parseStrictOptionalIsoTimestampField(raw, "last_attempt_at");
+  const nextRetryTs = parseStrictOptionalIsoTimestampField(raw, "next_retry_at");
+  if (!lastIngestTs.ok || !lastAttemptTs.ok || !nextRetryTs.ok) {
+    return null;
+  }
+
+  const rawSupportedTypes = raw.supported_ioc_types ?? raw.expected_ioc_types;
+  const supportedIocTypes: ThreatIntelIocType[] = [];
+  if (rawSupportedTypes !== undefined && rawSupportedTypes !== null) {
+    if (!Array.isArray(rawSupportedTypes)) return null;
+    for (const candidate of rawSupportedTypes.slice(0, 16)) {
+      const normalized = normalizeCanonicalIocType(candidate);
+      if (!normalized) return null;
+      if (!supportedIocTypes.includes(normalized)) {
+        supportedIocTypes.push(normalized);
+      }
+    }
+  }
+
+  const rawSourceUrl = raw.source_url ?? raw.reference_url ?? raw.base_url;
+  const hasRawSourceUrl = typeof rawSourceUrl === "string" && rawSourceUrl.trim().length > 0;
+  const safeSourceUrl = validateSafeExternalHttpUrl(rawSourceUrl);
 
   return {
     source_id: sourceId,
     name,
     source_type: sourceType,
-    ingestion_status: mappedStatus as KnowledgeSourceIngestionStatus,
+    trust_tier: sanitizeSafeIdentifierField(raw.trust_tier, 64) ?? null,
+    trust_level: sanitizeSafeIdentifierField(raw.trust_level, 64) ?? null,
+    data_format: sanitizeSafeIdentifierField(raw.data_format, 64) ?? null,
+    operational_status: sanitizeSafeIdentifierField(raw.operational_status, 64) ?? rawStatus,
+    ingestion_status: mappedStatus,
+    configured_by_default:
+      typeof raw.configured_by_default === "boolean" ? raw.configured_by_default : enabledFlag,
+    live_network_required:
+      typeof raw.live_network_required === "boolean" ? raw.live_network_required : isLiveFlag,
     enabled: enabledFlag,
     is_live: isLiveFlag,
     is_mock: isMockFlag,
-    last_successful_ingestion_at: lastIngestRaw
-      ? asSafeTimestampString(lastIngestRaw) ?? null
-      : null,
-    last_attempt_at: raw.last_attempt_at ? asSafeTimestampString(raw.last_attempt_at) ?? null : null,
+    supported_ioc_types: supportedIocTypes,
+    provenance: sanitizeSafeDisplayText(raw.provenance, 512),
+    last_successful_ingestion_at: lastIngestTs.value,
+    last_attempt_at: lastAttemptTs.value,
     ioc_count: iocCount,
     validation_failure_count: validationFailureCount,
     validation_errors: sanitizeBoundedDisplayStringList(raw.validation_errors, 50, 256),
     error_message: sanitizeSafeDisplayText(raw.error_message, 256),
     retry_status: sanitizeSafeDisplayText(raw.retry_status, 128),
-    next_retry_at: raw.next_retry_at ? asSafeTimestampString(raw.next_retry_at) ?? null : null,
+    next_retry_at: nextRetryTs.value,
     source_version: sanitizeSafeDisplayText(raw.source_version, 64),
-    source_url: validateSafeExternalHttpUrl(raw.source_url),
+    source_url: safeSourceUrl,
+    ...(hasRawSourceUrl && !safeSourceUrl ? { unsafe_url_blocked: true } : {}),
     description: sanitizeSafeDisplayText(raw.description, 512),
   };
+}
+
+/** Validates parameters planned for `GET /api/v1/threat-intelligence/sources`. */
+export function validateThreatIntelSourcesQueryParams(
+  params: Record<string, unknown> = {}
+): { valid: boolean; errors: string[]; limit: number; offset: number } {
+  const errors: string[] = [];
+  for (const key of Object.keys(params)) {
+    if (!VALID_TI_SOURCES_QUERY_KEYS.has(key)) {
+      errors.push(`Unsupported query parameter: ${key}`);
+    }
+  }
+  const limitCheck = parseStrictPositiveIntQueryValue(params.limit, "limit", MAX_QUERY_LIMIT, DEFAULT_RECENT_EVENTS_LIMIT);
+  if (!limitCheck.ok) errors.push(limitCheck.error);
+  const offsetCheck = parseStrictNonNegativeIntQueryValue(params.offset, "offset", MAX_QUERY_OFFSET);
+  if (!offsetCheck.ok) errors.push(offsetCheck.error);
+  return {
+    valid: errors.length === 0,
+    errors,
+    limit: limitCheck.ok ? limitCheck.value : DEFAULT_RECENT_EVENTS_LIMIT,
+    offset: offsetCheck.ok ? offsetCheck.value : 0,
+  };
+}
+
+/** Builds validated query string for provisional `GET /api/v1/threat-intelligence/sources`. */
+export function buildThreatIntelSourcesQueryString(
+  params: ThreatIntelSourcesQueryParams = {},
+  options: { strict?: boolean } = {}
+): string {
+  const validation = validateThreatIntelSourcesQueryParams(params as Record<string, unknown>);
+  if (options.strict && !validation.valid) {
+    throw new Error(validation.errors.join("; "));
+  }
+  const sp = new URLSearchParams();
+  sp.set("limit", String(validation.limit));
+  if (validation.offset > 0) {
+    sp.set("offset", String(validation.offset));
+  }
+  return sp.toString();
 }
 
 /**
@@ -5940,18 +6276,23 @@ export function normalizeThreatIntelSourceRecord(raw: unknown): ThreatIntelSourc
  * @provisional Pending DJ/Pranjal Week 8 backend implementation.
  */
 export const queryThreatIntelSourcesProvisional = async (
-  params: { limit?: number; offset?: number } = {},
+  params: ThreatIntelSourcesQueryParams = {},
   options: ProvisionalRequestOptions = {}
 ): Promise<ThreatIntelSourcesResult> => {
-  const safeLimit = sanitizeQueryLimit(params.limit);
-  const safeOffset = sanitizeQueryOffset(params.offset);
-  const sp = new URLSearchParams();
-  sp.set("limit", String(safeLimit));
-  if (safeOffset > 0) sp.set("offset", String(safeOffset));
+  const limitCheck = parseStrictPositiveIntQueryValue(
+    params.limit,
+    "limit",
+    MAX_QUERY_LIMIT,
+    DEFAULT_RECENT_EVENTS_LIMIT
+  );
+  const safeLimit = limitCheck.ok ? limitCheck.value : DEFAULT_RECENT_EVENTS_LIMIT;
+  const offsetCheck = parseStrictNonNegativeIntQueryValue(params.offset, "offset", MAX_QUERY_OFFSET);
+  const safeOffset = offsetCheck.ok ? offsetCheck.value : 0;
+  const qs = buildThreatIntelSourcesQueryString({ limit: safeLimit, offset: safeOffset });
 
   try {
     const res = await ApiClient.get<Record<string, unknown>>(
-      `${THREAT_INTEL_SOURCES_ENDPOINT}?${sp.toString()}`,
+      `${THREAT_INTEL_SOURCES_ENDPOINT}?${qs}`,
       { cache: "no-store", signal: options.signal }
     );
     if (!isPlainJsonObject(res) || !Array.isArray(res.items)) {
@@ -5964,11 +6305,15 @@ export const queryThreatIntelSourcesProvisional = async (
     if (items.length !== rawSlice.length) {
       throw new Error("Malformed response from threat intelligence sources endpoint");
     }
+    const genTs = parseStrictOptionalIsoTimestampField(res, "generated_at");
+    if (!genTs.ok) {
+      throw new Error("Malformed timestamp from threat intelligence sources endpoint");
+    }
     return {
       supported: true,
       items,
       ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
-      generated_at: res.generated_at ? asSafeTimestampString(res.generated_at) ?? null : null,
+      generated_at: genTs.value,
     };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -5988,13 +6333,17 @@ export const queryThreatIntelSourcesProvisional = async (
 
 /**
  * Normalizes a provisional Week 8 IOC record strictly as untrusted data.
- * Rejects non-finite/out-of-range confidence, forbids raw payload leakage, and strips unsafe URLs.
+ * Rejects unsupported IOC types, invalid verdicts, non-finite/out-of-range confidence,
+ * malformed timestamps, raw payload leakage, and unsafe URLs.
  */
 export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
   if ("raw_payload" in raw || "raw_event" in raw) return null;
 
-  const canonicalValue = sanitizeSafeDisplayText(raw.canonical_value ?? raw.normalized_value ?? raw.value, 2048);
+  const canonicalValue = sanitizeSafeDisplayText(
+    raw.canonical_value ?? raw.normalized_value ?? raw.value,
+    2048
+  );
   const iocType = normalizeCanonicalIocType(raw.ioc_type ?? raw.observable_type ?? raw.type);
   const source = sanitizeSafeDisplayText(raw.source ?? raw.source_id ?? raw.provider, 128);
   const iocId =
@@ -6005,8 +6354,16 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
     return null;
   }
 
-  const verdictRaw = sanitizeSafeIdentifierField(raw.verdict, 32)?.toLowerCase() ?? null;
-  const parsedConfidence = parseStrictUnitConfidenceField(raw, verdictRaw);
+  let verdictVal: ThreatIntelVerdict | null = null;
+  if ("verdict" in raw && raw.verdict !== undefined && raw.verdict !== null) {
+    const cleanedVerdict = sanitizeSafeIdentifierField(raw.verdict, 32)?.toLowerCase();
+    if (!cleanedVerdict || !VALID_TI_IOC_VERDICTS.has(cleanedVerdict as ThreatIntelVerdict)) {
+      return null;
+    }
+    verdictVal = cleanedVerdict as ThreatIntelVerdict;
+  }
+
+  const parsedConfidence = parseStrictUnitConfidenceField(raw, verdictVal);
   if (!parsedConfidence.ok) {
     return null;
   }
@@ -6024,48 +6381,80 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
     severityVal = raw.severity;
   }
 
-  const origVal =
-    sanitizeSafeDisplayText(
-      raw.original_value ??
-        (Array.isArray(raw.original_values) ? raw.original_values[0] : undefined),
-      2048
-    ) ?? null;
+  const firstSeenTs = parseStrictOptionalIsoTimestampField(raw, "first_seen");
+  const lastSeenTs = parseStrictOptionalIsoTimestampField(raw, "last_seen");
+  const expiresTs = parseStrictOptionalIsoTimestampField(raw, "expires_at");
+  const createdTs = parseStrictOptionalIsoTimestampField(raw, "created_at");
+  const updatedTs = parseStrictOptionalIsoTimestampField(raw, "updated_at");
+  if (!firstSeenTs.ok || !lastSeenTs.ok || !expiresTs.ok || !createdTs.ok || !updatedTs.ok) {
+    return null;
+  }
+
+  const provenanceListCheck = Array.isArray(raw.provenance)
+    ? normalizeIocProvenanceList(raw.provenance)
+    : { ok: true, items: [] as ThreatIntelIocProvenanceRecord[] };
+  if (!provenanceListCheck.ok) {
+    return null;
+  }
+
+  const originalValues = Array.isArray(raw.original_values)
+    ? sanitizeBoundedDisplayStringList(raw.original_values, 32, 2048)
+    : typeof raw.original_value === "string" && raw.original_value.trim()
+      ? sanitizeBoundedDisplayStringList([raw.original_value], 1, 2048)
+      : [];
+  const origVal = originalValues[0] ?? null;
 
   // Map canonical backend `provenance` entries cleanly into `external_references` when explicit array absent
   const provenanceRefsRaw =
     raw.external_references ??
     raw.references ??
-    (Array.isArray(raw.provenance)
-      ? raw.provenance
-          .filter((p): p is Record<string, unknown> => isPlainJsonObject(p) && Boolean(p.reference_url))
-          .map((p) => ({
-            source_name: p.source_name ?? p.source_id ?? "threat-intel",
-            reference_id: p.external_record_id ?? p.feed_batch_id ?? null,
-            reference_url: p.reference_url,
-          }))
-      : []);
+    provenanceListCheck.items
+      .filter((p) => Boolean(p.reference_url))
+      .map((p) => ({
+        source_name: p.source_name,
+        reference_id: p.external_record_id ?? p.feed_batch_id ?? null,
+        reference_url: p.reference_url,
+      }));
+
+  // Track unsafe URLs in `provenance` objects if caller supplied raw unsafe `reference_url`
+  const mergedExternalRefs =
+    raw.external_references || raw.references
+      ? normalizeKnowledgeExternalReferences(provenanceRefsRaw)
+      : Array.isArray(raw.provenance)
+        ? normalizeKnowledgeExternalReferences(
+            raw.provenance
+              .filter(
+                (p): p is Record<string, unknown> => isPlainJsonObject(p) && Boolean(p.reference_url)
+              )
+              .map((p) => ({
+                source_name: p.source_name ?? p.source_id ?? "threat-intel",
+                reference_id: p.external_record_id ?? p.feed_batch_id ?? null,
+                reference_url: p.reference_url,
+              }))
+          )
+        : [];
 
   return {
     ioc_id: iocId,
     ioc_type: iocType,
     canonical_value: canonicalValue,
     original_value: origVal,
+    original_values: originalValues,
     source,
     source_ids: sanitizeBoundedDisplayStringList(raw.source_ids, 32, 64),
     source_provenance:
       sanitizeSafeDisplayText(raw.source_provenance, 256) ??
-      (Array.isArray(raw.provenance) && raw.provenance[0] && isPlainJsonObject(raw.provenance[0])
-        ? sanitizeSafeDisplayText(
-            raw.provenance[0].source_name ?? raw.provenance[0].source_id,
-            256
-          )
+      (provenanceListCheck.items[0]
+        ? `${provenanceListCheck.items[0].source_name} (${provenanceListCheck.items[0].source_id})`
         : null),
-    verdict: verdictRaw,
+    provenance: provenanceListCheck.items,
+    verdict: verdictVal,
     confidence: parsedConfidence.value,
     severity: severityVal,
-    first_seen: raw.first_seen ? asSafeTimestampString(raw.first_seen) ?? null : null,
-    last_seen: raw.last_seen ? asSafeTimestampString(raw.last_seen) ?? null : null,
-    expires_at: raw.expires_at ? asSafeTimestampString(raw.expires_at) ?? null : null,
+    classification: sanitizeSafeIdentifierField(raw.classification, 64) ?? null,
+    first_seen: firstSeenTs.value,
+    last_seen: lastSeenTs.value,
+    expires_at: expiresTs.value,
     is_expired: typeof raw.is_expired === "boolean" ? raw.is_expired : false,
     is_private_or_reserved:
       typeof raw.is_private_or_reserved === "boolean" ? raw.is_private_or_reserved : null,
@@ -6073,6 +6462,10 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
       typeof raw.reserved_guard_applied === "boolean" ? raw.reserved_guard_applied : false,
     is_untrusted_data:
       typeof raw.is_untrusted_data === "boolean" ? raw.is_untrusted_data : true,
+    is_synthetic_fixture:
+      typeof raw.is_synthetic_fixture === "boolean" ? raw.is_synthetic_fixture : undefined,
+    validation_state: sanitizeSafeIdentifierField(raw.validation_state, 64) ?? null,
+    validation_warnings: normalizeIocValidationWarnings(raw.validation_warnings),
     mitre_tactics: sanitizeBoundedDisplayStringList(
       raw.mitre_tactics ?? raw.related_mitre_tactics,
       32,
@@ -6086,43 +6479,170 @@ export function normalizeThreatIntelIocRecord(raw: unknown): ThreatIntelIocRecor
     tags: sanitizeBoundedDisplayStringList(raw.tags, 64, 128),
     description: sanitizeSafeDisplayText(raw.description, 1024),
     evidence_summary: sanitizeSafeDisplayText(raw.evidence_summary, 512),
-    external_references: normalizeKnowledgeExternalReferences(provenanceRefsRaw),
+    external_references: mergedExternalRefs,
     is_mock:
       typeof raw.is_mock === "boolean"
         ? raw.is_mock
         : typeof raw.is_synthetic_fixture === "boolean"
           ? raw.is_synthetic_fixture
           : null,
-    created_at: raw.created_at ? asSafeTimestampString(raw.created_at) ?? null : null,
-    updated_at: raw.updated_at ? asSafeTimestampString(raw.updated_at) ?? null : null,
+    created_at: createdTs.value,
+    updated_at: updatedTs.value,
+  };
+}
+
+/**
+ * Explicitly validates IOC query parameters against Phase 3 Week 8 allowlists.
+ * Rejects booleans, floats, NaN/Infinity, unknown sort fields, invalid sort order,
+ * invalid IOC types, malformed MITRE technique IDs, control characters, and unsupported keys.
+ */
+export function validateThreatIntelIocQueryParams(params: Record<string, unknown> = {}): {
+  valid: boolean;
+  errors: string[];
+  sanitized: {
+    limit: number;
+    offset: number;
+    ioc_type?: ThreatIntelIocType;
+    source?: string;
+    verdict?: ThreatIntelVerdict;
+    mitre_technique?: string;
+    search?: string;
+    sort_by?: ThreatIntelIocSortField;
+    sort_order?: "asc" | "desc";
+  };
+} {
+  const errors: string[] = [];
+  for (const key of Object.keys(params)) {
+    if (!VALID_TI_IOC_QUERY_KEYS.has(key)) {
+      errors.push(`Unsupported query parameter: ${key}`);
+    }
+  }
+
+  const limitCheck = parseStrictPositiveIntQueryValue(
+    params.limit,
+    "limit",
+    MAX_QUERY_LIMIT,
+    DEFAULT_RECENT_EVENTS_LIMIT
+  );
+  if (!limitCheck.ok) errors.push(limitCheck.error);
+
+  const offsetCheck = parseStrictNonNegativeIntQueryValue(params.offset, "offset", MAX_QUERY_OFFSET);
+  if (!offsetCheck.ok) errors.push(offsetCheck.error);
+
+  let mappedIocType: ThreatIntelIocType | undefined;
+  if (params.ioc_type !== undefined && params.ioc_type !== "") {
+    const resolved = normalizeCanonicalIocType(params.ioc_type);
+    if (!resolved) {
+      errors.push("Unsupported ioc_type; expected ip, domain, url, file_hash, cve, or email");
+    } else {
+      mappedIocType = resolved;
+    }
+  }
+
+  let safeSource: string | undefined;
+  if (params.source !== undefined && params.source !== "") {
+    if (typeof params.source !== "string" || hasUnsafeControlChars(params.source)) {
+      errors.push("source must be a valid string without control characters");
+    } else if (params.source.trim()) {
+      safeSource = params.source.trim().slice(0, 128);
+    }
+  }
+
+  let safeVerdict: ThreatIntelVerdict | undefined;
+  if (params.verdict !== undefined && params.verdict !== "") {
+    const normalizedV =
+      typeof params.verdict === "string" ? params.verdict.trim().toLowerCase() : "";
+    if (!VALID_TI_IOC_VERDICTS.has(normalizedV as ThreatIntelVerdict)) {
+      errors.push("Unsupported verdict; expected unknown, benign, suspicious, or malicious");
+    } else {
+      safeVerdict = normalizedV as ThreatIntelVerdict;
+    }
+  }
+
+  let safeTechnique: string | undefined;
+  if (params.mitre_technique !== undefined && params.mitre_technique !== "") {
+    const normalizedT = normalizeMitreTechniqueIdParam(params.mitre_technique);
+    if (!normalizedT) {
+      errors.push("mitre_technique must match ATT&CK format Txxxx or Txxxx.xxx");
+    } else {
+      safeTechnique = normalizedT;
+    }
+  }
+
+  let safeSearch: string | undefined;
+  if (params.search !== undefined && params.search !== "") {
+    if (typeof params.search !== "string" || hasUnsafeControlChars(params.search)) {
+      errors.push("search must be a valid string without control characters");
+    } else if (params.search.trim()) {
+      safeSearch = params.search.trim().slice(0, MAX_SEARCH_LENGTH);
+    }
+  }
+
+  let safeSortBy: ThreatIntelIocSortField | undefined;
+  if (params.sort_by !== undefined && params.sort_by !== "") {
+    const cleanedSortBy =
+      typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
+    if (!VALID_TI_IOC_SORT_FIELDS.has(cleanedSortBy as ThreatIntelIocSortField)) {
+      errors.push("Unsupported sort_by field");
+    } else {
+      safeSortBy = cleanedSortBy as ThreatIntelIocSortField;
+    }
+  }
+
+  let safeSortOrder: "asc" | "desc" | undefined;
+  if (params.sort_order !== undefined && params.sort_order !== "") {
+    const cleanedOrder =
+      typeof params.sort_order === "string" ? params.sort_order.trim().toLowerCase() : "";
+    if (!VALID_SORT_ORDERS.has(cleanedOrder as "asc" | "desc")) {
+      errors.push("Unsupported sort_order; expected asc or desc");
+    } else {
+      safeSortOrder = cleanedOrder as "asc" | "desc";
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    sanitized: {
+      limit: limitCheck.ok ? limitCheck.value : DEFAULT_RECENT_EVENTS_LIMIT,
+      offset: offsetCheck.ok ? offsetCheck.value : 0,
+      ...(mappedIocType ? { ioc_type: mappedIocType } : {}),
+      ...(safeSource ? { source: safeSource } : {}),
+      ...(safeVerdict ? { verdict: safeVerdict } : {}),
+      ...(safeTechnique ? { mitre_technique: safeTechnique } : {}),
+      ...(safeSearch ? { search: safeSearch } : {}),
+      ...(safeSortBy ? { sort_by: safeSortBy } : {}),
+      ...(safeSortOrder ? { sort_order: safeSortOrder } : {}),
+    },
   };
 }
 
 /**
  * Builds validated query parameters for provisional `GET /api/v1/threat-intelligence/iocs`.
+ * Silently strips unknown/invalid values by default (matching existing helper convention),
+ * or throws when `options.strict` is `true`.
  */
 export function buildThreatIntelIocsQueryString(
-  params: ThreatIntelIocQueryParams = {}
+  params: ThreatIntelIocQueryParams = {},
+  options: { strict?: boolean } = {}
 ): string {
-  const searchParams = createBaseWeek7SearchParams(params);
-  const mappedIocType = params.ioc_type ? normalizeCanonicalIocType(params.ioc_type) : null;
-  if (mappedIocType) {
-    appendSafeStringQueryParam(searchParams, "ioc_type", mappedIocType, 64, { lowercase: true });
+  const validation = validateThreatIntelIocQueryParams(params as Record<string, unknown>);
+  if (options.strict && !validation.valid) {
+    throw new Error(validation.errors.join("; "));
   }
-  appendSafeStringQueryParam(searchParams, "source", params.source, 128);
-  const verdict = typeof params.verdict === "string" ? params.verdict.trim().toLowerCase() : "";
-  if (VALID_TI_IOC_VERDICTS.has(verdict as ThreatIntelVerdict)) {
-    searchParams.set("verdict", verdict);
+  const s = validation.sanitized;
+  const searchParams = new URLSearchParams();
+  searchParams.set("limit", String(s.limit));
+  if (s.offset > 0) {
+    searchParams.set("offset", String(s.offset));
   }
-  appendSafeStringQueryParam(searchParams, "mitre_technique", params.mitre_technique, 64);
-  const sortBy = typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
-  if (
-    VALID_TI_IOC_SORT_FIELDS.has(
-      sortBy as NonNullable<ThreatIntelIocQueryParams["sort_by"]>
-    )
-  ) {
-    searchParams.set("sort_by", sortBy);
-  }
+  if (s.ioc_type) searchParams.set("ioc_type", s.ioc_type);
+  if (s.source) searchParams.set("source", s.source);
+  if (s.verdict) searchParams.set("verdict", s.verdict);
+  if (s.mitre_technique) searchParams.set("mitre_technique", s.mitre_technique);
+  if (s.search) searchParams.set("search", s.search);
+  if (s.sort_by) searchParams.set("sort_by", s.sort_by);
+  if (s.sort_order) searchParams.set("sort_order", s.sort_order);
   return searchParams.toString();
 }
 
@@ -6135,13 +6655,10 @@ export const queryThreatIntelIocsProvisional = async (
   params: ThreatIntelIocQueryParams = {},
   options: ProvisionalRequestOptions = {}
 ): Promise<ThreatIntelIocListResult> => {
-  const safeLimit = sanitizeQueryLimit(params.limit);
-  const safeOffset = sanitizeQueryOffset(params.offset);
-  const qs = buildThreatIntelIocsQueryString({
-    ...params,
-    limit: safeLimit,
-    offset: safeOffset,
-  });
+  const validation = validateThreatIntelIocQueryParams(params as Record<string, unknown>);
+  const safeLimit = validation.sanitized.limit;
+  const safeOffset = validation.sanitized.offset;
+  const qs = buildThreatIntelIocsQueryString(validation.sanitized);
 
   try {
     const res = await ApiClient.get<Record<string, unknown>>(
@@ -6211,9 +6728,11 @@ export const fetchThreatIntelIocByIdProvisional = async (
  */
 export function normalizeMitreTacticRecord(raw: unknown): MitreAttackTacticRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  const tacticId = sanitizeSafeIdentifierField(raw.tactic_id ?? raw.id, 64);
+  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  const rawTacticId = sanitizeSafeIdentifierField(raw.tactic_id ?? raw.id, 64);
+  const tacticId = rawTacticId ? normalizeMitreTacticQueryParam(rawTacticId) : null;
   const name = sanitizeSafeDisplayText(raw.name, 160);
-  if (!tacticId || !name) return null;
+  if (!tacticId || !MITRE_TACTIC_ID_FORMAT_RE.test(tacticId) || !name) return null;
 
   let techniqueCount: number | null = null;
   if ("technique_count" in raw && raw.technique_count !== undefined && raw.technique_count !== null) {
@@ -6243,15 +6762,37 @@ export function normalizeMitreTacticRecord(raw: unknown): MitreAttackTacticRecor
 
 /**
  * Normalizes a provisional MITRE ATT&CK technique / sub-technique record without fabricating mappings.
+ * Preserves platforms, revoked/deprecated flags, provenance, and strict IOC type/confidence checks.
  */
 export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqueRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
-  const techniqueId = sanitizeSafeIdentifierField(raw.technique_id ?? raw.id, 64);
+  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  const techniqueId = normalizeMitreTechniqueIdParam(raw.technique_id ?? raw.id);
   const name = sanitizeSafeDisplayText(raw.name, 200);
   if (!techniqueId || !name) return null;
 
-  const subTechniqueId = sanitizeSafeIdentifierField(raw.subtechnique_id ?? raw.sub_technique_id, 64) ?? null;
-  const parentTechniqueId = sanitizeSafeIdentifierField(raw.parent_technique_id, 64) ?? null;
+  const rawSubId = raw.subtechnique_id ?? raw.sub_technique_id;
+  let subTechniqueId: string | null = null;
+  if (rawSubId !== undefined && rawSubId !== null) {
+    const validatedSub = normalizeMitreTechniqueIdParam(rawSubId, { subtechniqueOnly: true });
+    if (!validatedSub) return null;
+    subTechniqueId = validatedSub;
+  }
+
+  let parentTechniqueId: string | null = null;
+  if (raw.parent_technique_id !== undefined && raw.parent_technique_id !== null) {
+    const validatedParent = normalizeMitreTechniqueIdParam(raw.parent_technique_id);
+    if (!validatedParent || validatedParent.includes(".")) return null;
+    parentTechniqueId = validatedParent;
+  }
+
+  let relatedIocCount: number | null = null;
+  if ("related_ioc_count" in raw && raw.related_ioc_count !== undefined && raw.related_ioc_count !== null) {
+    const parsed = parseStrictNonNegativeIntField(raw.related_ioc_count);
+    if (parsed === null) return null;
+    relatedIocCount = parsed;
+  }
+
   const tactics = sanitizeBoundedDisplayStringList(
     Array.isArray(raw.tactics)
       ? raw.tactics
@@ -6282,6 +6823,18 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
     }
   }
 
+  const provenanceObj = isPlainJsonObject(raw.provenance) ? raw.provenance : null;
+  const sourceId =
+    sanitizeSafeIdentifierField(raw.source_id ?? provenanceObj?.source_id, 64) ?? null;
+  const sourceProvenance =
+    sanitizeSafeDisplayText(raw.source_provenance, 256) ??
+    (provenanceObj
+      ? sanitizeSafeDisplayText(
+          `${provenanceObj.source_name ?? provenanceObj.source_id ?? "mitre"} (${provenanceObj.source_id ?? "unknown"})`,
+          256
+        )
+      : null);
+
   const rawExtRefs = Array.isArray(raw.external_references)
     ? raw.external_references
     : typeof raw.external_reference === "string" && raw.external_reference.trim()
@@ -6296,14 +6849,25 @@ export function normalizeMitreTechniqueRecord(raw: unknown): MitreAttackTechniqu
     is_subtechnique:
       typeof raw.is_subtechnique === "boolean"
         ? raw.is_subtechnique
-        : Boolean(subTechniqueId),
+        : Boolean(subTechniqueId || techniqueId.includes(".")),
     name,
     description: sanitizeSafeDisplayText(raw.description, 2048),
     tactics,
     tactic_names: sanitizeBoundedDisplayStringList(raw.tactic_names, 32, 128),
+    platforms: sanitizeBoundedDisplayStringList(raw.platforms, 32, 64),
+    data_sources: sanitizeBoundedDisplayStringList(raw.data_sources, 64, 128),
     source_version: sanitizeSafeDisplayText(raw.source_version, 64),
+    deprecated: typeof raw.deprecated === "boolean" ? raw.deprecated : false,
+    revoked: typeof raw.revoked === "boolean" ? raw.revoked : false,
+    source_id: sourceId,
+    source_provenance: sourceProvenance,
+    is_untrusted_data:
+      typeof raw.is_untrusted_data === "boolean" ? raw.is_untrusted_data : true,
     external_references: normalizeMitreExternalReferences(rawExtRefs),
+    related_ioc_count: relatedIocCount,
+    related_ioc_ids: sanitizeBoundedDisplayStringList(raw.related_ioc_ids, 256, 64),
     related_iocs: relatedIocs,
+    related_ti_references: sanitizeBoundedDisplayStringList(raw.related_ti_references, 128, 256),
   };
 }
 
@@ -6347,34 +6911,142 @@ export const queryMitreTacticsProvisional = async (
 };
 
 /**
+ * Validates MITRE ATT&CK technique query filters against Week 8 allowlists.
+ */
+export function validateMitreTechniqueQueryParams(params: Record<string, unknown> = {}): {
+  valid: boolean;
+  errors: string[];
+  sanitized: {
+    limit: number;
+    offset: number;
+    tactic?: string;
+    technique_id?: string;
+    subtechnique_id?: string;
+    search?: string;
+    include_subtechniques?: boolean;
+    source_version?: string;
+  };
+} {
+  const errors: string[] = [];
+  for (const key of Object.keys(params)) {
+    if (!VALID_MITRE_TECHNIQUE_QUERY_KEYS.has(key)) {
+      errors.push(`Unsupported query parameter: ${key}`);
+    }
+  }
+
+  const limitCheck = parseStrictPositiveIntQueryValue(
+    params.limit,
+    "limit",
+    MAX_QUERY_LIMIT,
+    DEFAULT_RECENT_EVENTS_LIMIT
+  );
+  if (!limitCheck.ok) errors.push(limitCheck.error);
+
+  const offsetCheck = parseStrictNonNegativeIntQueryValue(params.offset, "offset", MAX_QUERY_OFFSET);
+  if (!offsetCheck.ok) errors.push(offsetCheck.error);
+
+  let safeTactic: string | undefined;
+  if (params.tactic !== undefined && params.tactic !== "") {
+    const resolvedTactic = normalizeMitreTacticQueryParam(params.tactic);
+    if (!resolvedTactic) {
+      errors.push("tactic must match TAxxxx or a canonical Enterprise ATT&CK tactic name");
+    } else {
+      safeTactic = resolvedTactic;
+    }
+  }
+
+  let safeTechniqueId: string | undefined;
+  if (params.technique_id !== undefined && params.technique_id !== "") {
+    const resolvedTech = normalizeMitreTechniqueIdParam(params.technique_id);
+    if (!resolvedTech) {
+      errors.push("technique_id must match ATT&CK format Txxxx or Txxxx.xxx");
+    } else {
+      safeTechniqueId = resolvedTech;
+    }
+  }
+
+  let safeSubId: string | undefined;
+  const rawSub = params.subtechnique_id ?? params.sub_technique_id;
+  if (rawSub !== undefined && rawSub !== "") {
+    const resolvedSub = normalizeMitreTechniqueIdParam(rawSub, { subtechniqueOnly: true });
+    if (!resolvedSub) {
+      errors.push("subtechnique_id must match ATT&CK format Txxxx.xxx");
+    } else {
+      safeSubId = resolvedSub;
+    }
+  }
+
+  let safeSearch: string | undefined;
+  if (params.search !== undefined && params.search !== "") {
+    if (typeof params.search !== "string" || hasUnsafeControlChars(params.search)) {
+      errors.push("search must be a valid string without control characters");
+    } else if (params.search.trim()) {
+      safeSearch = params.search.trim().slice(0, MAX_SEARCH_LENGTH);
+    }
+  }
+
+  let includeSubs: boolean | undefined;
+  if (params.include_subtechniques !== undefined) {
+    if (typeof params.include_subtechniques !== "boolean") {
+      errors.push("include_subtechniques must be a boolean");
+    } else {
+      includeSubs = params.include_subtechniques;
+    }
+  }
+
+  let safeVersion: string | undefined;
+  if (params.source_version !== undefined && params.source_version !== "") {
+    const trimmedVer =
+      typeof params.source_version === "string" ? params.source_version.trim() : "";
+    if (!trimmedVer || !SOURCE_VERSION_FORMAT_RE.test(trimmedVer)) {
+      errors.push("source_version must contain only alphanumeric, dot, underscore, or hyphen characters");
+    } else {
+      safeVersion = trimmedVer;
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    sanitized: {
+      limit: limitCheck.ok ? limitCheck.value : DEFAULT_RECENT_EVENTS_LIMIT,
+      offset: offsetCheck.ok ? offsetCheck.value : 0,
+      ...(safeTactic ? { tactic: safeTactic } : {}),
+      ...(safeTechniqueId ? { technique_id: safeTechniqueId } : {}),
+      ...(safeSubId ? { subtechnique_id: safeSubId } : {}),
+      ...(safeSearch ? { search: safeSearch } : {}),
+      ...(includeSubs !== undefined ? { include_subtechniques: includeSubs } : {}),
+      ...(safeVersion ? { source_version: safeVersion } : {}),
+    },
+  };
+}
+
+/**
  * Builds bounded query parameters for provisional `GET /api/v1/mitre/techniques`.
+ * Silently drops invalid/unsupported keys by default, or throws when `options.strict` is `true`.
  */
 export function buildMitreTechniquesQueryString(
-  params: MitreTechniqueQueryParams = {}
+  params: MitreTechniqueQueryParams = {},
+  options: { strict?: boolean } = {}
 ): string {
+  const validation = validateMitreTechniqueQueryParams(params as Record<string, unknown>);
+  if (options.strict && !validation.valid) {
+    throw new Error(validation.errors.join("; "));
+  }
+  const s = validation.sanitized;
   const searchParams = new URLSearchParams();
-  searchParams.set("limit", String(sanitizeQueryLimit(params.limit)));
-  const safeOffset = sanitizeQueryOffset(params.offset);
-  if (safeOffset > 0) {
-    searchParams.set("offset", String(safeOffset));
+  searchParams.set("limit", String(s.limit));
+  if (s.offset > 0) {
+    searchParams.set("offset", String(s.offset));
   }
-  appendSafeStringQueryParam(searchParams, "tactic", params.tactic, 64, { lowercase: true });
-  appendSafeStringQueryParam(searchParams, "technique_id", params.technique_id, 64, {
-    lowercase: false,
-  });
-  appendSafeStringQueryParam(
-    searchParams,
-    "subtechnique_id",
-    params.subtechnique_id ?? params.sub_technique_id,
-    64,
-    {
-      lowercase: false,
-    }
-  );
-  appendSafeStringQueryParam(searchParams, "search", params.search, MAX_SEARCH_LENGTH);
-  if (typeof params.include_subtechniques === "boolean") {
-    searchParams.set("include_subtechniques", String(params.include_subtechniques));
+  if (s.tactic) searchParams.set("tactic", s.tactic);
+  if (s.technique_id) searchParams.set("technique_id", s.technique_id);
+  if (s.subtechnique_id) searchParams.set("subtechnique_id", s.subtechnique_id);
+  if (s.search) searchParams.set("search", s.search);
+  if (s.include_subtechniques !== undefined) {
+    searchParams.set("include_subtechniques", String(s.include_subtechniques));
   }
+  if (s.source_version) searchParams.set("source_version", s.source_version);
   return searchParams.toString();
 }
 
@@ -6387,13 +7059,10 @@ export const queryMitreTechniquesProvisional = async (
   params: MitreTechniqueQueryParams = {},
   options: ProvisionalRequestOptions = {}
 ): Promise<MitreTechniquesListResult> => {
-  const safeLimit = sanitizeQueryLimit(params.limit);
-  const safeOffset = sanitizeQueryOffset(params.offset);
-  const qs = buildMitreTechniquesQueryString({
-    ...params,
-    limit: safeLimit,
-    offset: safeOffset,
-  });
+  const validation = validateMitreTechniqueQueryParams(params as Record<string, unknown>);
+  const safeLimit = validation.sanitized.limit;
+  const safeOffset = validation.sanitized.offset;
+  const qs = buildMitreTechniquesQueryString(validation.sanitized);
 
   try {
     const res = await ApiClient.get<Record<string, unknown>>(
@@ -6431,3 +7100,152 @@ export const queryMitreTechniquesProvisional = async (
     throw error;
   }
 };
+
+/**
+ * Normalizes backend `KnowledgeCollectionStatus` contract without activating unmounted routes.
+ * @provisional Pending DJ Week 8 Day 55 knowledge route mount.
+ */
+export function normalizeKnowledgeCollectionStatus(
+  raw: unknown
+): KnowledgeCollectionStatusRecord | null {
+  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
+  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  const collectionName = sanitizeSafeIdentifierField(raw.collection_name, 64);
+  if (!collectionName || typeof raw.exists !== "boolean" || typeof raw.created !== "boolean") {
+    return null;
+  }
+  if (
+    typeof raw.vector_size !== "number" ||
+    !Number.isInteger(raw.vector_size) ||
+    raw.vector_size < 1
+  ) {
+    return null;
+  }
+  const distance = sanitizeSafeIdentifierField(raw.distance, 32)?.toLowerCase();
+  if (!distance) return null;
+
+  let pointsCount: number | null = null;
+  if ("points_count" in raw && raw.points_count !== undefined && raw.points_count !== null) {
+    const parsed = parseStrictNonNegativeIntField(raw.points_count);
+    if (parsed === null) return null;
+    pointsCount = parsed;
+  }
+
+  const checkedTs = parseStrictOptionalIsoTimestampField(raw, "checked_at");
+  if (!checkedTs.ok) return null;
+
+  return {
+    collection_name: collectionName,
+    exists: raw.exists,
+    created: raw.created,
+    vector_size: raw.vector_size,
+    distance,
+    points_count: pointsCount,
+    collection_version: sanitizeSafeDisplayText(raw.collection_version, 32),
+    checked_at: checkedTs.value,
+    knowledge_rag_enabled:
+      typeof raw.knowledge_rag_enabled === "boolean" ? raw.knowledge_rag_enabled : null,
+    embedding_provider: sanitizeSafeIdentifierField(raw.embedding_provider, 64) ?? null,
+  };
+}
+
+/**
+ * Normalizes backend `RAGRetrievalResult` strictly rejecting poisoned payloads or non-finite scores.
+ * @provisional Pending DJ Week 8 Day 55 knowledge retrieval endpoint mount.
+ */
+export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRecord | null {
+  if (!isPlainJsonObject(raw) || hasForbiddenKeys(raw)) return null;
+  if ("raw_payload" in raw || "raw_event" in raw) return null;
+  const statusRaw = sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase();
+  if (!statusRaw || !VALID_RAG_STATUSES.has(statusRaw as RagRetrievalStatus)) {
+    return null;
+  }
+  const queryLength = parseStrictNonNegativeIntField(raw.query_length ?? 0);
+  const topK = parseStrictNonNegativeIntField(raw.top_k_requested ?? 0);
+  const resultCount = parseStrictNonNegativeIntField(raw.result_count ?? 0);
+  if (queryLength === null || topK === null || resultCount === null) {
+    return null;
+  }
+  if (
+    raw.duration_ms !== undefined &&
+    raw.duration_ms !== null &&
+    (typeof raw.duration_ms !== "number" || !Number.isFinite(raw.duration_ms) || raw.duration_ms < 0)
+  ) {
+    return null;
+  }
+
+  const results: RagRetrievedChunkRecord[] = [];
+  if (Array.isArray(raw.results)) {
+    for (const item of raw.results.slice(0, 50)) {
+      if (!isPlainJsonObject(item) || hasForbiddenKeys(item)) return null;
+      if ("raw_payload" in item || "raw_event" in item) return null;
+      const chunkId = sanitizeSafeIdentifierField(item.chunk_id, 128);
+      const docId = sanitizeSafeIdentifierField(item.document_id, 128);
+      const sourceId = sanitizeSafeIdentifierField(item.source_id, 64);
+      const title = sanitizeSafeDisplayText(item.title, 256);
+      const text = sanitizeSafeDisplayText(item.text, 8192);
+      const domain = sanitizeSafeIdentifierField(item.domain, 64);
+      const collectedCheck = parseStrictOptionalIsoTimestampField(item, "collected_at");
+      const chunkIndex = parseStrictNonNegativeIntField(item.chunk_index);
+      const totalChunks = parseStrictNonNegativeIntField(item.total_chunks);
+      if (
+        !chunkId ||
+        !docId ||
+        !sourceId ||
+        !title ||
+        !text ||
+        !domain ||
+        !collectedCheck.ok ||
+        !collectedCheck.value ||
+        chunkIndex === null ||
+        totalChunks === null ||
+        totalChunks < 1 ||
+        typeof item.score !== "number" ||
+        !Number.isFinite(item.score)
+      ) {
+        return null;
+      }
+      const hasRawUri = typeof item.source_uri === "string" && item.source_uri.trim().length > 0;
+      const safeUri = validateSafeExternalHttpUrl(item.source_uri);
+      results.push({
+        chunk_id: chunkId,
+        document_id: docId,
+        score: item.score,
+        text,
+        source_id: sourceId,
+        external_id: sanitizeSafeIdentifierField(item.external_id, 128) ?? null,
+        title,
+        domain,
+        source_uri: safeUri,
+        ...(hasRawUri && !safeUri ? { unsafe_url_blocked: true } : {}),
+        chunk_index: chunkIndex,
+        total_chunks: totalChunks,
+        mitre_tactics: sanitizeBoundedDisplayStringList(item.mitre_tactics, 16, 64),
+        mitre_techniques: sanitizeBoundedDisplayStringList(item.mitre_techniques, 32, 64),
+        ioc_refs: sanitizeBoundedDisplayStringList(item.ioc_refs, 32, 256),
+        tags: sanitizeBoundedDisplayStringList(item.tags, 32, 64),
+        collected_at: collectedCheck.value,
+        source_version: sanitizeSafeDisplayText(item.source_version, 32),
+        is_expired: typeof item.is_expired === "boolean" ? item.is_expired : false,
+        revoked: typeof item.revoked === "boolean" ? item.revoked : false,
+        is_untrusted_data: typeof item.is_untrusted_data === "boolean" ? item.is_untrusted_data : true,
+        ioc_type: normalizeCanonicalIocType(item.ioc_type),
+        verdict: sanitizeSafeIdentifierField(item.verdict, 32)?.toLowerCase() ?? null,
+      });
+    }
+  }
+
+  return {
+    status: statusRaw as RagRetrievalStatus,
+    collection_name: sanitizeSafeIdentifierField(raw.collection_name, 64) ?? null,
+    query_length: queryLength,
+    top_k_requested: topK,
+    result_count: resultCount,
+    results,
+    embedding_provider: sanitizeSafeIdentifierField(raw.embedding_provider, 64) ?? null,
+    embedding_model: sanitizeSafeDisplayText(raw.embedding_model, 128),
+    error_message: sanitizeSafeDisplayText(raw.error_message, 256),
+    duration_ms: typeof raw.duration_ms === "number" ? raw.duration_ms : null,
+    schema_version: sanitizeSafeDisplayText(raw.schema_version, 32),
+  };
+}

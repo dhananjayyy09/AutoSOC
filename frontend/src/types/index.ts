@@ -1780,18 +1780,52 @@ export type KnowledgeSourceIngestionStatus =
   | (string & {});
 
 /**
+ * Normalized external provenance metadata for a Threat Intelligence IOC record.
+ * Aligned with backend `IOCSourceProvenance`.
+ */
+export interface ThreatIntelIocProvenanceRecord {
+  source_id: string;
+  source_name: string;
+  source_category?: string | null;
+  trust_tier?: string | null;
+  feed_batch_id?: string | null;
+  external_record_id?: string | null;
+  reference_url?: string | null;
+  unsafe_url_blocked?: boolean;
+  ingested_at?: string | null;
+  evidence_hash?: string | null;
+}
+
+/** Validation audit issue attached by backend IOC canonicalization (`ValidationIssue`). */
+export interface ThreatIntelValidationWarning {
+  category?: string | null;
+  field?: string | null;
+  message: string;
+  severity?: string | null;
+}
+
+/**
  * Metadata and ingestion status for a configured Threat Intelligence / Knowledge source.
  * Counts and timestamps remain nullable so UI never fabricates metrics.
- * @provisional Pending DJ/Pranjal Week 8 backend contract lock.
+ * Aligned with backend `ThreatIntelSourceStatusDTO` & `ThreatIntelSourceMetadata`.
+ * @provisional Route path pending DJ/Pranjal Week 8 backend mount.
  */
 export interface ThreatIntelSourceRecord {
   source_id: string;
   name: string;
   source_type: string;
+  trust_tier?: string | null;
+  trust_level?: string | null;
+  data_format?: string | null;
+  operational_status?: string | null;
   ingestion_status: KnowledgeSourceIngestionStatus;
+  configured_by_default?: boolean | null;
+  live_network_required?: boolean | null;
   enabled?: boolean | null;
   is_live?: boolean | null;
   is_mock?: boolean | null;
+  supported_ioc_types?: ThreatIntelIocType[];
+  provenance?: string | null;
   last_successful_ingestion_at?: string | null;
   last_attempt_at?: string | null;
   ioc_count?: number | null;
@@ -1802,7 +1836,14 @@ export interface ThreatIntelSourceRecord {
   next_retry_at?: string | null;
   source_version?: string | null;
   source_url?: string | null;
+  unsafe_url_blocked?: boolean;
   description?: string | null;
+}
+
+/** Query parameters for provisional `GET /api/v1/threat-intelligence/sources`. */
+export interface ThreatIntelSourcesQueryParams {
+  limit?: number;
+  offset?: number;
 }
 
 /**
@@ -1828,20 +1869,27 @@ export type ThreatIntelIocType =
   | "url"
   | "file_hash"
   | "email"
-  | "cve"
-  | (string & {});
+  | "cve";
 
 /** Reputation verdicts supported for IOC & observable records (`ObservableVerdictEnum`). */
 export type ThreatIntelVerdict = "unknown" | "benign" | "suspicious" | "malicious";
 
+/** Supported sort fields for provisional Week 8 IOC query endpoints. */
+export type ThreatIntelIocSortField =
+  | "last_seen"
+  | "first_seen"
+  | "confidence"
+  | "canonical_value"
+  | "created_at";
+
 /** Validated query parameters planned for provisional `GET /api/v1/threat-intelligence/iocs`. */
 export interface ThreatIntelIocQueryParams {
-  ioc_type?: ThreatIntelIocType | ThreatIndicatorType | string;
+  ioc_type?: ThreatIntelIocType | ThreatIndicatorType | "ipv4" | "ipv6" | string;
   source?: string;
   verdict?: ThreatIntelVerdict | string;
   mitre_technique?: string;
   search?: string;
-  sort_by?: "last_seen" | "first_seen" | "confidence" | "canonical_value" | "created_at";
+  sort_by?: ThreatIntelIocSortField;
   sort_order?: "asc" | "desc";
   limit?: number;
   offset?: number;
@@ -1856,21 +1904,24 @@ export interface KnowledgeExternalReference {
 }
 
 /**
- * Normalized Week 8 IOC / indicator record.
+ * Normalized Week 8 IOC / indicator record aligned with backend `CanonicalIOCRecord` / `IOCDetailDTO`.
  * Confidence stays strictly `null` unless supplied as finite `[0.0, 1.0]` with evidence.
- * @provisional Pending DJ/Pranjal Week 8 `/api/v1/threat-intelligence/iocs` contract.
+ * @provisional Route path pending DJ/Pranjal Week 8 backend mount.
  */
 export interface ThreatIntelIocRecord {
   ioc_id: string;
   ioc_type: ThreatIntelIocType;
   canonical_value: string;
   original_value?: string | null;
+  original_values: string[];
   source: string;
   source_ids?: string[];
   source_provenance?: string | null;
-  verdict?: ThreatIntelVerdict | string | null;
+  provenance: ThreatIntelIocProvenanceRecord[];
+  verdict?: ThreatIntelVerdict | null;
   confidence?: number | null;
   severity?: number | null;
+  classification?: string | null;
   first_seen?: string | null;
   last_seen?: string | null;
   expires_at?: string | null;
@@ -1878,6 +1929,9 @@ export interface ThreatIntelIocRecord {
   is_private_or_reserved?: boolean | null;
   reserved_guard_applied?: boolean;
   is_untrusted_data?: boolean;
+  is_synthetic_fixture?: boolean;
+  validation_state?: string | null;
+  validation_warnings: ThreatIntelValidationWarning[];
   mitre_tactics: string[];
   mitre_techniques: string[];
   tags: string[];
@@ -1924,8 +1978,8 @@ export interface MitreRelatedIocRef {
 }
 
 /**
- * Canonical MITRE ATT&CK tactic record aligned with Day 50–51 backend boundary.
- * @provisional Pending DJ/Pranjal Week 8 `/api/v1/mitre/tactics` backend endpoint.
+ * Canonical MITRE ATT&CK tactic record aligned with backend `MitreTacticDisplayDTO`.
+ * @provisional Route path pending DJ/Pranjal Week 8 backend mount.
  */
 export interface MitreAttackTacticRecord {
   tactic_id: string;
@@ -1939,8 +1993,8 @@ export interface MitreAttackTacticRecord {
 }
 
 /**
- * Canonical MITRE ATT&CK technique / sub-technique record aligned with Day 50–51 boundary.
- * @provisional Pending DJ/Pranjal Week 8 `/api/v1/mitre/techniques` backend endpoint.
+ * Canonical MITRE ATT&CK technique / sub-technique record aligned with backend `MitreTechniqueDisplayDTO`.
+ * @provisional Route path pending DJ/Pranjal Week 8 backend mount.
  */
 export interface MitreAttackTechniqueRecord {
   technique_id: string;
@@ -1952,9 +2006,19 @@ export interface MitreAttackTechniqueRecord {
   description?: string | null;
   tactics: string[];
   tactic_names?: string[];
+  platforms: string[];
+  data_sources: string[];
   source_version?: string | null;
+  deprecated: boolean;
+  revoked: boolean;
+  source_id?: string | null;
+  source_provenance?: string | null;
+  is_untrusted_data: boolean;
   external_references: MitreExternalReference[];
+  related_ioc_count?: number | null;
+  related_ioc_ids: string[];
   related_iocs: MitreRelatedIocRef[];
+  related_ti_references: string[];
 }
 
 /** Query filters planned for provisional `GET /api/v1/mitre/techniques`. */
@@ -1965,6 +2029,7 @@ export interface MitreTechniqueQueryParams {
   subtechnique_id?: string;
   search?: string;
   include_subtechniques?: boolean;
+  source_version?: string;
   limit?: number;
   offset?: number;
 }
@@ -1988,4 +2053,73 @@ export interface MitreTechniquesListResult {
   offset: number;
   has_more: boolean;
   source_version?: string | null;
+}
+
+/**
+ * Knowledge / Qdrant RAG collection status aligned with backend `KnowledgeCollectionStatus`.
+ * @provisional Pending DJ Week 8 `/api/v1/knowledge/status` backend endpoint freeze.
+ */
+export type RagRetrievalStatus =
+  | "success"
+  | "empty"
+  | "disabled"
+  | "unconfigured"
+  | "invalid_query"
+  | "timeout"
+  | "unavailable"
+  | "error";
+
+export interface KnowledgeCollectionStatusRecord {
+  collection_name: string;
+  exists: boolean;
+  created: boolean;
+  vector_size: number;
+  distance: "cosine" | "dot" | "euclid" | string;
+  points_count?: number | null;
+  collection_version?: string | null;
+  checked_at?: string | null;
+  knowledge_rag_enabled?: boolean | null;
+  embedding_provider?: string | null;
+}
+
+/** @provisional Knowledge retrieved chunk DTO aligned with backend `RAGRetrievedChunk`. */
+export interface RagRetrievedChunkRecord {
+  chunk_id: string;
+  document_id: string;
+  score: number;
+  text: string;
+  source_id: string;
+  external_id?: string | null;
+  title: string;
+  domain: string;
+  source_uri?: string | null;
+  unsafe_url_blocked?: boolean;
+  chunk_index: number;
+  total_chunks: number;
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  ioc_refs: string[];
+  tags: string[];
+  collected_at: string;
+  source_version?: string | null;
+  is_expired: boolean;
+  revoked: boolean;
+  is_untrusted_data: boolean;
+  ioc_type?: string | null;
+  verdict?: string | null;
+}
+
+/** @provisional Knowledge retrieval result DTO aligned with backend `RAGRetrievalResult`. */
+export interface RagRetrievalResultRecord {
+  status: RagRetrievalStatus;
+  collection_name?: string | null;
+  query_length: number;
+  top_k_requested: number;
+  result_count: number;
+  results: RagRetrievedChunkRecord[];
+  embedding_provider?: string | null;
+  embedding_model?: string | null;
+  error_message?: string | null;
+  duration_ms?: number | null;
+  schema_version?: string | null;
 }

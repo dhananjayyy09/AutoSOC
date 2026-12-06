@@ -231,6 +231,11 @@ export function KnowledgeSourceStatusPanel({
                               {src.description}
                             </p>
                           )}
+                          {src.provenance && (
+                            <p className="mt-0.5 text-[11px] text-muted-foreground">
+                              Provenance: {src.provenance}
+                            </p>
+                          )}
                           {safeUrl ? (
                             <a
                               href={safeUrl}
@@ -241,9 +246,9 @@ export function KnowledgeSourceStatusPanel({
                               <span>Source Spec</span>
                               <ExternalLink className="h-3 w-3" aria-hidden="true" />
                             </a>
-                          ) : src.source_url ? (
-                            <span className="mt-1 block font-mono text-[11px] text-muted-foreground">
-                              {src.source_url} [Blocked Unsafe URL]
+                          ) : src.source_url || src.unsafe_url_blocked ? (
+                            <span className="mt-1 block font-mono text-[11px] text-amber-300">
+                              {src.source_url ?? "Source URL"} [Blocked Unsafe URL]
                             </span>
                           ) : null}
                         </TableCell>
@@ -252,10 +257,33 @@ export function KnowledgeSourceStatusPanel({
                             <Badge variant="outline" className="font-mono text-[11px]">
                               {src.source_type}
                             </Badge>
+                            {src.data_format && (
+                              <Badge variant="outline" className="font-mono text-[11px]">
+                                {src.data_format}
+                              </Badge>
+                            )}
+                            {(src.trust_tier || src.trust_level) && (
+                              <Badge variant="outline" className="font-mono text-[11px]">
+                                trust: {src.trust_tier ?? src.trust_level}
+                              </Badge>
+                            )}
                             <Badge variant="outline" className={originBadge.className}>
                               {originBadge.label}
                             </Badge>
                           </div>
+                          {src.supported_ioc_types && src.supported_ioc_types.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {src.supported_ioc_types.map((iocType) => (
+                                <Badge
+                                  key={`${src.source_id}-${iocType}`}
+                                  variant="outline"
+                                  className="font-mono text-[10px] uppercase"
+                                >
+                                  {iocType}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="text-xs">
                           <Badge

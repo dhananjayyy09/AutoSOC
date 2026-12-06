@@ -1,13 +1,14 @@
 # AutoSOC — Week 8 Shreyash Implementation Plan (Frontend, Threat Intelligence & MITRE ATT&CK)
 
-- **Document Status:** `DAY 50–51 COMPLETED ON feature/shreyash/day50-51 | DAYS 52–56 PLANNED (NOT STARTED)`
+- **Document Status:** `DAY 50–53 EXECUTED ON feature/shreyash/day52-53 (CONDITIONAL LIVE INTEGRATION: TI/MITRE ROUTES UNMOUNTED) | DAYS 54–56 PLANNED (NOT STARTED)`
 - **Owner:** Shreyash *(Next.js Frontend, TypeScript Contracts, Threat Intelligence Visualization, MITRE ATT&CK Explorer, Accessibility & Testing)*
-- **Roadmap Phase / Week:** Phase 3 — Threat Intelligence and Knowledge Layer | Week 8, Days 50–56 *(Days 50–51 Executed; Days 52–56 Planned Upcoming Schedule)*
-- **Baseline Verified:** `develop` / `origin/develop` at `fe20e93a49574fdfdeb02f256d1f0343c6a99daa` (`fe20e93`, `merge: integrate AutoSOC Day 48-49` atop `71c17c6`). *(Note: prompt reference `e78fc80` does not exist in Git; `fe20e93` is the actual accepted baseline.)*
-- **Daily Implementation Records:**
+- **Roadmap Phase / Week:** Phase 3 — Threat Intelligence and Knowledge Layer | Week 8, Days 50–56 *(Days 50–53 Executed; Days 54–56 Planned Upcoming Schedule)*
+- **Baseline Verified:** `develop` / `origin/develop` at `33064e4` (`merge: integrate AutoSOC Day 50-51` atop `integration/day50-51` `ebb2a33`, integrating `fe20e93`)
+- **Daily / Integration Implementation Records:**
   - [Day50_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day50_Shreyash_Implementation.md) *(Completed)*
   - [Day51_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day51_Shreyash_Implementation.md) *(Completed)*
-  - `Day52`–`Day56` daily records will be created only as those days are executed.
+  - [day52-53_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day52-53_shreyash_implementation_report.md) *(Day 52–53 Combined Implementation Report)*
+  - `Day54`–`Day56` remain planned and unstarted.
 
 ---
 
@@ -18,7 +19,8 @@
   - **Days 50–51 (Completed):** Establish typed Phase 3 frontend API contracts and sanitized normalizers for Threat Intelligence sources, IOC records (`ip`, `domain`, `url`, `file_hash`, etc.), observable enrichment provenance, and MITRE ATT&CK tactics/techniques without fabricating backend endpoints, scores, counts, or freshness; upgrade [`/threat-intelligence`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/threat-intelligence/page.tsx) and [`/mitre`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/mitre/page.tsx) against:
     1. Live mounted backend contracts already in `fe20e93` (`GET /api/v1/events/threat-intelligence/providers`, `GET /api/v1/events/enrichments`, `GET /api/v1/detections/rules/sigma`).
     2. Explicit `@provisional` Phase 3 Week 8 API boundaries (`GET /api/v1/threat-intelligence/sources`, `GET /api/v1/threat-intelligence/iocs`, `GET /api/v1/threat-intelligence/iocs/{ioc_id}`, `GET /api/v1/mitre/tactics`, `GET /api/v1/mitre/techniques`) clearly flagged as pending DJ/Pranjal backend implementation when `404`/`501`.
-  - **Days 52–56 (Planned):** Reconcile `@provisional` contracts against DJ and Pranjal's merged Week 8 backend endpoints, wire live TI/IOC and MITRE exploration, add read-only deep links from existing Phase 2 routes (`/alerts`, `/incidents`, `/detections`, `/events`), complete security/accessibility hardening, and deliver verified Week 8 central integration ready for Week 9 (`Days 57–63`).
+  - **Days 52–53 (Executed — Conditional Live Integration):** Reconcile `@provisional` TypeScript contracts against merged Day 50–51 backend schemas in `develop @ 33064e4`, tighten bounded query validation/allowlists, verify FastAPI OpenAPI readiness (`30` mounted routes; no TI/MITRE/Knowledge routes mounted yet), harden partial degradation/timeouts/focus restoration across `/threat-intelligence` and `/mitre`, and keep genuine `404` pending states honest without fabricating data.
+  - **Days 54–56 (Planned):** Add read-only deep links from existing Phase 2 routes (`/alerts`, `/incidents`, `/detections`, `/events`), complete Day 55 security/accessibility hardening, and deliver verified Week 8 central integration ready for Week 9 (`Days 57–63`).
 - **Phase Boundaries Enforced:** Zero Phase 4 LLM triage summaries/recommended actions/reasoning timelines, zero Phase 5 multi-agent or SOAR controls, zero SHAP plots, and zero Neo4j attack graphs across the entire Week 8 (`Days 50–56`) schedule.
 
 ---
@@ -40,17 +42,29 @@
 3. Update `/threat-intelligence` and `/mitre` App Router pages (`page.tsx`) preserving role-aware session visibility (`useAuth`) and fail-closed `401`/`403`/`404`/`409`/`429`/`503` semantics.
 4. Implement comprehensive Jest tests (`src/__tests__/day50-51-threat-intel-mitre.test.tsx`), run full Jest, `npx tsc --noEmit`, `npm run lint`, `npm run build`, and headless Edge Chromium CDP verification, separating mocked tests from live backend checks.
 
-### Day 52 — Contract Reconciliation & Extended Query Controls `[PLANNED — NOT STARTED]`
-1. Reconcile `@provisional` Phase 3 TypeScript DTOs, field mappings, and API path contracts in [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts) and [api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) against DJ and Pranjal's merged Week 8 backend OpenAPI/Pydantic schemas once available on `develop` or the approved integration branch.
-2. Align extended query allowlists and filter controls (bounded `limit`/`offset`, `source`, `ioc_type`, `mitre_technique`, `sort_by`, `sort_order`, `include_subtechniques`, `source_version`), canonical confidence semantics (`null` when `unknown`), source provenance rules, and validation error formats.
-3. Confirm fail-closed HTTP error parity (`401`, `403`, `404`, `409`, `422`, `429`, `503`) and confirm whether any admin-only ingestion status or manual trigger endpoints are intentionally out of scope or RBAC-gated before exposing UI affordances.
-4. Update contract unit tests to assert strict rejection of drifted or malformed backend fields without silent fallback defaults.
+### Day 52 — Contract Reconciliation & Extended Query Controls `[COMPLETED — BRANCH feature/shreyash/day52-53]`
+- **Objective:** Align provisional frontend Phase 3 DTOs with merged canonical backend schemas (`backend/app/threat_intelligence/knowledge_contracts.py`, `feed_contracts.py`, `backend/app/mitre/contracts.py`, `backend/app/knowledge/contracts.py`) and enforce bounded query parameter allowlists without removing `@provisional` markers before routes mount.
+- **Actual Implementation:**
+  1. **TypeScript Contracts Reconciled ([frontend/src/types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts)):**
+     - Tightened `ThreatIntelIocType` to canonical `"ip" | "domain" | "url" | "file_hash" | "email" | "cve"`, added `ThreatIntelIocProvenanceRecord`, `ThreatIntelValidationWarning`, `ThreatIntelIocSortField`, `ThreatIntelSourcesQueryParams`, extended `ThreatIntelSourceRecord` (`trust_tier`, `trust_level`, `data_format`, `operational_status`, `supported_ioc_types`, `provenance`, `unsafe_url_blocked`), extended `ThreatIntelIocRecord` (`original_values`, `provenance`, `classification`, `is_synthetic_fixture`, `validation_state`, `validation_warnings`), extended `MitreAttackTechniqueRecord` (`platforms`, `data_sources`, `deprecated`, `revoked`, `source_id`, `source_provenance`, `is_untrusted_data`, `related_ioc_count`, `related_ioc_ids`, `related_ti_references`), extended `MitreTechniqueQueryParams` (`source_version`), and added provisional Knowledge diagnostics/RAG contracts (`KnowledgeCollectionStatusRecord`, `RagRetrievedChunkRecord`, `RagRetrievalResultRecord`).
+  2. **Strict Normalizers & Query Allowlists ([frontend/src/lib/api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts)):**
+     - Fixed `normalizeCanonicalIocType`: explicitly maps `"hash" -> "file_hash"` and `"ipv4"/"ipv6" -> "ip"`, and **rejects** unknown IOC types cleanly (`null`) instead of passing arbitrary strings through or defaulting to `"ip"`.
+     - Added strict optional ISO timestamp parsing, verdict allowlist checks, finite `[0.0, 1.0]` confidence with `null` preserved on unknown verdicts, `severity` (`1..5`), secret-redacted validation warnings, unsafe source URL tracking (`unsafe_url_blocked`), MITRE `Txxxx`/`Txxxx.xxx` and `TAxxxx` format validation, and Knowledge status/RAG payload normalizers (`normalizeKnowledgeCollectionStatus`, `normalizeRagRetrievalResult`).
+     - Added explicit query validators (`validateThreatIntelIocQueryParams`, `validateMitreTechniqueQueryParams`, `validateThreatIntelSourcesQueryParams`, `normalizeMitreTechniqueIdParam`, `normalizeMitreTacticQueryParam`) rejecting booleans, floats, `NaN`, `Infinity`, unknown sort fields, invalid sort orders, invalid technique IDs, unsupported IOC types, invalid `source_version`, non-boolean `include_subtechniques`, and unsupported query keys.
+- **Dependencies:** DJ & Pranjal Day 52–53 backend branches / OpenAPI route freeze (none present yet beyond `develop @ 33064e4`).
 
-### Day 53 — Live Backend Integration (`/threat-intelligence` & `/mitre`) `[PLANNED — NOT STARTED]`
-1. Wire [`/threat-intelligence`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/threat-intelligence/page.tsx) (`KnowledgeSourceStatusPanel`, `ThreatIntelDashboard`, `IocDetailPanel`) cleanly to DJ's live mounted TI source status, paginated IOC search, and IOC detail endpoints, removing pending HTTP `404` notices only after live endpoints return `200 OK` on verified schemas.
-2. Wire [`/mitre`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/mitre/page.tsx) (`MitreExplorerDashboard`, `MitreTechniqueDetailPanel`) cleanly to live MITRE Enterprise tactics, techniques/sub-techniques, and backend-supplied related IOCs alongside live Sigma ATT&CK mappings (`GET /api/v1/detections/rules/sigma`).
-3. Verify partial-degradation handling so an outage or `429`/`503` on one panel (e.g. IOC corpus or TI source health) never breaks live mounted panels (e.g. event enrichment provenance or Sigma mappings).
-4. Execute live full-stack browser (Edge/Chrome CDP) E2E verification against running Postgres/Redis/Qdrant/Kafka + seeded TI & MITRE fixtures, capturing screenshots and network/console evidence.
+### Day 53 — Conditional Live Backend Integration & Degradation Handling `[COMPLETED — ROUTES UNMOUNTED / HONEST PENDING STATE PRESERVED]`
+- **Objective:** Inspect FastAPI route registration & OpenAPI schema cleanly; wire live endpoints only if genuinely mounted and verified, or maintain honest `{ supported: false }` pending states, strengthen partial panel degradation, timeout visibility, and keyboard focus restoration.
+- **Actual Implementation:**
+  1. **Endpoint Readiness Gate Audited (`OpenAPI 3.1.0`):** Inspected `backend/main.py` (`app.openapi()` -> `30` registered paths). Confirmed `GET /api/v1/events/threat-intelligence/providers`, `GET /api/v1/events/enrichments`, and `GET /api/v1/detections/rules/sigma` remain mounted, while **all** Phase 3 Week 8 candidate routes (`/api/v1/threat-intelligence/*`, `/api/v1/threat-intel/*`, `/api/v1/mitre/*`, `/api/v1/knowledge/*`) remain unmounted (`404`). Preserved `@provisional` flags and HTTP `404`/`501` pending notices honestly without fabricating data or ingestion actions.
+  2. **UI Controls, Timeout & Partial-Degradation Fixes ([threat-intel-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/threat-intelligence/threat-intel-dashboard.tsx), [knowledge-source-status-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/threat-intelligence/knowledge-source-status-panel.tsx), [ioc-detail-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/threat-intelligence/ioc-detail-panel.tsx), [mitre-explorer-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/mitre/mitre-explorer-dashboard.tsx), [mitre-technique-detail-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/mitre/mitre-technique-detail-panel.tsx)):**
+     - Fixed request timeout handling across both dashboards: stopped ignoring `AbortError` when `controller.signal.aborted === false` so backend request timeouts surface explicit `ErrorState` diagnostics instead of silent blanks.
+     - Exposed validated IOC `source`, `mitre_technique`, `sort_by`, `sort_order` controls and MITRE `source_version` + `include_subtechniques` controls with inline validation alerts.
+     - Rendered source `trust_tier`/`data_format`/`supported_ioc_types`/`provenance`/`[Blocked Unsafe URL]`, IOC `expires_at`/`Expired`/`Private/Reserved IP Guard`/provenance/validation warnings, and MITRE `Revoked`/`Deprecated`/`Platforms`/`Data Sources`/`Untrusted External Data` badges strictly from backend fields.
+     - Separated `tacticsError` vs `techniquesError` vs `sigmaError` in `MitreExplorerDashboard` and surfaced non-blocking HTTP `404` notices when IOC detail lookup misses; replaced detached DOM button refs with deterministic `data-focus-restore-key` focus restoration after `Escape`/Back.
+- **Tests & Limitations:**
+  - Added [day52-53-contracts-degradation.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day52-53-contracts-degradation.test.tsx) (`7` mocked integration/contract tests); full suite `46/46` suites (`489/489` tests), `npx tsc --noEmit` (`0`), `npm run lint` (`0`), `npm run build` (`17/17`) passed.
+  - Docker services (`Postgres`, `Redis`, `Qdrant`, `Kafka`) were stopped locally (`npipe:////./pipe/dockerDesktopLinuxEngine` absent); unmodified FastAPI `uvicorn` + `next start` + Edge `Edg/158.0.4370.61` CDP verified `OpenAPI` `404` pending banners, `/providers` `200`, `/rules/sigma` `200`, `/enrichments` `500` clean degraded banner, zero horizontal overflow (`1440`/`768`/`390`), and zero runtime exceptions. Full DB-backed live E2E remains blocked pending Docker runtime & DJ/Pranjal Week 8 endpoint mount.
 
 ### Day 54 — Read-Only Cross-Route Intelligence & ATT&CK Deep-Linking `[PLANNED — NOT STARTED]`
 1. Connect existing Phase 2 operational views (`/alerts`, `/incidents`, `/detections`, `/events`) with read-only deep links into [`/mitre`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/mitre/page.tsx) (e.g., technique filter query parameter) and [`/threat-intelligence`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/threat-intelligence/page.tsx) (observable/IOC lookup filter), strictly populated from backend-returned `mitre_techniques`, `matched_indicators`, and persisted observables.
@@ -95,10 +109,10 @@
 
 ## 5. Dependencies on DJ and Pranjal
 
-| Team Member | Week 8 Contract / Endpoint Dependency | Current Repository Status (`develop @ fe20e93`) |
+| Team Member | Week 8 Contract / Endpoint Dependency | Current Repository Status (`develop @ 33064e4`) |
 |---|---|---|
-| **DJ (Backend Architecture & DB)** | Mount Phase 3 Week 8 endpoints (`GET /api/v1/threat-intelligence/sources`, `GET /api/v1/threat-intelligence/iocs`, `GET /api/v1/threat-intelligence/iocs/{ioc_id}`, `GET /api/v1/mitre/tactics`, `GET /api/v1/mitre/techniques`), confirm pagination/sort query param allowlists, error schemas (`404`/`422`/`429`/`503`), and auth enforcement parity once Decision `#6` is implemented. | **Pending** — Existing mounted endpoints verified: `/api/v1/events/threat-intelligence/providers`, `/api/v1/events/enrichments`, `/api/v1/detections/rules/sigma`. |
-| **Pranjal (TI, IOC & MITRE Evaluation)** | Confirm canonical IOC types (`ip`, `domain`, `url`, `file_hash`, `email`, `cve`), confidence semantics (`null` when `unknown` vs `[0.0, 1.0]`), MITRE tactic/technique/sub-technique DTOs (`mitre/__init__.py` currently empty), source provenance rules, and validation error disposition formats. | **Pending** — Existing canonical observable enrichment schemas verified in `backend/app/threat_intelligence/schemas.py` & `provider_contract.py`. |
+| **DJ (Backend Architecture & DB)** | Freeze canonical Week 8 endpoint naming (`/api/v1/threat-intelligence/*` vs `/api/v1/threat-intel/*` & `/api/v1/knowledge/mitre/techniques`, `/api/v1/knowledge/status`, `POST /api/v1/knowledge/retrieve`), mount endpoints atop DB/Qdrant, confirm pagination/sort query allowlists, error schemas (`404`/`422`/`429`/`503`), and auth parity relative to Decision `#6`/`#7`. | **Unmounted on `develop @ 33064e4`** — `app/threat_intelligence/feed_contracts.py` & `app/knowledge/` contracts merged cleanly; HTTP router still mounts only `30` routes (`/events/threat-intelligence/providers`, `/events/enrichments`, `/detections/rules/sigma`). |
+| **Pranjal (TI, IOC & MITRE Evaluation)** | Confirm final endpoint payload bindings for canonical `CanonicalIOCRecord`/`IOCDetailDTO`, `ThreatIntelSourceStatusDTO`, `MitreTacticDisplayDTO`/`MitreTechniqueDisplayDTO` (`mitre/knowledge.py`), playbook validation contracts (`verified_threat_reports_playbooks`), and Qdrant retrieval security evaluation. | **Contracts Reconciled in Backend Modules (`33064e4`); HTTP Delivery Pending** — Canonical IOC, MITRE ATT&CK, sanitization, and `REQ-OUTPUT-004` validators verified in `knowledge_contracts.py`, `feed_adapter.py`, `mitre/contracts.py`, `mitre/knowledge.py`. |
 
 ---
 
@@ -110,29 +124,25 @@
 
 ---
 
-## 7. Actual Completed Work *(Days 50–51 Only — Days 52–56 Not Started)*
+## 7. Actual Completed Work *(Days 50–53 Executed — Days 54–56 Not Started)*
 
-- **Branch & Baseline:** Created `feature/shreyash/day50-51` cleanly atop accepted Phase 2 `develop` (`fe20e93a49574fdfdeb02f256d1f0343c6a99daa`, `merge: integrate AutoSOC Day 48-49`). Zero commits, pushes, or merges executed.
-- **Week 8 Planning Docs Created:** [Week8_Shreyash_Daily_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week8_Shreyash_Daily_Plan.md), [Day50_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day50_Shreyash_Implementation.md), [Day51_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day51_Shreyash_Implementation.md).
-- **Phase 3 Contracts & API Boundary (`frontend/src/types/index.ts`, `frontend/src/lib/api.ts`):**
-  - Added mounted `queryEventEnrichments` / `buildEventEnrichmentsQueryString` targeting `GET /api/v1/events/enrichments`.
-  - Added `@provisional` Phase 3 Week 8 contracts and bounded normalizers (`ThreatIntelSourceRecord`, `ThreatIntelIocRecord`, `MitreAttackTacticRecord`, `MitreAttackTechniqueRecord`, `queryThreatIntelSourcesProvisional`, `queryThreatIntelIocsProvisional`, `fetchThreatIntelIocByIdProvisional`, `queryMitreTacticsProvisional`, `queryMitreTechniquesProvisional`) returning `{ supported: false }` on HTTP `404`/`501` without fabricating metrics.
-  - Added strict `validateSafeExternalHttpUrl()` permitting only `http:` / `https:` links without embedded credentials or control chars and surfacing `unsafe_url_blocked` flags cleanly.
-- **Knowledge, IOC & MITRE UI Components & Routes (`frontend/src/`):**
-  - Created `features/threat-intelligence/`: `KnowledgeSourceStatusPanel`, `IocDetailPanel`, `ThreatIntelDashboard`, and updated `/threat-intelligence`.
-  - Created `features/mitre/`: `MitreTechniqueDetailPanel`, `MitreExplorerDashboard`, `index.ts`, and updated `/mitre` cleanly with curated live Sigma rule ATT&CK mappings from `GET /api/v1/detections/rules/sigma` and pending `HTTP 404` notices for `/api/v1/mitre/*`.
-- **Verification Observed:**
-  - `npx tsc --noEmit`: Exit `0` (`0` errors)
-  - `npm run lint`: Exit `0` (`0` errors, `0` warnings)
-  - Focused Day 50–51 + Week 7 Jest (`7` suites): `7/7` suites, `49/49` tests passed
-  - Full Jest (`45` suites): `45/45` suites, `481/481` tests passed
-  - `npm run build` (`Next.js 16.4.6` Turbopack): Exit `0`, `17/17` static pages generated
-  - Live Unmodified Backend + Edge Chromium `Edg/158.0.4370.61` CDP (`backend/verify.py` `4/4` `OK`): Exit `0`, `0` runtime exceptions, `0` console errors, `0` viewport overflow on `1440`/`768`/`390`.
+- **Day 50–51 (`develop @ 33064e4`):** Created [Week8_Shreyash_Daily_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week8_Shreyash_Daily_Plan.md), [Day50_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day50_Shreyash_Implementation.md), [Day51_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day51_Shreyash_Implementation.md); implemented Phase 3 contracts & `/threat-intelligence` + `/mitre` UI foundation.
+- **Day 52–53 (`feature/shreyash/day52-53` atop `develop @ 33064e4`):**
+  - Reconciled [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts) and [lib/api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts) (`normalizeCanonicalIocType` strict rejection, legacy `"hash" -> "file_hash"` & `"ipv4"/"ipv6" -> "ip"`, source provenance & trust/format fields, IOC provenance/warnings/expiration/classification, MITRE platforms/revoked/deprecated/provenance, Knowledge/RAG normalizers, and explicit bounded query validators).
+  - Upgraded `KnowledgeSourceStatusPanel`, `IocDetailPanel`, `ThreatIntelDashboard`, `MitreTechniqueDetailPanel`, and `MitreExplorerDashboard` with extended query controls, true partial degradation, timeout `ErrorState` rendering, and deterministic focus restoration on `Escape`/Back.
+  - Added [day52-53-contracts-degradation.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day52-53-contracts-degradation.test.tsx) (`7` mocked tests in `1` suite) and [day52-53_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day52-53_shreyash_implementation_report.md).
+  - **Verification Observed After Final Edit:**
+    - `npx tsc --noEmit`: Exit `0` (`0` errors)
+    - `npm run lint`: Exit `0` (`0` errors, `0` warnings)
+    - Full Jest (`46` suites): `46/46` suites, `489/489` tests passed (`76.663s`; mocked API tests separated from live backend checks; pre-existing `act(...)` warnings only in `day36-week6-readiness.test.tsx`)
+    - `npm run build` (`Next.js 16.4.6` Turbopack): Exit `0`, `17/17` static pages generated
+    - Backend OpenAPI (`app.openapi()`): `3.1.0`, `30` registered paths (`0` TI/MITRE/Knowledge routes mounted)
+    - Unmodified `uvicorn main:app` + `next start` + Edge Chromium `Edg/158.0.4370.61` CDP (with Docker DB services stopped -> `/ready` `503`, `/enrichments` `500` handled gracefully): Exit `0`, `/providers` `200`, `/detections/rules/sigma` `200` (`45 -> 7` rows on `TA0001`), `/mitre?technique=T1059.001` (`1` Sigma row), `/threat-intelligence/*` & `/mitre/*` genuine `404` pending banners, `Tab` focus visible (`matchesFocusVisible: true`), `0` overflow (`1440`/`768`/`390`), `0` runtime exceptions, `0` unexpected console errors.
 
 ---
 
-## 8. Execution Gates & Week 9 Handoff Rules *(Days 52–56 Advisory / Upcoming Only — Do Not Implement Until Assigned)*
+## 8. Execution Gates & Week 9 Handoff Rules *(Days 54–56 Advisory / Upcoming Only — Do Not Implement Until Assigned)*
 
-1. **Contract Gate (Before Day 52–53 Implementation):** Do not remove `@provisional` markers or `404`/`501` pending fallbacks until DJ and Pranjal's Week 8 backend endpoints are merged, schema-verified, and tested live against PostgreSQL/Qdrant.
-2. **Deep-Link Scope Gate (Day 54):** Keep cross-linking between `/alerts`, `/incidents`, `/detections`, `/events` and `/mitre` / `/threat-intelligence` strictly read-only, grounded in backend evidence without inventing client-side correlations.
+1. **Contract & Endpoint Gate (Before Removing Pending `404` Banners):** Keep `@provisional` markers and `404`/`501` pending fallbacks until DJ & Pranjal finalize exact path naming and mount live PostgreSQL/Qdrant endpoints.
+2. **Day 54–55 Recommended Progression:** Execute **Day 54** (read-only cross-route deep links from `/alerts`, `/incidents`, `/detections`, and `/events` into `/mitre` and `/threat-intelligence` from backend-returned `mitre_techniques`, `matched_indicators`, and persisted observables) and **Day 55** (expanded XSS/URL/adversarial input, keyboard/ARIA, and responsive QA hardening) plus full-stack live E2E once Docker DBs & Week 8 routes are mounted.
 3. **Phase Boundary & Week 9 Transition (Day 56 -> Day 57):** After Week 8 central integration verification passes on Day 56, Week 9 (`Days 57–63`) continues Phase 3 — Threat Intelligence and Knowledge Layer (e.g., Qdrant semantic/vector knowledge retrieval & threat context views) while keeping Phase 4 LLM triage/reasoning UI and Phase 5 multi-agent/SOAR/attack-graph features out of scope.

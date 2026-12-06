@@ -37,10 +37,12 @@ import {
   fetchThreatIntelIocByIdProvisional,
   fetchThreatIntelProvidersStatus,
   hasUnsafeControlChars,
+  normalizeMitreTechniqueIdParam,
   queryEventEnrichments,
   queryThreatIntelIocsProvisional,
   queryThreatIntelSourcesProvisional,
   validateSafeExternalHttpUrl,
+  validateThreatIntelIocQueryParams,
 } from "@/lib/api"
 import type {
   AuthSessionStatus,
@@ -49,6 +51,7 @@ import type {
   EventEnrichmentRecord,
   ThreatIntelIocListResult,
   ThreatIntelIocRecord,
+  ThreatIntelIocSortField,
   ThreatIntelProvidersStatusResult,
   ThreatIntelSourcesResult,
 } from "@/types"
@@ -66,7 +69,10 @@ interface IocFilterState {
   ioc_type: string
   source: string
   verdict: string
+  mitre_technique: string
   search: string
+  sort_by: "" | ThreatIntelIocSortField
+  sort_order: "asc" | "desc"
   limit: number
   offset: number
 }
@@ -75,10 +81,21 @@ const DEFAULT_IOC_FILTERS: IocFilterState = {
   ioc_type: "",
   source: "",
   verdict: "",
+  mitre_technique: "",
   search: "",
+  sort_by: "last_seen",
+  sort_order: "desc",
   limit: DEFAULT_RECENT_EVENTS_LIMIT,
   offset: 0,
 }
+
+const IOC_SORT_OPTIONS: ReadonlyArray<{ value: "" | ThreatIntelIocSortField; label: string }> = [
+  { value: "last_seen", label: "Last Seen" },
+  { value: "first_seen", label: "First Seen" },
+  { value: "confidence", label: "Confidence" },
+  { value: "canonical_value", label: "Canonical IOC" },
+  { value: "created_at", label: "Created At" },
+]
 
 const IOC_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "", label: "All IOC types" },
@@ -195,6 +212,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
 
   const [iocSearchInput, setIocSearchInput] = React.useState("")
   const [iocSourceInput, setIocSourceInput] = React.useState("")
+  const [iocMitreInput, setIocMitreInput] = React.useState("")
   const [iocValidationError, setIocValidationError] = React.useState<string | null>(null)
   const [iocFilters, setIocFilters] = React.useState<IocFilterState>(DEFAULT_IOC_FILTERS)
   const [iocsResult, setIocsResult] = React.useState<ThreatIntelIocListResult | null>(null)
@@ -215,6 +233,9 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
   const [selectedItem, setSelectedItem] = React.useState<SelectedThreatIntelItem | null>(null)
   const [isLoadingDetail, setIsLoadingDetail] = React.useState(false)
   const [detailError, setDetailError] = React.useState<string | null>(null)
+  const listContainerRef = React.useRef<HTMLDivElement | null>(null)
+  const restoreFocusKeyRef = React.useRef<string | null>(null)
+  const shouldRestoreFocusRef = React.useRef(false)
 
   const isMountedRef = React.useRef(true)
   React.useEffect(() => {
@@ -233,7 +254,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
         setProviderStatusResult(res)
       })
       .catch((err) => {
-        if (cancelled || !isMountedRef.current || isAbortError(err)) return
+        if (cancelled || !isMountedRef.current) return
         setProvidersError(classifyContextualApiFailure(err, "resource"))
       })
       .finally(() => {
@@ -255,7 +276,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
         setSourcesResult(res)
       })
       .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current || isAbortError(err)) return
+        if (controller.signal.aborted || !isMountedRef.current) return
         setSourcesError({
           classified: classifyContextualApiFailure(err, "resource"),
           httpStatus: err instanceof ApiError ? err.status : null,
@@ -276,7 +297,10 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
         ioc_type: iocFilters.ioc_type || undefined,
         source: iocFilters.source || undefined,
         verdict: iocFilters.verdict || undefined,
+        mitre_technique: iocFilters.mitre_technique || undefined,
         search: iocFilters.search || undefined,
+        sort_by: iocFilters.sort_by || undefined,
+        sort_order: iocFilters.sort_order,
         limit: iocFilters.limit,
         offset: iocFilters.offset,
       },
@@ -288,7 +312,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
         setIocsResult(res)
       })
       .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current || isAbortError(err)) return
+        if (controller.signal.aborted || !isMountedRef.current) return
         setIocsError({
           classified: classifyContextualApiFailure(err, "resource"),
           httpStatus: err instanceof ApiError ? err.status : null,
@@ -319,7 +343,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
         setEnrichmentsResult(res)
       })
       .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current || isAbortError(err)) return
+        if (controller.signal.aborted || !isMountedRef.current) return
         setEnrichmentsError({
           classified: classifyContextualApiFailure(err, "resource"),
           httpStatus: err instanceof ApiError ? err.status : null,
@@ -359,8 +383,35 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
 
   const handleApplyIocFilters = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (hasUnsafeControlChars(iocSearchInput) || hasUnsafeControlChars(iocSourceInput)) {
+    if (
+      hasUnsafeControlChars(iocSearchInput) ||
+      hasUnsafeControlChars(iocSourceInput) ||
+      hasUnsafeControlChars(iocMitreInput)
+    ) {
       setIocValidationError("Filter values must not contain control characters.")
+      return
+    }
+    const candidateMitre = iocMitreInput.trim()
+    const normalizedMitre = candidateMitre
+      ? normalizeMitreTechniqueIdParam(candidateMitre)
+      : undefined
+    if (candidateMitre && !normalizedMitre) {
+      setIocValidationError("MITRE technique filter must match ATT&CK ID format (e.g. T1059 or T1059.001).")
+      return
+    }
+    const check = validateThreatIntelIocQueryParams({
+      ioc_type: iocFilters.ioc_type || undefined,
+      verdict: iocFilters.verdict || undefined,
+      source: iocSourceInput.trim() || undefined,
+      mitre_technique: normalizedMitre,
+      search: iocSearchInput.trim() || undefined,
+      sort_by: iocFilters.sort_by || undefined,
+      sort_order: iocFilters.sort_order,
+      limit: iocFilters.limit,
+      offset: 0,
+    })
+    if (!check.valid) {
+      setIocValidationError(check.errors[0] ?? "Invalid IOC query filters.")
       return
     }
     setIocValidationError(null)
@@ -370,6 +421,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
       ...prev,
       search: iocSearchInput.trim().slice(0, MAX_SEARCH_LENGTH),
       source: iocSourceInput.trim().slice(0, 128),
+      mitre_technique: normalizedMitre ?? "",
       offset: 0,
     }))
   }
@@ -377,13 +429,36 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
   const handleResetIocFilters = () => {
     setIocSearchInput("")
     setIocSourceInput("")
+    setIocMitreInput("")
     setIocValidationError(null)
     setIsLoadingIocs(true)
     setIocsError(null)
     setIocFilters(DEFAULT_IOC_FILTERS)
   }
 
+  const handleCloseDetail = () => {
+    shouldRestoreFocusRef.current = true
+    setSelectedItem(null)
+    setDetailError(null)
+  }
+
+  React.useEffect(() => {
+    if (selectedItem !== null || !shouldRestoreFocusRef.current) return
+    shouldRestoreFocusRef.current = false
+    const key = restoreFocusKeyRef.current
+    if (!key) return
+    const target = Array.from(
+      listContainerRef.current?.querySelectorAll<HTMLButtonElement>("button[data-focus-restore-key]") ??
+        []
+    ).find((btn) => btn.dataset.focusRestoreKey === key)
+    if (target) {
+      target.focus()
+    }
+  }, [selectedItem])
+
   const handleSelectWeek8Ioc = async (ioc: ThreatIntelIocRecord) => {
+    restoreFocusKeyRef.current = `ioc:${ioc.ioc_id}`
+    shouldRestoreFocusRef.current = false
     setSelectedItem({ kind: "ioc", ioc })
     setDetailError(null)
     setIsLoadingDetail(true)
@@ -392,9 +467,17 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
       if (!isMountedRef.current) return
       if (detail.supported && detail.ioc) {
         setSelectedItem({ kind: "ioc", ioc: detail.ioc })
+      } else {
+        setDetailError(
+          "Authoritative IOC detail returned HTTP 404 (record not found or detail route unmounted). Displaying list summary."
+        )
       }
     } catch (err) {
-      if (!isMountedRef.current || isAbortError(err)) return
+      if (!isMountedRef.current) return
+      if (isAbortError(err)) {
+        setDetailError("IOC detail lookup timed out. Displaying list summary.")
+        return
+      }
       const classified = classifyContextualApiFailure(err, "resource")
       setDetailError(classified.userMessage)
     } finally {
@@ -417,7 +500,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
       title="Threat Intelligence"
       description="Configured knowledge sources, IOC repository, and persisted observable enrichment context."
     >
-      <div className="space-y-6">
+      <div ref={listContainerRef} className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
           <span>{renderRoleSummaryText(effectiveAuthStatus, effectiveRole)}</span>
           {effectiveAuthStatus === "unauthenticated" && (
@@ -433,10 +516,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
         {selectedItem ? (
           <IocDetailPanel
             selected={selectedItem}
-            onBack={() => {
-              setSelectedItem(null)
-              setDetailError(null)
-            }}
+            onBack={handleCloseDetail}
             isLoadingDetail={isLoadingDetail}
             detailError={detailError}
           />
@@ -498,13 +578,13 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
               </CardHeader>
 
               <CardContent className="space-y-4">
-                {iocsResult?.supported && (
+                {(iocsResult?.supported || iocsError) && (
                   <form
                     onSubmit={handleApplyIocFilters}
-                    className="grid gap-3 rounded-md border bg-muted/20 p-3 md:grid-cols-5"
+                    className="grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2 lg:grid-cols-4"
                     aria-label="Filter IOC records"
                   >
-                    <label className="space-y-1 text-xs md:col-span-2">
+                    <label className="space-y-1 text-xs">
                       <span className="font-medium text-muted-foreground">Search Canonical IOC</span>
                       <div className="relative">
                         <Search
@@ -522,6 +602,30 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                           className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         />
                       </div>
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="font-medium text-muted-foreground">Source Filter</span>
+                      <input
+                        type="text"
+                        value={iocSourceInput}
+                        onChange={(e) => setIocSourceInput(e.target.value.slice(0, 128))}
+                        placeholder="e.g. misp_json_feed"
+                        aria-label="Filter by IOC source"
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      />
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="font-medium text-muted-foreground">MITRE Technique</span>
+                      <input
+                        type="text"
+                        value={iocMitreInput}
+                        onChange={(e) => setIocMitreInput(e.target.value.slice(0, 24))}
+                        placeholder="e.g. T1059.001"
+                        aria-label="Filter by MITRE technique ID"
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      />
                     </label>
 
                     <label className="space-y-1 text-xs">
@@ -568,6 +672,47 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                       </select>
                     </label>
 
+                    <label className="space-y-1 text-xs">
+                      <span className="font-medium text-muted-foreground">Sort By</span>
+                      <select
+                        aria-label="Sort IOCs by field"
+                        value={iocFilters.sort_by}
+                        onChange={(e) =>
+                          setIocFilters((prev) => ({
+                            ...prev,
+                            sort_by: e.target.value as "" | ThreatIntelIocSortField,
+                            offset: 0,
+                          }))
+                        }
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {IOC_SORT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="font-medium text-muted-foreground">Sort Order</span>
+                      <select
+                        aria-label="IOC sort direction"
+                        value={iocFilters.sort_order}
+                        onChange={(e) =>
+                          setIocFilters((prev) => ({
+                            ...prev,
+                            sort_order: e.target.value === "asc" ? "asc" : "desc",
+                            offset: 0,
+                          }))
+                        }
+                        className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <option value="desc">Newest / Highest First</option>
+                        <option value="asc">Oldest / Lowest First</option>
+                      </select>
+                    </label>
+
                     <div className="flex flex-wrap items-end gap-2">
                       <Button type="submit" size="sm" className="h-9">
                         Apply
@@ -585,7 +730,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                     </div>
 
                     {iocValidationError && (
-                      <p role="alert" className="text-xs text-red-400 md:col-span-5">
+                      <p role="alert" className="text-xs text-red-400 sm:col-span-2 lg:col-span-4">
                         {iocValidationError}
                       </p>
                     )}
@@ -666,7 +811,15 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                                 {ioc.ioc_type}
                               </TableCell>
                               <TableCell className="max-w-xs break-all font-mono text-xs">
-                                {ioc.canonical_value}
+                                <div>{ioc.canonical_value}</div>
+                                {ioc.is_expired && (
+                                  <Badge
+                                    variant="outline"
+                                    className="mt-1 border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300"
+                                  >
+                                    Expired
+                                  </Badge>
+                                )}
                               </TableCell>
                               <TableCell className="text-xs">{ioc.source}</TableCell>
                               <TableCell className="text-xs">
@@ -683,6 +836,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                               <TableCell className="font-mono text-[11px] text-muted-foreground">
                                 <div>First: {ioc.first_seen ?? "—"}</div>
                                 <div>Last: {ioc.last_seen ?? "—"}</div>
+                                {ioc.expires_at && <div>Exp: {ioc.expires_at}</div>}
                               </TableCell>
                               <TableCell className="text-xs">
                                 {ioc.mitre_techniques.length > 0 ? (
@@ -706,6 +860,7 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                                   type="button"
                                   variant="outline"
                                   size="sm"
+                                  data-focus-restore-key={`ioc:${ioc.ioc_id}`}
                                   onClick={() => handleSelectWeek8Ioc(ioc)}
                                 >
                                   Inspect
@@ -893,7 +1048,12 @@ export function ThreatIntelDashboard({ authStatusOverride }: ThreatIntelDashboar
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => setSelectedItem(obs)}
+                                  data-focus-restore-key={`obs:${obs.enrichment_id}:${obs.canonical_value}`}
+                                  onClick={() => {
+                                    restoreFocusKeyRef.current = `obs:${obs.enrichment_id}:${obs.canonical_value}`
+                                    shouldRestoreFocusRef.current = false
+                                    setSelectedItem(obs)
+                                  }}
                                 >
                                   Inspect
                                 </Button>
