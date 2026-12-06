@@ -18,8 +18,14 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.rbac import AuthenticatedPrincipal
 from app.core.config import settings
 from app.core.exceptions import reject_unknown_query_params, validation_error_response
+from app.core.rate_limit import (
+    require_optional_event_enrich_principal,
+    require_optional_event_ingest_principal,
+    require_optional_event_read_principal,
+)
 from app.db.session import get_db
 from app.events.api_schemas import (
     EventEnrichmentListResponse,
@@ -249,6 +255,9 @@ def _to_normalized_response(
 async def ingest_event_envelope(
     request: Request,
     payload: Dict[str, Any] = Body(...),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_ingest_principal
+    ),
     db: AsyncSession = Depends(get_db),
     ingestion_service: IngestionService = Depends(get_ingestion_service),
     normalization_service: NormalizationService = Depends(get_normalization_service),
@@ -293,6 +302,9 @@ async def get_recent_ingested_events(
         ge=1,
         le=100,
         description="Maximum number of recent ingested envelopes to return (1-100)",
+    ),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
     ),
     db: AsyncSession = Depends(get_db),
     ingestion_service: IngestionService = Depends(get_ingestion_service),
@@ -396,6 +408,9 @@ async def get_recent_normalized_events(
         default=SortOrderEnum.DESC,
         description="Sort direction (asc or desc)",
     ),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
+    ),
     db: AsyncSession = Depends(get_db),
     normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> Any:
@@ -498,6 +513,9 @@ async def list_event_enrichments(
         default=SortOrderEnum.DESC,
         description="Sort direction by created_at (asc or desc)",
     ),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """List persisted security event enrichments with bounded offset pagination."""
@@ -544,6 +562,9 @@ async def list_event_enrichments(
 async def get_normalized_event(
     request: Request,
     event_id: str,
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
+    ),
     db: AsyncSession = Depends(get_db),
     normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> Any:
@@ -573,6 +594,9 @@ async def get_normalized_event(
 async def get_normalized_event_enrichment(
     request: Request,
     event_id: str,
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Retrieve the enrichment record associated with a normalized event_id."""
@@ -602,6 +626,9 @@ async def trigger_normalized_event_enrichment(
     force_retry: bool = Query(
         default=False,
         description="Retry enrichment even if already completed or failed",
+    ),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_enrich_principal
     ),
     db: AsyncSession = Depends(get_db),
     enrichment_service: EnrichmentService = Depends(get_enrichment_service),
@@ -643,6 +670,9 @@ async def trigger_normalized_event_enrichment(
 )
 async def get_threat_intelligence_providers_status(
     request: Request,
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
+    ),
     enrichment_service: EnrichmentService = Depends(get_enrichment_service),
 ) -> Any:
     """
@@ -694,6 +724,9 @@ async def list_week7_events(
         default=NormalizedEventSortField.CREATED_AT
     ),
     sort_order: SortOrderEnum = Query(default=SortOrderEnum.DESC),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
+    ),
     db: AsyncSession = Depends(get_db),
     normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> Any:
@@ -744,6 +777,9 @@ async def list_week7_events(
 async def get_week7_event_detail(
     request: Request,
     event_id: str,
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_event_read_principal
+    ),
     db: AsyncSession = Depends(get_db),
     normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> Any:

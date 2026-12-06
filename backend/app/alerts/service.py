@@ -46,7 +46,7 @@ from app.alerts.schemas import (
     AlertStatusUpdateRequest,
     AlertStatusUpdateResponse,
 )
-from app.audit.logger import emit_audit_event
+from app.audit.logger import emit_audit_event, safe_emit_audit_event
 from app.core.config import settings
 from app.core.logging import sanitize_log_text
 from app.detection.models import DetectionResultRecord
@@ -353,7 +353,8 @@ class AlertService:
             else AlertStatusEnum(record.status)
         )
         if history_entry is not None:
-            emit_audit_event(
+            safe_emit_audit_event(
+                emitter=emit_audit_event,
                 event_type="data.update",
                 actor=actor,
                 resource_type="alert",
