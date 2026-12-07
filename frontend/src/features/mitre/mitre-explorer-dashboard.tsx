@@ -38,6 +38,7 @@ import {
   ApiError,
   DEFAULT_RECENT_EVENTS_LIMIT,
   MAX_SEARCH_LENGTH,
+  fetchMitreTechniqueByIdProvisional,
   fetchSigmaRules,
   hasUnsafeControlChars,
   normalizeMitreTechniqueIdParam,
@@ -150,6 +151,12 @@ export function MitreExplorerDashboard({
   const [includeSubtechniques, setIncludeSubtechniques] = React.useState<boolean>(
     () => initialUrlState?.include_subtechniques ?? true
   )
+  const [includeDeprecated, setIncludeDeprecated] = React.useState<boolean>(
+    () => initialUrlState?.include_deprecated ?? false
+  )
+  const [excludeRevoked, setExcludeRevoked] = React.useState<boolean>(
+    () => initialUrlState?.exclude_revoked ?? true
+  )
   const [sourceVersionInput, setSourceVersionInput] = React.useState<string>(
     () => initialUrlState?.source_version ?? ""
   )
@@ -230,6 +237,8 @@ export function MitreExplorerDashboard({
         tactic: selectedTactic || undefined,
         search: appliedSearch || undefined,
         include_subtechniques: includeSubtechniques,
+        ...(includeDeprecated ? { include_deprecated: true } : {}),
+        ...(excludeRevoked === false ? { exclude_revoked: false } : {}),
         source_version: appliedSourceVersion || undefined,
         limit: DEFAULT_RECENT_EVENTS_LIMIT,
         offset,
@@ -254,7 +263,16 @@ export function MitreExplorerDashboard({
         }
       })
     return () => controller.abort()
-  }, [selectedTactic, appliedSearch, includeSubtechniques, appliedSourceVersion, offset, refreshTick])
+  }, [
+    selectedTactic,
+    appliedSearch,
+    includeSubtechniques,
+    includeDeprecated,
+    excludeRevoked,
+    appliedSourceVersion,
+    offset,
+    refreshTick,
+  ])
 
   React.useEffect(() => {
     let cancelled = false
@@ -334,6 +352,8 @@ export function MitreExplorerDashboard({
         search: appliedSearch || null,
         sourceVersion: appliedSourceVersion || null,
         includeSubtechniques,
+        includeDeprecated,
+        excludeRevoked,
         offset: offset > 0 ? offset : null,
       }),
     [
@@ -342,6 +362,8 @@ export function MitreExplorerDashboard({
       appliedSearch,
       appliedSourceVersion,
       includeSubtechniques,
+      includeDeprecated,
+      excludeRevoked,
       offset,
     ]
   )
@@ -354,6 +376,8 @@ export function MitreExplorerDashboard({
       search: appliedSearch || null,
       sourceVersion: appliedSourceVersion || null,
       includeSubtechniques,
+      includeDeprecated,
+      excludeRevoked,
       offset: offset > 0 ? offset : null,
       returnTo: safeReturnTo,
     })
@@ -365,6 +389,8 @@ export function MitreExplorerDashboard({
     appliedSearch,
     appliedSourceVersion,
     includeSubtechniques,
+    includeDeprecated,
+    excludeRevoked,
     offset,
     safeReturnTo,
   ])
@@ -377,6 +403,8 @@ export function MitreExplorerDashboard({
       setSearchInput(parsed.search)
       setAppliedSearch(parsed.search)
       setIncludeSubtechniques(parsed.include_subtechniques)
+      setIncludeDeprecated(parsed.include_deprecated)
+      setExcludeRevoked(parsed.exclude_revoked)
       setSourceVersionInput(parsed.source_version)
       setAppliedSourceVersion(parsed.source_version)
       setOffset(parsed.offset)
@@ -396,48 +424,77 @@ export function MitreExplorerDashboard({
     const controller = new AbortController()
     const targetLower = requestedTechniqueId.toLowerCase()
 
-    queryMitreTechniquesProvisional(
-      requestedTechniqueId.includes(".")
-        ? { subtechnique_id: requestedTechniqueId, include_subtechniques: true, limit: 25 }
-        : { technique_id: requestedTechniqueId, include_subtechniques: true, limit: 25 },
-      { signal: controller.signal }
-    )
-      .then((res) => {
+    const runLookup = async () => {
+      if (typeof fetchMitreTechniqueByIdProvisional === "function") {
+        const directRes = await fetchMitreTechniqueByIdProvisional(requestedTechniqueId, {
+          signal: controller.signal,
+        })
         if (controller.signal.aborted || !isMountedRef.current) return
-        if (!res.supported) {
+        if (directRes.supported && directRes.technique) {
           setDeepLinkLookup({
             id: requestedTechniqueId,
-            technique: null,
+            technique: directRes.technique,
             error: null,
-            notMountedNotice: `Dedicated MITRE ATT&CK backend routes (/api/v1/mitre/*) returned HTTP 404 (not mounted yet). Curated Sigma coverage for ${requestedTechniqueId} remains available below.`,
+            notMountedNotice: null,
           })
           return
         }
-        const matched = res.items.find((item) => {
-          const sub = (item.sub_technique_id ?? item.subtechnique_id ?? "").toLowerCase()
-          return sub === targetLower || item.technique_id.toLowerCase() === targetLower
-        })
-        setDeepLinkLookup({
-          id: requestedTechniqueId,
-          technique: matched ?? null,
-          error: null,
-          notMountedNotice: matched
-            ? null
-            : `No MITRE ATT&CK record matching "${requestedTechniqueId}" was returned by the backend.`,
-        })
-      })
-      .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current) return
+      }
+
+      const res = await queryMitreTechniquesProvisional(
+        requestedTechniqueId.includes(".")
+          ? {
+              subtechnique_id: requestedTechniqueId,
+              include_subtechniques: true,
+              include_deprecated: includeDeprecated,
+              exclude_revoked: excludeRevoked,
+              limit: 25,
+            }
+          : {
+              technique_id: requestedTechniqueId,
+              include_subtechniques: true,
+              include_deprecated: includeDeprecated,
+              exclude_revoked: excludeRevoked,
+              limit: 25,
+            },
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted || !isMountedRef.current) return
+      if (!res.supported) {
         setDeepLinkLookup({
           id: requestedTechniqueId,
           technique: null,
-          error: classifyContextualApiFailure(err, "resource").userMessage,
-          notMountedNotice: null,
+          error: null,
+          notMountedNotice: `Dedicated MITRE ATT&CK backend routes (/api/v1/mitre/*) returned HTTP 404 (not mounted yet). Curated Sigma coverage for ${requestedTechniqueId} remains available below.`,
         })
+        return
+      }
+      const matched = res.items.find((item) => {
+        const sub = (item.sub_technique_id ?? item.subtechnique_id ?? "").toLowerCase()
+        return sub === targetLower || item.technique_id.toLowerCase() === targetLower
       })
+      setDeepLinkLookup({
+        id: requestedTechniqueId,
+        technique: matched ?? null,
+        error: null,
+        notMountedNotice: matched
+          ? null
+          : `No MITRE ATT&CK record matching "${requestedTechniqueId}" was returned by the backend.`,
+      })
+    }
+
+    runLookup().catch((err) => {
+      if (controller.signal.aborted || !isMountedRef.current) return
+      setDeepLinkLookup({
+        id: requestedTechniqueId,
+        technique: null,
+        error: classifyContextualApiFailure(err, "resource").userMessage,
+        notMountedNotice: null,
+      })
+    })
 
     return () => controller.abort()
-  }, [requestedTechniqueId, effectiveSelectedTechnique, refreshTick])
+  }, [requestedTechniqueId, effectiveSelectedTechnique, includeDeprecated, excludeRevoked, refreshTick])
 
   const sigmaCoverage = React.useMemo(
     () => buildSigmaDerivedCoverage(sigmaCatalog?.items ?? []),
@@ -472,6 +529,8 @@ export function MitreExplorerDashboard({
       search: searchInput.trim() || undefined,
       source_version: sourceVersionInput.trim() || undefined,
       include_subtechniques: includeSubtechniques,
+      include_deprecated: includeDeprecated,
+      exclude_revoked: excludeRevoked,
     })
     if (!validation.valid) {
       setValidationError(validation.errors[0] ?? "Invalid MITRE query parameters.")
@@ -488,6 +547,8 @@ export function MitreExplorerDashboard({
     setSearchInput("")
     setAppliedSearch("")
     setIncludeSubtechniques(true)
+    setIncludeDeprecated(false)
+    setExcludeRevoked(true)
     setSourceVersionInput("")
     setAppliedSourceVersion("")
     setValidationError(null)
@@ -774,6 +835,32 @@ export function MitreExplorerDashboard({
                       className="h-3.5 w-3.5"
                     />
                     <span>Include Sub-techniques</span>
+                  </label>
+                  <label className="flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={includeDeprecated}
+                      onChange={(e) => {
+                        setIncludeDeprecated(e.target.checked)
+                        setOffset(0)
+                      }}
+                      aria-label="Include deprecated MITRE techniques"
+                      className="h-3.5 w-3.5"
+                    />
+                    <span>Include Deprecated</span>
+                  </label>
+                  <label className="flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={excludeRevoked}
+                      onChange={(e) => {
+                        setExcludeRevoked(e.target.checked)
+                        setOffset(0)
+                      }}
+                      aria-label="Exclude revoked MITRE techniques"
+                      className="h-3.5 w-3.5"
+                    />
+                    <span>Exclude Revoked</span>
                   </label>
                   <Button type="submit" size="sm" className="h-9">
                     Apply

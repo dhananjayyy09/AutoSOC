@@ -128,6 +128,25 @@ export function KnowledgeSourceStatusPanel({
                   Live Source Contract
                 </Badge>
               )}
+              {typeof sourcesResult?.ti_enabled === "boolean" && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {sourcesResult.ti_enabled ? "TI Enabled" : "TI Disabled"}
+                </Badge>
+              )}
+              {typeof sourcesResult?.ti_persistence_enabled === "boolean" && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {sourcesResult.ti_persistence_enabled
+                    ? "Persistence Enabled"
+                    : "Persistence Disabled"}
+                </Badge>
+              )}
+              {typeof sourcesResult?.ti_feed_ingestion_enabled === "boolean" && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {sourcesResult.ti_feed_ingestion_enabled
+                    ? "Feed Ingestion Enabled"
+                    : "Feed Ingestion Disabled"}
+                </Badge>
+              )}
             </CardTitle>
             <CardDescription>
               Read-only source ingestion health, validation counts, and freshness timestamps from

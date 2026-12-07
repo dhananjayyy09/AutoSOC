@@ -1860,6 +1860,9 @@ export interface ThreatIntelSourcesResult {
   offset: number;
   has_more: boolean;
   generated_at?: string | null;
+  ti_enabled?: boolean | null;
+  ti_feed_ingestion_enabled?: boolean | null;
+  ti_persistence_enabled?: boolean | null;
 }
 
 /** Canonical IOC types aligned 1:1 with reconciled backend `IOCTypeEnum`. */
@@ -2066,6 +2069,12 @@ export interface MitreTechniquesListResult {
   source_version?: string | null;
 }
 
+/** Detail response returned by provisional `GET /api/v1/mitre/techniques/{technique_id}`. */
+export interface MitreTechniqueDetailResult {
+  supported: boolean;
+  technique: MitreAttackTechniqueRecord | null;
+}
+
 /**
  * Knowledge / Qdrant RAG collection status aligned with backend `KnowledgeCollectionStatus`.
  * @provisional Pending DJ Week 8 `/api/v1/knowledge/status` backend endpoint freeze.
@@ -2205,6 +2214,7 @@ export type KnowledgeDocumentSortField =
   | "collected_at"
   | "ingested_at"
   | "title"
+  | "domain"
   | "total_chunks";
 
 /** Validated query parameters planned for provisional `GET /api/v1/knowledge/documents`. */

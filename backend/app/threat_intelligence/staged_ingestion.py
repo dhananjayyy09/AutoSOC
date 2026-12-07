@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import settings
 from app.core.logging import sanitize_log_text
+from app.core.threat_sanitization import safe_json_loads, validate_json_nesting_depth
 from app.events.validation import has_unsafe_control_chars
 from app.mitre.knowledge import (
     MAX_MITRE_BUNDLE_BYTES,
@@ -704,8 +705,14 @@ class StagedTIIngestionPipeline:
                     category=FeedFailureCategoryEnum.TERMINAL_OVERSIZED,
                     retryable=False,
                 )
-            raw_text = payload.decode("utf-8")
-            parsed = json.loads(raw_text)
+            try:
+                parsed = safe_json_loads(payload)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
+                raise FeedIngestionError(
+                    f"Malformed MITRE JSON/UTF-8 bundle: {exc}",
+                    category=FeedFailureCategoryEnum.TERMINAL_VALIDATION,
+                    retryable=False,
+                ) from exc
         elif isinstance(payload, str):
             raw_bytes = payload.encode("utf-8", errors="replace")
             if len(raw_bytes) > MAX_MITRE_BUNDLE_BYTES:
@@ -714,9 +721,24 @@ class StagedTIIngestionPipeline:
                     category=FeedFailureCategoryEnum.TERMINAL_OVERSIZED,
                     retryable=False,
                 )
-            parsed = json.loads(payload)
+            try:
+                parsed = safe_json_loads(payload)
+            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+                raise FeedIngestionError(
+                    f"Malformed MITRE JSON bundle: {exc}",
+                    category=FeedFailureCategoryEnum.TERMINAL_VALIDATION,
+                    retryable=False,
+                ) from exc
         elif isinstance(payload, (dict, list)):
-            serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            try:
+                validate_json_nesting_depth(payload)
+                serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            except (TypeError, ValueError, RecursionError) as exc:
+                raise FeedIngestionError(
+                    f"Invalid or overly nested MITRE bundle: {exc}",
+                    category=FeedFailureCategoryEnum.TERMINAL_VALIDATION,
+                    retryable=False,
+                ) from exc
             if len(serialized) > MAX_MITRE_BUNDLE_BYTES:
                 raise FeedIngestionError(
                     f"MITRE bundle size {len(serialized)} exceeds {MAX_MITRE_BUNDLE_BYTES} byte limit",

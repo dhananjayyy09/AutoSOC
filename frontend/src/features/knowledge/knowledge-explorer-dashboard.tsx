@@ -55,6 +55,7 @@ import {
 import type {
   AuthSessionStatus,
   KnowledgeDocumentRecord,
+  KnowledgeDocumentSortField,
   KnowledgeDocumentsListResult,
   KnowledgeDomain,
   KnowledgeStatusResult,
@@ -76,9 +77,20 @@ interface KnowledgeFilterState {
   search: string
   exclude_expired: boolean
   exclude_revoked: boolean
+  exclude_untrusted: boolean
+  sort_by: "" | KnowledgeDocumentSortField
+  sort_order: "asc" | "desc"
   limit: number
   offset: number
 }
+
+const KNOWLEDGE_SORT_OPTIONS: ReadonlyArray<{ value: KnowledgeDocumentSortField; label: string }> = [
+  { value: "collected_at", label: "Collected At" },
+  { value: "ingested_at", label: "Ingested At" },
+  { value: "title", label: "Title" },
+  { value: "domain", label: "Domain" },
+  { value: "total_chunks", label: "Total Chunks" },
+]
 
 const DOMAIN_OPTIONS: Array<{ value: KnowledgeDomain; label: string }> = [
   { value: "threat_playbook", label: "Threat Playbook" },
@@ -116,6 +128,9 @@ export function KnowledgeExplorerDashboard({
       search: initialUrlState?.search ?? "",
       exclude_expired: initialUrlState?.exclude_expired ?? true,
       exclude_revoked: initialUrlState?.exclude_revoked ?? true,
+      exclude_untrusted: initialUrlState?.exclude_untrusted ?? false,
+      sort_by: initialUrlState?.sort_by || "collected_at",
+      sort_order: initialUrlState?.sort_order ?? "desc",
       limit: initialUrlState?.limit ?? DEFAULT_RECENT_EVENTS_LIMIT,
       offset: initialUrlState?.offset ?? 0,
     }),
@@ -208,6 +223,9 @@ export function KnowledgeExplorerDashboard({
         search: filters.search || null,
         excludeExpired: filters.exclude_expired,
         excludeRevoked: filters.exclude_revoked,
+        excludeUntrusted: filters.exclude_untrusted ? true : null,
+        sortBy: filters.sort_by || null,
+        sortOrder: filters.sort_order,
         limit: filters.limit,
         offset: filters.offset,
       }),
@@ -226,6 +244,9 @@ export function KnowledgeExplorerDashboard({
       search: filters.search || null,
       excludeExpired: filters.exclude_expired,
       excludeRevoked: filters.exclude_revoked,
+      excludeUntrusted: filters.exclude_untrusted ? true : null,
+      sortBy: filters.sort_by || null,
+      sortOrder: filters.sort_order,
       limit: filters.limit,
       offset: filters.offset,
       returnTo: safeReturnTo,
@@ -246,6 +267,9 @@ export function KnowledgeExplorerDashboard({
         search: parsed.search,
         exclude_expired: parsed.exclude_expired,
         exclude_revoked: parsed.exclude_revoked,
+        exclude_untrusted: parsed.exclude_untrusted,
+        sort_by: parsed.sort_by || "collected_at",
+        sort_order: parsed.sort_order,
         limit: parsed.limit,
         offset: parsed.offset,
       })
@@ -298,6 +322,11 @@ export function KnowledgeExplorerDashboard({
         search: filters.search || undefined,
         exclude_expired: filters.exclude_expired,
         exclude_revoked: filters.exclude_revoked,
+        ...(filters.exclude_untrusted ? { exclude_untrusted: true } : {}),
+        ...(filters.sort_by && filters.sort_by !== "collected_at"
+          ? { sort_by: filters.sort_by }
+          : {}),
+        ...(filters.sort_order === "asc" ? { sort_order: "asc" } : {}),
         limit: filters.limit,
         offset: filters.offset,
       },
@@ -407,6 +436,9 @@ export function KnowledgeExplorerDashboard({
       search: searchInput.trim() || undefined,
       exclude_expired: filters.exclude_expired,
       exclude_revoked: filters.exclude_revoked,
+      ...(filters.exclude_untrusted ? { exclude_untrusted: true } : {}),
+      sort_by: filters.sort_by || undefined,
+      sort_order: filters.sort_order,
       limit: filters.limit,
       offset: 0,
     })
@@ -442,6 +474,9 @@ export function KnowledgeExplorerDashboard({
       search: "",
       exclude_expired: true,
       exclude_revoked: true,
+      exclude_untrusted: false,
+      sort_by: "collected_at",
+      sort_order: "desc",
       limit: DEFAULT_RECENT_EVENTS_LIMIT,
       offset: 0,
     })
@@ -694,6 +729,67 @@ export function KnowledgeExplorerDashboard({
                     className="h-3.5 w-3.5"
                   />
                   <span>Exclude Revoked</span>
+                </label>
+
+                <label className="flex h-9 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-2.5 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={filters.exclude_untrusted}
+                    onChange={(e) => {
+                      setIsLoadingDocuments(true)
+                      setFilters((prev) => ({
+                        ...prev,
+                        exclude_untrusted: e.target.checked,
+                        offset: 0,
+                      }))
+                    }}
+                    aria-label="Exclude untrusted knowledge documents"
+                    className="h-3.5 w-3.5"
+                  />
+                  <span>Exclude Untrusted</span>
+                </label>
+
+                <label className="w-36 space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">Sort By</span>
+                  <select
+                    aria-label="Sort knowledge documents by field"
+                    value={filters.sort_by}
+                    onChange={(e) => {
+                      setIsLoadingDocuments(true)
+                      setFilters((prev) => ({
+                        ...prev,
+                        sort_by: e.target.value as "" | KnowledgeDocumentSortField,
+                        offset: 0,
+                      }))
+                    }}
+                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {KNOWLEDGE_SORT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="w-32 space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">Order</span>
+                  <select
+                    aria-label="Knowledge sort order"
+                    value={filters.sort_order}
+                    onChange={(e) => {
+                      setIsLoadingDocuments(true)
+                      setFilters((prev) => ({
+                        ...prev,
+                        sort_order: e.target.value === "asc" ? "asc" : "desc",
+                        offset: 0,
+                      }))
+                    }}
+                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <option value="desc">Newest First</option>
+                    <option value="asc">Oldest First</option>
+                  </select>
                 </label>
 
                 <Button type="submit" size="sm" className="h-9">
