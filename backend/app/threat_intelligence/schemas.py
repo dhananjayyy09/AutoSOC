@@ -11,6 +11,10 @@ from enum import Enum
 import math
 from typing import Any, Dict, FrozenSet, List, Optional
 
+from app.core.threat_sanitization import (
+    MAX_PAYLOAD_NESTING_DEPTH,
+    _scan_containers_for_forbidden_keys_or_depth,
+)
 from app.events.schemas import PYDANTIC_V2, BaseModel, Field
 from app.events.validation import ValidationIssue
 
@@ -21,14 +25,15 @@ _FORBIDDEN_TI_KEYS: FrozenSet[str] = frozenset({"raw_payload", "raw_event"})
 
 
 def contains_forbidden_ti_keys(obj: Any) -> bool:
-    """Recursively ensure raw event payload keys never leak into TI payloads."""
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if str(k).strip().lower() in _FORBIDDEN_TI_KEYS or contains_forbidden_ti_keys(v):
-                return True
-    elif isinstance(obj, list):
-        return any(contains_forbidden_ti_keys(item) for item in obj)
-    return False
+    """Iteratively ensure raw event payload keys and excessive nesting never enter TI payloads."""
+    return (
+        _scan_containers_for_forbidden_keys_or_depth(
+            obj,
+            forbidden_keys=_FORBIDDEN_TI_KEYS,
+            max_depth=MAX_PAYLOAD_NESTING_DEPTH,
+        )
+        is not None
+    )
 
 
 class EnrichmentStatusEnum(str, Enum):
