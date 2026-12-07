@@ -183,13 +183,29 @@ describe("Day 36 Week 6 Compatibility & Detection UI Readiness", () => {
   })
 
   it("renders truthful empty states on AlertsPage and DashboardPage without fabricated alerts or detections", async () => {
-    jest.spyOn(ApiClient, "get").mockResolvedValueOnce({
-      items: [],
-      count: 0,
-      total: 0,
-      limit: 20,
-      offset: 0,
-      has_more: false,
+    jest.spyOn(ApiClient, "get").mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/v1/stats/pipeline")) {
+        return {
+          raw_events_total: 0,
+          normalized_events_total: 0,
+          detection_results_total: 0,
+          alerts_total: 0,
+          open_alerts_total: 0,
+          incidents_total: 0,
+          open_incidents_total: 0,
+          alerts_by_status: {},
+          alerts_by_severity: {},
+          incidents_by_status: {},
+        }
+      }
+      return {
+        items: [],
+        count: 0,
+        total: 0,
+        limit: 20,
+        offset: 0,
+        has_more: false,
+      }
     })
     const { unmount } = render(<AlertsPage />)
     expect(screen.getByText("Alerts")).toBeInTheDocument()
@@ -197,9 +213,14 @@ describe("Day 36 Week 6 Compatibility & Detection UI Readiness", () => {
     expect(screen.queryByRole("table")).not.toBeInTheDocument()
     unmount()
 
-    render(<DashboardPage />)
+    const dashboardRender = render(<DashboardPage />)
     expect(screen.getByText("Dashboard")).toBeInTheDocument()
     expect(screen.getByTestId("mock-health-check")).toBeInTheDocument()
-    expect(screen.getByText("No security events yet")).toBeInTheDocument()
+    expect(await screen.findByText("No security events yet")).toBeInTheDocument()
+    expect(await screen.findByText("live")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /refresh pipeline statistics/i })).not.toBeDisabled()
+    })
+    dashboardRender.unmount()
   })
 })

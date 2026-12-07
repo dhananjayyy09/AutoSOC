@@ -10,7 +10,7 @@ classification without breaking `QdrantService` diagnostics.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 from qdrant_client.http import models as qm
@@ -134,6 +134,20 @@ def _build_qdrant_filter(filters: Optional[RAGMetadataFilter]) -> Optional[qm.Fi
             qm.FieldCondition(
                 key="mitre_tactics",
                 match=qm.MatchValue(value=effective.mitre_tactic),
+            )
+        )
+    if effective.ioc_ref:
+        ioc_candidates = list(
+            dict.fromkeys([effective.ioc_ref, effective.ioc_ref.lower(), effective.ioc_ref.upper()])
+        )
+        must.append(
+            qm.FieldCondition(
+                key="ioc_refs",
+                match=(
+                    qm.MatchValue(value=ioc_candidates[0])
+                    if len(ioc_candidates) == 1
+                    else qm.MatchAny(any=ioc_candidates)
+                ),
             )
         )
     if effective.ioc_type:
@@ -859,3 +873,145 @@ class QdrantKnowledgeStore:
                     f"Malformed Qdrant chunk payload returned ({type(exc).__name__})"
                 ) from exc
         return results
+
+    async def query_document_metadata_by_filters(
+        self,
+        config: QdrantCollectionConfig,
+        *,
+        filters: RAGMetadataFilter,
+        max_points: int = 2000,
+        timeout_seconds: Optional[float] = None,
+    ) -> Dict[str, Dict[str, List[str]]]:
+        """
+        Read-only bounded Qdrant scroll returning matching `document_id` keys and
+        Qdrant-owned chunk tag metadata (`mitre_tactics`, `mitre_techniques`,
+        `ioc_refs`, `tags`) without fetching vectors or mutating Qdrant state.
+        """
+        if isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 1:
+            raise KnowledgeValidationError("max_points must be a positive integer")
+        bounded_max = min(max_points, 5000)
+        client = self._require_client()
+        timeout = self._effective_timeout(timeout_seconds)
+        qdrant_filter = _build_qdrant_filter(filters)
+
+        try:
+            collections_resp = await asyncio.wait_for(
+                client.get_collections(), timeout=timeout
+            )
+            existing_names = {
+                getattr(c, "name", "")
+                for c in (getattr(collections_resp, "collections", None) or [])
+            }
+            if config.collection_name not in existing_names:
+                raise KnowledgeStorageUnavailableError(
+                    f"Collection '{config.collection_name}' does not exist in Qdrant"
+                )
+
+            docs_tags: Dict[str, Dict[str, List[str]]] = {}
+            offset_cursor: Any = None
+            scanned = 0
+            norm_ioc = filters.ioc_ref.strip().lower() if filters.ioc_ref else None
+
+            while scanned < bounded_max:
+                page_limit = min(256, bounded_max - scanned)
+                records, next_offset = await asyncio.wait_for(
+                    client.scroll(
+                        collection_name=config.collection_name,
+                        scroll_filter=qdrant_filter,
+                        limit=page_limit,
+                        offset=offset_cursor,
+                        with_payload=True,
+                        with_vectors=False,
+                    ),
+                    timeout=timeout,
+                )
+                batch = list(records or [])
+                if not batch:
+                    break
+                scanned += len(batch)
+
+                for point in batch:
+                    payload = getattr(point, "payload", None)
+                    if not isinstance(payload, dict):
+                        continue
+                    bad_key = find_forbidden_knowledge_key(payload)
+                    if bad_key is not None:
+                        raise KnowledgeValidationError(
+                            f"Forbidden raw telemetry or credential key returned in Qdrant payload: {bad_key}"
+                        )
+                    doc_id_raw = payload.get("document_id")
+                    if not isinstance(doc_id_raw, str) or not doc_id_raw.strip():
+                        raise KnowledgeValidationError(
+                            "Malformed Qdrant chunk payload: missing document_id"
+                        )
+                    doc_id = doc_id_raw.strip()
+
+                    if filters.domain is not None and payload.get("domain") != filters.domain.value:
+                        continue
+                    if filters.source_id and str(payload.get("source_id") or "").strip().lower() != filters.source_id:
+                        continue
+                    if filters.tenant_id and str(payload.get("tenant_id") or "").strip().lower() != filters.tenant_id:
+                        continue
+                    if filters.document_id and doc_id != filters.document_id:
+                        continue
+                    if filters.mitre_technique and filters.mitre_technique not in (payload.get("mitre_techniques") or []):
+                        continue
+                    if filters.mitre_tactic and filters.mitre_tactic not in (payload.get("mitre_tactics") or []):
+                        continue
+                    if filters.exclude_expired and payload.get("is_expired") is not False:
+                        continue
+                    if filters.exclude_revoked and payload.get("revoked") is not False:
+                        continue
+                    if filters.exclude_untrusted and payload.get("is_untrusted_data") is not False:
+                        continue
+                    if norm_ioc is not None:
+                        payload_iocs = [
+                            str(item).strip().lower()
+                            for item in (payload.get("ioc_refs") or [])
+                            if isinstance(item, str)
+                        ]
+                        if norm_ioc not in payload_iocs:
+                            continue
+
+                    bucket = docs_tags.setdefault(
+                        doc_id,
+                        {
+                            "mitre_tactics": [],
+                            "mitre_techniques": [],
+                            "ioc_refs": [],
+                            "tags": [],
+                        },
+                    )
+                    for key, cap in (
+                        ("mitre_tactics", 16),
+                        ("mitre_techniques", 32),
+                        ("ioc_refs", 64),
+                        ("tags", 32),
+                    ):
+                        raw_list = payload.get(key) or []
+                        if isinstance(raw_list, (list, tuple)):
+                            target = bucket[key]
+                            for entry in raw_list:
+                                if not isinstance(entry, str):
+                                    continue
+                                val = entry.strip()
+                                if not val or has_unsafe_control_chars(val):
+                                    continue
+                                if val not in target and len(target) < cap:
+                                    target.append(val)
+
+                if next_offset is None or len(batch) < page_limit:
+                    break
+                offset_cursor = next_offset
+
+            return docs_tags
+        except (KnowledgeValidationError, KnowledgeStorageUnavailableError):
+            raise
+        except asyncio.TimeoutError as exc:
+            raise KnowledgeStorageTimeoutError(
+                f"Qdrant metadata lookup timed out after {timeout:.1f}s"
+            ) from exc
+        except Exception as exc:
+            raise KnowledgeStorageUnavailableError(
+                f"Qdrant metadata lookup failed ({type(exc).__name__})"
+            ) from exc

@@ -28,6 +28,7 @@ from app.core.threat_sanitization import (
     evaluate_retrieved_chunk_operational_eligibility,
     find_forbidden_knowledge_key,
 )
+from app.detection.sigma_pipeline import MITRE_TACTIC_TAG_TO_ID
 from app.llm.schemas import sanitize_base_url
 from app.threat_intelligence.provider_contract import _scrub_secret_text
 
@@ -40,7 +41,15 @@ MAX_RAG_TOP_K_CEILING = 50
 
 _COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
 _SAFE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
+_SAFE_DOC_ID_FILTER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _MITRE_TACTIC_RE = re.compile(r"^TA\d{4}$")
+_CANONICAL_MITRE_TACTIC_IDS: FrozenSet[str] = frozenset(MITRE_TACTIC_TAG_TO_ID.values())
+_ALLOWED_FILTER_IOC_TYPES: FrozenSet[str] = frozenset(
+    {"ip", "domain", "url", "file_hash", "cve", "email"}
+)
+_ALLOWED_FILTER_VERDICTS: FrozenSet[str] = frozenset(
+    {"unknown", "benign", "suspicious", "malicious"}
+)
 _MITRE_TECHNIQUE_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 # Allow \n, \r, \t in document body text while blocking NUL and dangerous control bytes
@@ -594,6 +603,7 @@ class RAGMetadataFilter(BaseModel):
     document_id: Optional[str] = Field(default=None, max_length=64)
     mitre_technique: Optional[str] = Field(default=None, max_length=16)
     mitre_tactic: Optional[str] = Field(default=None, max_length=16)
+    ioc_ref: Optional[str] = Field(default=None, max_length=256)
     ioc_type: Optional[str] = Field(default=None, max_length=32)
     verdict: Optional[str] = Field(default=None, max_length=32)
     exclude_expired: bool = True
@@ -617,6 +627,18 @@ class RAGMetadataFilter(BaseModel):
             raise ValueError("Filter identifier must match ^[a-z0-9][a-z0-9._:-]{1,63}$")
         return cleaned
 
+    @field_validator("document_id")
+    @classmethod
+    def _validate_document_id_filter(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        cleaned = _sanitize_single_line(value, field_name="document_id", max_length=64).strip()
+        if ".." in cleaned or not _SAFE_DOC_ID_FILTER_RE.fullmatch(cleaned):
+            raise ValueError(
+                "document_id filter must be a safe identifier without control chars or traversal"
+            )
+        return cleaned
+
     @field_validator("mitre_technique")
     @classmethod
     def _validate_tech(cls, value: Optional[str]) -> Optional[str]:
@@ -635,7 +657,40 @@ class RAGMetadataFilter(BaseModel):
         tok = value.strip().upper()
         if not _MITRE_TACTIC_RE.fullmatch(tok):
             raise ValueError("Invalid MITRE tactic filter")
+        if tok not in _CANONICAL_MITRE_TACTIC_IDS:
+            raise ValueError(f"Unknown MITRE ATT&CK tactic filter '{tok}'")
         return tok
+
+    @field_validator("ioc_ref")
+    @classmethod
+    def _validate_ioc_ref(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        return _sanitize_single_line(value, field_name="ioc_ref", max_length=256)
+
+    @field_validator("ioc_type")
+    @classmethod
+    def _validate_ioc_type_filter(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        cleaned = _sanitize_single_line(value, field_name="ioc_type", max_length=32).strip().lower()
+        if cleaned not in _ALLOWED_FILTER_IOC_TYPES:
+            raise ValueError(
+                "ioc_type filter must be one of ip, domain, url, file_hash, cve, or email"
+            )
+        return cleaned
+
+    @field_validator("verdict")
+    @classmethod
+    def _validate_verdict_filter(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        cleaned = _sanitize_single_line(value, field_name="verdict", max_length=32).strip().lower()
+        if cleaned not in _ALLOWED_FILTER_VERDICTS:
+            raise ValueError(
+                "verdict filter must be one of unknown, benign, suspicious, or malicious"
+            )
+        return cleaned
 
 
 class RAGQueryRequest(BaseModel):

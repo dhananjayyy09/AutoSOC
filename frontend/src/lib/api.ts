@@ -112,6 +112,9 @@ import type {
   MitreTacticsListResult,
   MitreTechniqueQueryParams,
   MitreTechniquesListResult,
+  RagMetadataFilterPayload,
+  RagQueryRequestPayload,
+  RagRetrievalResponse,
   RagRetrievalResultRecord,
   RagRetrievalStatus,
   RagRetrievedChunkRecord,
@@ -5717,6 +5720,27 @@ const MITRE_TACTIC_SLUG_CANONICAL_MAP: Readonly<Record<string, string>> = {
   impact: "impact",
 };
 
+const MITRE_TACTIC_SLUG_TO_ID_MAP: Readonly<Record<string, string>> = {
+  reconnaissance: "TA0043",
+  "resource-development": "TA0042",
+  "initial-access": "TA0001",
+  execution: "TA0002",
+  persistence: "TA0003",
+  "privilege-escalation": "TA0004",
+  "defense-evasion": "TA0005",
+  "credential-access": "TA0006",
+  discovery: "TA0007",
+  "lateral-movement": "TA0008",
+  collection: "TA0009",
+  "command-and-control": "TA0011",
+  exfiltration: "TA0010",
+  impact: "TA0040",
+};
+
+const VALID_MITRE_TACTIC_IDS: ReadonlySet<string> = new Set(
+  Object.values(MITRE_TACTIC_SLUG_TO_ID_MAP)
+);
+
 const LEGACY_IOC_TYPE_ALIAS_MAP: Readonly<Record<string, ThreatIntelIocType>> = {
   ip: "ip",
   ipv4: "ip",
@@ -5799,7 +5823,8 @@ export function normalizeMitreTacticQueryParam(rawTactic: unknown): string | nul
     ? cleaned.slice(7).trim()
     : cleaned;
   if (MITRE_TACTIC_ID_FORMAT_RE.test(withoutPrefix)) {
-    return withoutPrefix.toUpperCase();
+    const upper = withoutPrefix.toUpperCase();
+    return VALID_MITRE_TACTIC_IDS.has(upper) ? upper : null;
   }
   const slug = withoutPrefix.toLowerCase().replace(/\s+/g, "-");
   return MITRE_TACTIC_SLUG_CANONICAL_MAP[slug] ?? null;
@@ -8239,6 +8264,405 @@ export const fetchKnowledgeDocumentByIdProvisional = async (
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
       return { supported: false, document: null };
+    }
+    throw error;
+  }
+};
+
+export const MAX_RAG_QUERY_LENGTH = 1000;
+export const DEFAULT_RAG_TOP_K = 5;
+export const MAX_RAG_TOP_K_CEILING = 50;
+export const MAX_RAG_TIMEOUT_SECONDS = 60;
+
+const VALID_RAG_REQUEST_KEYS: ReadonlySet<string> = new Set([
+  "query",
+  "top_k",
+  "min_score",
+  "filters",
+  "timeout_seconds",
+]);
+
+const VALID_RAG_FILTER_KEYS: ReadonlySet<string> = new Set([
+  "domain",
+  "source_id",
+  "tenant_id",
+  "document_id",
+  "mitre_technique",
+  "mitre_tactic",
+  "ioc_ref",
+  "ioc_type",
+  "verdict",
+  "exclude_expired",
+  "exclude_revoked",
+  "exclude_untrusted",
+]);
+
+const RAG_SAFE_ID_RE = /^[a-z0-9][a-z0-9._:-]{1,63}$/;
+const RAG_SAFE_DOC_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+
+/**
+ * Resolves a MITRE tactic token strictly to ATT&CK `TAxxxx` ID required by
+ * backend `RAGMetadataFilter.mitre_tactic` (`_MITRE_TACTIC_RE = ^TA\d{4}$`).
+ */
+export function normalizeRagMitreTacticIdParam(rawTactic: unknown): string | null {
+  const canonical = normalizeMitreTacticQueryParam(rawTactic);
+  if (!canonical) return null;
+  if (MITRE_TACTIC_ID_FORMAT_RE.test(canonical)) {
+    return canonical.toUpperCase();
+  }
+  return MITRE_TACTIC_SLUG_TO_ID_MAP[canonical] ?? null;
+}
+
+/**
+ * Validates and builds a bounded request body strictly aligned with backend
+ * `RAGQueryRequest` & `RAGMetadataFilter` (`extra="forbid"`).
+ */
+export function validateRagQueryRequest(rawRequest: unknown): {
+  valid: boolean;
+  errors: string[];
+  sanitized: RagQueryRequestPayload;
+} {
+  const errors: string[] = [];
+  if (!isPlainJsonObject(rawRequest)) {
+    return {
+      valid: false,
+      errors: ["Retrieval request must be a plain object"],
+      sanitized: { query: "", top_k: DEFAULT_RAG_TOP_K },
+    };
+  }
+  if (hasForbiddenPayloadKeysDeep(rawRequest)) {
+    return {
+      valid: false,
+      errors: ["Retrieval request contains forbidden payload or secret keys"],
+      sanitized: { query: "", top_k: DEFAULT_RAG_TOP_K },
+    };
+  }
+
+  for (const key of Object.keys(rawRequest)) {
+    if (!VALID_RAG_REQUEST_KEYS.has(key)) {
+      if (key === "domains") {
+        errors.push("Unsupported field 'domains'; backend RAGMetadataFilter expects filters.domain (singular)");
+      } else if (key === "ioc_ref") {
+        errors.push("Move 'ioc_ref' inside 'filters.ioc_ref'");
+      } else {
+        errors.push(`Unsupported retrieval request field: ${key}`);
+      }
+    }
+  }
+
+  let safeQuery = "";
+  if (typeof rawRequest.query !== "string") {
+    errors.push("query must be a non-empty string");
+  } else if (hasUnsafeControlChars(rawRequest.query)) {
+    errors.push("query must not contain control, bidirectional, or zero-width characters");
+  } else {
+    const trimmed = rawRequest.query.trim();
+    if (!trimmed) {
+      errors.push("query must not be blank");
+    } else if (trimmed.length > MAX_RAG_QUERY_LENGTH) {
+      errors.push(`query must be at most ${MAX_RAG_QUERY_LENGTH} characters`);
+    } else {
+      safeQuery = trimmed;
+    }
+  }
+
+  let safeTopK = DEFAULT_RAG_TOP_K;
+  if (rawRequest.top_k !== undefined) {
+    if (
+      typeof rawRequest.top_k !== "number" ||
+      !Number.isInteger(rawRequest.top_k) ||
+      rawRequest.top_k < 1 ||
+      rawRequest.top_k > MAX_RAG_TOP_K_CEILING
+    ) {
+      errors.push(`top_k must be an integer between 1 and ${MAX_RAG_TOP_K_CEILING}`);
+    } else {
+      safeTopK = rawRequest.top_k;
+    }
+  }
+
+  let safeMinScore: number | undefined;
+  if (rawRequest.min_score !== undefined && rawRequest.min_score !== null) {
+    if (
+      typeof rawRequest.min_score !== "number" ||
+      !Number.isFinite(rawRequest.min_score) ||
+      rawRequest.min_score < 0 ||
+      rawRequest.min_score > 1
+    ) {
+      errors.push("min_score must be a finite number between 0.0 and 1.0");
+    } else {
+      safeMinScore = rawRequest.min_score;
+    }
+  }
+
+  let safeTimeout: number | undefined;
+  if (rawRequest.timeout_seconds !== undefined && rawRequest.timeout_seconds !== null) {
+    if (
+      typeof rawRequest.timeout_seconds !== "number" ||
+      !Number.isFinite(rawRequest.timeout_seconds) ||
+      rawRequest.timeout_seconds <= 0 ||
+      rawRequest.timeout_seconds > MAX_RAG_TIMEOUT_SECONDS
+    ) {
+      errors.push(`timeout_seconds must be > 0 and <= ${MAX_RAG_TIMEOUT_SECONDS}`);
+    } else {
+      safeTimeout = rawRequest.timeout_seconds;
+    }
+  }
+
+  let safeFilters: RagMetadataFilterPayload | undefined;
+  if (rawRequest.filters !== undefined && rawRequest.filters !== null) {
+    if (!isPlainJsonObject(rawRequest.filters)) {
+      errors.push("filters must be a plain object");
+    } else {
+      for (const fKey of Object.keys(rawRequest.filters)) {
+        if (!VALID_RAG_FILTER_KEYS.has(fKey)) {
+          if (fKey === "domains") {
+            errors.push("Unsupported filter 'domains'; use filters.domain (singular)");
+          } else {
+            errors.push(`Unsupported retrieval metadata filter: ${fKey}`);
+          }
+        }
+      }
+
+      const f = rawRequest.filters;
+      const cleanFilters: RagMetadataFilterPayload = {};
+
+      if (f.domain !== undefined && f.domain !== null && f.domain !== "") {
+        const d = typeof f.domain === "string" ? f.domain.trim().toLowerCase() : "";
+        if (!VALID_KNOWLEDGE_DOMAINS.has(d as KnowledgeDomain)) {
+          errors.push("filters.domain must be a supported KnowledgeDomain value");
+        } else {
+          cleanFilters.domain = d as KnowledgeDomain;
+        }
+      }
+
+      for (const idKey of ["source_id", "tenant_id"] as const) {
+        const rawVal = f[idKey];
+        if (rawVal !== undefined && rawVal !== null && rawVal !== "") {
+          if (typeof rawVal !== "string" || hasUnsafeControlChars(rawVal)) {
+            errors.push(`filters.${idKey} must be a valid string without control characters`);
+          } else {
+            const normId = rawVal.trim().toLowerCase();
+            if (!RAG_SAFE_ID_RE.test(normId)) {
+              errors.push(`filters.${idKey} must match ^[a-z0-9][a-z0-9._:-]{1,63}$`);
+            } else {
+              cleanFilters[idKey] = normId;
+            }
+          }
+        }
+      }
+
+      if (f.document_id !== undefined && f.document_id !== null && f.document_id !== "") {
+        if (typeof f.document_id !== "string" || hasUnsafeControlChars(f.document_id)) {
+          errors.push("filters.document_id must not contain control characters");
+        } else {
+          const docId = f.document_id.trim();
+          if (!RAG_SAFE_DOC_ID_RE.test(docId) || docId.includes("..")) {
+            errors.push("filters.document_id must be a bounded identifier (max 64 chars)");
+          } else {
+            cleanFilters.document_id = docId;
+          }
+        }
+      }
+
+      if (f.mitre_technique !== undefined && f.mitre_technique !== null && f.mitre_technique !== "") {
+        const normTech = normalizeMitreTechniqueIdParam(f.mitre_technique);
+        if (!normTech) {
+          errors.push("filters.mitre_technique must match ATT&CK format Txxxx or Txxxx.xxx");
+        } else {
+          cleanFilters.mitre_technique = normTech;
+        }
+      }
+
+      if (f.mitre_tactic !== undefined && f.mitre_tactic !== null && f.mitre_tactic !== "") {
+        const normTac = normalizeRagMitreTacticIdParam(f.mitre_tactic);
+        if (!normTac) {
+          errors.push("filters.mitre_tactic must match ATT&CK tactic ID TAxxxx or known Enterprise tactic");
+        } else {
+          cleanFilters.mitre_tactic = normTac;
+        }
+      }
+
+      if (f.ioc_ref !== undefined && f.ioc_ref !== null && f.ioc_ref !== "") {
+        if (typeof f.ioc_ref !== "string" || hasUnsafeControlChars(f.ioc_ref)) {
+          errors.push("filters.ioc_ref must be a clean single-line string");
+        } else {
+          const trimmedIocRef = f.ioc_ref.trim();
+          if (!trimmedIocRef) {
+            errors.push("filters.ioc_ref must not be blank");
+          } else if (trimmedIocRef.length > 256) {
+            errors.push("filters.ioc_ref must be at most 256 characters");
+          } else {
+            cleanFilters.ioc_ref = trimmedIocRef;
+          }
+        }
+      }
+
+      if (f.ioc_type !== undefined && f.ioc_type !== null && f.ioc_type !== "") {
+        const normType = normalizeCanonicalIocType(f.ioc_type);
+        if (!normType) {
+          errors.push("filters.ioc_type must be one of ip, domain, url, file_hash, cve, or email");
+        } else {
+          cleanFilters.ioc_type = normType;
+        }
+      }
+
+      if (f.verdict !== undefined && f.verdict !== null && f.verdict !== "") {
+        const normVerdict = typeof f.verdict === "string" ? f.verdict.trim().toLowerCase() : "";
+        if (!VALID_TI_IOC_VERDICTS.has(normVerdict as ThreatIntelVerdict)) {
+          errors.push("filters.verdict must be one of unknown, benign, suspicious, or malicious");
+        } else {
+          cleanFilters.verdict = normVerdict as ThreatIntelVerdict;
+        }
+      }
+
+      for (const boolKey of ["exclude_expired", "exclude_revoked", "exclude_untrusted"] as const) {
+        const rawBool = f[boolKey];
+        if (rawBool !== undefined) {
+          if (typeof rawBool !== "boolean") {
+            errors.push(`filters.${boolKey} must be a strict boolean`);
+          } else {
+            cleanFilters[boolKey] = rawBool;
+          }
+        }
+      }
+
+      if (Object.keys(cleanFilters).length > 0) {
+        safeFilters = cleanFilters;
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    sanitized: {
+      query: safeQuery,
+      top_k: safeTopK,
+      ...(safeMinScore !== undefined ? { min_score: safeMinScore } : {}),
+      ...(safeTimeout !== undefined ? { timeout_seconds: safeTimeout } : {}),
+      ...(safeFilters ? { filters: safeFilters } : {}),
+    },
+  };
+}
+
+function classifyUnavailableDetailStatus(detail: string | null): RagRetrievalStatus {
+  const lower = (detail ?? "").toLowerCase();
+  if (lower.includes("disabled")) return "disabled";
+  if (lower.includes("not configured") || lower.includes("unconfigured")) return "unconfigured";
+  return "unavailable";
+}
+
+/**
+ * Executes bounded read-only semantic retrieval via provisional `POST /api/v1/knowledge/retrieve`.
+ * Preserves all 8 backend `RAGRetrievalStatusEnum` states cleanly and returns `{ supported: false, result: null }`
+ * on HTTP `404`/`501` without converting failures into `empty` results or fabricating evidence.
+ * @provisional Pending DJ Week 9 `/api/v1/knowledge/retrieve` route mount.
+ */
+export const queryKnowledgeRetrieveProvisional = async (
+  request: RagQueryRequestPayload,
+  options: ProvisionalRequestOptions = {}
+): Promise<RagRetrievalResponse> => {
+  const validation = validateRagQueryRequest(request);
+  if (!validation.valid) {
+    throw new Error(validation.errors.join("; "));
+  }
+  const payload = validation.sanitized;
+
+  try {
+    const res = await ApiClient.post<Record<string, unknown>>(
+      KNOWLEDGE_RETRIEVE_ENDPOINT,
+      payload,
+      { cache: "no-store", signal: options.signal }
+    );
+    const normalized = normalizeRagRetrievalResult(res);
+    if (!normalized) {
+      throw new Error("Malformed response from knowledge retrieval endpoint");
+    }
+    return {
+      supported: true,
+      result: normalized,
+      httpStatus: 200,
+    };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 404 || error.status === 501) {
+        return {
+          supported: false,
+          result: null,
+          httpStatus: error.status,
+        };
+      }
+      const errBody = isPlainJsonObject(error.data) ? error.data : null;
+      const rawDetail =
+        typeof errBody?.detail === "string"
+          ? errBody.detail
+          : typeof errBody?.message === "string"
+            ? errBody.message
+            : error.statusText || error.message;
+      const safeDetail = sanitizeSafeDisplayText(rawDetail, 256);
+      const safeErrorCode = errBody
+        ? sanitizeSafeIdentifierField(errBody.error_code, 64) ?? null
+        : null;
+      const baseMeta = {
+        collection_name: null,
+        query_length: payload.query.length,
+        top_k_requested: payload.top_k ?? DEFAULT_RAG_TOP_K,
+        result_count: 0,
+        results: [] as RagRetrievedChunkRecord[],
+        error_message: safeDetail,
+      };
+      if (error.status === 422) {
+        return {
+          supported: true,
+          httpStatus: 422,
+          errorCode: safeErrorCode ?? "validation_error",
+          correlationId: error.correlationId ?? null,
+          result: {
+            ...baseMeta,
+            status: "invalid_query",
+            error_message: safeDetail ?? "Invalid retrieval query",
+          },
+        };
+      }
+      if (error.status === 504) {
+        return {
+          supported: true,
+          httpStatus: 504,
+          errorCode: safeErrorCode ?? "dependency_timeout",
+          correlationId: error.correlationId ?? null,
+          result: {
+            ...baseMeta,
+            status: "timeout",
+            error_message: safeDetail ?? "Knowledge retrieval timed out",
+          },
+        };
+      }
+      if (error.status === 503) {
+        return {
+          supported: true,
+          httpStatus: 503,
+          errorCode: safeErrorCode ?? "service_unavailable",
+          correlationId: error.correlationId ?? null,
+          result: {
+            ...baseMeta,
+            status: classifyUnavailableDetailStatus(safeDetail),
+            error_message: safeDetail ?? "Knowledge retrieval unavailable",
+          },
+        };
+      }
+      if (error.status === 500) {
+        return {
+          supported: true,
+          httpStatus: 500,
+          errorCode: safeErrorCode ?? "malformed_stored_data",
+          correlationId: error.correlationId ?? null,
+          result: {
+            ...baseMeta,
+            status: "error",
+            error_message: safeDetail ?? "Knowledge retrieval failed",
+          },
+        };
+      }
     }
     throw error;
   }
