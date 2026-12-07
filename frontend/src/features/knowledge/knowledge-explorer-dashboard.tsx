@@ -61,6 +61,7 @@ import type {
   KnowledgeStatusResult,
 } from "@/types"
 import { KnowledgeDocumentDetailPanel } from "./knowledge-document-detail-panel"
+import { KnowledgeRetrievalPanel } from "./knowledge-retrieval-panel"
 import { KnowledgeStatusPanel } from "./knowledge-status-panel"
 
 interface KnowledgeApiFailure {
@@ -155,6 +156,7 @@ export function KnowledgeExplorerDashboard({
   const [documentsError, setDocumentsError] = React.useState<KnowledgeApiFailure | null>(null)
   const [documentsTick, setDocumentsTick] = React.useState(0)
 
+  const [detailTick, setDetailTick] = React.useState(0)
   const [requestedDocumentId, setRequestedDocumentId] = React.useState<string | null>(
     () => initialUrlState?.documentId ?? null
   )
@@ -163,15 +165,18 @@ export function KnowledgeExplorerDashboard({
   )
   const [detailLookup, setDetailLookup] = React.useState<{
     id: string
+    status: "loading" | "done"
     document: KnowledgeDocumentRecord | null
     error: string | null
-    notMountedNotice: string | null
+    missingOrUnmounted: boolean
   } | null>(null)
 
   const listContainerRef = React.useRef<HTMLDivElement | null>(null)
   const restoreFocusKeyRef = React.useRef<string | null>(null)
   const shouldRestoreFocusRef = React.useRef(false)
   const isMountedRef = React.useRef(true)
+  const resolvedDetailKeyRef = React.useRef<string | null>(null)
+  const detailReqSeqRef = React.useRef(0)
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -202,13 +207,15 @@ export function KnowledgeExplorerDashboard({
   const isLoadingDetail = Boolean(
     requestedDocumentId &&
       !effectiveSelectedDocument &&
-      detailLookup?.id !== requestedDocumentId
+      (detailLookup?.id !== requestedDocumentId || detailLookup?.status === "loading")
   )
   const detailError =
     requestedDocumentId && detailLookup?.id === requestedDocumentId ? detailLookup.error : null
   const detailNotMountedNotice =
-    requestedDocumentId && detailLookup?.id === requestedDocumentId
-      ? detailLookup.notMountedNotice
+    requestedDocumentId && detailLookup?.id === requestedDocumentId && detailLookup.missingOrUnmounted
+      ? documentsResult?.supported
+        ? `Knowledge document "${requestedDocumentId}" was not found or returned HTTP 404.`
+        : `Knowledge document detail endpoint (/api/v1/knowledge/documents/${requestedDocumentId}) returned HTTP 404 (not mounted yet).`
       : null
 
   const currentContextHref = React.useMemo(
@@ -277,11 +284,13 @@ export function KnowledgeExplorerDashboard({
       setMitreTechInput(parsed.mitre_technique)
       setIocRefInput(parsed.ioc_ref)
       setSearchInput(parsed.search)
-      setRequestedDocumentId(parsed.documentId)
       if (!parsed.documentId) {
+        resolvedDetailKeyRef.current = null
+        detailReqSeqRef.current += 1
         setSelectedDocument(null)
         setDetailLookup(null)
       }
+      setRequestedDocumentId(parsed.documentId)
     }
     window.addEventListener("popstate", handlePopState)
     return () => window.removeEventListener("popstate", handlePopState)
@@ -354,47 +363,70 @@ export function KnowledgeExplorerDashboard({
 
   React.useEffect(() => {
     if (!requestedDocumentId) return
-    if (effectiveSelectedDocument && effectiveSelectedDocument.document_id === requestedDocumentId) {
+    if (
+      selectedDocument?.document_id === requestedDocumentId ||
+      matchedLoadedDocument?.document_id === requestedDocumentId
+    ) {
+      return
+    }
+    const lookupKey = `${requestedDocumentId}:${documentsTick}:${detailTick}`
+    if (resolvedDetailKeyRef.current === lookupKey) {
       return
     }
 
+    const seq = ++detailReqSeqRef.current
     const controller = new AbortController()
     fetchKnowledgeDocumentByIdProvisional(requestedDocumentId, { signal: controller.signal })
       .then((res) => {
-        if (controller.signal.aborted || !isMountedRef.current) return
+        if (controller.signal.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) {
+          return
+        }
+        resolvedDetailKeyRef.current = lookupKey
         if (!res.supported || !res.document) {
           setDetailLookup({
             id: requestedDocumentId,
+            status: "done",
             document: null,
             error: null,
-            notMountedNotice: documentsResult?.supported
-              ? `Knowledge document "${requestedDocumentId}" was not found or returned HTTP 404.`
-              : `Knowledge document detail endpoint (/api/v1/knowledge/documents/${requestedDocumentId}) returned HTTP 404 (not mounted yet).`,
+            missingOrUnmounted: true,
           })
           return
         }
         setDetailLookup({
           id: requestedDocumentId,
+          status: "done",
           document: res.document,
           error: null,
-          notMountedNotice: null,
+          missingOrUnmounted: false,
         })
       })
       .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current) return
+        if (controller.signal.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) {
+          return
+        }
+        resolvedDetailKeyRef.current = lookupKey
         setDetailLookup({
           id: requestedDocumentId,
+          status: "done",
           document: null,
           error: classifyContextualApiFailure(err, "resource").userMessage,
-          notMountedNotice: null,
+          missingOrUnmounted: false,
         })
       })
 
     return () => controller.abort()
-  }, [requestedDocumentId, effectiveSelectedDocument, documentsResult, documentsTick])
+  }, [
+    requestedDocumentId,
+    selectedDocument?.document_id,
+    matchedLoadedDocument?.document_id,
+    documentsTick,
+    detailTick,
+  ])
 
   const handleCloseDetail = () => {
     shouldRestoreFocusRef.current = true
+    resolvedDetailKeyRef.current = null
+    detailReqSeqRef.current += 1
     setRequestedDocumentId(null)
     setSelectedDocument(null)
     setDetailLookup(null)
@@ -569,7 +601,19 @@ export function KnowledgeExplorerDashboard({
               setFilters((prev) => ({ ...prev, source_id: sourceId, offset: 0 }))
             }}
             onRetry={() => {
-              setDocumentsTick((n) => n + 1)
+              resolvedDetailKeyRef.current = null
+              setDetailLookup((prev) =>
+                requestedDocumentId
+                  ? {
+                      id: requestedDocumentId,
+                      status: "loading",
+                      document: prev?.document ?? null,
+                      error: null,
+                      missingOrUnmounted: false,
+                    }
+                  : null
+              )
+              setDetailTick((n) => n + 1)
             }}
             returnTo={safeReturnTo}
             currentContextHref={currentContextHref}
@@ -577,7 +621,12 @@ export function KnowledgeExplorerDashboard({
             detailError={detailError}
             detailNotMountedNotice={detailNotMountedNotice}
           />
-        ) : (
+        ) : null}
+
+        <div
+          hidden={Boolean(effectiveSelectedDocument || requestedDocumentId)}
+          className={effectiveSelectedDocument || requestedDocumentId ? "hidden" : "space-y-6"}
+        >
           <Card aria-label="Curated knowledge documents explorer">
             <CardHeader>
               <CardTitle className="flex flex-wrap items-center gap-2 text-base">
@@ -994,7 +1043,28 @@ export function KnowledgeExplorerDashboard({
               )}
             </CardContent>
           </Card>
-        )}
+
+          <KnowledgeRetrievalPanel
+            initialDomain={filters.domain}
+            initialSourceId={filters.source_id}
+            initialMitreTechnique={filters.mitre_technique}
+            initialMitreTactic={filters.mitre_tactic}
+            initialIocRef={filters.ioc_ref}
+            initialExcludeExpired={filters.exclude_expired}
+            initialExcludeRevoked={filters.exclude_revoked}
+            initialExcludeUntrusted={filters.exclude_untrusted}
+            statusEndpointSupported={statusResult?.supported ?? null}
+            currentContextHref={currentContextHref}
+            onInspectDocumentId={(docId, restoreKey) => {
+              restoreFocusKeyRef.current = restoreKey ?? docId
+              shouldRestoreFocusRef.current = false
+              resolvedDetailKeyRef.current = null
+              const preloaded = documentsResult?.items.find((d) => d.document_id === docId) ?? null
+              setSelectedDocument(preloaded)
+              setRequestedDocumentId(docId)
+            }}
+          />
+        </div>
       </div>
     </PageContainer>
   )
