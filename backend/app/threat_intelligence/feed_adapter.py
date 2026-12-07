@@ -26,7 +26,11 @@ import re
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Set, Tuple, Union
 
 from app.core.logging import sanitize_log_text
-from app.core.threat_sanitization import evaluate_retrieved_chunk_operational_eligibility
+from app.core.threat_sanitization import (
+    evaluate_retrieved_chunk_operational_eligibility,
+    safe_json_loads,
+    validate_json_nesting_depth,
+)
 from app.events.schemas import PYDANTIC_V2, BaseModel, Field
 from app.events.validation import ValidationErrorCategory, ValidationIssue, has_unsafe_control_chars
 from app.mitre.knowledge import MitreAttackKnowledgeBase
@@ -436,8 +440,8 @@ class JsonIOCFeedAdapter:
                 )
             raw_bytes = payload
             try:
-                parsed_obj = json.loads(payload.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                parsed_obj = safe_json_loads(payload)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise FeedIngestionError(
                     f"Malformed UTF-8/JSON in feed payload: {exc}",
                     category=FeedFailureCategoryEnum.TERMINAL_VALIDATION,
@@ -452,8 +456,8 @@ class JsonIOCFeedAdapter:
                     retryable=False,
                 )
             try:
-                parsed_obj = json.loads(payload)
-            except json.JSONDecodeError as exc:
+                parsed_obj = safe_json_loads(payload)
+            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise FeedIngestionError(
                     f"Malformed JSON in feed payload: {exc}",
                     category=FeedFailureCategoryEnum.TERMINAL_VALIDATION,
@@ -461,10 +465,11 @@ class JsonIOCFeedAdapter:
                 ) from exc
         elif isinstance(payload, (dict, list)):
             try:
+                validate_json_nesting_depth(payload)
                 serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, RecursionError) as exc:
                 raise FeedIngestionError(
-                    f"Non-serializable feed payload structure: {exc}",
+                    f"Non-serializable or overly deep feed payload structure: {exc}",
                     category=FeedFailureCategoryEnum.TERMINAL_VALIDATION,
                     retryable=False,
                 ) from exc

@@ -11,8 +11,9 @@ Threat descriptions and references are treated strictly as untrusted passive dat
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import re
-from typing import Any, FrozenSet, List, Optional, Tuple
+from typing import Any, FrozenSet, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
 from app.alerts.dedup_contract import AlertContractValidationError, parse_alert_utc_timestamp
@@ -26,6 +27,9 @@ if PYDANTIC_V2:
 MAX_UNTRUSTED_TEXT_LENGTH = 2048
 MAX_TAG_LENGTH = 64
 MAX_REFERENCE_URL_LENGTH = 2048
+MAX_PAYLOAD_NESTING_DEPTH = 64
+MAX_FORBIDDEN_KEY_SCAN_DEPTH = 64
+MAX_PHASE3_JSON_DEPTH = 32
 
 _SCRIPT_BLOCK_RE = re.compile(
     r"<\s*(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
@@ -173,6 +177,18 @@ def validate_curated_reference_url(
     return checked
 
 
+def _strip_control_and_bidi_chars(text: str, *, allow_multiline: bool) -> Tuple[str, bool]:
+    """Strip unsafe ASCII/C1 control bytes and Unicode Bidi/zero-width spoofing characters."""
+    had_control = bool(
+        has_unsafe_control_chars(text, allow_multiline_tabs=allow_multiline)
+        or _UNSAFE_DOC_BINARY_RE.search(text)
+        or _BIDI_AND_ZERO_WIDTH_RE.search(text)
+    )
+    cleaned = _BIDI_AND_ZERO_WIDTH_RE.sub("", text)
+    cleaned = _UNSAFE_DOC_BINARY_RE.sub(" ", cleaned)
+    return cleaned, had_control
+
+
 def sanitize_untrusted_threat_text(
     raw_text: Any,
     *,
@@ -194,8 +210,7 @@ def sanitize_untrusted_threat_text(
     if not isinstance(raw_text, str):
         raise ValueError(f"{field_name} must be a string")
 
-    text = raw_text
-    had_control = has_unsafe_control_chars(text, allow_multiline_tabs=True)
+    text, had_control = _strip_control_and_bidi_chars(raw_text, allow_multiline=True)
 
     without_scripts, script_subs = _SCRIPT_BLOCK_RE.subn(" ", text)
     without_html, html_subs = _HTML_TAG_RE.subn(" ", without_scripts)
@@ -276,12 +291,8 @@ def sanitize_untrusted_markdown_text(
     if not isinstance(raw_text, str):
         raise ValueError(f"{field_name} must be a string")
 
-    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
-    had_control = bool(
-        _UNSAFE_DOC_BINARY_RE.search(text) or _BIDI_AND_ZERO_WIDTH_RE.search(text)
-    )
-    text = _BIDI_AND_ZERO_WIDTH_RE.sub("", text)
-    text = _UNSAFE_DOC_BINARY_RE.sub(" ", text)
+    text_norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    text, had_control = _strip_control_and_bidi_chars(text_norm, allow_multiline=True)
 
     without_scripts, script_subs = _SCRIPT_BLOCK_RE.subn(" ", text)
     without_html, html_subs = _HTML_TAG_RE.subn(" ", without_scripts)
@@ -394,26 +405,117 @@ FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
 )
 
 
-def find_forbidden_knowledge_key(obj: Any) -> Optional[str]:
+_EXCESSIVE_NESTING_SENTINEL = "__excessive_nesting_depth__"
+
+
+def _scan_containers_for_forbidden_keys_or_depth(
+    obj: Any,
+    *,
+    forbidden_keys: FrozenSet[str],
+    max_depth: int = MAX_PAYLOAD_NESTING_DEPTH,
+) -> Optional[str]:
     """
-    Recursively inspect dicts/lists/tuples/sets (case-insensitive keys) for forbidden
-    raw-telemetry or credential keys. Returns only the normalized offending key name
-    (never secret values), or None when clean.
+    Iteratively inspect nested dict/list/tuple/set/frozenset containers without
+    Python stack recursion (cycle-safe via visited container IDs).
+    Returns normalized forbidden key name, `"__excessive_nesting_depth__"` if
+    depth exceeds `max_depth`, or `None` when clean.
     """
-    if isinstance(obj, dict):
-        for raw_key, val in obj.items():
-            key_norm = str(raw_key).strip().lower()
-            if key_norm in FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS:
-                return key_norm
-            nested = find_forbidden_knowledge_key(val)
-            if nested is not None:
-                return nested
-    elif isinstance(obj, (list, tuple, set, frozenset)):
-        for item in obj:
-            nested = find_forbidden_knowledge_key(item)
-            if nested is not None:
-                return nested
+    stack: List[Tuple[Any, int]] = [(obj, 0)]
+    seen: set[int] = set()
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            return _EXCESSIVE_NESTING_SENTINEL
+        if isinstance(current, dict):
+            obj_id = id(current)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
+            next_depth = depth + 1
+            for raw_key, val in current.items():
+                if forbidden_keys:
+                    key_norm = str(raw_key).strip().lower()
+                    if key_norm in forbidden_keys:
+                        return key_norm
+                if isinstance(val, (dict, list, tuple, set, frozenset)):
+                    if next_depth > max_depth:
+                        return _EXCESSIVE_NESTING_SENTINEL
+                    stack.append((val, next_depth))
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            obj_id = id(current)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
+            next_depth = depth + 1
+            for item in current:
+                if isinstance(item, (dict, list, tuple, set, frozenset)):
+                    if next_depth > max_depth:
+                        return _EXCESSIVE_NESTING_SENTINEL
+                    stack.append((item, next_depth))
     return None
+
+
+def _reject_non_finite_json_constant(token: str) -> Any:
+    """Fail closed on non-standard JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"Non-finite JSON constant '{token}' is not permitted")
+
+
+def exceeds_max_nesting_depth(
+    obj: Any, *, max_depth: int = MAX_PAYLOAD_NESTING_DEPTH
+) -> bool:
+    """Return True when nested containers exceed `max_depth` without hitting RecursionError."""
+    return (
+        _scan_containers_for_forbidden_keys_or_depth(
+            obj, forbidden_keys=frozenset(), max_depth=max_depth
+        )
+        is not None
+    )
+
+
+def validate_json_nesting_depth(
+    obj: Any,
+    *,
+    max_depth: int = MAX_PHASE3_JSON_DEPTH,
+) -> None:
+    """Iteratively verify container nesting depth does not exceed `max_depth`."""
+    if exceeds_max_nesting_depth(obj, max_depth=max_depth):
+        raise ValueError(
+            f"JSON structure nesting depth exceeds maximum allowed ({max_depth})"
+        )
+
+
+def safe_json_loads(
+    raw_payload: Union[str, bytes],
+    *,
+    max_depth: int = MAX_PHASE3_JSON_DEPTH,
+) -> Any:
+    """
+    Parse UTF-8/string JSON safely: rejects non-finite constants (NaN/Infinity),
+    prevents Python `RecursionError` crashes, and enforces bounded nesting depth.
+    """
+    text = raw_payload.decode("utf-8") if isinstance(raw_payload, bytes) else raw_payload
+    try:
+        parsed = json.loads(text, parse_constant=_reject_non_finite_json_constant)
+    except RecursionError as exc:
+        raise ValueError("JSON payload exceeds parser recursion limits") from exc
+    validate_json_nesting_depth(parsed, max_depth=max_depth)
+    return parsed
+
+
+def find_forbidden_knowledge_key(
+    obj: Any,
+    *,
+    max_depth: int = MAX_FORBIDDEN_KEY_SCAN_DEPTH,
+) -> Optional[str]:
+    """
+    Iteratively inspect dicts/lists/tuples/sets/frozensets (case-insensitive keys) for
+    forbidden raw-telemetry or credential keys within bounded nesting depth (`max_depth`).
+    Returns only the normalized offending key name (never secret values),
+    `"__excessive_nesting_depth__"` if `max_depth` is exceeded, or None when clean.
+    """
+    return _scan_containers_for_forbidden_keys_or_depth(
+        obj, forbidden_keys=FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS, max_depth=max_depth
+    )
 
 
 def contains_forbidden_knowledge_keys(obj: Any) -> bool:
