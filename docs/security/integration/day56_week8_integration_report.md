@@ -1,347 +1,284 @@
-# AutoSOC — Day 56 Week 8 Central Integration, Security Verification & Closeout Report
+# AutoSOC — Day 56 Central Integration, Security Reconciliation & Week 8 Closeout Report
 
-**Work Period:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77)* | Week 8 Final Day **Day 56 of 77**  
-**Integration Owner:** DJ *(Backend Architect, Central Integration Engineer, Database/Qdrant Reviewer, DevOps & Security Reviewer)*  
-**Current Branch & HEAD:** `develop` @ `0b94258` *(`[origin/develop] merge: integrate AutoSOC Day 54-55`, merging `origin/integration/day54-55` @ `c2c9e2e` / `fbeed85`)*  
-**Final Integration Status:** **`CONDITIONALLY_READY_FOR_ACCEPTANCE`** *(Project Owner holds final acceptance decision)*  
+**Date:** `2026-12-07`
+**Role:** Central Integration Engineer, Backend Architect, Security Reviewer, DevOps Reviewer & Release Readiness Auditor
+**Project:** AutoSOC — Explainable Multi-Agent AI Platform for Autonomous Security Operations and Threat Hunting
+**Phase / Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77)* | **Week 8 Final Day (Day 56 of 77)** *(Week 8 Scope: Days 50–56)*
+**Current Branch & HEAD:** `integration/day56` @ `878bc90` (`merge: integrate Day 56 feature branches`, ahead `4` commits over `origin/integration/day56` / `develop` @ `0b94258`)
+**Week 8 Acceptance Recommendation:** **`CONDITIONALLY_READY_FOR_ACCEPTANCE`** *(Project Owner retains formal Week 8 acceptance authority)*
 
 ---
 
 ## 1. Executive Summary
 
-Day 56 completes **Week 8 Central Integration, Adversarial Security Calibration, Backend/Infrastructure Verification, and Week 9 Handoff Readiness** atop the integrated Day 54–55 baseline on `develop` (`0b94258`).
+Day 56 central integration reconciled all Week 8 (`Days 50–56`) deliverables across **DJ** (backend contracts, persistence readiness, sort reconciliation, Bidi/nesting hardening, unmounted routers, integration closeout), **Pranjal** (TI/IOC normalization, lifecycle/trust/conflict registry, read-only correlation, MITRE `REQ-OUTPUT-004`, playbook security, 26-vector adversarial matrix), and **Shreyash** (Next.js Phase 3 UI, TypeScript DTOs, URL state/navigation, `fetchMitreTechniqueByIdProvisional`, accessibility, and mocked Jest/Edge CDP QA) at **`integration/day56` @ `878bc90`**.
 
-Key Day 56 verification and reconciliation outcomes:
-1. **Cross-Stack Contract Alignment Reconciled (`Task F`):** Identified and fixed two sort-field allowlist mismatches between `frontend/src/lib/api.ts` / `frontend/src/types/index.ts` and backend Phase 3 persistence/API layers: added `"created_at"` to `ALLOWED_TI_IOC_SORT_FIELDS` (`threat_intelligence/persistence.py`) and `"total_chunks"` to `ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS` (`knowledge/persistence.py`).
-2. **Adversarial Input Security Calibrated (`Task C`):** Identified and fixed a genuine Unicode Bidi (`\u202e`) and zero-width (`\u200b`, `\ufeff`) spoofing pass-through in `sanitize_untrusted_threat_text` inside [threat_sanitization.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/threat_sanitization.py) (which flagged `control_chars_stripped=True` without stripping Bidi/zero-width chars like `sanitize_untrusted_markdown_text` did). Added iterative cycle-safe `find_forbidden_knowledge_key` (`max_depth=64`) and shared `safe_json_loads` / `validate_json_nesting_depth` (`max_depth=32`, rejecting `NaN`/`Infinity` and `1,200`-level JSON nesting bombs without `RecursionError`) across `JsonIOCFeedAdapter`, `MitreAttackKnowledgeBase.ingest_stix_bundle`, and `StagedTIIngestionPipeline._parse_and_hash_mitre_payload`.
-3. **Comprehensive Day 56 Calibration & Regression Verification:** Added [test_day56_week8_security_calibration.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day56_week8_security_calibration.py) (`3 passed`). Combined Week 8 (`10` test files, Days 50–56) passed **`114 passed, 0 failed, 0 skipped` (`59.35s`)**. Targeted Day 9–15 + Phase 2 closure regression (`22` files) passed **`265 passed, 0 failed, 0 skipped` (`306.75s`)**. Full backend regression (`tests`) achieved **`1125 passed, 1 failed, 0 skipped` (`986.40s`)**, reproducing solely the inherited stochastic Phase 2 Day 41 concurrency race (`test_day41_pg_concurrent_duplicates_and_rollback_isolation`), which passed **`7 passed in 53.08s`** on standalone execution.
-4. **Governance & Live Infrastructure Verified:** `12` immutable Phase 2 SQL migrations (`001`–`012`), `12` ORM tables in `Base.metadata`, `30` mounted OpenAPI routes (Phase 3 routers intentionally unmounted), all feature flags disabled by default (`False` / `"unconfigured"`), `backend/verify.py` `4/4` containers healthy pre- and post-test, live Qdrant clean (`{"collections": []}`), and single local Ollama probe timed out (`OLLAMA_UNREACHABLE=1` — external environment block).
-
----
-
-## 2. Roadmap and Scope Confirmation
-
-- **Authoritative Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77)*; Week 8 *(Days 50–56)* ends with this Day 56 closeout before Week 9 opens on Day 57.
-- **Confirmed Absent / Deferred Phase 4+ Scope:** No LLM triage/reasoning runtime, no LangGraph orchestration, no ML/SHAP scoring activation, no Neo4j integration, no SOAR automated containment, no live third-party TI feed polling, and no OpenAI SDK integration.
-- **Plan Continuity:** Week 8 plan modifications are limited strictly to updating DJ's plan ([Week8_DJ_Daily_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week8_DJ_Daily_Plan.md)); Day 57–58 work is advisory only with zero Week 9 feature code started.
+Key central integration outcomes observed directly in the repository:
+1. **Report Discovery & Temporary Handoff Verified Cleanly:** There is no standalone `docs/security/integration/day56_dj_implementation_report.md`; instead, DJ authored the pre-merge draft of [day56_week8_integration_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_week8_integration_report.md) alongside [Week8_DJ_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week8_DJ_Daily_Plan.md) on `origin/feature/shreyash/day56` (`e531bf0`) under the authorized temporary DJ/Shreyash handoff, while Pranjal authored [day56_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_pranjal_implementation_report.md) (`ae37da8`) and Shreyash authored [day56_shreyash_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_shreyash_implementation_report.md) (`e531bf0`). All three individual bodies of work are preserved intact inside `878bc90`.
+2. **Merge Conflict Resolution Reconciled & Hardened (`4` files unified in `878bc90`):** Both DJ and Pranjal independently discovered and fixed the exact same two Day 56 security gaps — Unicode Bidi/zero-width retention in `sanitize_untrusted_threat_text` and unguarded `RecursionError` risk on deep JSON nesting (`NaN`/`Infinity` + nesting bombs). Integration unified `_strip_control_and_bidi_chars`, single iterative cycle-safe container scanning `_scan_containers_for_forbidden_keys_or_depth` (`"__excessive_nesting_depth__"`), `safe_json_loads` / `validate_json_nesting_depth` (`MAX_PHASE3_JSON_DEPTH = 32`, `MAX_FORBIDDEN_KEY_SCAN_DEPTH = 64`, `MAX_PAYLOAD_NESTING_DEPTH = 64`), and merged all `8` Day 56 tests (`5` Pranjal + `3` DJ) into [test_day56_week8_security_calibration.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day56_week8_security_calibration.py).
+3. **Full Integrated Verification Passed After Final Merge (`878bc90`):**
+   - Backend: `compileall` (`Exit 0`), `3/3` acyclic import orders, **`8 / 8`** Day 56 tests (`9.67s`), **`119 / 119`** combined Week 8 (`10` files, `45.41s`), **`265 / 265`** targeted Day 9–15 & Phase 2 (`22` files, `262.95s`), **`1,131 / 1,131`** full backend pytest suite (`744.64s`, `0` skipped), **`7 / 7`** Day 41 standalone (`41.64s`), `4/4` Docker infrastructure healthy (`verify.py`), and live Qdrant clean (`collections: []`).
+   - Frontend: `tsc --noEmit` (`0`), `npm run lint` (`0`), sequential mocked Jest **`50 / 50` suites / `517 / 517` tests (`118.975s`)**, and `npm run build` (`18/18` static pages).
+4. **Honest Remaining Boundaries:** Host Ollama timed out (`127.0.0.1:11434/api/tags`), Chrome DevTools MCP browser launch hit `DevToolsActivePort ENOENT` during the central browser probe (`D56-20`), Phase 3 migrations `013`/`014+`, route mounts (`30` frozen OpenAPI routes), and live external TI feeds stay approval-gated `False`, and the inherited Day 41 stochastic async concurrency race (`D56-08`/`D56-23`) remains documented untouched in Phase 2.
 
 ---
 
-## 3. Accepted Baseline and Prior-Day References
+## 2. Scope and Roadmap Compliance
 
-- **Phase 2 Accepted Baseline:** Days 22–49 (`fe20e93`, `12` SQL migrations `001`–`012`, `12` ORM tables, `30` mounted FastAPI endpoints, pending Owner Decisions `#1`–`#10`).
-- **Week 8 Progression Reviewed & Reconciled:**
-  - Days 50–51: [day50-51_dj_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day50-51_dj_implementation_report.md), [day50-51_pranjal_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day50-51_pranjal_implementation_report.md), `day50-51_shreyash_implementation_report.md`.
-  - Days 52–53: [day52-53_integration_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day52-53_integration_report.md) (`CONDITIONALLY_READY_FOR_ACCEPTANCE`).
-  - Days 54–55 (completed & accepted baseline input): [day54-55_integration_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_integration_report.md) (`fbeed85` / `c2c9e2e` -> `0b94258`), [day54-55_dj_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_dj_implementation_report.md), [day54-55_pranjal_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_pranjal_implementation_report.md), [day54-55_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_shreyash_implementation_report.md).
-  - Day 56 Shreyash Frontend Report (co-present in shared worktree): [day56_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_shreyash_implementation_report.md).
+- **Immutable Roadmap Position:** Original 36-week roadmap (11 phases) is preserved unchanged. Phase 3 spans **Weeks 8–11 (Days 50–77)**; **Week 8 ends strictly at Day 56** before Day 57 opens Week 9.
+- **Confirmed Absent / Prohibited Capabilities:** Verified via `git grep` across Phase 3 backend/frontend modules and `Settings(_env_file=None)` inspection — zero LLM triage/reasoning runtime, zero LLM incident summaries, zero LangGraph/multi-agent runtime, zero SHAP or ML scoring activation, zero Neo4j, zero SOAR or automatic containment, zero OpenAI SDK integration, zero unauthorized external TI polling, zero unapproved SQL migrations (`013` / `014+`), and zero Day 57–58 implementation code.
+- **Protected Governance Files & Weekly Plans:** `ChangeLog.md`, `Decisions.md`, `Flow.md`, `Week8_Pranjal_Daily_Plan.md`, `backend/app/api/v1/router.py`, `backend/app/db/migrations/001..012`, and Phase 2 modules (`app/events`, `app/detection`, `app/alerts`, `app/incidents`) have **zero edits** in `0b94258..878bc90`.
 
 ---
 
-## 4. Git Preflight and Repository Topology
+## 3. Git Preflight and Repository Topology
 
-Verified directly via `git status --short --branch`, `git branch -avv`, `git log -12 --oneline --decorate`, `git diff --stat`, and `git diff --cached --stat`:
-- **Current Branch & HEAD:** `develop...origin/develop` at **`0b94258`** (`merge: integrate AutoSOC Day 54-55`).
-- **Verified Commit Ancestry (`git log -12`):**
-  - `0b94258` *(HEAD -> `develop`, `origin/develop`)* — `merge: integrate AutoSOC Day 54-55`
-  - `c2c9e2e` *(`origin/integration/day54-55`)* — `merge: integrate Day 54-55 feature branches`
-  - `fbeed85` — `merge: integrate Day 54-55 feature branches`
-  - `0b0d6cf` — `merge: Pranjal Day 54-55`
-  - `62306ae` *(`origin/feature/pranjal/day54-55`)* — `feat: implement Day 54-55 Pranjal tasks`
-  - `0550a08` *(`origin/feature/shreyash/day54-55`, `feature/shreyash/day54-55`)* — `feat: implement Day 54-55 Shreyash tasks`
-  - `c1aebd0` *(`feature/dj/day54-55`)* — `merge: integrate AutoSOC Day 52-53` (prior integration baseline)
-- **Clean Starting Tree & Unmodified Git Governance:** Zero staged changes (`git diff --cached --stat` empty), zero commits, pushes, resets, rebases, merges, or branch deletions executed during Day 56.
+Verified directly via `git status --short --branch`, `git branch -avv`, `git log -12 --oneline --decorate --graph`, `git diff --stat`, and `git diff --cached --stat`:
+- **Active Branch & HEAD:** `integration/day56...origin/integration/day56 [ahead 4]` at **`878bc90`** (`merge: integrate Day 56 feature branches`).
+- **Integrated Topology:**
+  - `878bc90` (`HEAD -> integration/day56`) — merges `42a5a9f` (`merge: Pranjal Day 56` over `0b94258` + `ae37da8` `feature/pranjal/day56`) and `e531bf0` (`origin/feature/shreyash/day56`, carrying DJ + Shreyash Day 56 changes).
+  - Common accepted baseline **`0b94258`** (`origin/integration/day56`, `origin/develop`, `origin/HEAD`, `develop`: `merge: integrate AutoSOC Day 54-55` over `c2c9e2e` / `fbeed85`).
+- **Authorized Temporary DJ/Shreyash Handoff Preserved:** DJ's Day 56 backend & closeout updates landed cleanly through `origin/feature/shreyash/day56` (`e531bf0`) without altering Git authorship, renaming branches, rewriting history, resetting, committing, pushing, or promoting into `develop`/`main`.
+- **Merged Scope (`0b94258..878bc90`):** `21` files changed (`+3,322` / `-125` lines) across `7` backend app modules (`core/threat_sanitization.py`, `knowledge/persistence.py`, `mitre/knowledge.py`, `threat_intelligence/{feed_adapter,persistence,schemas,staged_ingestion}.py`), `1` backend calibration suite (`test_day56_week8_security_calibration.py`), `7` frontend modules + `1` frontend Day 56 test suite (`day56-week8-reconciliation-security.test.tsx`), `3` Day 56 integration reports, and `2` weekly plans (`Week8_DJ_Daily_Plan.md`, `Week8_Shreyash_Daily_Plan.md`).
 
 ---
 
-## 5. Temporary DJ/Shreyash Handoff Handling
+## 4. Individual Developer Completion Summary
 
-Consistent with the temporary authorized **DJ/Shreyash** handoff policy:
-- Commit `0550a08` (`origin/feature/shreyash/day54-55`, merged cleanly into `0b94258`) delivered DJ's Day 54–55 backend persistence/API readiness work alongside Shreyash's frontend `/knowledge` and navigation hardening.
-- Contributor authorship and branch naming (`feature/shreyash/day54-55` vs `feature/dj/day54-55` @ `c1aebd0`) were preserved intact without rewriting commits, renaming branches, or forcing checkouts.
-- Day 56 closeout work remained directly on `develop` (`0b94258`) without altering repository history.
-
----
-
-## 6. Individual Developer Completion Summary
-
-| Owner | Week 8 Delivered Scope (Days 50–55 Baseline + Day 56 Closeout) | Observed Status |
-|---|---|---|
-| **DJ** | `feed_contracts.py`, `app/knowledge/{contracts,embeddings,chunker,storage,ingestion,retrieval,persistence}.py`, `mitre/knowledge_adapter.py`, `threat_intelligence/persistence.py`, unmounted Day 55 routers (`_phase3_common.py`, `threat_intelligence.py`, `mitre.py`, `knowledge.py`), `initial-data-model.md` 9-point readiness spec, Day 56 contract reconciliation, JSON depth/Bidi calibration, & Week 8 closeout | Backend Modules & Week 8 Closeout **Verified** (`014+` DDL & routes remain approval-gated) |
-| **Pranjal** | `core/threat_sanitization.py`, `mitre/{contracts,knowledge}.py`, `threat_intelligence/{knowledge_contracts,feed_adapter,staged_ingestion,playbook_contracts,correlation,ioc_lifecycle}.py`, deterministic IOC/MITRE/playbook corpora, read-only correlation & multi-source conflict registry, Day 50–55 security suites | **Verified** in integrated baseline `0b94258` (`correlation` & `ioc_lifecycle` re-verified in Day 56) |
-| **Shreyash** | `frontend/src/types/index.ts`, `frontend/src/lib/api.ts`, `frontend/src/navigation/phase3-navigation.ts`, `/threat-intelligence`, `/mitre`, `/knowledge`, `ProvenanceLifecycleBadges`, Phase 2 pivot links; Day 56 reconciliation (`domain`/`total_chunks`, `ti_*` flags, `fetchMitreTechniqueByIdProvisional`, filter/sort URL state), `day56-week8-reconciliation-security.test.tsx`, `50/50` Jest (`517/517`), `tsc`, `eslint`, `next build` (`18/18`), & `35` Edge CDP viewport checks recorded in [day56_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_shreyash_implementation_report.md) | **Reported Ready** *(Frontend suite & Edge CDP verified in Shreyash's Day 56 report; not independently re-executed by DJ in this backend pass)* |
-
----
-
-## 7. Integrated Backend Architecture
-
-- **Acyclic Layering Preserved & Tested (`ACYCLIC_OK=1` across 3 import orders):** `app.core` (`config.py`, `threat_sanitization.py`) → `app.mitre` → `app.threat_intelligence` → `app.knowledge` → `app.api.v1.endpoints` (lazy `TYPE_CHECKING` imports in `correlation.py` and method-level conversions avoid Phase 2 coupling).
-- **Zero Duplicate Core Abstractions:** Shared `KnowledgeIngestionService`, single `QdrantKnowledgeStore` wrapping `qdrant_service`, single `chunk_knowledge_document`, single `MitreAttackKnowledgeBase`, single `evaluate_retrieved_chunk_operational_eligibility`, single iterative `find_forbidden_knowledge_key`, and single `safe_json_loads` / `validate_json_nesting_depth`.
-
----
-
-## 8. TI Source and IOC Contract Verification
-
-- Verified `APPROVED_TI_SOURCE_INVENTORY` across `mitre_attack`, `ioc_feed`, `observable_reputation`, and `threat_report_playbook`, keeping all external network sources `UNCONFIGURED` / `DISABLED_BY_DEFAULT`.
-- Verified lossless IOC normalization (`ip`, `domain`, `url`, `file_hash` `md5`/`sha1`/`sha256`, `cve`, `email`), private/loopback/link-local/reserved IP conservative downgrade (`reserved_guard_applied=True`), rejected boolean/non-finite/out-of-range confidence, strict `UNKNOWN -> confidence=None` invariant, mixed-batch quarantine without sibling corruption, and duplicate SHA-256 batch replay guards.
-
----
-
-## 9. MITRE ATT&CK Validation
-
-- Verified offline `MitreAttackKnowledgeBase` across all `14` Enterprise tactics (`TA0001`–`TA0043`) and loaded technique/sub-technique corpus (`100%` alignment with AutoSOC's loaded 40 curated Sigma rules).
-- Verified STIX 2.1 bundle size limits (`MAX_MITRE_BUNDLE_BYTES = 10 MiB`), object limits (`20,000`), bounded nesting depth (`max_depth=32` enforced in `ingest_stix_bundle` and `StagedTIIngestionPipeline._parse_and_hash_mitre_payload`), orphan/malformed object quarantine, `REQ-OUTPUT-004` hallucinated ID rejection (`T9999`), and historical isolation of revoked IDs (`T1994`–`T1996`).
-
----
-
-## 10. Curated Threat Report and Playbook Security
-
-- Verified `CuratedPlaybookCorpusService` (`list_playbooks`, `ingest_playbooks`) with deterministic Markdown canonicalization, SHA-256 preservation, hierarchical section chunking, `<script>`/HTML/inline JS neutralization, passive shell fence wrapping (`[PASSIVE EVIDENCE BLOCK]`), prompt-injection tagging (`prompt_injection_detected=True`), strict `http(s)`/`curated://` URL enforcement, and explicit `is_untrusted_data` retention.
-
----
-
-## 11. Knowledge Document and Chunk Security
-
-- Verified `KnowledgeDocumentInput`, `chunk_knowledge_document`, `KnowledgeDocumentPersistenceRecord`, and `KnowledgeChunkReconciliationRecord` (`extra="forbid"` prohibiting raw embedding vectors in PostgreSQL rows, exact `char_end > char_start` / `chunk_sha256` / `content_sha256` invariants, deterministic UUID v5 IDs, bounded size `<= 1 MiB` & `max_chunks <= 512`).
-- Verified `verify_chunk_qdrant_payload_consistency` enforces recursive forbidden-key rejection, `source_id`/`collected_at` attribution, and vector dimension parity prior to upsert.
-
----
-
-## 12. Qdrant Payload and Retrieval Security
-
-- Verified all `13` keys in `FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS` (`raw_payload`, `raw_event`, `api_key`, `apikey`, `secret`, `secret_key`, `token`, `access_token`, `refresh_token`, `password`, `credentials`, `authorization`, `private_key`) are blocked iteratively across arbitrary `dict`, `list`, `tuple`, `set`, and `frozenset` combinations at ingestion, upsert, post-search retrieval, audit security assessment, correlation, and SQL DTO validation.
-- Verified `RAGRetrievalService` fails closed across `DISABLED`, `UNCONFIGURED`, `INVALID_QUERY`, `TIMEOUT` (`504`), `UNAVAILABLE` (`503`), and `ERROR` (`500` on poisoned payload without secret leakage in response or `caplog`).
-
----
-
-## 13. Lifecycle, Trust and Operational Eligibility
-
-- Verified strict separation across all layers:
-  1. **Lifecycle (`is_expired`, `revoked`, UTC timestamps):** `is_expired=None` or `revoked=None` never defaults to `False`, and `revoked` is never inferred from `expires_at` (`test_central_legacy_revocation_preservation_without_expiry_inference`). Expired/revoked/invalid-timestamp entries stay `is_lifecycle_active=False`.
-  2. **Trust (`is_untrusted_data`, `TrustClassificationEnum`):** Untrusted external feeds (`True`), unknown (`None`), and curated non-untrusted (`False`) remain distinct.
-  3. **Operational Eligibility:** Shared `evaluate_retrieved_chunk_operational_eligibility` and `evaluate_observation_operational_eligibility` require explicit `is_expired is False and revoked is False and is_untrusted_data is False`, valid lifecycle timestamps, non-empty provenance (`source_id`, `collected_at`), and zero blocking operational conflicts (`CONFLICTING`). Historical retrieval preserves expired/revoked/untrusted/unknown items with `is_operational_eligible=False` without promotion.
-
----
-
-## 14. Detection/Alert Correlation
-
-- Verified `ReadOnlyThreatCorrelationService` (`correlate_detection`, `correlate_alert`, `correlate_batch <= 200`) operates side-effect free (`read_only=True`, `action_taken="none_read_only"`), preserves exact IOC matches (`EXACT_IOC_MATCH`) distinct from MITRE/document/playbook overlaps (`WEAK_CONTEXTUAL_ASSOCIATION`), preserves per-source conflicting observations without arbitrary precedence (`CONFLICTING`, `effective_verdict=UNKNOWN`, `effective_confidence=None`), and quarantines invalid ATT&CK IDs cleanly.
-
----
-
-## 15. Persistence and Migration Governance
-
-- Confirmed on disk (`backend/app/db/migrations/`): strictly `12` immutable Phase 2 `.sql` files (`001_create_raw_event_envelopes.sql` .. `012_add_week7_search_and_fts_indexes.sql`). Zero `013_*` (Decision `#6` reserved) or `014_*` scripts created or executed.
-- Confirmed `Base.metadata.tables` count = `12` (zero Phase 3 ORM models registered).
-- Confirmed `TI_PERSISTENCE_ENABLED=False` default; `ApprovalGatedThreatIntelPersistenceService` and `ApprovalGatedKnowledgePersistenceService` raise `PersistenceApprovalRequiredError` unless both explicit PO approval + `014_*.sql` and flag enablement hold.
-- Verified PostgreSQL-to-Qdrant partial failure isolation (`test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze`): missing collection or 768d-vs-384d mismatch returns `reconciled=False`; simulated mid-transaction SQL failure rolls back doc/chunks atomically (`0` partial rows committed).
-
----
-
-## 16. API and OpenAPI Governance
-
-- Verified live `main.py::app.openapi()` exposes strictly `30` Phase 1–2 paths (`/api/v1/events/threat-intelligence/providers` intact; zero `/api/v1/threat-intel/*`, `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, or `/api/v1/knowledge/*` paths mounted).
-- Verified isolated routers (`build_unmounted_threat_intelligence_router`, `build_unmounted_mitre_router`, `build_unmounted_knowledge_router`) enforce `READ_ACCESS_ROLES` / `ANALYST_OR_HIGHER_ROLES` RBAC (`401`/`403`), rate limits (`429`), strict allowlists & reconciled sort fields (`created_at`, `total_chunks`, `severity`) with `422` rejection of invalid types/bounds, `405` on mutating HTTP verbs, `404` missing records, `503` disabled/unavailable, `504` timeouts, and secret-free `500` responses on malformed stored payloads.
-- Verified all security & phase flags (`Settings(_env_file=None)`): `TI_ENABLED=False`, `TI_FEED_INGESTION_ENABLED=False`, `TI_PERSISTENCE_ENABLED=False`, `KNOWLEDGE_RAG_ENABLED=False`, `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"`, `LLM_ENABLED=False`, `SIGMA_DETECTION_ENABLED=False`, `WEEK7_ALERT_ORCHESTRATION_ENABLED=False`, `AUTH_ENFORCE_EVENT_ROUTES=False`.
-
----
-
-## 17. Adversarial Security Verification
-
-Day 56 directly calibrated and passed all Task C attack classes across [test_day56_week8_security_calibration.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day56_week8_security_calibration.py) and existing Week 8 suites (`114/114` passed):
-- **Found & Remediated on Day 56:** `sanitize_untrusted_threat_text` previously flagged `\u202e`/`\u200b`/`\ufeff` via `control_chars_stripped=True` without stripping them from output; patched and verified zero Bidi/zero-width retention.
-- **Found & Remediated on Day 56:** Deep JSON nesting (`> 32` levels on JSON feeds/STIX, `> 64` levels on `find_forbidden_knowledge_key`) and `NaN`/`Infinity` JSON constants previously risked Python `RecursionError` or non-finite float parsing in feed/STIX parsers; hardened iteratively and verified up to `1,200` nested levels cleanly without `RecursionError`.
-- Confirmed credential URLs, Bearer tokens, API keys, HTML/script tags, inline event handlers, shell substitution syntax, invalid observables/timestamps, bool/NaN/Inf/out-of-range confidences, oversized payloads, duplicate replay, pagination abuse, and PG/Qdrant split failures all fail closed cleanly.
-
----
-
-## 18. Backend Regression Results *(Observed After Final Code Edits)*
-
-| Check | Exact Command (under `backend\`) | Mode (Offline / Mocked / Live) | Exit | Passed | Failed | Skipped | Warnings | Duration |
-|---|---|---|---:|---:|---:|---:|---:|---|
-| Python Compilation | `.\.venv\Scripts\python.exe -m compileall -q app tests` | Offline | `0` | — | 0 | — | 0 | `< 5s` |
-| Acyclic Imports (`3` orders) | Python import checks (`core`/`mitre`/`TI`/`knowledge`/`Phase2`) | Offline | `0` | `3/3` | 0 | — | 0 | `< 3s` |
-| Day 56 Security Calibration | `.\.venv\Scripts\python.exe -m pytest tests/test_day56_week8_security_calibration.py -v --tb=short` | Offline + mocked PG/Qdrant | `0` | `3` | `0` | `0` | `0` | `17.73s` |
-| Combined Week 8 (`10` files, Days 50–56) | `.\.venv\Scripts\python.exe -m pytest tests/test_day50_51_knowledge_ti_contracts.py tests/test_day50_51_ioc_mitre_knowledge.py tests/test_day50_51_central_integration_contracts.py tests/test_day52_53_ti_mitre_knowledge_diagnostics.py tests/test_day52_53_playbook_rag_security.py tests/test_day52_53_central_integration.py tests/test_day54_55_persistence_readiness_and_knowledge_api.py tests/test_day54_55_correlation_lifecycle_security.py tests/test_day54_55_central_integration.py tests/test_day56_week8_security_calibration.py -v -rs --tb=short` | Offline/Mocked + Live Qdrant (`127.0.0.1:6333`, fixture vectors) | `0` | `114` | `0` | `0` | `60` | `59.35s` |
-| Day 9–15 + Phase 2 Targeted (`22` files) | `.\.venv\Scripts\python.exe -m pytest tests/test_enrichment.py tests/test_enrichment_foundation.py tests/test_threat_intelligence_day10.py tests/test_ti_provider_contract.py tests/test_ti_reliability_day11.py tests/test_day15_ti_reliability.py tests/test_normalization.py tests/test_normalization_foundation.py tests/test_phase2_kafka_and_migration_day23.py tests/test_day28_detection_rules.py tests/test_day36_detection_results_foundation.py tests/test_day36_feature_sigma_foundation.py tests/test_day38_sigma_config_loader_factory.py tests/test_day38_sigma_unified_evaluation.py tests/test_day39_detection_results_sigma_api.py tests/test_day40_sigma_runtime_activation.py tests/test_day42_week6_verification.py tests/test_day44_detection_to_alert_security.py tests/test_day46_alert_pipeline_security_audit.py tests/test_day47_incident_auth_search_conservation_security.py tests/test_day48_49_phase2_closure_verification.py tests/test_day48_49_phase2_security_closure.py -q -rs --tb=short` | Mixed Live Postgres/Redis/Kafka + Mocked/Unit | `0` | `265` | `0` | `0` | `0` | `306.75s` |
-| **Full Backend Suite** | `.\.venv\Scripts\python.exe -m pytest tests -q -rs --tb=short` | Full Suite (Live PG/Redis/Kafka/Qdrant + Unit/Mocked) | pytest fail (`1` failed) | **`1125`** | **`1`** | **`0`** | **`60`** | **`986.40s` (`0:16:26`)** |
-| Day 41 Standalone Comparison | `.\.venv\Scripts\python.exe -m pytest tests/test_day41_concurrency_hardening.py -v -rs --tb=short` | Live Postgres/Redis/Kafka | `0` | **`7`** | **`0`** | **`0`** | `0` | `53.08s` |
-
-*(All `60` warnings across Week 8 runs are upstream `httpx._content.py:204` `DeprecationWarning` emitted inside pinned `qdrant-client==1.6.2`.)*  
-*(Note: Frontend Jest/Next build/Edge CDP checks were not independently re-executed in DJ's backend verification pass; in the shared worktree, Shreyash's [day56_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_shreyash_implementation_report.md) records post-edit `npx tsc --noEmit` (`0`), `npm run lint` (`0`), sequential mocked Jest `50/50` suites / `517/517` tests (`135.091 s`), `npm run build` (`18/18` routes), and headless Edge CDP across `12` route states / `35` viewport checks cleanly against unmounted FastAPI + offline Docker.)*
-
----
-
-## 19. Infrastructure and Live-Service Results
-
-| Service | Pre-Test Check | Post-Test Check | Mode |
+| Developer | Reported / Inspected Week 8 Scope | Author-Reported Baseline | Central Integration Verification (`integration/day56 @ 878bc90`) |
 |---|---|---|---|
-| **PostgreSQL** (`verify.py`) | `OK (217.76ms)` | `OK (93.99ms)` | Live Docker |
-| **Redis** (`verify.py`) | `OK (1.61ms)` | `OK (1.51ms)` | Live Docker |
-| **Qdrant** (`verify.py`) | `OK (24.32ms)` | `OK (17.42ms)` | Live Docker |
-| **Kafka** (`verify.py`) | `OK (7.8ms)` | `OK (3.87ms)` | Live Docker |
-| **Host Ollama** (`http://127.0.0.1:11434/api/tags`) | Timed out (`TimeoutError` / `OLLAMA_UNREACHABLE=1`) | Not retried per §E | Blocked External Environment |
-| **`git diff --check`** | Exit `0` | Exit `0` | Workspace Git |
+| **DJ** *(Backend Arch, DB/Qdrant, Central Integration)* | `feed_contracts.py`, `app/knowledge/{contracts,embeddings,chunker,storage,ingestion,retrieval,persistence}.py`, `mitre/knowledge_adapter.py`, `threat_intelligence/persistence.py`, unmounted Day 55 routers (`_phase3_common`, `threat_intelligence`, `mitre`, `knowledge`), `initial-data-model.md`, Day 56 sort allowlist reconciliation (`created_at`, `total_chunks`), Bidi/JSON nesting/`NaN` hardening, PG/Qdrant failure-isolation calibration | Recorded inside `day56_week8_integration_report.md` (`e531bf0`, no separate `day56_dj_implementation_report.md`) atop `0b94258`; reported `114` Week 8, `265` targeted, `1,125 passed / 1 failed` (`test_day41_*`), `7/7` Day 41 standalone | **Backend Code & Tests Reproduced & Passed** (`265/265` targeted, `7/7` Day 41, `1,131/1,131` full suite); `013`/`014+` DDL & route mounting remain approval-gated; live Ollama unreachable (`BLOCKED`) |
+| **Pranjal** *(TI, IOC Processing, MITRE, Security QA)* | `threat_sanitization.py`, `mitre/{contracts,knowledge}.py`, `threat_intelligence/{knowledge_contracts,feed_adapter,staged_ingestion,playbook_contracts,correlation,ioc_lifecycle}.py`, 26-vector adversarial & stress calibration, `REQ-OUTPUT-004` ATT&CK matrix, lifecycle/trust/conflict registry, Bidi stripping & `MAX_PAYLOAD_NESTING_DEPTH = 64` | [day56_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_pranjal_implementation_report.md) (`ae37da8`, `feature/pranjal/day56`); reported `116` Week 8, `247` (`20` files), `1,128/1,128` full suite | **Backend Code & Calibration Matrix Reproduced & Passed** within unified `8/8` Day 56 tests (`9.67s`) and `119/119` Week 8 tests (`45.41s`); Task H probe metrics quoted from Pranjal's report cleanly |
+| **Shreyash** *(Frontend, Next.js DTOs, TI/MITRE/Knowledge UI)* | `types/index.ts`, `lib/api.ts`, `phase3-navigation.ts`, `/threat-intelligence`, `/mitre`, `/knowledge`, `ProvenanceLifecycleBadges`, Phase 2 cross-route deep links, `KnowledgeDocumentSortField` (`domain`, `total_chunks`), `ti_*` flags, `fetchMitreTechniqueByIdProvisional`, TI/MITRE/Knowledge filter+URL controls, `day56-week8-reconciliation-security.test.tsx` | [day56_shreyash_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_shreyash_implementation_report.md) (`e531bf0`); reported `tsc` `0`, `lint` `0`, Jest `50/50` (`517/517`, mocked), `next build` `18/18`, and Edge CDP `35` viewport checks (offline Docker, Chrome ENOENT) | **Static, Build & Mocked Jest Reproduced & Passed** (`tsc` `0`, `lint` `0`, Jest `50/50` / `517/517` in `118.975s`, `next build` `18/18`). **Live browser CDP NOT reproduced in central pass** due to Chrome DevTools `DevToolsActivePort ENOENT` (`D56-20`); Edge CDP results remain attributed solely to Shreyash's report |
 
 ---
 
-## 20. Qdrant Cleanup and Data Isolation
+## 5. Integrated Architecture Verification
 
-- Pre-test `GET http://127.0.0.1:6333/collections` → `{"result":{"collections":[]},"status":"ok"}`.
-- Post-test `GET http://127.0.0.1:6333/collections` → `{"result":{"collections":[]},"status":"ok"}`.
-- All live Qdrant Week 8 tests ran exclusively inside isolated ephemeral collections (`autosoc_day51_*`, `autosoc_day53_*`, `autosoc_pranjal_day53_*`, `autosoc_pranjal_day54_55_*`, `autosoc_day54_test_*`), deleted cleanly in `finally` blocks leaving zero lingering vectors or collections.
-
----
-
-## 21. External Dependencies and Environment Limitations
-
-1. **Ollama Unreachable (`BLOCKED_EXTERNAL_DEPENDENCY`):** Host Ollama (`127.0.0.1:11434/api/tags`) timed out in one read-only probe; `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"`. All neural embedding tests are therefore mocked/fixture-only (`DeterministicFixtureEmbeddingAdapter` / mocked `httpx`), never live model inference.
-2. **External Threat Feeds Unconfigured:** Live VT, AbuseIPDB, OTX, MISP, and TAXII feeds stay disabled (`TI_ENABLED=False`, `TI_FEED_INGESTION_ENABLED=False`).
-3. **Browser MCP / Chrome DevTools Note:** Prior Day 54–55 integration recorded Chrome remote debugging port missing (`DevToolsActivePort` ENOENT), mitigated via Edge CDP fallback (not re-run on Day 56 backend closeout).
-
----
-
-## 22. Phase 2 Regression and Inherited Limitations
-
-- **`test_day41_pg_concurrent_duplicates_and_rollback_isolation` (`INHERITED_PHASE2_LIMITATION`):**
-  - Failed inside the Day 56 `1,126`-test full run (`assert 0 == 2` at `tests/test_day41_concurrency_hardening.py:518`, captured stdout confirming `possible_duplicate=True` won the Postgres raw insert ahead of the Redis-winner coroutine).
-  - Passed **`7/7` (`53.08s`)** when re-run standalone immediately afterward.
-  - Compares symmetrically with Day 54–55 evidence (`Pranjal`: failed in full run, `7/7` standalone; `Central`: passed in full run, reproduced `1 failed, 6 passed` standalone). Phase 2 files (`app/events`, `app/detection`, `test_day41_*`) were left untouched per §B/§G.
-- **Cold `uvicorn` Startup Postgres Timeout Warning (`INT54-23`, `REQUIRES_FURTHER_INVESTIGATION`):** Recorded in Day 52–55 central runs (`PostgreSQL startup check degraded`); `backend/verify.py` and functional PG tests pass consistently, left untouched in Phase 2 `app/db/session.py` / `app/core/lifespan.py`.
-- All targeted Day 9–15 + Phase 2 security/normalization/Sigma/alert/incident closure checks (`265/265`) passed cleanly with zero regressions.
+Verified directly across `backend/app/` and `frontend/src/` on `integration/day56` (`878bc90`):
+- **Acyclic Layering (`3/3` Python import orders passed cleanly):**
+  - Order 1: `app.core.threat_sanitization -> app.mitre -> app.threat_intelligence -> app.knowledge` (`ORDER1_OK`)
+  - Order 2: `app.knowledge -> app.threat_intelligence -> app.mitre -> app.core.threat_sanitization` (`ORDER2_OK`)
+  - Order 3: `app.api.v1.endpoints.{threat_intelligence, mitre, knowledge} -> main` (`ORDER3_OK`)
+- **Zero Duplicate Abstractions After Conflict Merge:**
+  - Single shared Bidi/zero-width & C0/C1 binary cleaner `_strip_control_and_bidi_chars` in [threat_sanitization.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/threat_sanitization.py#L183-L192).
+  - Single shared cycle-safe iterative container scanner `_scan_containers_for_forbidden_keys_or_depth` (`seen: set[int]`, sentinel `"__excessive_nesting_depth__"`) backing `find_forbidden_knowledge_key`, `contains_forbidden_knowledge_keys`, `exceeds_max_nesting_depth`, `validate_json_nesting_depth`, `safe_json_loads`, and `schemas.py:contains_forbidden_ti_keys`.
+  - Single `MitreAttackKnowledgeBase` + `MitreToKnowledgeAdapter`, single `QdrantKnowledgeStore` wrapping `QdrantService`, single `KnowledgeIngestionService`, single `evaluate_retrieved_chunk_operational_eligibility`, and single `ReadOnlyThreatCorrelationService`.
+- **Canonical Endpoint Prefix Parity:** Zero `/api/v1/threat-intel/*` routes or client calls anywhere in backend routers or frontend `src/lib/api.ts`; strictly `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, and `/api/v1/knowledge/*` (all unmounted pending approval, leaving `main.app.openapi()` at `30` routes).
 
 ---
 
-## 23. Cross-Developer Contract Reconciliation
+## 6. Backend/Frontend Contract Reconciliation
 
-Reconciled across DJ, Pranjal, and Shreyash reports and actual integrated files (`0b94258` + Day 56 fixes):
-- **IOC Sort Allowlists:** Aligned `"created_at"` between `frontend/src/types/index.ts` / `api.ts` and `ALLOWED_TI_IOC_SORT_FIELDS` (`threat_intelligence/persistence.py`, PG SQL `sort_column_map`, and in-memory sorting); Shreyash also wired `severity` sort/badges and `exclude_expired`/`exclude_revoked`/`exclude_untrusted` UI/URL controls in his Day 56 pass.
-- **Knowledge Document Sort Allowlists:** Aligned `"total_chunks"` (`knowledge/persistence.py`, PG SQL, in-memory repo, and `ReadOnlyKnowledgeService`) alongside `"domain"` in Shreyash's Day 56 `KnowledgeDocumentSortField` / `VALID_KNOWLEDGE_DOC_SORT_FIELDS` update (`collected_at | ingested_at | title | domain | total_chunks`), matching backend `ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS` 1:1.
-- **DTOs & Query Keys:** Confirmed exact parity on `IOCListResponse`, `IOCDetailDTO`, `ThreatIntelSourcesListResponse` (including `ti_enabled`, `ti_feed_ingestion_enabled`, `ti_persistence_enabled`), `MitreTacticsListResponse`, `MitreTechniquesListResponse` (including `include_deprecated`, `exclude_revoked`, and `GET /api/v1/mitre/techniques/{technique_id}`), `KnowledgeCollectionsOverview`, `KnowledgeDocumentListResponse`, `KnowledgeDocumentReadDTO` (carrying `KnowledgeChunkReconciliationRecord` without `score`/`text`), `RAGRetrievalResult`, `source`/`source_id`, `subtechnique_id`/`sub_technique_id`, `exclude_expired`, `exclude_revoked`, and `exclude_untrusted`. *(Note: PG SQL `knowledge_documents` queries filter SQL-owned columns cleanly; tag/MITRE/IOC chunk-payload filtering on Knowledge docs applies in-memory/Qdrant until Qdrant-backed metadata search is composed in Week 9.)*
+Directly verified across [types/index.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/types/index.ts), [lib/api.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/lib/api.ts), [phase3-navigation.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/navigation/phase3-navigation.ts), [threat_intelligence/persistence.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/persistence.py), [knowledge/persistence.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/persistence.py), and unmounted routers ([threat_intelligence.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/api/v1/endpoints/threat_intelligence.py), [mitre.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/api/v1/endpoints/mitre.py), [knowledge.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/api/v1/endpoints/knowledge.py)):
+
+| Surface / Contract | Backend (`878bc90`) | Frontend (`878bc90`) | Reconciliation Result |
+|---|---|---|---|
+| **TI IOC Sort Allowlist** | `ALLOWED_TI_IOC_SORT_FIELDS`: `last_seen`, `first_seen`, `confidence`, `canonical_value`, `severity`, `created_at` | `VALID_TI_IOC_SORT_FIELDS` (`api.ts:5641`): identical 6 fields | **Exact 1:1 Match** (`D56-10` fixed) |
+| **TI Sources Status Envelope** | `ThreatIntelSourcesListResponse`: optional `ti_enabled`, `ti_feed_ingestion_enabled`, `ti_persistence_enabled` | `ThreatIntelSourcesResult` & `KnowledgeSourceStatusPanel` read-only badges | **Exact Match** — absent booleans stay omitted cleanly (`D56-11`) |
+| **TI Query Filters** | `_ALLOWED_IOC_QUERY_KEYS`: `ioc_type`, `source`/`source_id` XOR, `verdict`, `mitre_technique`, `search`, `exclude_expired`, `exclude_revoked`, `exclude_untrusted`, `sort_by`, `sort_order`, `limit`, `offset` | `ThreatIntelUrlState` & `ThreatIntelDashboard` controls + URL sync | **Exact 1:1 Match** |
+| **MITRE Technique Endpoints** | `GET /api/v1/mitre/tactics`, `/techniques` (`tactic`, `technique_id`, `sub_technique_id`/`subtechnique_id`, `search`, `include_subtechniques`, `include_deprecated`, `exclude_revoked`, `source_version`), `/techniques/{technique_id}` | `fetchMitreTechniqueByIdProvisional`, `MitreUrlState`, `MitreExplorerDashboard` (`404`/`501` -> `{ supported: false, technique: null }`, bounded list fallback) | **Exact 1:1 Match** (`@provisional` preserved, `D56-12`) |
+| **Knowledge Docs Sort Allowlist** | `ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS`: `collected_at`, `ingested_at`, `title`, `domain`, `total_chunks` | `VALID_KNOWLEDGE_DOC_SORT_FIELDS` (`api.ts:7458`) & `KnowledgeDocumentSortField` | **Exact 1:1 Match** (`D56-10` fixed) |
+| **Knowledge Docs Filters & Detail** | `domain`, `source_id`, `mitre_technique`, `mitre_tactic`, `ioc_ref`, `search`, `exclude_expired`, `exclude_revoked`, `exclude_untrusted`, `KnowledgeChunkReconciliationRecord` (no raw score/text) | `KnowledgeUrlState`, `KnowledgeExplorerDashboard`, `KnowledgeDocumentDetailPanel` | **Aligned** *(Note `D56-25`: PG SQL `knowledge_documents` filters SQL-owned columns until Week 9 Qdrant chunk composition)* |
+| **Operational Eligibility Fallback** | `evaluate_retrieved_chunk_operational_eligibility` (`is_expired is False and revoked is False and is_untrusted_data is False` + timestamps + attribution) | `resolveConservativeOperationalEligibility` (`api.ts:5953`): identical strict fail-closed predicate, overrides conflicting `true` | **Exact Fail-Closed Parity** (`D56-01`, `D56-02`) |
 
 ---
 
-## 24. Limitation-to-Test Traceability Matrix
+## 7. IOC, Lifecycle, Trust and Eligibility Verification
 
-| Limitation ID | Original Source / Report | Description | Affected Component | Test or Verification Command | Observed Result | Evidence Location | Classification | Remaining Action | Owner |
+Verified directly across [knowledge_contracts.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/knowledge_contracts.py), [ioc_lifecycle.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/ioc_lifecycle.py), [correlation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/correlation.py), and [threat_sanitization.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/threat_sanitization.py):
+- **Separate Three-Layer Semantics Enforced End-to-End:**
+  1. **Lifecycle (`is_expired`, `revoked`, UTC timestamps):** Omitted `revoked` stays `None` (`MISSING_REVOCATION_METADATA`) and is **never** inferred as `False` from `expires_at` (`D56-02`); invalid/non-UTC or contradictory timestamps (`last_seen < first_seen`) fail closed (`is_lifecycle_active = False`).
+  2. **Trust (`is_untrusted_data`, `TrustClassificationEnum`):** External feeds (`is_untrusted_data=True`), unknown (`None`), and curated trusted provenance (`False`) stay distinct across TI, Qdrant contracts, persistence DTOs, and frontend badges (`ProvenanceLifecycleBadges`).
+  3. **Operational Eligibility:** Strictly requires `is_expired == False AND revoked == False AND is_untrusted_data == False AND valid timestamps AND non-empty source attribution AND zero blocking operational conflicts`. Historical/revoked/expired/untrusted/unknown entries remain retrievable when explicitly queried historically with `is_operationally_eligible = False` (never promoted).
+- **Normalization & Multi-Source Conflict Preservation:** IPv4/IPv6 (including RFC 1918, loopback, link-local, CGNAT, ULA, and IPv4-mapped IPv6 such as `::ffff:10.0.0.1`, `::ffff:127.0.0.1`, `::ffff:169.254.169.254`, `::ffff:203.0.113.10`, `::ffff:8.8.8.8`) classify `is_private_or_reserved=True` and downgrade verdict to `UNKNOWN` with `confidence=None`; conflicting multi-source claims retain every source observation, surface `CONFLICTING` (even when `active_obs` is empty), hold `effective_verdict=UNKNOWN` with `confidence=None`, cap provenance merges at `32`, and cap observations per IOC at `MAX_OBSERVATIONS_PER_IOC = 64`.
+- **Read-Only Guarantee:** `ReadOnlyThreatCorrelationService` (`read_only=True`, `action_taken="none_read_only"`) performs zero DB/Qdrant writes, zero alert/detection mutations, zero incident creation, and zero severity overrides.
+
+---
+
+## 8. MITRE and STIX Verification
+
+Verified directly via `test_day56_req_output_004_mitre_attack_comprehensive_matrix` and `test_day56_adversarial_bidi_zero_width_non_finite_confidence_and_json_depth_bombs` inside the `119/119` Week 8 run:
+- **Authoritative Baseline:** `64` Enterprise techniques/sub-techniques across `14` Enterprise tactics (`TA0001`–`TA0043`) aligned with AutoSOC's loaded 40-rule Sigma catalog.
+- **`REQ-OUTPUT-004` Strict Enforcement:**
+  - Enforces `TAxxxx` (tactics), `Txxxx` (techniques), and `Txxxx.xxx` (sub-techniques) across `MitreAttackKnowledgeBase`, playbooks (`CuratedPlaybookCorpusService`), IOC ingestion (`reject_unknown_mitre=True`), correlation (`rejected_mitre_ids`), and unmounted MITRE endpoints.
+  - Rejects invalid prefixes (`X1059`, `S0001`, `M1013`, `AML.T0001`, `TB0001`), malformed formats (`T123`, `T12345`, `T1059.1`, `T1059.0001`, `TA0002` in technique slot, `T1059..001`), unknown IDs (`T9999`, `T1059.999`, `T8888.001`, `TA0099`), mismatched `parent_technique_id` on `MitreTechniqueRecord`, and orphan STIX sub-techniques (`T9876.001` quarantined cleanly under `strict_parent_check=True`).
+- **STIX 2.1 Parser Bounds:** `MAX_MITRE_BUNDLE_BYTES = 10 MiB`, `MAX_MITRE_STIX_OBJECTS = 20_000`, `safe_json_loads` / `validate_json_nesting_depth` (`max_depth = 32`, rejecting `NaN`/`Infinity` and `40`/`1,200`-level nesting bombs without `RecursionError`) wired across both `MitreAttackKnowledgeBase.ingest_stix_bundle` and `StagedTIIngestionPipeline._parse_and_hash_mitre_payload`.
+
+---
+
+## 9. Knowledge and Qdrant Security
+
+Verified directly across [knowledge/contracts.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/contracts.py), [knowledge/storage.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/storage.py), [knowledge/persistence.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/persistence.py), and live isolated Qdrant tests:
+- **13 Forbidden Keys Enforced Iteratively:** `raw_payload`, `raw_event`, `api_key`, `apikey`, `secret`, `secret_key`, `token`, `access_token`, `refresh_token`, `password`, `credentials`, `authorization`, and `private_key` are blocked iteratively (`MAX_FORBIDDEN_KEY_SCAN_DEPTH = 64`, cycle-safe) across `dict`, `list`, `tuple`, `set`, and `frozenset` in ingestion, upsert, post-search retrieval, audit assessment, correlation, and SQL DTO validation.
+- **No Raw Embeddings or Telemetry in PostgreSQL:** `KnowledgeChunkReconciliationRecord` uses `extra="forbid"`, validates `char_end > char_start` and SHA-256 digests, and stores reconciliation metadata only (`collection_name`, `vector_size`, `embedding_provider`, `qdrant_sync_status`).
+- **PostgreSQL-to-Qdrant Partial Failure Isolation (`test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze`):** Missing Qdrant collection or vector dimension mismatch (`768` vs `384`) forces `reconciled=False` with warnings; simulated SQL chunk-write failure rolls back both `knowledge_documents` and `knowledge_document_chunks` atomically (`0` partial rows committed).
+- **Qdrant Live Hygiene:** Pre-test and post-test `GET http://127.0.0.1:6333/collections` confirmed `{"result":{"collections":[]},"status":"ok"}` (`7` ephemeral fixture-vector Qdrant integration tests inside the `119`-test Week 8 run created and dropped only their own temporary collections cleanly).
+
+---
+
+## 10. Adversarial Security Verification
+
+All `26` Task C adversarial/stress classes are verified across [test_day56_week8_security_calibration.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day56_week8_security_calibration.py) (`8/8`), combined Week 8 (`119/119`), and [day56-week8-reconciliation-security.test.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/__tests__/day56-week8-reconciliation-security.test.tsx) (`5/5` mocked frontend):
+- Credentialed URLs (`#1`, `#15`), Bearer tokens (`#2`), API keys (`#3`), `<script>`/HTML/event handlers (`#4`), shell command fences (`#5` -> `[PASSIVE EVIDENCE BLOCK]`), prompt-injection phrases in IOC comments (`#6`) and playbooks (`#7`), NUL/C0/C1 control bytes (`#8`), Unicode Bidi `\u202e`/`\u2066` & zero-width `\u200b`/`\ufeff` (`#9` — stripped in `sanitize_untrusted_threat_text` & rejected in IOC/query validators), malformed IPv4/IPv6 (`#10`), IPv4-mapped IPv6 (`#11`), private/reserved/loopback/link-local/CGNAT IPs (`#12`), malformed domains (`#13`), dangerous schemes `javascript:`/`vbscript:`/`data:`/`file:`/`ftp:`/`gopher:` (`#14`), malformed hashes (`#16`), invalid/non-UTC timestamps (`#17`), `bool`/`NaN`/`Inf`/`-Inf`/out-of-range confidences including raw JSON `NaN` (`#18`), oversized feed batches `>1,000` / `>1 MiB` (`#19`), oversized playbooks/STIX bundles (`#20`), excessive JSON nesting `40`–`1,264` levels with `0` `RecursionError`s (`#21`), duplicate feed replay (`#22`), mixed valid/invalid batch isolation (`#23`), multi-page pagination (`#24`), contradictory cross-source verdicts (`#25`), and provenance cap `32` + observation cap `64` (`#26`), plus zero secret leakage across diagnostics or `caplog`.
+
+---
+
+## 11. Frontend and Browser Verification
+
+### Executed Directly in Central Integration (`integration/day56 @ 878bc90`)
+- **`npx tsc --noEmit`** *(under `frontend\`)*: Exit `0` (`0` errors)
+- **`npm run lint`** *(ESLint)*: Exit `0` (`0` errors, `0` warnings)
+- **`npx jest --runInBand --no-cache`**: Exit `0` — **`50 / 50` test suites passed; `517 / 517` tests passed; `0` failed, `0` skipped** (`118.975 s`, mocked `ApiClient`/`fetch` transport). *(Observed console notice: pre-existing React `act(...)` warning from `PipelineStatsPanel` inside `src/__tests__/day36-week6-readiness.test.tsx`; all assertions passed.)*
+- **`npm run build`** *(Next.js `16.4.6` Turbopack)*: Exit `0` — compiled in `5.8s`, TypeScript check in `16.6s`, **`18 / 18` static pages** generated cleanly (`1185 ms`).
+- **Central Browser Verification Probe (`browser` subagent):** Attempted live Chrome DevTools check against locally running `uvicorn` (`127.0.0.1:8000`) + `next start` (`127.0.0.1:3000`); **BLOCKED** immediately on `mcp_chrome_devtools_list_pages` (`Could not find DevToolsActivePort for chrome at C:\Users\ASUS Vivobook\AppData\Local\Google\Chrome\User Data\DevToolsActivePort`, `ENOENT`). Both temporary server daemons (`uvicorn` and `next start`) were terminated cleanly afterward. Thus live interactive browser traversal was **NOT reproduced** in this central pass.
+
+### Attributed Strictly to Shreyash's Day 56 Report *(Not Independently Re-Executed Here)*
+- Per [day56_shreyash_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_shreyash_implementation_report.md) (`§11`, `§15`), on Shreyash's workstation (where Chrome DevTools was similarly unavailable and Docker Desktop was offline), headless Microsoft Edge (`Edg/158.0.4370.61`) CDP against unmodified `uvicorn` + `next start` checked `12` route states and `35` viewport measurements (`1440x900`, `1024x768`, `768x1024`, `390x844`, `360x800`), reporting `0` runtime exceptions, `0` console errors, `0` horizontal overflow, `0` `/api/v1/threat-intel/*` calls, honest `404` pending Phase 3 UI states, and an idempotent duplicate GET on `/knowledge?documentId=doc-demo` (`D56-21`, verified at source lines [knowledge-explorer-dashboard.tsx:355-394](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/knowledge/knowledge-explorer-dashboard.tsx#L355-L394)).
+
+---
+
+## 12. Backend Regression Results *(Task 2 Evidence Reconciliation)*
+
+### Central Integrated Execution (`integration/day56 @ 878bc90`, Under `backend\.venv`)
+
+| Check | Exact Command *(under `backend\`)* | Mode | Exit | Result | Duration |
+|---|---|---|---|---|---|
+| Bytecode Compile | `.\.venv\Scripts\python.exe -m compileall -q app tests` | Offline | `0` | Clean compilation | `< 3s` |
+| Day 56 Merged Calibration | `.\.venv\Scripts\python.exe -m pytest tests/test_day56_week8_security_calibration.py -v -rs --tb=short` | Offline + mocked PG/Qdrant | `0` | **`8 passed, 0 failed, 0 skipped`** | `9.67s` |
+| Combined Week 8 (`10` files, Days 50–56) | `.\.venv\Scripts\python.exe -m pytest $w8 -q -rs --tb=short` *(all `test_day50_51_*.py`, `test_day52_53_*.py`, `test_day54_55_*.py`, `test_day56_week8_security_calibration.py`)* | Offline/Mocked (`112`) + Isolated Live Qdrant (`7`) | `0` | **`119 passed, 0 failed, 0 skipped`** *(`60` upstream `httpx` warnings)* | `45.41s` |
+| Targeted Day 9–15 + Phase 2 (`22` DJ files) | `.\.venv\Scripts\python.exe -m pytest $dj22 -q -rs --tb=short` | Mixed Live PG/Redis/Kafka + Unit | `0` | **`265 passed, 0 failed, 0 skipped`** | `262.95s` |
+| **Full Backend Suite** | `.\.venv\Scripts\python.exe -m pytest tests -q -rs --tb=short` | Full Suite (Live PG/Redis/Kafka/Qdrant + Mocked/Unit) | `0` | **`1,131 passed, 0 failed, 0 skipped`** *(`60` upstream `httpx` warnings)* | `744.64s` (`0:12:24`) |
+| Day 41 Standalone Comparison | `.\.venv\Scripts\python.exe -m pytest tests/test_day41_concurrency_hardening.py -v -rs --tb=short` | Live PG/Redis/Kafka | `0` | **`7 passed, 0 failed, 0 skipped`** | `41.64s` |
+
+*(All `60` pytest warnings are upstream `httpx._content.py:204` `DeprecationWarning` emitted by pinned `qdrant-client==1.6.2`.)*
+
+### Exact Reconciliation of Reported vs Central Counts (No Invented Numbers)
+
+| Suite Comparison | DJ *(Pre-Merge `0b94258` + 3 DJ tests)* | Pranjal *(`feature/pranjal/day56`, 5 Pranjal tests)* | Integrated *(`integration/day56 @ 878bc90`, 3 + 5 = 8 tests)* | Exact Cause of Difference |
+|---|---|---|---|---|
+| **Combined Week 8 (`10` files)** | `114` passed (`0` failed) | `116` passed (`0` failed) | **`119` passed (`0` failed)** | Baseline `0b94258` had `111` tests (`49 + 23 + 39`); DJ added `3` (`114`), Pranjal added `5` (`116`), central merge kept all `8` (`111 + 8 = 119`). |
+| **Targeted Regression** | `265` passed (`22` explicit files) | `247` passed (`20` files via `@regFiles`) | **`265` passed (`22` DJ files verified)** | Different file lists (`22` vs `20` files) from Day 9–15 + Phase 2 closure suites; both subsets have `0` failures. |
+| **Full Backend Suite** | `1,125` passed, `1` failed (`1,126` total) | `1,128` passed, `0` failed (`1,128` total) | **`1,131` passed, `0` failed (`1,131` total)** | Same `1,123` baseline tests (`+3 = 1,126`; `+5 = 1,128`; `+8 = 1,131`). The `1` failure in DJ's run was `test_day41_pg_concurrent_duplicates_and_rollback_isolation` (`assert 0 == 2`), an inherited **stochastic** Redis `SET NX` vs asyncpg `INSERT` race (`D56-08`/`D56-23`, unresolved & untouched in Phase 2). |
+| **Day 41 Standalone** | `7` passed (`53.08s`) | `7` passed (prior baseline / integrated `1,128` passed) | **`7` passed (`41.64s`)** | Confirms Day 41 passes deterministically standalone while remaining intermittently timing-sensitive under full-suite concurrency load (`D56-08`/`D56-23`). |
+
+---
+
+## 13. Infrastructure Health Results *(Task 3 Reconciliation)*
+
+- **Central Integration & Backend Workstation (`ASUS Vivobook`):**
+  - Pre-suite `backend\verify.py`: PostgreSQL `OK (1044.84ms)`, Redis `OK (26.97ms)`, Qdrant `OK (89.89ms)`, Kafka `OK (19.94ms)` (`Exit 0`).
+  - Post-suite `backend\verify.py`: PostgreSQL `OK (99.63ms)`, Redis `OK (1.11ms)`, Qdrant `OK (7.61ms)`, Kafka `OK (1.96ms)` (`Exit 0`).
+  - Qdrant pre- and post-test `GET http://127.0.0.1:6333/collections`: `{"result":{"collections":[]},"status":"ok"}`.
+  - Single host Ollama probe (`Invoke-WebRequest http://127.0.0.1:11434/api/tags -TimeoutSec 2`): timed out (`OLLAMA_UNREACHABLE`, not retried).
+- **Reconciliation vs Shreyash's Workstation:** Shreyash ran frontend browser CDP checks on a separate workstation where Docker Desktop's Linux engine pipe was offline and Chrome `DevToolsActivePort` was absent (`D56-14`, `D56-20`), whereas backend integration & test verification ran against live local Docker containers on DJ's/Pranjal's/central environments (`Postgres`, `Redis`, `Qdrant`, `Kafka` all healthy). Both environment realities are preserved cleanly without conflating mocked UI passes with live DB/vector runtime readiness.
+
+---
+
+## 14. Offline, Mocked and Live Verification Separation
+
+| Category | Exact Verified Scope | NOT Claimed as Live Proof |
+|---|---|---|
+| **Offline Unit & Contract Tests** | Sanitization, Bidi/control stripping, JSON depth/`NaN` bounds, IOC normalization, lifecycle/trust/conflict rules, `REQ-OUTPUT-004` ATT&CK matrix, playbook parsing, read-only correlation (`correlation.py`), `12` migrations/`12` ORM/`30` OpenAPI/flag checks | Does not prove live vendor HTTP, live Postgres Phase 3 DDL, or live neural retrieval quality |
+| **Mocked API / Mocked DB Tests** | Unmounted Phase 3 routers (`TestClient`), SQL mock session tests (`PostgresThreatIntelPersistenceRepository`, `PostgresKnowledgePersistenceRepository`), mocked `QdrantKnowledgeStore` partial-failure checks, mocked Ollama `httpx` tests, frontend `50/50` Jest (`517/517`) | Does not prove live unmocked HTTP Phase 3 routes (`404` in `main.app`), live Phase 3 Postgres tables, or real Ollama embeddings |
+| **Live Infrastructure (Docker)** | `verify.py` (`Postgres`, `Redis`, `Qdrant`, `Kafka`), full `1,131`-test Phase 2 DB/Redis/Kafka suite (`7/7` Day 41 standalone), `7` isolated ephemeral Qdrant collection tests using `DeterministicFixtureEmbeddingAdapter` | Qdrant tests use deterministic fixture vectors (`collections: []` after cleanup), not live Ollama neural embeddings |
+| **External / Blocked / Unmounted** | Host Ollama (`127.0.0.1:11434/api/tags` timed out), Chrome DevTools MCP (`DevToolsActivePort ENOENT`), SQL migrations `013`/`014+`, mounted Phase 3 routes, external VT/AbuseIPDB/OTX/MISP/TAXII feeds | Remains blocked/disabled/not measured (`CONDITIONALLY_READY_FOR_ACCEPTANCE`) |
+
+---
+
+## 15. Full Limitation-to-Test Traceability Matrix
+
+| ID | Owner / Source Report | Limitation / Risk | Affected Module / Endpoint | Test or Verification Command | Observed Result | Evidence Location | Final Classification | Blocks Week 8 Acceptance? | Recommended Next Action |
 |---|---|---|---|---|---|---|---|---|---|
-| `INT54-01` | DJ & Pranjal Day 54–55 | Unify operational eligibility requiring `is_expired=False`, `revoked=False`, `is_untrusted_data=False`, valid lifecycle & attribution across layers | `threat_sanitization.py`, `correlation.py`, `ioc_lifecycle.py`, `storage.py` | `pytest tests/test_day54_55_central_integration.py tests/test_day54_55_correlation_lifecycle_security.py tests/test_day54_55_persistence_readiness_and_knowledge_api.py -v` *(part of `114` Week 8 run)* | Passed (`114/114` Week 8) | [test_day54_55_central_integration.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day54_55_central_integration.py) | `FIXED_AND_VERIFIED` | None | DJ / Pranjal |
-| `INT54-02` | Pranjal Day 54–55 | Preserve legacy omitted `revoked` as `None` without inferring `False` from `expires_at` | `knowledge_contracts.py`, `ioc_lifecycle.py`, `feed_adapter.py`, `persistence.py` | `test_central_legacy_revocation_preservation_without_expiry_inference` *(part of `114` Week 8 run)* | Passed (`revoked=None` preserved cleanly) | [ioc_lifecycle.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/ioc_lifecycle.py#L549-L563) | `FIXED_AND_VERIFIED` | None | Pranjal / DJ |
-| `INT54-03` | DJ Day 54–55 (`§12`) | Frontend `is_operational_eligible` fallback previously inverted `is_untrusted_data` | `frontend/src/lib/api.ts`, `provenance-badges.tsx` | Prior Day 54–55 Central Jest `49/49` (`512/512`) *(reference baseline `0b94258`; not re-run on Day 56)* | Prior run `512/512` passed cleanly | [day54-55_integration_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_integration_report.md#L17) | `FIXED_BUT_NOT_LIVE_VERIFIED` | Re-verify live populated UI after Phase 3 route mount | Shreyash |
-| `INT54-04` | DJ vs Pranjal Day 54–55 | Reconcile unmerged Day 54–55 test counts into integrated suite | `tests/test_day54_55_*.py`, `tests/test_day56_*.py` | `pytest tests/test_day50_* ... tests/test_day56_*` | `114 passed` (`0` failed) | [task-486.log](file:///C:/Users/ACER/.gemini/antigravity/brain/bfbb23af-61ce-482c-b627-3e9c1713b7cf/.system_generated/steps/486/output.txt) | `FIXED_AND_VERIFIED` | None | Integration / DJ |
-| `INT54-05` | Pranjal & Central Day 54–55 | Stochastic Phase 2 Day 41 async Redis-vs-Postgres insert race under Kafka burst | `app/events/*`, `tests/test_day41_concurrency_hardening.py` | `pytest tests -q` AND standalone `pytest tests/test_day41_concurrency_hardening.py -v` | Failed `1/1126` (`assert 0 == 2` line 518) in full run; passed `7/7` (`53.08s`) standalone | [test_day41_concurrency_hardening.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day41_concurrency_hardening.py#L518) | `INHERITED_PHASE2_LIMITATION` | Schedule dedicated Phase 2 lock/retry fix out of Phase 3 scope | Phase 2 / DJ |
-| `INT54-06` | DJ & Pranjal Day 50–55 | Host Ollama runtime (`127.0.0.1:11434/api/tags`) unreachable | `app/core/config.py`, `app/knowledge/embeddings.py` | Single HTTP GET `http://127.0.0.1:11434/api/tags` | Timed out (`TimeoutError` / `OLLAMA_UNREACHABLE=1`) | Section 19 (`OLLAMA_UNREACHABLE=1`) | `BLOCKED_EXTERNAL_DEPENDENCY` | Install/start local Ollama & pull approved model (384d/768d) | DevOps / DJ |
-| `INT54-07` | DJ & Pranjal Day 52–55 | Live Qdrant tests use `DeterministicFixtureEmbeddingAdapter` instead of real neural embeddings | `test_day52_53_*`, `test_day54_55_*` | Combined Week 8 `pytest` + `QdrantKnowledgeStore` | `114 passed` using fixture vectors | Section 18 & 20 | `BLOCKED_EXTERNAL_DEPENDENCY` | Run live neural embedding calibration after `INT54-06` | DJ / Pranjal |
-| `INT54-08` | DJ & Pranjal Day 54–55 | Phase 3 SQL migrations `014+` and reserved `013` (`Decision #6`) unapproved / unexecuted | `backend/app/db/migrations/*.sql`, `threat_intelligence/persistence.py`, `knowledge/persistence.py` | `test_day54_migration_governance_and_approval_gates` + `test_day56_*` | `12` SQL migrations, `12` ORM tables, fail-closed verified | [initial-data-model.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/database/initial-data-model.md) | `BLOCKED_PROJECT_OWNER_APPROVAL` | Obtain Project-Owner sign-off on Decision `#6` (`013`) & `014+` | Project Owner / DJ |
-| `INT54-09` | DJ, Pranjal, Shreyash Day 54–55 | Canonical `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, `/api/v1/knowledge/*` routers remain unmounted | `app/api/v1/endpoints/*`, `app/api/v1/router.py`, `main.py` | `test_day55_main_app_openapi_remains_unmounted_at_30_routes` + `app.openapi()` check | Strictly `30` mounted routes; isolated routers pass all status checks | [router.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/api/v1/router.py) | `BLOCKED_PROJECT_OWNER_APPROVAL` | Obtain PO authorization + Decision `#6`/`#7` before mounting | Project Owner / DJ |
-| `INT54-10` | DJ Day 54–55 | Live SQL queries against Phase 3 PG tables blocked pending `014+` DDL | `threat_intelligence/persistence.py`, `knowledge/persistence.py` | `test_day54_postgres_repository_parameterized_sql_and_rollback` + `test_day56_*` | Passed parameterized SQL mock & rollback tests | [persistence.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/persistence.py) | `BLOCKED_PROJECT_OWNER_APPROVAL` | Execute live PG Phase 3 integration suite after `INT54-08` | DJ |
-| `INT54-11` | Pranjal & DJ Day 50–55 | External live TI feeds (VT, AbuseIPDB, OTX, MISP, TAXII) disabled by default | `app/core/config.py`, `staged_ingestion.py`, `feed_adapter.py` | `test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze` + `Settings(_env_file=None)` | `TI_ENABLED=False`, `TI_FEED_INGESTION_ENABLED=False` | [config.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/config.py) | `BLOCKED_PROJECT_OWNER_APPROVAL` | Configure secrets & enable opt-in flags after PO sign-off | Project Owner / Pranjal |
-| `INT54-12` | DJ & Pranjal Day 54–55 | All `13` `FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS` recursive detection across containers | `threat_sanitization.py`, `correlation.py`, `storage.py`, `api.ts` | `test_central_forbidden_payload_keys_all_13_keys_across_containers` | Passed (`13/13` keys rejected across dict/list/tuple/set/frozenset) | [threat_sanitization.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/threat_sanitization.py#L430-L462) | `FIXED_AND_VERIFIED` | None | DJ / Pranjal |
-| `INT54-13` | DJ & Pranjal Day 50–55 | Non-destructive Qdrant checks & clean ephemeral collection teardown | `knowledge/storage.py`, `test_day50_51..54_55` | Pre/post `GET http://127.0.0.1:6333/collections` | `collections: []` pre & post | Section 20 | `FIXED_AND_VERIFIED` | None | DJ |
-| `INT54-14` | Pranjal Day 54–55 | Multi-source conflicts must retain individual claims & block eligibility | `ioc_lifecycle.py`, `correlation.py` | `test_day55_multi_source_agreement_disagreement_and_duplicate_preservation` | Passed (`CONFLICTING`, `effective_verdict=UNKNOWN`) | [ioc_lifecycle.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/ioc_lifecycle.py) | `FIXED_AND_VERIFIED` | None | Pranjal |
-| `INT54-15` | Team Day 52–55 | Null/missing expiry, revocation, or trust metadata must stay `None` and fail closed | `threat_sanitization.py`, `knowledge/contracts.py`, `ioc_lifecycle.py` | `test_central_8row_unified_operational_eligibility_cross_layer_matrix` | Passed (`8/8` matrix rows) | [test_day54_55_central_integration.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day54_55_central_integration.py#L127-L314) | `FIXED_AND_VERIFIED` | None | Team |
-| `INT54-16` | Pranjal Day 50–55 | Hallucinated ATT&CK IDs (`T9999`) quarantine & revoked ID isolation (`REQ-OUTPUT-004`) | `mitre/knowledge.py`, `correlation.py`, `playbook_contracts.py` | `test_day55_adversarial_*` & `test_day54_55_correlation_*` | Passed (`T9999` rejected, `T1994` historical) | [mitre/knowledge.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/mitre/knowledge.py) | `FIXED_AND_VERIFIED` | None | Pranjal |
-| `INT54-17` | Pranjal Day 54–55 | Detection/alert correlation stays strictly read-only with zero Phase 2 mutation or LLM use | `correlation.py` | `test_day54_read_only_detection_and_alert_correlation_non_mutating_and_explainable` | Passed | [correlation.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/correlation.py) | `FIXED_AND_VERIFIED` | None | Pranjal |
-| `INT54-18` | Shreyash Day 52–55 | Unmounted Phase 3 UI routes display honest `404`/`503` pending notices cleanly | `frontend/src/lib/api.ts`, UI dashboards | Prior Day 54–55 Edge CDP & Jest (`0b94258` reference) | Prior checks verified honest `404` UI | [day54-55_integration_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_integration_report.md#L160) | `ACCEPTED_PHASE3_STAGE_LIMITATION` | Remove pending notices only after `INT54-09` route mount | Shreyash |
-| `INT54-19` | Shreyash Day 54–55 | Open redirects, raw command strings, and secret tokens blocked in cross-route URLs | `phase3-navigation.ts`, `api.ts` | Prior Day 54–55 Jest + Edge CDP (`0b94258` reference) | Prior checks passed (`0` leaks) | [day54-55_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_shreyash_implementation_report.md#L18) | `FIXED_BUT_NOT_LIVE_VERIFIED` | Re-run live browser test once routes mount | Shreyash |
-| `INT54-20` | Pranjal & Shreyash Day 52–55 | Script/HTML/prompt-injection/secret sanitization across TI/playbooks/Qdrant/UI | `threat_sanitization.py`, `playbook_contracts.py`, `api.ts` | Combined Week 8 backend suite (`114/114`) + prior Day 54–55 Edge CDP | Backend `114/114` passed; `0` raw secrets | [threat_sanitization.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/threat_sanitization.py) | `FIXED_AND_VERIFIED` | None | Pranjal / Shreyash |
-| `INT54-21` | Shreyash & Central Day 54–55 | 5-viewport responsive layout & keyboard Tab a11y parity | `frontend/src/app/(dashboard)/*` | Prior Day 54–55 Edge CDP (`20/20`, `0b94258` reference) | Prior Edge CDP passed `20/20` | [day54-55_integration_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_integration_report.md#L200) | `FIXED_BUT_NOT_LIVE_VERIFIED` | Re-verify after routes populate live rows | Shreyash |
-| `INT54-22` | Shreyash & Central Day 52–55 | Chrome DevTools MCP (`DevToolsActivePort` ENOENT) unavailable | Host Chrome DevTools environment | Prior Day 54–55 `browser` subagent report | Chrome DevTools blocked externally; Edge CDP fallback passed prior cycle | [day54-55_integration_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_integration_report.md#L199) | `BLOCKED_EXTERNAL_DEPENDENCY` | Launch Chrome with remote debugging if MCP testing required | QA / Shreyash |
-| `INT54-23` | Shreyash & Central Day 52–55 | Transient cold-boot PostgreSQL `TimeoutError` during `uvicorn` lifespan (`INFRA_CONNECT_TIMEOUT_SECONDS=3.0`) | `app/db/session.py`, `app/core/lifespan.py` | Code inspection (`session.py:247-285`, `config.py:122`) + `backend/verify.py` (`217ms`/`93ms`) | Code confirms 3s timeout on cold DDL sync; `verify.py` & `1125` tests pass | [session.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/db/session.py#L247-L285) | `REQUIRES_FURTHER_INVESTIGATION` | Review Phase 2 cold `init_db` connect timeout / retry policy separately | DJ / DevOps |
-| `INT54-24` | Central (`§2`) | Temporary DJ/Shreyash handoff author/branch topology (`0550a08`) | Git history (`0550a08` -> `0b94258`) | `git log -12 --oneline --decorate` & `git status` | Verified clean fast-forward/merge into `develop` (`0b94258`) | Section 4 & 5 | `ACCEPTED_PHASE3_STAGE_LIMITATION` | None | DJ / Shreyash |
-| `INT54-25` | Team Day 54–55 | Initial Day 54–55 backend/frontend DTO & query allowlist parity gaps | `types/index.ts`, `api.ts`, `phase3-navigation.ts`, `persistence.py` | Central Python & Jest tests (`0b94258`) + `day56` suite | All aligned fields passing | [test_day54_55_central_integration.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day54_55_central_integration.py) | `FIXED_AND_VERIFIED` | None | Team |
-| `INT54-26` | Pranjal Day 54–55 | Identical same-source duplicate IOC claims must preserve `duplicate_count` & evidence hashes | `ioc_lifecycle.py`, `feed_adapter.py` | `test_day55_multi_source_agreement_disagreement_and_duplicate_preservation` | Passed | [ioc_lifecycle.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/ioc_lifecycle.py) | `FIXED_AND_VERIFIED` | None | Pranjal |
-| `INT54-27` | DJ & Pranjal Day 54–55 | Separation of historical visibility vs operational intelligence | `correlation.py`, `knowledge/storage.py`, `persistence.py` | `test_day55_live_isolated_qdrant_correlation_*` + `test_day54_inverted_*` | Passed (`114/114` Week 8) | [test_day54_55_persistence_readiness_and_knowledge_api.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day54_55_persistence_readiness_and_knowledge_api.py) | `FIXED_AND_VERIFIED` | None | DJ / Pranjal |
-| `INT54-28` | Team Day 50–55 | Phase 4+ / OpenAI prohibitions across codebase & flags | `config.py`, `main.py`, codebase | `test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze` + `Settings` check | Passed (`LLM_ENABLED=False`, zero OpenAI/LangGraph/SHAP/SOAR/Neo4j) | [config.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/config.py) | `FIXED_AND_VERIFIED` | Maintain through Phase 3 | Team |
-| `INT54-29` | Central Day 54–55 | `KnowledgeDocumentReadDTO.chunks` shape (`KnowledgeChunkReconciliationRecord` without `score`/`text`) vs UI panel | `api.ts`, `knowledge-document-detail-panel.tsx` | `test_central_correlation_persistence_and_api_dto_reconciliation` + Jest central baseline | Backend DTO & reconciliation verified; prior Jest passed | [knowledge/persistence.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/knowledge/persistence.py) | `FIXED_AND_VERIFIED` | None | Shreyash / DJ |
-| `INT54-30` | Central Day 54–55 | `IOCObservationRegistry.assess_ioc` conditional order hiding conflicts when `active_obs` empty | `ioc_lifecycle.py` | `test_day55_multi_source_agreement_disagreement_and_duplicate_preservation` | Passed (`CONFLICTING` surfaced) | [ioc_lifecycle.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/ioc_lifecycle.py) | `FIXED_AND_VERIFIED` | None | Pranjal / Central |
-| `INT54-31` | Central Day 54–55 | `ALLOWED_RETURN_QUERY_KEYS` / `severity` alignment | `phase3-navigation.ts`, `types/index.ts` | `test_central_correlation_persistence_and_api_dto_reconciliation` | Passed | [test_day54_55_central_integration.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day54_55_central_integration.py#L608-L629) | `FIXED_AND_VERIFIED` | None | Shreyash / DJ |
-| `D56-01` | DJ Day 56 *(New Calibration)* | `sanitize_untrusted_threat_text` flagged `control_chars_stripped=True` on Unicode Bidi/zero-width (`\u202e`/`\u200b`/`\ufeff`) without stripping them from output | `backend/app/core/threat_sanitization.py` | `pytest tests/test_day56_week8_security_calibration.py -v` (`test_day56_adversarial_bidi_...`) | Failed prior to fix (`\u202e` leaked); **Passed** (`3/3`) after fix | [threat_sanitization.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/threat_sanitization.py#L197-L209) | `FIXED_AND_VERIFIED` | None | DJ |
-| `D56-02` | DJ Day 56 *(New Calibration)* | Deep JSON nesting bombs (`40`–`1200` levels) & `NaN`/`Infinity` JSON constants could trigger `RecursionError` or accept non-finite floats in JSON feed/STIX parsers & `find_forbidden_knowledge_key` | `threat_sanitization.py`, `feed_adapter.py`, `mitre/knowledge.py`, `staged_ingestion.py` | `pytest tests/test_day56_week8_security_calibration.py -v` (`test_day56_adversarial_bidi_...`) | Passed cleanly across 40 & 1200 nesting levels without `RecursionError` | [threat_sanitization.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/threat_sanitization.py#L369-L462) | `FIXED_AND_VERIFIED` | None | DJ |
-| `D56-03` | DJ Day 56 *(New Task F)* | `VALID_TI_IOC_SORT_FIELDS` (`created_at`) and `VALID_KNOWLEDGE_DOC_SORT_FIELDS` (`total_chunks`) missing from backend `ALLOWED_*_SORT_FIELDS` | `threat_intelligence/persistence.py`, `knowledge/persistence.py`, `frontend/src/lib/api.ts` | `test_day56_sort_field_reconciliation_ti_created_at_and_knowledge_total_chunks` | Passed (`200`, PG SQL + in-memory + routers aligned) | [threat_intelligence/persistence.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/threat_intelligence/persistence.py#L111-L113) | `FIXED_AND_VERIFIED` | Re-sync PG Knowledge SQL filtering with Qdrant tags in Week 9 | DJ |
-| `D56-04` | DJ Day 56 *(New Task C)* | Explicit PG-to-Qdrant partial failure isolation check proving missing/mismatched Qdrant or failed SQL transaction never claims `reconciled=True` | `knowledge/persistence.py` | `test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze` | Passed (`reconciled=False` on mismatch/missing; SQL rollback `0` rows) | [test_day56_week8_security_calibration.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day56_week8_security_calibration.py#L380-L468) | `FIXED_AND_VERIFIED` | None | DJ |
+| `D56-01` | DJ, Pranjal, Shreyash | Unified operational eligibility requiring `is_expired==False`, `revoked==False`, `is_untrusted_data==False`, valid timestamps/provenance, and zero blocking conflicts | `threat_sanitization.py`, `ioc_lifecycle.py`, `correlation.py`, `storage.py`, `frontend/src/lib/api.ts` | Combined Week 8 `pytest` (`test_central_8row_*`, `test_day56_lifecycle_*`) + Jest `day56-week8-reconciliation-security.test.tsx` | `119/119` backend + `517/517` mocked frontend passed | [threat_sanitization.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/threat_sanitization.py), [api.ts](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/lib/api.ts#L5953) | **Verified** | No | Maintain strict parity in Week 9 retrieval UI |
+| `D56-02` | Pranjal & DJ (`INT54-02`) | Legacy missing `revoked` must remain `None`; no inference from `expires_at` | `knowledge_contracts.py`, `ioc_lifecycle.py`, `feed_adapter.py`, `persistence.py` | `test_central_legacy_revocation_preservation_without_expiry_inference`, `test_day56_lifecycle_trust_qdrant_contracts_and_phase2_conservation` | Passed (`revoked=None` preserved cleanly, `is_lifecycle_active=False`) | [ioc_lifecycle.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/ioc_lifecycle.py), [test_day56_week8_security_calibration.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day56_week8_security_calibration.py) | **Verified** | No | Preserve nullable semantics on `014+` DDL |
+| `D56-03` | DJ & Pranjal Day 56 | Unicode Bidi (`\u202e`, `\u2066`) and zero-width (`\u200b`, `\ufeff`) spoof characters retained in `sanitize_untrusted_threat_text` | `threat_sanitization.py`, IOC/query/URL validators, frontend `hasUnsafeControlChars` | `test_day56_ioc_adversarial_vectors_*`, `test_day56_adversarial_bidi_*`, Jest `day56-week8-reconciliation-security.test.tsx` | Stripped safely (`control_chars_stripped=True`); malformed IOCs/URLs rejected (`0` leaks) | [threat_sanitization.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/threat_sanitization.py#L183-L220) | **Fixed** | No | None |
+| `D56-04` | DJ & Pranjal Day 56 | Excessive JSON nesting bombs (`40`–`1,264` levels) & non-finite JSON (`NaN`/`Infinity`) recursion/parser crash risk | `threat_sanitization.py`, `schemas.py`, `feed_adapter.py`, `staged_ingestion.py`, `mitre/knowledge.py`, `playbook_contracts.py` | `test_day56_excessive_json_nesting_blocked_without_recursion_error`, `test_day56_adversarial_bidi_zero_width_non_finite_confidence_and_json_depth_bombs` | Iterative scanner (`max_depth=64`/`32`) & `safe_json_loads` reject `NaN`/`Infinity` and `1,264`-level bombs with `0` `RecursionError`s | [threat_sanitization.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/threat_sanitization.py#L422-L520) | **Fixed** | No | None |
+| `D56-05` | Pranjal Day 56 | Invalid ATT&CK prefixes, malformed formats, unknown IDs, parent/sub-technique mismatches, orphan STIX sub-techniques | `mitre/contracts.py`, `mitre/knowledge.py`, `playbook_contracts.py`, `correlation.py`, `mitre.py` | `test_day56_req_output_004_mitre_attack_comprehensive_matrix` | Valid IDs accepted; bad prefixes/formats/unknowns/mismatches/orphans rejected (`REQ-OUTPUT-004`) | [test_day56_week8_security_calibration.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day56_week8_security_calibration.py) | **Verified** | No | Keep `REQ-OUTPUT-004` active across Week 9 RAG filters |
+| `D56-06` | DJ & Pranjal (`INT54-06`) | Host Ollama unavailable (`127.0.0.1:11434/api/tags` timeout) & `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"` | `app/core/config.py`, `app/knowledge/embeddings.py` | Single HTTP `Invoke-WebRequest http://127.0.0.1:11434/api/tags -TimeoutSec 2` | Timed out (`The operation has timed out`); mocked `httpx` adapter checks pass | [embeddings.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/embeddings.py) | **External Blocker** | **Conditional** | Install/start local Ollama + pull approved model in Week 9 |
+| `D56-07` | Team (`INT54-08..11`) | Migration `013` (`Decision #6`) & `014+` unapproved; Phase 3 routes unmounted (`30` OpenAPI); TI/RAG/Sigma/LLM/feed flags `False` | `backend/app/db/migrations/*`, `router.py`, `config.py`, `persistence.py` | Python governance probe + `test_day56_*` | `12` SQL files (`001..012`), `12` ORM tables, `30` OpenAPI routes, all sensitive flags `False` | [router.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/api/v1/router.py), [config.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/core/config.py) | **Owner Approval Pending** | **Conditional** | Seek PO authorization for `013`/`014+`, route mount, and flags |
+| `D56-08` | DJ, Pranjal & Central (`INT54-05`) | Inherited Day 41 stochastic async concurrency race (`test_day41_pg_concurrent_duplicates_and_rollback_isolation`) | `app/events/*`, `tests/test_day41_concurrency_hardening.py:518` | Full suite `pytest tests -q` + standalone `pytest tests/test_day41_concurrency_hardening.py` | DJ Day 56 full run: `1 failed` (`1,125` passed); Integrated `878bc90`: **`1,131/1,131` passed**, standalone **`7/7` passed (`41.64s`)**; Phase 2 untouched | [test_day41_concurrency_hardening.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day41_concurrency_hardening.py#L495-L525) | **Inherited / Unresolved** | Conditional (non-Phase-3) | Schedule dedicated Phase 2 lock/retry hardening outside Phase 3 |
+| `D56-09` | Shreyash & DJ (`INT54-23`) | Transient cold Uvicorn/PostgreSQL startup timeout (`INFRA_CONNECT_TIMEOUT_SECONDS=3.0`) | `app/db/session.py`, `app/core/lifespan.py`, `app/core/config.py` | Central `verify.py` pre (`1044.84ms`) & post (`99.63ms`) + `1,131` backend tests | Live DB probes pass cleanly (`Exit 0`); cold uvicorn lifespan `3s` timeout mechanism remains un-refactored in Phase 2 | `day54-55_integration_report.md`, `verify.py` | **Unresolved** *(Verified healthy in steady state)* | Conditional (non-Phase-3) | Review Phase 2 cold `init_db` retry/timeout policy separately |
+| `D56-10` | DJ & Shreyash Day 56 | Frontend/backend sort allowlist mismatch (`created_at` on TI IOCs; `total_chunks` & `domain` on Knowledge docs) | `threat_intelligence/persistence.py`, `knowledge/persistence.py`, `frontend/src/types/index.ts`, `lib/api.ts` | `test_day56_sort_field_reconciliation_ti_created_at_and_knowledge_total_chunks`, Jest `day56-week8-reconciliation-security.test.tsx` | Both sides match `6` TI fields & `5` Knowledge fields (`200` on unmounted routers + Jest pass) | [persistence.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/persistence.py#L111-L113), [persistence.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/persistence.py#L95-L97) | **Fixed** | No | Keep in sync when expanding filters |
+| `D56-11` | Shreyash & DJ Day 56 | Optional TI source feature flags (`ti_enabled`, `ti_feed_ingestion_enabled`, `ti_persistence_enabled`) | `ThreatIntelSourcesListResponse`, `lib/api.ts`, `knowledge-source-status-panel.tsx` | `day56-week8-reconciliation-security.test.tsx`, `ThreatIntelSourcesListResponse` | Parsed only when boolean present; read-only badges rendered without fabricating defaults | [knowledge-source-status-panel.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/threat-intelligence/knowledge-source-status-panel.tsx#L131-L149) | **Verified** | No | Verify against mounted `/sources` in Week 9 |
+| `D56-12` | Shreyash Day 56 | MITRE technique detail endpoint (`/api/v1/mitre/techniques/{technique_id}`) unmounted in live `main.app` | `mitre.py`, `router.py`, `lib/api.ts` (`fetchMitreTechniqueByIdProvisional`), `mitre-explorer-dashboard.tsx` | `openApi` probe (`30` routes), mocked `mitre.py` tests (`test_day54_55_*`), Jest `day56-week8-*` | Handles `404`/`501` cleanly via `{ supported: false, technique: null }` + bounded list fallback; unmounted route returns `200`/`404` on isolated router | [mitre.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/api/v1/endpoints/mitre.py#L231-L275) | **Pending Backend Mount** | **Conditional** | Re-verify live after Decision `#6` / router mount |
+| `D56-13` | Team (`INT54-09`) | Phase 3 TI, MITRE, and Knowledge endpoints unmounted (`HTTP 404` on live `main.app`) | `router.py`, `threat_intelligence.py`, `mitre.py`, `knowledge.py`, `frontend` | `main.app.openapi()` (`30` routes), unmounted FastAPI `TestClient` suites | Verified cleanly isolated (`30` OpenAPI paths, `0` `/api/v1/threat-intel/*`); UI renders honest pending notices | [router.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/api/v1/router.py) | **Pending Backend Mount** | **Conditional** | Mount routers only after PO approval + Decision `#6`/`#7` |
+| `D56-14` | Shreyash Day 56 | Docker Desktop unavailable in Shreyash's frontend browser environment | Local workstation environment during Shreyash's Day 56 run | Reported in `day56_shreyash_implementation_report.md` (`npipe:////./pipe/dockerDesktopLinuxEngine` offline) vs central `verify.py` (`4/4` OK) | Reconciled honestly: Shreyash browser session had offline Docker, whereas backend/central machine verified live PG/Redis/Qdrant/Kafka | `day56_shreyash_implementation_report.md`, `verify.py` | **Environment Limitation** | No | Run live full-stack E2E on Docker-active host once routes mount |
+| `D56-15` | Team (`INT54-07`) | Ollama unavailable for real neural embeddings & Qdrant retrieval relevance | `app/knowledge/embeddings.py`, `storage.py`, `test_day50_51..54_55` | `pytest $w8` (`7` isolated live Qdrant tests using `DeterministicFixtureEmbeddingAdapter`) + Ollama probe | Fixture vector Qdrant round-trips pass (`collections: []` cleanup); live neural embeddings unverified | [embeddings.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/embeddings.py) | **External Blocker** | **Conditional** | Calibrate real `nomic-embed-text`/`all-minilm` vectors when Ollama is up |
+| `D56-16` | Pranjal & DJ (`INT54-11`) | External VT, AbuseIPDB, OTX, MISP, and TAXII feeds disabled by default | `config.py`, `knowledge_contracts.py`, `staged_ingestion.py`, `feed_adapter.py` | `Settings(_env_file=None)`, `test_day56_lifecycle_trust_qdrant_contracts_and_phase2_conservation` | `TI_ENABLED=False`, `TI_FEED_INGESTION_ENABLED=False`, external sources `UNCONFIGURED` / `DISABLED_BY_DEFAULT` | [knowledge_contracts.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/threat_intelligence/knowledge_contracts.py) | **Disabled by Design** | No | Remain offline until explicit PO/secret policy approval |
+| `D56-17` | Pranjal Day 56 | Live neural RAG precision/recall metrics not measured | `app/knowledge/retrieval.py`, `embeddings.py` | Audit of Day 50–56 verification logs & Ollama probe | Zero live neural retrieval accuracy scores measured (no fabricated P/R telemetry claimed) | [day56_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_pranjal_implementation_report.md#L101) | **Not Measured** | **Conditional** | Measure curated retrieval relevance once live Ollama + corpus ready |
+| `D56-18` | DJ Day 56 | PostgreSQL/Qdrant partial failure (missing Qdrant collection, vector dimension mismatch `768!=384`, mid-tx SQL failure) | `knowledge/persistence.py`, `knowledge/storage.py` | `test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze` | `reconciled=False` on missing/mismatch; SQL rollback leaves `0` partial doc/chunks | [test_day56_week8_security_calibration.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day56_week8_security_calibration.py) | **Verified** | No | Test against live `014+` Postgres tables once approved |
+| `D56-19` | Shreyash & Central | Frontend Jest coverage (`50/50` suites, `517/517` tests) uses mocked `ApiClient`/`fetch` transport | `frontend/src/__tests__/*.test.ts(x)` | `npx jest --runInBand --no-cache` (`118.975s`) | All `517` mocked assertions pass; zero live API proof from Jest alone | `task-11074` Jest log | **Mocked Coverage** | **Conditional** *(until Phase 3 routes mount)* | Execute live Playwright/CDP E2E suite after Week 9 route mount |
+| `D56-20` | Shreyash & Central (`INT54-22`) | Chrome DevTools MCP `DevToolsActivePort ENOENT`; Shreyash used headless Edge CDP while central browser check stopped `BLOCKED` | Host Chrome DevTools environment | `browser` subagent (`mcp_chrome_devtools_list_pages`) vs `day56_shreyash_implementation_report.md` | Central Chrome DevTools returned `DevToolsActivePort ENOENT` (`BLOCKED`); Edge CDP checks passed on Shreyash's workstation (`12` states, `35` viewports, unmounted routes) | `day56_shreyash_implementation_report.md §15`; central `browser` subagent | **Environment Limitation** | **Conditional** | Launch Chrome with remote debugging enabled for central E2E sign-off |
+| `D56-21` | Shreyash Day 56 (`§17 #3`) | Deep-linked `/knowledge?documentId=doc-demo` triggers duplicate `GET /api/v1/knowledge/documents/doc-demo` | `frontend/src/features/knowledge/knowledge-explorer-dashboard.tsx:355-394` | Source inspection (`knowledge-explorer-dashboard.tsx:394`) + Shreyash Edge CDP trace | Root cause confirmed: `[requestedDocumentId, effectiveSelectedDocument, documentsResult, documentsTick]` re-fires effect when `documentsResult` resolves (plus React StrictMode) | [knowledge-explorer-dashboard.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/knowledge/knowledge-explorer-dashboard.tsx#L355-L394) | **Known Efficiency Issue** | No | Deduplicate effect dependencies / in-flight ID guard in Week 9 |
+| `D56-22` | Shreyash & Central (`INT54-18`) | Phase 3 UI routes render `@provisional` / honest pending `404` banners until backend mounting | `/threat-intelligence`, `/mitre`, `/knowledge`, `lib/api.ts` | Jest `517/517` + Shreyash Edge CDP + OpenAPI `30` routes | Pending banners display cleanly without fake metrics or ingestion triggers | [threat-intel-dashboard.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/threat-intelligence/threat-intel-dashboard.tsx) | **Pending Backend Integration** | **Conditional** | Switch banners to live panels only after `D56-13` mounts |
+| `D56-23` | DJ, Pranjal & Central (`INT54-05`) | Day 41 Redis `SET NX` vs async PostgreSQL insert timing race (`assert 0 == 2` at `line 518`) | `app/events/*`, `tests/test_day41_concurrency_hardening.py` | DJ Day 56 (`1` fail full / `7/7` standalone) vs Central `878bc90` (`1,131/1,131` full / `7/7` standalone) | Stochastic Phase 2 timing race reproduced in DJ's full run while passing standalone & in `878bc90`; code untouched | [test_day41_concurrency_hardening.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day41_concurrency_hardening.py#L495-L525) | **Inherited / Unresolved** | Conditional (non-Phase-3) | Harden Phase 2 worker/DB commit coordination separately |
+| `D56-24` | Pranjal & DJ Day 56 | All 26 adversarial/stress input classes (creds, tokens, keys, XSS/HTML, shell, injection, Bidi/zero-width, malformed IOCs/hashes/IPv4-mapped/timestamps/confidence, >1000/1MiB, nesting >32/64, replay, mixed batches, pagination, conflict, cap >32/>64) | `threat_sanitization.py`, `knowledge_contracts.py`, `feed_adapter.py`, `staged_ingestion.py`, `playbook_contracts.py`, `ioc_lifecycle.py`, `mitre/knowledge.py` | `test_day56_week8_security_calibration.py` (`8/8`) + Combined Week 8 (`119/119`) + Frontend `day56-week8-*` (`5/5`) | All 26 classes verified rejected/sanitized without `RecursionError` or raw secret leakage | [day56_pranjal_implementation_report.md §13](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day56_pranjal_implementation_report.md#L122-L152) | **Verified** | No | Extend adversarial fuzzing to live Ollama retrieval queries in Week 9 |
+| `D56-25` | Central Integration *(New Observation)* | `PostgresKnowledgePersistenceRepository.list_documents` filters SQL-owned columns (`domain`, `source_id`, `search`, `exclude_*`) while omitting chunk-payload filters (`mitre_technique`, `mitre_tactic`, `ioc_ref`) filtered in `InMemory*` | `backend/app/knowledge/persistence.py:639-702` | Source inspection + `test_day56_sort_field_reconciliation_*` | SQL repository uses `WHERE` cleanly on SQL-owned columns; MITRE/IOC tag filtering relies on Qdrant/in-memory composition | [persistence.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/knowledge/persistence.py#L639-L702) | **Known Scope Boundary** | No | Compose Qdrant chunk tag lookup with PG metadata query in Week 9 |
+| `D56-26` | Central Integration *(New Observation)* | Pre-existing Day 36 `PipelineStatsPanel` React `act(...)` warning logged in Jest stderr | `frontend/src/features/system/pipeline-stats-panel.tsx`, `frontend/src/__tests__/day36-week6-readiness.test.tsx` | `npx jest --runInBand --no-cache` (`task-11074`) | Assertions pass (`50/50` suites / `517/517` tests), `console.error` `act(...)` warning appears on async timer/error state cleanup | `frontend` Jest run (`task-11074`) | **Inherited Test Noise** | No | Wrap remaining async `PipelineStatsPanel` test update in `waitFor`/`act` |
 
 ---
 
-## 25. Week 8 Acceptance Criteria
+## 16. Unresolved Blockers and Inherited Limitations
 
-Evaluating Week 8 strictly against the original plan and Day 56 governance rules:
-1. **Day 56 Implementation Completion:** Complete (`D56-01`..`D56-04` calibrated, fixed, and tested).
-2. **Week 8 Technical Verification:** **`114/114`** Week 8 tests passed (`59.35s`), **`265/265`** targeted Day 9–15 & Phase 2 tests passed (`306.75s`), `compileall` clean, `verify.py` `4/4` live Docker services healthy, live Qdrant clean (`[]`), `30` OpenAPI routes frozen.
-3. **Inherited Phase 2 Limitations:** Sole full-suite failure (`1/1126`) is the pre-existing stochastic Day 41 concurrency race (`INT54-05`), verified standalone at `7/7` passing cleanly, plus transient PG cold-boot check investigation (`INT54-23`).
-4. **External Environment Limitations:** Host Ollama offline (`OLLAMA_UNREACHABLE=1`, blocking live neural embeddings); Chrome DevTools MCP blocked (`INT54-22`).
-5. **Project-Owner Governance Decisions:** Pending approvals on Decision `#6`/Migration `013`, Migration `014+`, Phase 3 API route mounting, and external TI feed activation (`INT54-08`..`INT54-11`) remain cleanly gated and untouched.
-6. **Week 9 Readiness:** Backend contracts, persistence readiness, Qdrant reconciliation, MITRE/playbook/IOC corpora, read-only routers, and correlation foundations are ready for **Day 57** Week 9 entry once conditional gates are acknowledged.
+1. **External Infrastructure Blockers:** Host Ollama daemon (`127.0.0.1:11434/api/tags`) timed out (`D56-06`/`D56-15`), leaving live embedding dimensionality & neural RAG relevance unmeasured (`D56-17`); Chrome DevTools `DevToolsActivePort ENOENT` (`D56-20`) blocked live interactive Chrome browser verification in this central pass.
+2. **Project-Owner Governance Approvals Pending:** Migration `013` (`Decision #6`), Migration `014+` (`TI_PERSISTENCE_ENABLED`), Phase 3 FastAPI router mounting (`TI_ENABLED` / `KNOWLEDGE_RAG_ENABLED`), and external TI feed polling (`TI_FEED_INGESTION_ENABLED`) remain gated off (`D56-07`, `D56-12`, `D56-13`, `D56-16`).
+3. **Inherited Phase 2 Timing/Startup Items (Left Untouched):** Day 41 stochastic async concurrency race (`D56-08`/`D56-23`, intermittent in DJ's full run, passed `1,131/1,131` and `7/7` standalone here) and transient cold `uvicorn` 3s PG timeout warning (`D56-09`).
+4. **Minor UI Efficiency & Test Hygiene Items:** `/knowledge?documentId=...` duplicate GET (`D56-21`, `knowledge-explorer-dashboard.tsx:355-394`), PG vs Qdrant knowledge chunk-tag SQL filtering boundary (`D56-25`), and Day 36 `PipelineStatsPanel` Jest `act(...)` console warning (`D56-26`).
 
 ---
 
-## 26. Week 9 Handoff Readiness & Next Two-Day Recommendation *(Advisory Only — Days 57–58, Not Implemented)*
+## 17. Phase 2 Conservation and Governance Audit
 
-> **Governance Reminder:** Days 57–58 below remain strictly within Phase 3 *(Threat Intelligence & Knowledge Layer, Week 9)*. Zero Day 57–58 code or Week 9 features were created or started; no LLM/agent/ML/SHAP/Neo4j/SOAR/OpenAI work is authorized.
-
-### Day 57 (Week 9 Entry — Knowledge Layer & Live Embedding / Retrieval Calibration Continuation)
-1. **Objective:** Prepare live neural embedding integration (contingent on host Ollama availability) and multi-domain RAG retrieval ranking/evidence attribution calibration atop Week 8's frozen contracts.
-2. **Proposed Implementation Tasks:**
-   - Validate local Ollama runtime (`nomic-embed-text` 768d vs `all-minilm` 384d) via `inspect_embedding_compatibility(..., probe_live=True)` and align `QdrantCollectionConfig` dimension settings.
-   - Implement approved Migration `014+` DDL creation & isolated clean/upgrade verification *only if* Project Owner approves Decision `#6` (`013`) and `014+`.
-   - Extend `ReadOnlyKnowledgeService` query composition so PostgreSQL document metadata and Qdrant chunk-level MITRE/IOC tag filters compose cleanly without breaking PG-vs-Qdrant ownership.
-3. **Relevant Backend Modules & Files:** `backend/app/knowledge/{embeddings,storage,retrieval,persistence}.py`, `backend/app/threat_intelligence/persistence.py`, `backend/app/db/migrations/` *(gated)*, `backend/app/core/config.py`.
-4. **Dependencies on Pranjal & Shreyash:** Align retrieval relevance/conflict scoring thresholds with **Pranjal**; confirm live Knowledge document + chunk search parameter/DTO behavior with **Shreyash** before removing pending UI notices.
-5. **Expected Deliverables:** Verified live-embedding compatibility report (or documented mocked benchmark if Ollama stays blocked), PG+Qdrant composed read-only query helper, and Day 57 unit/integration tests.
-6. **Security & Architecture Acceptance Criteria:** Zero raw vectors in Postgres; zero destructive Qdrant operations; `FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS` & nullable trust/lifecycle enforcement retained fail-closed; flags remain disabled unless explicitly PO-approved.
-7. **Required Tests & Verification:** Live Ollama compatibility probe (if daemon up), isolated Postgres upgrade/rollback test (if `014+` approved), Qdrant filtered retrieval precision/recall calibration tests, `compileall`, `verify.py`.
-8. **Potential Blockers:** Persistent Ollama daemon unavailability (`INT54-06`), unapproved `013`/`014+` DDL (`INT54-08`).
-
-### Day 58 (Consecutive Phase 3 Step — Controlled Knowledge Corpus Indexing & Bounded Route Readiness)
-1. **Objective:** Execute deterministic offline corpus indexing calibration (`mitre_attack`, `ioc_context`, `threat_playbook`) and prepare controlled Phase 3 read-only router mount verification once authorization & Decision `#6` land.
-2. **Proposed Implementation Tasks:**
-   - Run controlled batch indexing dry-runs across `MitreToKnowledgeAdapter`, `ThreatIntelKnowledgeIngestionService.to_knowledge_document`, and `CuratedPlaybookCorpusService` verifying deduplication (`content_sha256`), SQL chunk reconciliation (`qdrant_sync_status`), and vector dimension parity.
-   - Audit `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, and `/api/v1/knowledge/*` router RBAC, rate-limit, OpenAPI schema stability, and end-to-end correlation evidence attachment when authorized to mount.
-3. **Relevant Backend Modules & Files:** `backend/app/mitre/knowledge_adapter.py`, `backend/app/threat_intelligence/{staged_ingestion,correlation,persistence}.py`, `backend/app/knowledge/{ingestion,persistence}.py`, `backend/app/api/v1/{router.py,endpoints/{threat_intelligence,mitre,knowledge}.py}` *(mount remains gated)*.
-4. **Dependencies on Pranjal & Shreyash:** Consume **Pranjal**'s adversarial playbook & RAG poisoning evaluation corpus for retrieval precision calibration; coordinate end-to-end live Playwright/Edge browser verification with **Shreyash** once endpoints mount.
-5. **Expected Deliverables:** Reconciled multi-domain Qdrant/SQL parity report, correlation-to-RAG evidence trace test suite, and Day 57–58 implementation/verification notes.
-6. **Security & Architecture Acceptance Criteria:** Zero unverified operational promotion of `is_untrusted_data=True`/`None` chunks; read-only endpoints expose zero write/ingest paths; `401/403/422/429/503/504` preserved fail-closed; OpenAPI mount diff matches PO authorization strictly.
-7. **Required Tests & Verification:** Multi-domain batch indexing & duplicate SHA tests, adversarial Qdrant retrieval poisoning regression, isolated/mounted API RBAC + full-stack browser verification (if mounted), and full backend regression verification.
-8. **Potential Blockers:** Pending Decision `#6` JWT/OIDC verifier (`INT54-08`/`INT54-09`), external TI feed credential policy (`INT54-11`), inherited Day 41 concurrency flakiness (`INT54-05`).
+All governance probes executed against `integration/day56` @ `878bc90`:
+- **SQL Migrations:** Strictly `12` immutable files (`001_create_raw_event_envelopes.sql` .. `012_add_week7_search_and_fts_indexes.sql`); zero `013_*` (`Decision #6`) or `014+_*` files created or applied.
+- **ORM Metadata:** Strictly `12` Phase 2 tables (`alert_detection_links`, `alert_lifecycle_history`, `alerts`, `detection_lifecycle_history`, `detection_results`, `detections`, `event_enrichments`, `incident_alerts`, `incident_lifecycle_history`, `incidents`, `normalized_events`, `raw_event_envelopes`).
+- **Mounted OpenAPI Surface:** Strictly `30` Phase 1–2 paths (`/api/v1/events/threat-intelligence/providers` intact; zero `/api/v1/threat-intel/*`, `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, or `/api/v1/knowledge/*` routes mounted).
+- **Default Feature Flags (`Settings(_env_file=None)`):** `TI_ENABLED=False`, `TI_FEED_INGESTION_ENABLED=False`, `TI_PERSISTENCE_ENABLED=False`, `KNOWLEDGE_RAG_ENABLED=False`, `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"`, `LLM_ENABLED=False`, `SIGMA_DETECTION_ENABLED=False`, `WEEK7_ALERT_ORCHESTRATION_ENABLED=False`, `AUTH_ENFORCE_EVENT_ROUTES=False`.
+- **Untouched Phase 2 / Plan Governance:** Zero edits in `ChangeLog.md`, `Decisions.md`, `Flow.md`, `Week8_Pranjal_Daily_Plan.md`, `app/events`, `app/detection`, `app/alerts`, `app/incidents`, or `app/api/v1/router.py`.
 
 ---
 
-## 27. Git Closeout and Uncommitted Work Inventory
+## 18. Week 8 Acceptance Recommendation
 
-Observed directly on closeout without committing, pushing, resetting, or merging:
-- **Branch & HEAD:** `develop...origin/develop` @ `0b94258` (`merge: integrate AutoSOC Day 54-55`).
-- **Staged Changes:** None (`0`).
-- **Modified Uncommitted Files (`15` total across shared Day 56 workspace; `git diff --check` exit `0`):**
-  - **DJ / Backend (`7`):**
-    - `backend/app/core/threat_sanitization.py` *(stripped Bidi/zero-width/C1 controls in `sanitize_untrusted_threat_text`; iterative stack `find_forbidden_knowledge_key`; `safe_json_loads` & `validate_json_nesting_depth`)*
-    - `backend/app/threat_intelligence/feed_adapter.py` *(bounded `safe_json_loads` & nesting depth checks)*
-    - `backend/app/threat_intelligence/staged_ingestion.py` *(bounded `safe_json_loads` & nesting depth checks)*
-    - `backend/app/threat_intelligence/persistence.py` *(`created_at` TI IOC sort reconciliation)*
-    - `backend/app/mitre/knowledge.py` *(bounded `safe_json_loads` & nesting depth checks on STIX bundles)*
-    - `backend/app/knowledge/persistence.py` *(`total_chunks` Knowledge document sort reconciliation & shared `_sort_knowledge_docs` helper)*
-    - `docs/security/weekly-plans/Week8_DJ_Daily_Plan.md` *(Day 56 `VERIFIED` & Week 9 Days 57–58 advisory pointer)*
-  - **Shreyash / Frontend *(co-present shared uncommitted Day 56 work, preserved untouched by DJ)* (`8`):**
-    - `frontend/src/types/index.ts`
-    - `frontend/src/lib/api.ts`
-    - `frontend/src/navigation/phase3-navigation.ts`
-    - `frontend/src/features/threat-intelligence/knowledge-source-status-panel.tsx`
-    - `frontend/src/features/threat-intelligence/threat-intel-dashboard.tsx`
-    - `frontend/src/features/mitre/mitre-explorer-dashboard.tsx`
-    - `frontend/src/features/knowledge/knowledge-explorer-dashboard.tsx`
-    - `docs/security/weekly-plans/Week8_Shreyash_Daily_Plan.md`
-- **Untracked Files (`4` total across shared Day 56 workspace):**
-  - **DJ / Backend & Central Closeout (`2`):**
-    - `backend/tests/test_day56_week8_security_calibration.py`
-    - `docs/security/integration/day56_week8_integration_report.md`
-  - **Shreyash / Frontend (`2`):**
-    - `frontend/src/__tests__/day56-week8-reconciliation-security.test.tsx`
-    - `docs/security/integration/day56_shreyash_implementation_report.md`
-- **Strictly Untouched Files:** `ChangeLog.md`, `Decisions.md`, `Flow.md`, `Week8_Pranjal_Daily_Plan.md`, SQL migrations `001–012`, `backend/app/api/v1/router.py`, and Phase 2 code (`app/events`, `app/detection`, `test_day41_*`). *(Note: DJ made zero edits to `frontend/*`, `Week8_Shreyash_Daily_Plan.md`, or `day56_shreyash_implementation_report.md` — their Day 56 changes belong to Shreyash's shared workspace updates and are preserved intact.)*
+### Recommendation: **`CONDITIONALLY_READY_FOR_ACCEPTANCE`**
+
+- **Individual Developer Completion:** All three developers completed their Week 8 (`Days 50–56`) deliverables within Phase 3 boundaries (with DJ + Shreyash's temporary handoff preserved).
+- **Integrated Code Correctness:** Conflict resolution across `threat_sanitization.py`, `mitre/knowledge.py`, `feed_adapter.py`, and `test_day56_week8_security_calibration.py` produced a unified, non-duplicated, acyclic codebase cleanly aligned with `frontend/` contracts.
+- **Central Test Verification:** All directly executed integrated checks passed (`1,131/1,131` backend tests, `119/119` Week 8 tests, `265/265` targeted regression tests, `7/7` Day 41 standalone, `tsc` `0`, `lint` `0`, `50/50` / `517/517` mocked Jest, `next build` `18/18` routes).
+- **Live Infrastructure vs Mocked Separation:** Live Docker `Postgres`/`Redis`/`Qdrant`/`Kafka` are healthy and isolated fixture-vector Qdrant round-trips pass with empty post-test state, whereas host Ollama, live Phase 3 Postgres tables, mounted Phase 3 HTTP routes, and central Chrome DevTools live browser checks remain offline/approval-gated.
+- **Project-Owner Authority:** Formal acceptance of Week 8 (`Days 50–56`) and advancement past approval gates (`013` Decision `#6`, `014+` DDL, Phase 3 route mounting, external TI feeds) rests strictly with the Project Owner.
 
 ---
 
-## 28. Final Integration Status
+## 19. Day 57–58 Advisory Recommendations *(Strictly Advisory Only — Zero Week 9 Implementation Started)*
 
-**`CONDITIONALLY_READY_FOR_ACCEPTANCE`**
+> [!NOTE]
+> The recommendations below are **strictly advisory** for Week 9 entry (**Days 57–58 of Phase 3**, continuing the agreed **2 + 2 + 2 + 1** cadence). Zero Day 57–58 code was implemented, Week 9 daily plans were not modified, and zero Phase 4+ capabilities (LLM reasoning/triage, LangGraph, ML/SHAP, Neo4j, SOAR, OpenAI) are authorized.
 
-Week 8 backend security calibration, cross-developer contract reconciliation (`created_at`, `total_chunks`, Unicode Bidi/zero-width & JSON depth-bomb hardening), live multi-container infrastructure checks, Qdrant isolation cleanup, and governance verification (`12` immutable migrations, `30` OpenAPI routes, all sensitive flags `False`) are complete and verified (`114/114` Week 8 tests; `265/265` targeted Phase 2/TI tests). Formal acceptance rests with the Project Owner and remains conditional solely on unresolved external/governance dependencies (`INT54-06` Ollama availability, `INT54-08`/`INT54-09`/`INT54-11` approvals for `013`/`014+`/route mounts/external feeds) and the documented inherited Phase 2 Day 41 concurrency race (`INT54-05`, failing `1/1126` under full-suite load while passing `7/7` standalone) plus cold startup PG timeout investigation (`INT54-23`).
+### A. DJ (Backend Architecture, Persistence, Qdrant & Embeddings)
+- **Day 57 — Objective & Proposed Work:** Calibrate local Ollama neural embedding runtime (`nomic-embed-text` 768d / `all-minilm` 384d) and vector dimension parity with `QdrantCollectionConfig`; if PO approves Decision `#6` (`013`) and `014+` DDL, author and verify isolated forward/rollback Phase 3 migrations; compose PostgreSQL document queries (`D56-25`) with Qdrant chunk-level MITRE/IOC tag filters inside `ReadOnlyKnowledgeService`.
+- **Day 58 — Objective & Proposed Work:** Benchmark controlled multi-domain corpus ingestion (`mitre_attack`, `ioc_context`, `threat_playbook`) via `KnowledgeIngestionService` with SHA-256 deduplication and SQL reconciliation; prepare PO-authorized mounting/RBAC readiness audit on `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, and `/api/v1/knowledge/*`.
+- **Relevant Modules & Files:** `backend/app/knowledge/{embeddings,storage,ingestion,retrieval,persistence}.py`, `backend/app/threat_intelligence/persistence.py`, `backend/app/api/v1/{router.py,endpoints/{threat_intelligence,mitre,knowledge}.py}` *(mount gated)*, `backend/app/db/migrations/` *(DDL gated)*.
+- **Dependencies on Pranjal & Shreyash:** Align retrieval/conflict filtering and query bounds with **Pranjal**; confirm `/api/v1/knowledge/retrieve` DTOs and mounted RBAC error shapes with **Shreyash** before pending notices are lifted.
+- **Expected Deliverables:** Embedding compatibility report (or documented fixture fallback if Ollama remains down), gated DDL verification / composed read-only query helper, and Day 57–58 backend tests.
+- **Acceptance Criteria & Required Tests:** Zero raw vectors in SQL, zero destructive Qdrant drops, fail-closed `401/403/422/429/503/504`, full `pytest`, `compileall`, and `verify.py`.
+- **Potential Blockers:** Persistent Ollama timeout (`D56-06`), pending PO approval for `013`/`014+`/mounts (`D56-07`), inherited Day 41 timing race (`D56-08`).
+
+### B. Pranjal (Threat Intelligence, MITRE ATT&CK, Playbooks & Security QA)
+- **Day 57 — Objective & Proposed Work:** Validate security & dimension parity across curated MITRE, synthetic IOC, and playbook corpora under live/mocked local embeddings (`inspect_embedding_compatibility`), verifying `is_untrusted_data`, `FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS`, `MAX_PHASE3_JSON_DEPTH = 32`, and lifecycle/trust isolation on retrieved vectors.
+- **Day 58 — Objective & Proposed Work:** Stress-test query-time RAG retrieval security (`POST /api/v1/knowledge/retrieve` inputs: length bounds, Bidi/control stripping, secret redaction, `top_k` bounds, fail-closed `REQ-OUTPUT-004` filter validation) and audit SQL-to-Qdrant-to-Correlation provenance grounding with zero LLM synthesis.
+- **Relevant Modules & Files:** `backend/app/core/threat_sanitization.py`, `backend/app/knowledge/{retrieval,ingestion,persistence}.py`, `backend/app/mitre/{knowledge,knowledge_adapter}.py`, `backend/app/threat_intelligence/{correlation,playbook_contracts,staged_ingestion,feed_adapter}.py`.
+- **Dependencies on DJ & Shreyash:** Coordinate Ollama timeouts/vector dimensions and Qdrant tag composition with **DJ**; align validated `/knowledge/retrieve` filter/status expectations and passive evidence rendering rules with **Shreyash**.
+- **Expected Deliverables:** Day 57–58 retrieval security & adversarial query calibration test suite and deterministic Week 9 security evaluation summary.
+- **Acceptance Criteria & Required Tests:** Zero silent promotion of untrusted/`None` chunks, `100%` `REQ-OUTPUT-004` filter enforcement, zero secret leaks in retrieval/correlation diagnostics, full Week 8+9 and Phase 2 regression suites green.
+- **Potential Blockers:** Ollama daemon unavailability (`D56-06`/`D56-17`), external TI feed gating (`D56-16`).
+
+### C. Shreyash (Frontend, TypeScript Contracts, Explorer UI & Browser QA)
+- **Day 57 — Objective & Proposed Work:** Resolve `D56-21` (`/knowledge?documentId=...` duplicate GET in [knowledge-explorer-dashboard.tsx](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/frontend/src/features/knowledge/knowledge-explorer-dashboard.tsx#L355-L394)), clean up `D56-26` `PipelineStatsPanel` async `act(...)` test warning, and freeze bounded `POST /api/v1/knowledge/retrieve` TypeScript request/response validators aligned with backend `RAGQueryRequest` / `RAGRetrievalResult`.
+- **Day 58 — Objective & Proposed Work:** Build read-only semantic retrieval UX section on `/knowledge` rendering retrieved chunk excerpts as strictly inert untrusted text alongside `ProvenanceLifecycleBadges`, similarity metadata, honest `RagRetrievalStatus` states (`empty`, `disabled`, `unconfigured`, `timeout`, `unavailable`), and safe cross-links; once DJ mounts live routes, run live non-mocked 5-viewport browser verification.
+- **Relevant Modules & Files:** `frontend/src/types/index.ts`, `frontend/src/lib/api.ts`, `frontend/src/navigation/phase3-navigation.ts`, `frontend/src/features/knowledge/knowledge-explorer-dashboard.tsx`, `frontend/src/features/system/pipeline-stats-panel.tsx`, `frontend/src/__tests__/`.
+- **Dependencies on DJ & Pranjal:** Depend on **DJ** for router mounting (`D56-13`), Docker/DB population, and SQL+Qdrant tag search; depend on **Pranjal** for passive untrusted chunk rendering, `REQ-OUTPUT-004` filter bounds, and status honesty.
+- **Expected Deliverables:** Deduplicated deep-link fetch, clean Jest run (`0` `act` noise), read-only retrieval explorer (keeping `@provisional` until mounted), and full `tsc`/`lint`/`jest`/`build` + browser verification report.
+- **Acceptance Criteria & Required Tests:** Zero AI triage/narrative UI, zero Qdrant/TI write triggers, zero XSS/unsafe URL regressions, `0` TS/lint errors, `0` overflow across `5` viewports in Chrome/Edge CDP.
+- **Potential Blockers:** Pending backend Phase 3 route mounts (`D56-13`), host Ollama downtime causing unconfigured retrieval state (`D56-06`), Chrome DevTools port availability (`D56-20`).
