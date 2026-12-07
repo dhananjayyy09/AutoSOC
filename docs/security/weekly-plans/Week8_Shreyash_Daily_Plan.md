@@ -1,6 +1,6 @@
 # AutoSOC — Week 8 Shreyash Implementation Plan (Frontend, Threat Intelligence & MITRE ATT&CK)
 
-- **Document Status:** `DAY 50–55 EXECUTED ON feature/shreyash/day54-55 (CONDITIONAL LIVE INTEGRATION: TI/MITRE/KNOWLEDGE ROUTES UNMOUNTED) | DAY 56 PLANNED (NOT STARTED)`
+- **Document Status:** `DAY 50–56 COMPLETE ON DEVELOP (PHASE 3 ROUTES UNMOUNTED AT 404 PENDING BACKEND ROUTER MOUNT & DOCKER RUNTIME)`
 - **Owner:** Shreyash *(Next.js Frontend, TypeScript Contracts, Threat Intelligence Visualization, MITRE ATT&CK Explorer, Knowledge Base, Accessibility & Testing)*
 - **Roadmap Phase / Week:** Phase 3 — Threat Intelligence and Knowledge Layer | Week 8, Days 50–56 *(Days 50–55 Executed; Day 56 Central Integration & Closure Planned)*
 - **Baseline Verified:** `develop` / `origin/develop` at `c1aebd0` (`merge: integrate AutoSOC Day 52-53`, treating Day 52–53 as `CONDITIONALLY_READY_FOR_ACCEPTANCE`)
@@ -9,7 +9,7 @@
   - [Day51_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day51_Shreyash_Implementation.md) *(Completed)*
   - [day52-53_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day52-53_shreyash_implementation_report.md) *(Day 52–53 Combined Implementation Report)*
   - [day54-55_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_shreyash_implementation_report.md) *(Day 54–55 Implementation Report)*
-  - `Day56` remains planned and unstarted.
+  - [day56_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_shreyash_implementation_report.md) *(Day 56 Week 8 Integration & Closeout Report)*
 
 ---
 
@@ -22,7 +22,7 @@
     2. Explicit `@provisional` Phase 3 Week 8 API boundaries (`GET /api/v1/threat-intelligence/sources`, `GET /api/v1/threat-intelligence/iocs`, `GET /api/v1/threat-intelligence/iocs/{ioc_id}`, `GET /api/v1/mitre/tactics`, `GET /api/v1/mitre/techniques`) clearly flagged as pending DJ/Pranjal backend implementation when `404`/`501`.
   - **Days 52–53 (Executed — Conditional Live Integration):** Reconcile `@provisional` TypeScript contracts against merged Day 50–51 backend schemas in `develop @ 33064e4`, tighten bounded query validation/allowlists, verify FastAPI OpenAPI readiness (`30` mounted routes; no TI/MITRE/Knowledge routes mounted yet), harden partial degradation/timeouts/focus restoration across `/threat-intelligence` and `/mitre`, and keep genuine `404` pending states honest without fabricating data.
   - **Days 54–55 (Executed — Read-Only Cross-Route Knowledge Navigation & Security/Accessibility Hardening):** Delivered [phase3-navigation.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/navigation/phase3-navigation.ts), Knowledge Base UI ([`/knowledge`](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/app/(dashboard)/knowledge/page.tsx)), TI source/IOC deep linking, MITRE ATT&CK deep linking & cross-route links from `/alerts`, `/incidents`, `/detections`, and `/events`, separated Lifecycle (`Active`/`Expired`/`Revoked`/`Deprecated`/`Lifecycle Status Unknown`) vs Trust (`Trusted Provenance` for `is_untrusted_data=false`, `Untrusted External Data`, `Trust Status Unknown`) vs Operational Eligibility (`ProvenanceLifecycleBadges`), deep recursive forbidden-key blocking, `curated://` passive handling, and verified full Jest (`48/48` suites, `499/499` tests), ESLint (`0` errors, `0` warnings), `next build` (`18/18` routes), and headless Edge CDP checks.
-  - **Day 56 (Planned):** Week 8 central integration verification and closure gate before Week 9 (`Days 57–63`).
+  - **Day 56 (Completed):** Reconciled Week 8 frontend TypeScript DTOs, allowlists (`domain` + `total_chunks`, TI `severity`, `fetchMitreTechniqueByIdProvisional`, `ThreatIntelSourcesListResponse` runtime flags), and filter/sort/URL controls; passed `tsc --noEmit` (`0`), `eslint` (`0` errors/`0` warnings), full Jest (`50/50` suites, `517/517` mocked tests), `next build` (`18/18` routes), and 5-viewport headless Edge CDP verification; delivered central DJ/Pranjal closeout handoff & advisory Week 9 (`Days 57–58`) recommendations in [day56_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_shreyash_implementation_report.md).
 - **Phase Boundaries Enforced:** Zero Phase 4 LLM triage summaries/recommended actions/reasoning timelines, zero Phase 5 multi-agent or SOAR controls, zero SHAP plots, and zero Neo4j attack graphs across the entire Week 8 (`Days 50–56`) schedule.
 
 ---
@@ -80,15 +80,15 @@
 3. Run responsive overflow and layout QA sweeps at `1440px` (desktop), `768px` (tablet), and `390px` (mobile) ensuring zero horizontal scrollbar, readable tables/cards, and usable filter/pagination controls.
 4. Perform complete keyboard navigation and screen-reader semantics audit (`Tab`/`Shift+Tab`, visible `:focus-visible` indicators, `Escape`/Back focus restoration from detail drawers/panels, `aria-pressed` states, `aria-live` status feedback, and `<table>` heading associations).
 
-### Day 56 — Week 8 Central Integration, Final Regression & Week 9 Handoff `[PLANNED — NOT STARTED]`
-1. Reconcile Shreyash's Week 8 frontend branch with DJ and Pranjal's merged backend and evaluation branches during Week 8 central integration, resolving contract or UI drift cleanly without reverting accepted Phase 2 contracts (`/alerts`, `/incidents`, `/events`, `/detections`, `/pipeline`).
-2. Execute full post-integration static, unit, build, and browser verification gates on the integrated repository state:
+### Day 56 — Week 8 Central Integration, Final Regression & Week 9 Handoff `[COMPLETED]`
+1. Reconcile Shreyash's Week 8 frontend contracts & UI with integrated backend schemas (`develop @ 0b94258`) and shared uncommitted backend persistence updates (`KnowledgeDocumentSortField` `domain` + `total_chunks`, TI `severity` + `created_at`, `ThreatIntelSourcesListResponse` runtime flags, `GET /api/v1/mitre/techniques/{technique_id}`, `include_deprecated`/`exclude_revoked`/`exclude_untrusted` UI & URL sync, and `MitreExplorerDashboard` `useEffect` dependency fix).
+2. Add [day56-week8-reconciliation-security.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day56-week8-reconciliation-security.test.tsx) (`5/5` mocked tests) and verify full post-final-edit gates:
    - `npx tsc --noEmit` (`0` errors)
    - `npm run lint` (`0` errors, `0` warnings)
-   - Full Jest suite (`0` failures; separating mocked suites cleanly from live checks)
-   - `npm run build` (`Next.js` production build clean)
-   - Live full-stack Chrome/Edge CDP verification covering Week 7 core regression + Week 8 TI/IOC/MITRE + deep-link operator workflows with zero console/page errors and zero failed unexpected network calls.
-3. Document Week 8 closure report / Day 56 verification results and prepare clean handoff into **Week 9 (`Days 57–63`, Phase 3 Knowledge Layer continuation — Qdrant semantic/vector threat knowledge exploration)** without initiating Phase 4 LLM features.
+   - Full sequential Jest (`npx jest --runInBand --no-cache`, `50/50` suites, `517/517` mocked tests passed)
+   - `npm run build` (`Next.js 16.4.6` Turbopack, `18/18` static pages)
+   - Live unmodified `uvicorn` (`127.0.0.1:8000`) + built `next start` (`localhost:3000`) via headless Microsoft Edge (`Edg/158.0.4370.61`) CDP across `12` route states and `35` viewport measurements (`1440×900`, `1024×768`, `768×1024`, `390×844`, `360×800`): `0` runtime exceptions, `0` console errors, `0` horizontal overflow, `0` `/api/v1/threat-intel/*` requests.
+3. Document Week 8 closure report / Day 56 verification results and prepare clean handoff into **Week 9 (`Days 57–63`, Phase 3 Knowledge Layer continuation — Qdrant semantic/vector threat knowledge exploration)** in [day56_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_shreyash_implementation_report.md) without initiating Day 57–58 implementation or Phase 4 LLM features.
 
 ---
 
@@ -126,7 +126,7 @@
 
 ---
 
-## 7. Actual Completed Work *(Days 50–55 Executed — Day 56 Not Started)*
+## 7. Actual Completed Work *(Days 50–56 Executed)*
 
 - **Day 50–51 (`develop @ 33064e4`):** Created [Week8_Shreyash_Daily_Plan.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/weekly-plans/Week8_Shreyash_Daily_Plan.md), [Day50_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day50_Shreyash_Implementation.md), [Day51_Shreyash_Implementation.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/daily-plans/week8/Day51_Shreyash_Implementation.md); implemented Phase 3 contracts & `/threat-intelligence` + `/mitre` UI foundation.
 - **Day 52–53 (`feature/shreyash/day52-53` atop `develop @ 33064e4`):**
@@ -146,6 +146,10 @@
     - Full Jest (`48` suites, `npx jest --runInBand --no-cache`): `48/48` suites, `499/499` tests passed (`114.825 s`, mocked API tests)
     - `npm run build` (`Next.js 16.4.6` Turbopack): Exit `0`, `18/18` static pages generated (including `/knowledge`)
     - Live unmodified `uvicorn main:app` (`127.0.0.1:8000`) + `next start` (`localhost:3000`) via headless Microsoft Edge (`Edg/158.0.4370.61`) CDP: `0` runtime exceptions, `0` horizontal overflow at `1440x900`, `768x1024`, and `390x844`; verified live `200` on mounted routes (`/events/threat-intelligence/providers`, `/events/enrichments`, `/detections/rules/sigma*`, `/events*`), genuine `401` on `/alerts` & `/incidents`, and genuine `404` pending handling on `/threat-intelligence/*`, `/mitre/*`, `/knowledge/*`.
+- **Day 56 (`develop @ 0b94258` + workspace reconciliation):**
+  - Reconciled [types/index.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/types/index.ts), [lib/api.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/lib/api.ts), [phase3-navigation.ts](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/navigation/phase3-navigation.ts), [knowledge-source-status-panel.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/threat-intelligence/knowledge-source-status-panel.tsx), [threat-intel-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/threat-intelligence/threat-intel-dashboard.tsx), [mitre-explorer-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/mitre/mitre-explorer-dashboard.tsx), and [knowledge-explorer-dashboard.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/features/knowledge/knowledge-explorer-dashboard.tsx) (`KnowledgeDocumentSortField` 5-field allowlist, `fetchMitreTechniqueByIdProvisional`, source boolean flags, TI `severity` UI/sort & `exclude_*` controls, MITRE `include_deprecated`/`exclude_revoked` UI & `useEffect` deps fix, Knowledge `exclude_untrusted`/`sort_by`/`sort_order`).
+  - Added [day56-week8-reconciliation-security.test.tsx](file:///C:/Users/ACER/Downloads/AutoSOC/frontend/src/__tests__/day56-week8-reconciliation-security.test.tsx) (`5/5` mocked tests) and published [day56_shreyash_implementation_report.md](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_shreyash_implementation_report.md).
+  - Verified after final edit: `npx tsc --noEmit` (`0`), `npm run lint` (`0` errors, `0` warnings), full sequential Jest (`50/50` suites, `517/517` mocked tests in `135.091 s`), `npm run build` (`18/18` static pages), and live `uvicorn` + `next start` headless Edge (`Edg/158.0.4370.61`) CDP (`12` route states, `35` viewport checks across `1440×900`, `1024×768`, `768×1024`, `390×844`, `360×800`, `0` runtime/console errors, `0` horizontal overflow, `0` `/api/v1/threat-intel/*` requests).
 
 ---
 

@@ -93,8 +93,25 @@ ALLOWED_QDRANT_SYNC_STATUSES: FrozenSet[str] = frozenset(
     {"pending", "upserted", "failed", "deleted"}
 )
 ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS: FrozenSet[str] = frozenset(
-    {"collected_at", "ingested_at", "title", "domain"}
+    {"collected_at", "ingested_at", "title", "domain", "total_chunks"}
 )
+
+
+def _sort_knowledge_docs(
+    items: List[Any], *, sort_by: str, sort_order: SortOrderEnum
+) -> None:
+    """Sort persisted or read-DTO knowledge documents deterministically."""
+    reverse = sort_order == SortOrderEnum.DESC
+    if sort_by == "title":
+        items.sort(key=lambda d: (d.title.lower(), d.document_id), reverse=reverse)
+    elif sort_by == "domain":
+        items.sort(key=lambda d: (d.domain.value, d.document_id), reverse=reverse)
+    elif sort_by == "total_chunks":
+        items.sort(key=lambda d: (int(d.total_chunks), d.document_id), reverse=reverse)
+    elif sort_by == "ingested_at":
+        items.sort(key=lambda d: (d.ingested_at or "", d.document_id), reverse=reverse)
+    else:
+        items.sort(key=lambda d: (d.collected_at, d.document_id), reverse=reverse)
 
 
 def _validate_uuid_or_safe_id(value: str, *, field_name: str, require_uuid: bool = False) -> str:
@@ -869,15 +886,7 @@ class InMemoryKnowledgePersistenceRepository:
                 continue
             filtered.append(doc)
 
-        reverse = sort_order == SortOrderEnum.DESC
-        if sort_by == "title":
-            filtered.sort(key=lambda d: (d.title.lower(), d.document_id), reverse=reverse)
-        elif sort_by == "domain":
-            filtered.sort(key=lambda d: (d.domain.value, d.document_id), reverse=reverse)
-        elif sort_by == "ingested_at":
-            filtered.sort(key=lambda d: (d.ingested_at, d.document_id), reverse=reverse)
-        else:
-            filtered.sort(key=lambda d: (d.collected_at, d.document_id), reverse=reverse)
+        _sort_knowledge_docs(filtered, sort_by=sort_by, sort_order=sort_order)
 
         return filtered[offset : offset + limit], len(filtered)
 
@@ -1295,15 +1304,7 @@ class ReadOnlyKnowledgeService:
                 continue
             filtered.append(doc)
 
-        reverse = sort_order == SortOrderEnum.DESC
-        if sort_by == "title":
-            filtered.sort(key=lambda d: (d.title.lower(), d.document_id), reverse=reverse)
-        elif sort_by == "domain":
-            filtered.sort(key=lambda d: (d.domain.value, d.document_id), reverse=reverse)
-        elif sort_by == "ingested_at":
-            filtered.sort(key=lambda d: (d.ingested_at or "", d.document_id), reverse=reverse)
-        else:
-            filtered.sort(key=lambda d: (d.collected_at, d.document_id), reverse=reverse)
+        _sort_knowledge_docs(filtered, sort_by=sort_by, sort_order=sort_order)
 
         total = len(filtered)
         page = filtered[bounded_offset : bounded_offset + bounded_limit]

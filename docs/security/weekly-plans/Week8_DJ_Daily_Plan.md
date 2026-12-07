@@ -117,18 +117,16 @@
 
 ---
 
-## Day 56 (Project Week 8, Day 7) — Week 8 Central Integration, Security Verification & Closeout (`PLANNED`)
+## Day 56 (Project Week 8, Day 7) — Week 8 Central Integration, Security Verification & Closeout (`VERIFIED`)
 
-### Daily Objectives
-1. **Adversarial Security & Reliability Test Suite (Week 8 Verification):**
-   - Test malicious/untrusted TI feed inputs (credential-embedded URLs, `<script>`/shell payloads, oversized documents/feeds, JSON depth bombs, control bytes, secret tokens), Qdrant unavailable/timeout graceful degradation, embedding dimension mismatches, PostgreSQL-Qdrant partial failure isolation, and duplicate replay bursts.
-2. **Live Multi-Container Integration & Regression Run:**
-   - Verify live Docker Compose infrastructure (`backend/verify.py`: Postgres, Redis, Qdrant, Kafka), clean ephemeral Qdrant collection lifecycle (zero orphaned collections after test completion), isolated PostgreSQL schema/repository tests, `compileall`, `git diff --check`, and full backend regression suite (confirming zero regressions across Phase 1, Phase 2, TI, LLM, Sigma, and Alert/Incident tests).
-3. **Week 8 Central Integration Reconciliation & Report:**
-   - Reconcile Week 8 backend deliverables with Pranjal (TI/MITRE ingestion & evaluation) and Shreyash (TI/MITRE/Knowledge frontend integration), record exact observed metrics and unresolved project-owner decisions, and publish the Week 8 integration summary ahead of Week 9.
-
-### Acceptance Criteria & Verification
-- Zero failing or skipped tests across Week 8 suites and full backend regression baseline, `compileall` and `git diff --check` clean, live infrastructure healthy, and honest status documented ahead of Week 9 *(Phase 3 continued)*.
+### Delivered Scope & Observed Results
+1. **Cross-Stack Contract Reconciliation (`Task F`) & Adversarial Security Calibration (`Task C`):**
+   - Reconciled `"created_at"` (`ALLOWED_TI_IOC_SORT_FIELDS` in `backend/app/threat_intelligence/persistence.py`) and `"total_chunks"` (`ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS` in `backend/app/knowledge/persistence.py`) with Shreyash's frontend query allowlists cleanly.
+   - Remediated Unicode Bidi (`\u202e`) and zero-width (`\u200b`, `\ufeff`) character retention in [`sanitize_untrusted_threat_text`](file:///C:/Users/ACER/Downloads/AutoSOC/backend/app/core/threat_sanitization.py), added iterative `find_forbidden_knowledge_key`, and wired `safe_json_loads` / `validate_json_nesting_depth` across `feed_adapter.py`, `staged_ingestion.py`, and `mitre/knowledge.py`.
+2. **Week 8 Verification (`test_day56_week8_security_calibration.py` + Regressions & Infra):**
+   - Day 56 calibration (`3 passed in 17.73s`); combined Week 8 (`10` files, `114 passed in 59.35s`); targeted Day 9–15 + Phase 2 suite (`22` files, `265 passed in 306.75s`); full backend suite (`1125 passed, 1 failed in 986.40s`, reproducing solely inherited Day 41 race `test_day41_pg_concurrent_duplicates_and_rollback_isolation`, which passed `7 passed in 53.08s` standalone).
+   - `compileall`, acyclic import checks (`3/3`), `backend/verify.py` (`4/4` live services healthy), live Qdrant clean (`collections: []`), `30` OpenAPI routes, `12` immutable SQL migrations (`001`–`012`), `12` ORM tables, all feature flags `False`/`"unconfigured"`, and `git diff --check` (`0`); host Ollama timed out (`OLLAMA_UNREACHABLE=1`).
+   - Authoritative Week 8 closeout report: [`day56_week8_integration_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_week8_integration_report.md) (`CONDITIONALLY_READY_FOR_ACCEPTANCE`).
 
 ---
 
@@ -145,8 +143,8 @@
 
 ---
 
-## 3. Next Recommendation *(Advisory Only — Day 56)*
+## 3. Next Recommendation *(Advisory Only — Week 9 Days 57–58, Not Started)*
 
-1. Review the audited Day 54–55 persistence readiness assessment (`docs/database/initial-data-model.md`) and Decision `#6` / `013` ordering with the Project Owner ahead of any executable `014+` DDL or router mount approval.
-2. Coordinate with **Shreyash** on aligning the fallback `is_operational_eligible` check in `frontend/src/lib/api.ts` (`=== false` rather than `=== true` when omitted) with DJ's Day 54–55 read-only DTO semantics, and execute Day 56 central Week 8 integration & security reconciliation alongside **Pranjal**.
-3. For full Day 54–55 observed verification outputs and open gates, refer to [`day54-55_dj_implementation_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day54-55_dj_implementation_report.md).
+1. **Day 57 (Week 9 Entry — Knowledge Layer & Live Embedding / Retrieval Calibration):** Verify local Ollama embedding runtime compatibility once host Ollama is reachable (`inspect_embedding_compatibility`), advance SQL Migration `014+` only after explicit Project-Owner sign-off on Decision `#6` (`013`) and `014+`, and compose PostgreSQL metadata + Qdrant chunk-level filtering safely inside `ReadOnlyKnowledgeService`.
+2. **Day 58 (Controlled Multi-Domain Corpus Indexing & Route Readiness):** Run offline deduplication & SQL-to-Qdrant parity calibration across `mitre_attack`, `ioc_context`, and `threat_playbook` fixtures and prepare RBAC/OpenAPI integration readiness for PO-authorized router mounting.
+3. For complete 8-point Day 57–58 tasks, dependencies, acceptance criteria, limitation matrix (`INT54-01`..`INT54-31`, `D56-01`..`D56-04`), and Week 8 closeout evidence, refer to [`day56_week8_integration_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day56_week8_integration_report.md).

@@ -84,6 +84,9 @@ interface IocFilterState {
   verdict: string
   mitre_technique: string
   search: string
+  exclude_expired: boolean
+  exclude_revoked: boolean
+  exclude_untrusted: boolean
   sort_by: "" | ThreatIntelIocSortField
   sort_order: "asc" | "desc"
   limit: number
@@ -96,6 +99,9 @@ const DEFAULT_IOC_FILTERS: IocFilterState = {
   verdict: "",
   mitre_technique: "",
   search: "",
+  exclude_expired: false,
+  exclude_revoked: false,
+  exclude_untrusted: false,
   sort_by: "last_seen",
   sort_order: "desc",
   limit: DEFAULT_RECENT_EVENTS_LIMIT,
@@ -106,6 +112,7 @@ const IOC_SORT_OPTIONS: ReadonlyArray<{ value: "" | ThreatIntelIocSortField; lab
   { value: "last_seen", label: "Last Seen" },
   { value: "first_seen", label: "First Seen" },
   { value: "confidence", label: "Confidence" },
+  { value: "severity", label: "Severity" },
   { value: "canonical_value", label: "Canonical IOC" },
   { value: "created_at", label: "Created At" },
 ]
@@ -228,6 +235,9 @@ export function ThreatIntelDashboard({
       verdict: initialUrlState?.verdict ?? "",
       mitre_technique: initialUrlState?.mitre_technique ?? "",
       search: initialUrlState?.search ?? "",
+      exclude_expired: initialUrlState?.exclude_expired ?? false,
+      exclude_revoked: initialUrlState?.exclude_revoked ?? false,
+      exclude_untrusted: initialUrlState?.exclude_untrusted ?? false,
       sort_by: initialUrlState?.sort_by || "last_seen",
       sort_order: initialUrlState?.sort_order ?? "desc",
       limit: initialUrlState?.limit ?? DEFAULT_RECENT_EVENTS_LIMIT,
@@ -337,6 +347,9 @@ export function ThreatIntelDashboard({
         verdict: iocFilters.verdict || null,
         mitreTechnique: iocFilters.mitre_technique || null,
         search: iocFilters.search || null,
+        excludeExpired: iocFilters.exclude_expired ? true : null,
+        excludeRevoked: iocFilters.exclude_revoked ? true : null,
+        excludeUntrusted: iocFilters.exclude_untrusted ? true : null,
         sortBy: iocFilters.sort_by,
         sortOrder: iocFilters.sort_order,
         limit: iocFilters.limit,
@@ -358,6 +371,9 @@ export function ThreatIntelDashboard({
       verdict: iocFilters.verdict || null,
       mitreTechnique: iocFilters.mitre_technique || null,
       search: iocFilters.search || null,
+      excludeExpired: iocFilters.exclude_expired ? true : null,
+      excludeRevoked: iocFilters.exclude_revoked ? true : null,
+      excludeUntrusted: iocFilters.exclude_untrusted ? true : null,
       sortBy: iocFilters.sort_by,
       sortOrder: iocFilters.sort_order,
       limit: iocFilters.limit,
@@ -384,6 +400,9 @@ export function ThreatIntelDashboard({
         verdict: parsed.verdict,
         mitre_technique: parsed.mitre_technique,
         search: parsed.search,
+        exclude_expired: parsed.exclude_expired,
+        exclude_revoked: parsed.exclude_revoked,
+        exclude_untrusted: parsed.exclude_untrusted,
         sort_by: parsed.sort_by || "last_seen",
         sort_order: parsed.sort_order,
         limit: parsed.limit,
@@ -457,6 +476,9 @@ export function ThreatIntelDashboard({
         verdict: iocFilters.verdict || undefined,
         mitre_technique: iocFilters.mitre_technique || undefined,
         search: iocFilters.search || undefined,
+        ...(iocFilters.exclude_expired ? { exclude_expired: true } : {}),
+        ...(iocFilters.exclude_revoked ? { exclude_revoked: true } : {}),
+        ...(iocFilters.exclude_untrusted ? { exclude_untrusted: true } : {}),
         sort_by: iocFilters.sort_by || undefined,
         sort_order: iocFilters.sort_order,
         limit: iocFilters.limit,
@@ -615,6 +637,9 @@ export function ThreatIntelDashboard({
       source: iocSourceInput.trim() || undefined,
       mitre_technique: normalizedMitre,
       search: iocSearchInput.trim() || undefined,
+      ...(iocFilters.exclude_expired ? { exclude_expired: true } : {}),
+      ...(iocFilters.exclude_revoked ? { exclude_revoked: true } : {}),
+      ...(iocFilters.exclude_untrusted ? { exclude_untrusted: true } : {}),
       sort_by: iocFilters.sort_by || undefined,
       sort_order: iocFilters.sort_order,
       limit: iocFilters.limit,
@@ -1053,6 +1078,60 @@ export function ThreatIntelDashboard({
                       </select>
                     </label>
 
+                    <div className="flex flex-wrap items-center gap-3 sm:col-span-2 lg:col-span-4">
+                      <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-2.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={iocFilters.exclude_expired}
+                          onChange={(e) => {
+                            setIsLoadingIocs(true)
+                            setIocFilters((prev) => ({
+                              ...prev,
+                              exclude_expired: e.target.checked,
+                              offset: 0,
+                            }))
+                          }}
+                          aria-label="Exclude expired IOCs"
+                          className="h-3.5 w-3.5"
+                        />
+                        <span>Exclude Expired</span>
+                      </label>
+                      <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-2.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={iocFilters.exclude_revoked}
+                          onChange={(e) => {
+                            setIsLoadingIocs(true)
+                            setIocFilters((prev) => ({
+                              ...prev,
+                              exclude_revoked: e.target.checked,
+                              offset: 0,
+                            }))
+                          }}
+                          aria-label="Exclude revoked IOCs"
+                          className="h-3.5 w-3.5"
+                        />
+                        <span>Exclude Revoked</span>
+                      </label>
+                      <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-2.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={iocFilters.exclude_untrusted}
+                          onChange={(e) => {
+                            setIsLoadingIocs(true)
+                            setIocFilters((prev) => ({
+                              ...prev,
+                              exclude_untrusted: e.target.checked,
+                              offset: 0,
+                            }))
+                          }}
+                          aria-label="Exclude untrusted IOCs"
+                          className="h-3.5 w-3.5"
+                        />
+                        <span>Exclude Untrusted</span>
+                      </label>
+                    </div>
+
                     <div className="flex flex-wrap items-end gap-2">
                       <Button type="submit" size="sm" className="h-9">
                         Apply
@@ -1175,6 +1254,11 @@ export function ThreatIntelDashboard({
                                         {Math.round(ioc.confidence * 100)}%
                                       </span>
                                     )}
+                                  {typeof ioc.severity === "number" && (
+                                    <Badge variant="outline" className="font-mono text-[10px]">
+                                      Severity {ioc.severity}/5
+                                    </Badge>
+                                  )}
                                 </div>
                               </TableCell>
                               <TableCell className="font-mono text-[11px] text-muted-foreground">

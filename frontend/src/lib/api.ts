@@ -6458,6 +6458,13 @@ export const queryThreatIntelSourcesProvisional = async (
       items,
       ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
       generated_at: genTs.value,
+      ...(typeof res.ti_enabled === "boolean" ? { ti_enabled: res.ti_enabled } : {}),
+      ...(typeof res.ti_feed_ingestion_enabled === "boolean"
+        ? { ti_feed_ingestion_enabled: res.ti_feed_ingestion_enabled }
+        : {}),
+      ...(typeof res.ti_persistence_enabled === "boolean"
+        ? { ti_persistence_enabled: res.ti_persistence_enabled }
+        : {}),
     };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -7351,6 +7358,38 @@ export const queryMitreTechniquesProvisional = async (
 };
 
 /**
+ * Fetches a single MITRE ATT&CK technique / sub-technique detail record from provisional
+ * `GET /api/v1/mitre/techniques/{technique_id}`.
+ * Returns `{ supported: false, technique: null }` cleanly on HTTP 404 or 501.
+ * @provisional Pending DJ/Pranjal Week 8 `/api/v1/mitre/*` route mount.
+ */
+export const fetchMitreTechniqueByIdProvisional = async (
+  techniqueId: string,
+  options: ProvisionalRequestOptions = {}
+): Promise<{ supported: boolean; technique: MitreAttackTechniqueRecord | null }> => {
+  const canonicalId = normalizeMitreTechniqueIdParam(techniqueId);
+  if (!canonicalId) {
+    throw new Error("Invalid MITRE ATT&CK technique ID");
+  }
+  try {
+    const res = await ApiClient.get<Record<string, unknown>>(
+      `${MITRE_TECHNIQUES_ENDPOINT}/${encodeURIComponent(canonicalId)}`,
+      { cache: "no-store", signal: options.signal }
+    );
+    const technique = normalizeMitreTechniqueRecord(res);
+    if (!technique) {
+      throw new Error("Malformed response from MITRE technique detail endpoint");
+    }
+    return { supported: true, technique };
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
+      return { supported: false, technique: null };
+    }
+    throw error;
+  }
+};
+
+/**
  * Normalizes backend `KnowledgeCollectionStatus` contract without activating unmounted routes.
  * @provisional Pending DJ Week 8 Day 55 knowledge route mount.
  */
@@ -7420,6 +7459,7 @@ export const VALID_KNOWLEDGE_DOC_SORT_FIELDS: ReadonlySet<string> = new Set([
   "collected_at",
   "ingested_at",
   "title",
+  "domain",
   "total_chunks",
 ]);
 

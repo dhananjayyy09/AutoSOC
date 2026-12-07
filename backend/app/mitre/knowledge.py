@@ -44,9 +44,10 @@ from app.mitre.contracts import (
 )
 from app.core.threat_sanitization import (
     UntrustedTextFlags,
-    exceeds_max_nesting_depth,
+    safe_json_loads,
     sanitize_untrusted_threat_text,
     utc_now_canonical_iso,
+    validate_json_nesting_depth,
 )
 
 if PYDANTIC_V2:
@@ -963,25 +964,24 @@ class MitreAttackKnowledgeBase:
             if len(bundle_payload) > MAX_MITRE_BUNDLE_BYTES:
                 raise ValueError("STIX 2.1 bundle exceeds MAX_MITRE_BUNDLE_BYTES limit")
             try:
-                bundle = json.loads(bundle_payload.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                bundle = safe_json_loads(bundle_payload)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise ValueError(f"Invalid UTF-8/JSON in STIX 2.1 bundle: {exc}") from exc
         elif isinstance(bundle_payload, str):
             if len(bundle_payload.encode("utf-8")) > MAX_MITRE_BUNDLE_BYTES:
                 raise ValueError("STIX 2.1 bundle exceeds MAX_MITRE_BUNDLE_BYTES limit")
             try:
-                bundle = json.loads(bundle_payload)
-            except json.JSONDecodeError as exc:
+                bundle = safe_json_loads(bundle_payload)
+            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise ValueError(f"Malformed JSON in STIX 2.1 bundle: {exc}") from exc
         elif isinstance(bundle_payload, dict):
+            validate_json_nesting_depth(bundle_payload)
             bundle = bundle_payload
         else:
             raise ValueError("STIX 2.1 bundle must be a dict, JSON string, or bytes")
 
         if not isinstance(bundle, dict) or bundle.get("type") != "bundle":
             raise ValueError("STIX 2.1 payload missing top-level type='bundle'")
-        if exceeds_max_nesting_depth(bundle):
-            raise ValueError("STIX 2.1 bundle exceeds maximum nesting depth")
         objects = bundle.get("objects")
         if not isinstance(objects, list):
             raise ValueError("STIX 2.1 bundle missing 'objects' list")

@@ -3,6 +3,7 @@ import {
   MAX_QUERY_LIMIT,
   MAX_QUERY_OFFSET,
   MAX_SEARCH_LENGTH,
+  VALID_KNOWLEDGE_DOC_SORT_FIELDS,
   VALID_KNOWLEDGE_DOMAINS,
   VALID_TI_IOC_SORT_FIELDS,
   VALID_TI_IOC_VERDICTS,
@@ -16,6 +17,7 @@ import {
   validateSafeExternalHttpUrl,
 } from "@/lib/api"
 import type {
+  KnowledgeDocumentSortField,
   KnowledgeDomain,
   ThreatIntelIocSortField,
   ThreatIntelIocType,
@@ -338,6 +340,9 @@ export interface ThreatIntelUrlState {
   verdict: "" | ThreatIntelVerdict
   mitre_technique: string
   search: string
+  exclude_expired: boolean
+  exclude_revoked: boolean
+  exclude_untrusted: boolean
   sort_by: "" | ThreatIntelIocSortField
   sort_order: "asc" | "desc"
   limit: number
@@ -396,6 +401,15 @@ export function parseThreatIntelUrlState(params: SearchParamReader | null): Thre
     invalidParams.push("sort_order")
   }
 
+  const expCheck = parseStrictUrlBoolean(params?.get("exclude_expired") ?? null, false)
+  if (!expCheck.valid) invalidParams.push("exclude_expired")
+
+  const revCheck = parseStrictUrlBoolean(params?.get("exclude_revoked") ?? null, false)
+  if (!revCheck.valid) invalidParams.push("exclude_revoked")
+
+  const untrustedCheck = parseStrictUrlBoolean(params?.get("exclude_untrusted") ?? null, false)
+  if (!untrustedCheck.valid) invalidParams.push("exclude_untrusted")
+
   const limitCheck = parseStrictUrlLimit(params?.get("limit") ?? null)
   if (!limitCheck.valid) invalidParams.push("limit")
 
@@ -414,6 +428,9 @@ export function parseThreatIntelUrlState(params: SearchParamReader | null): Thre
     verdict,
     mitre_technique: mitreTechnique,
     search,
+    exclude_expired: expCheck.value,
+    exclude_revoked: revCheck.value,
+    exclude_untrusted: untrustedCheck.value,
     sort_by: sortBy,
     sort_order: sortOrder,
     limit: limitCheck.value,
@@ -429,6 +446,8 @@ export interface MitreUrlState {
   search: string
   source_version: string
   include_subtechniques: boolean
+  include_deprecated: boolean
+  exclude_revoked: boolean
   limit: number
   offset: number
   returnTo: string | null
@@ -457,6 +476,12 @@ export function parseMitreUrlState(params: SearchParamReader | null): MitreUrlSt
   const incCheck = parseStrictUrlBoolean(params?.get("include_subtechniques") ?? null, true)
   if (!incCheck.valid) invalidParams.push("include_subtechniques")
 
+  const incDepCheck = parseStrictUrlBoolean(params?.get("include_deprecated") ?? null, false)
+  if (!incDepCheck.valid) invalidParams.push("include_deprecated")
+
+  const excRevCheck = parseStrictUrlBoolean(params?.get("exclude_revoked") ?? null, true)
+  if (!excRevCheck.valid) invalidParams.push("exclude_revoked")
+
   const limitCheck = parseStrictUrlLimit(params?.get("limit") ?? null)
   if (!limitCheck.valid) invalidParams.push("limit")
 
@@ -473,6 +498,8 @@ export function parseMitreUrlState(params: SearchParamReader | null): MitreUrlSt
     search,
     source_version: sourceVersion,
     include_subtechniques: incCheck.value,
+    include_deprecated: incDepCheck.value,
+    exclude_revoked: excRevCheck.value,
     limit: limitCheck.value,
     offset: offsetCheck.value,
     returnTo,
@@ -490,6 +517,9 @@ export interface KnowledgeUrlState {
   search: string
   exclude_expired: boolean
   exclude_revoked: boolean
+  exclude_untrusted: boolean
+  sort_by: "" | KnowledgeDocumentSortField
+  sort_order: "asc" | "desc"
   limit: number
   offset: number
   returnTo: string | null
@@ -535,6 +565,25 @@ export function parseKnowledgeUrlState(params: SearchParamReader | null): Knowle
   const revCheck = parseStrictUrlBoolean(params?.get("exclude_revoked") ?? null, true)
   if (!revCheck.valid) invalidParams.push("exclude_revoked")
 
+  const untrustedCheck = parseStrictUrlBoolean(params?.get("exclude_untrusted") ?? null, false)
+  if (!untrustedCheck.valid) invalidParams.push("exclude_untrusted")
+
+  const rawSortBy = params?.get("sort_by")?.trim().toLowerCase() ?? ""
+  const sortBy: "" | KnowledgeDocumentSortField = rawSortBy
+    ? VALID_KNOWLEDGE_DOC_SORT_FIELDS.has(rawSortBy)
+      ? (rawSortBy as KnowledgeDocumentSortField)
+      : "collected_at"
+    : "collected_at"
+  if (rawSortBy && !VALID_KNOWLEDGE_DOC_SORT_FIELDS.has(rawSortBy)) {
+    invalidParams.push("sort_by")
+  }
+
+  const rawSortOrder = params?.get("sort_order")?.trim().toLowerCase() ?? ""
+  const sortOrder: "asc" | "desc" = rawSortOrder === "asc" ? "asc" : "desc"
+  if (rawSortOrder && rawSortOrder !== "asc" && rawSortOrder !== "desc") {
+    invalidParams.push("sort_order")
+  }
+
   const limitCheck = parseStrictUrlLimit(params?.get("limit") ?? null)
   if (!limitCheck.valid) invalidParams.push("limit")
 
@@ -555,6 +604,9 @@ export function parseKnowledgeUrlState(params: SearchParamReader | null): Knowle
     search,
     exclude_expired: expCheck.value,
     exclude_revoked: revCheck.value,
+    exclude_untrusted: untrustedCheck.value,
+    sort_by: sortBy,
+    sort_order: sortOrder,
     limit: limitCheck.value,
     offset: offsetCheck.value,
     returnTo,
@@ -626,6 +678,9 @@ export function buildThreatIntelHref(opts: {
   verdict?: string | null
   mitreTechnique?: string | null
   search?: string | null
+  excludeExpired?: boolean | null
+  excludeRevoked?: boolean | null
+  excludeUntrusted?: boolean | null
   sortBy?: ThreatIntelIocSortField | "" | null
   sortOrder?: "asc" | "desc" | null
   limit?: number | null
@@ -648,6 +703,9 @@ export function buildThreatIntelHref(opts: {
   if (safeTech) sp.set("mitre_technique", safeTech)
   const safeSearch = validateSafeUrlSearchToken(opts.search, MAX_SEARCH_LENGTH)
   if (safeSearch) sp.set("search", safeSearch)
+  if (opts.excludeExpired === true) sp.set("exclude_expired", "true")
+  if (opts.excludeRevoked === true) sp.set("exclude_revoked", "true")
+  if (opts.excludeUntrusted === true) sp.set("exclude_untrusted", "true")
   if (opts.sortBy && VALID_TI_IOC_SORT_FIELDS.has(opts.sortBy as ThreatIntelIocSortField)) {
     sp.set("sort_by", opts.sortBy)
   }
@@ -673,6 +731,8 @@ export function buildMitreHref(opts: {
   search?: string | null
   sourceVersion?: string | null
   includeSubtechniques?: boolean | null
+  includeDeprecated?: boolean | null
+  excludeRevoked?: boolean | null
   limit?: number | null
   offset?: number | null
   returnTo?: string | null
@@ -691,6 +751,12 @@ export function buildMitreHref(opts: {
   }
   if (typeof opts.includeSubtechniques === "boolean" && !opts.includeSubtechniques) {
     sp.set("include_subtechniques", "false")
+  }
+  if (opts.includeDeprecated === true) {
+    sp.set("include_deprecated", "true")
+  }
+  if (opts.excludeRevoked === false) {
+    sp.set("exclude_revoked", "false")
   }
   if (typeof opts.offset === "number" && Number.isInteger(opts.offset) && opts.offset > 0 && opts.offset <= MAX_QUERY_OFFSET) {
     sp.set("offset", String(opts.offset))
@@ -711,6 +777,9 @@ export function buildKnowledgeHref(opts: {
   search?: string | null
   excludeExpired?: boolean | null
   excludeRevoked?: boolean | null
+  excludeUntrusted?: boolean | null
+  sortBy?: KnowledgeDocumentSortField | "" | null
+  sortOrder?: "asc" | "desc" | null
   limit?: number | null
   offset?: number | null
   returnTo?: string | null
@@ -733,6 +802,13 @@ export function buildKnowledgeHref(opts: {
   if (safeSearch) sp.set("search", safeSearch)
   if (opts.excludeExpired === false) sp.set("exclude_expired", "false")
   if (opts.excludeRevoked === false) sp.set("exclude_revoked", "false")
+  if (opts.excludeUntrusted === true) sp.set("exclude_untrusted", "true")
+  if (opts.sortBy && VALID_KNOWLEDGE_DOC_SORT_FIELDS.has(opts.sortBy) && opts.sortBy !== "collected_at") {
+    sp.set("sort_by", opts.sortBy)
+  }
+  if (opts.sortOrder === "asc") {
+    sp.set("sort_order", "asc")
+  }
   if (typeof opts.limit === "number" && Number.isInteger(opts.limit) && opts.limit > 0 && opts.limit <= MAX_QUERY_LIMIT && opts.limit !== DEFAULT_RECENT_EVENTS_LIMIT) {
     sp.set("limit", String(opts.limit))
   }

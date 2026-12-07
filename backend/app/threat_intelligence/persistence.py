@@ -109,7 +109,7 @@ _HASH_PREFIX_RE = re.compile(r"^(md5|sha1|sha256):([0-9a-f]+)$")
 _UNSET = object()
 
 ALLOWED_TI_IOC_SORT_FIELDS: FrozenSet[str] = frozenset(
-    {"last_seen", "first_seen", "confidence", "canonical_value", "severity"}
+    {"last_seen", "first_seen", "confidence", "canonical_value", "severity", "created_at"}
 )
 
 
@@ -1251,6 +1251,7 @@ class PostgresThreatIntelPersistenceRepository:
             "confidence": "confidence",
             "canonical_value": "normalized_value",
             "severity": "severity",
+            "created_at": "created_at",
         }
         order_col = sort_column_map[sort_by]
         order_dir = "ASC" if sort_order == SortOrderEnum.ASC else "DESC"
@@ -1696,7 +1697,7 @@ class InMemoryThreatIntelPersistenceRepository:
             )
         elif sort_by == "canonical_value":
             items.sort(key=lambda r: (r.normalized_value, r.ioc_id), reverse=reverse)
-        elif sort_by == "first_seen":
+        elif sort_by in ("first_seen", "created_at"):
             items.sort(key=lambda r: (r.first_seen, r.ioc_id), reverse=reverse)
         else:
             items.sort(key=lambda r: (r.last_seen, r.ioc_id), reverse=reverse)
@@ -2097,7 +2098,7 @@ class ReadOnlyThreatIntelCatalogService:
             )
         elif sort_by == "canonical_value":
             filtered.sort(key=lambda i: (i.canonical_value, i.ioc_id), reverse=reverse)
-        elif sort_by == "first_seen":
+        elif sort_by in ("first_seen", "created_at"):
             filtered.sort(key=lambda i: (i.first_seen, i.ioc_id), reverse=reverse)
         else:
             filtered.sort(key=lambda i: (i.last_seen, i.ioc_id), reverse=reverse)
