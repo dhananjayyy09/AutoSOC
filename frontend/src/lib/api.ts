@@ -5737,6 +5737,10 @@ const MITRE_TACTIC_SLUG_TO_ID_MAP: Readonly<Record<string, string>> = {
   impact: "TA0040",
 };
 
+const VALID_MITRE_TACTIC_IDS: ReadonlySet<string> = new Set(
+  Object.values(MITRE_TACTIC_SLUG_TO_ID_MAP)
+);
+
 const LEGACY_IOC_TYPE_ALIAS_MAP: Readonly<Record<string, ThreatIntelIocType>> = {
   ip: "ip",
   ipv4: "ip",
@@ -5819,7 +5823,8 @@ export function normalizeMitreTacticQueryParam(rawTactic: unknown): string | nul
     ? cleaned.slice(7).trim()
     : cleaned;
   if (MITRE_TACTIC_ID_FORMAT_RE.test(withoutPrefix)) {
-    return withoutPrefix.toUpperCase();
+    const upper = withoutPrefix.toUpperCase();
+    return VALID_MITRE_TACTIC_IDS.has(upper) ? upper : null;
   }
   const slug = withoutPrefix.toLowerCase().replace(/\s+/g, "-");
   return MITRE_TACTIC_SLUG_CANONICAL_MAP[slug] ?? null;

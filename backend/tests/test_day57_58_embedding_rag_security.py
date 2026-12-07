@@ -525,29 +525,11 @@ def test_day57_corpus_trust_lifecycle_conflicts_and_dto_preservation() -> None:
             res = await ing.ingest_document(doc)
             assert res.status == KnowledgeIngestStatusEnum.INGESTED, res.error_message
 
-            # Characterize real DJ persistence finding: multiline `KnowledgeDocumentInput.content`
-            # triggers `ValueError` in `build_knowledge_persistence_records` because
-            # `sanitize_and_validate_text` calls `has_unsafe_control_chars` without multiline support.
-            if "\n" in doc.content[:512]:
-                with pytest.raises(ValueError, match="control characters"):
-                    build_knowledge_persistence_records(
-                        doc,
-                        chunk_knowledge_document(doc),
-                        collection_name=cfg.collection_name,
-                        embedding_provider=adapter.provider_id,
-                        embedding_model=adapter.model_name,
-                        vector_size=cfg.vector_size,
-                        qdrant_sync_status="upserted",
-                    )
-
-            # Persistence & ReadOnlyKnowledgeService DTO parity (single-line summary-safe copy)
-            single_line_doc = KnowledgeDocumentInput(
-                metadata=doc.metadata,
-                content=" ".join(doc.content.splitlines()),
-            )
-            chunks = chunk_knowledge_document(single_line_doc)
+            # Multiline `KnowledgeDocumentInput.content` (`\r\n\t`) now normalizes cleanly inside
+            # `build_knowledge_persistence_records` (`D57-58-04` fixed cleanly in `persistence.py`).
+            chunks = chunk_knowledge_document(doc)
             doc_rec, chunk_recs = build_knowledge_persistence_records(
-                single_line_doc,
+                doc,
                 chunks,
                 collection_name=cfg.collection_name,
                 embedding_provider=adapter.provider_id,
@@ -555,6 +537,11 @@ def test_day57_corpus_trust_lifecycle_conflicts_and_dto_preservation() -> None:
                 vector_size=cfg.vector_size,
                 qdrant_sync_status="upserted",
             )
+            assert doc_rec.summary is not None
+            assert "\n" not in doc_rec.summary
+            assert "\r" not in doc_rec.summary
+            assert doc_rec.content_sha256 == doc.content_sha256()
+            assert doc_rec.total_chunks == len(chunks)
             svc = ReadOnlyKnowledgeService(
                 rag_enabled=True,
                 settings=Settings(_env_file=None, KNOWLEDGE_RAG_ENABLED=True),
@@ -982,19 +969,34 @@ def test_day58_query_input_security_matrix_and_req_output_004(
         RAGQueryRequest(query="T1059", unexpected_extra="blocked")  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
         RAGMetadataFilter(domains=["threat_playbook"])  # type: ignore[call-arg]
-    with pytest.raises(ValidationError):
-        RAGMetadataFilter(ioc_ref="203.0.113.10")  # type: ignore[call-arg]
+    ioc_filter = RAGMetadataFilter(ioc_ref="  203.0.113.10  ")
+    assert ioc_filter.ioc_ref == "203.0.113.10"
+    for bad_ioc_ref in ("203.0.113.10\u202e", "203.0.113.10\n", "a" * 257):
+        with pytest.raises(ValidationError):
+            RAGMetadataFilter(ioc_ref=bad_ioc_ref)
+    for bad_doc_id in ("doc\u202e1", "../secret", "bad id with spaces"):
+        with pytest.raises(ValidationError):
+            RAGMetadataFilter(document_id=bad_doc_id)
+    for bad_ioc_type in ("invalid_type", "ip\n", "ipv99"):
+        with pytest.raises(ValidationError):
+            RAGMetadataFilter(ioc_type=bad_ioc_type)
+    for bad_verdict in ("critical", "evil\u202e"):
+        with pytest.raises(ValidationError):
+            RAGMetadataFilter(verdict=bad_verdict)
+    canon_ioc_verdict = RAGMetadataFilter(ioc_type="IP", verdict="MALICIOUS")
+    assert canon_ioc_verdict.ioc_type == "ip"
+    assert canon_ioc_verdict.verdict == "malicious"
     with pytest.raises(ValidationError):
         RAGMetadataFilter(domain="not_a_real_domain")  # type: ignore[arg-type]
     for bad_bool in ("true", 1, None):
         with pytest.raises(ValidationError):
             RAGMetadataFilter(exclude_untrusted=bad_bool)  # type: ignore[arg-type]
 
-    # 5. REQ-OUTPUT-004 syntax validation on ATT&CK filters
+    # 5. REQ-OUTPUT-004 syntax + Enterprise tactic catalog validation on ATT&CK filters
     for bad_tech in ("T123", "T12345", "X1059", "TA0002", "T1059.1", "T1059.0001", "T1059..001"):
         with pytest.raises(ValidationError):
             RAGMetadataFilter(mitre_technique=bad_tech)
-    for bad_tac in ("TA123", "TA12345", "T1059", "XA0002"):
+    for bad_tac in ("TA123", "TA12345", "T1059", "XA0002", "TA0099"):
         with pytest.raises(ValidationError):
             RAGMetadataFilter(mitre_tactic=bad_tac)
 
@@ -1003,9 +1005,10 @@ def test_day58_query_input_security_matrix_and_req_output_004(
     assert good_filter.mitre_technique == "T1059.001"
     assert good_filter.mitre_tactic == "TA0002"
 
-    # Characterize & verify Day 58 coordination finding: unknown syntax-valid ATT&CK ID (T9999)
-    # passes RAGMetadataFilter regex syntax check and yields EMPTY (0 matches) in Qdrant,
-    # whereas ReadOnlyKnowledgeService.list_documents + MitreAttackKnowledgeBase catch unknowns explicitly.
+    # Technique filter validates REQ-OUTPUT-004 syntax against partial 45-rule fixture catalog;
+    # unknown syntax-valid technique IDs (T9999) yield EMPTY cleanly rather than false rejections
+    # of valid Enterprise techniques outside the minimal local fixture set, whereas Tactics (14)
+    # fail closed against canonical `MITRE_TACTIC_TAG_TO_ID` (`TA0099` rejected above).
     kb = MitreAttackKnowledgeBase(load_defaults=True)
     assert kb.validate_technique_ids(["T9999"]).unknown_technique_ids == ["T9999"]
     unknown_syntax_ok = RAGMetadataFilter(mitre_technique="T9999")
@@ -1377,3 +1380,140 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
         )
 
     asyncio.run(_run())
+
+
+def test_day58_integration_dimension_mismatch_and_case_insensitive_ioc_ref_live_qdrant() -> None:
+    """
+    Central Day 57-58 integration verification:
+      1. `POST /api/v1/knowledge/retrieve` distinguishes embedding dimension mismatch
+         (`embedding_dimension_mismatch`) from corrupt stored payloads (`malformed_stored_data`)
+         on HTTP 500 without exposing internals or secrets (`D57-58-06`).
+      2. Mixed-case `ioc_refs` (`CVE-2026-5758`) stored in live Qdrant match lowercase and
+         uppercase `RAGMetadataFilter.ioc_ref` queries cleanly (`D57-58-02`).
+    """
+    dim_cfg = QdrantCollectionConfig(collection_name="autosoc_day58_dim_err", vector_size=384)
+    dim_rag = RAGRetrievalService(
+        store=QdrantKnowledgeStore(qdrant_svc=QdrantService()),
+        embedding_adapter=DeterministicFixtureEmbeddingAdapter(vector_size=768),
+        collection_config=dim_cfg,
+        enabled=True,
+    )
+    know_dim = ReadOnlyKnowledgeService(
+        retrieval_service=dim_rag,
+        rag_enabled=True,
+        settings=Settings(_env_file=None, KNOWLEDGE_RAG_ENABLED=True),
+    )
+    dim_app = FastAPI()
+    dim_app.include_router(
+        build_unmounted_knowledge_router(service_provider=lambda: know_dim),
+        prefix="/api/v1/knowledge",
+    )
+    dim_app.dependency_overrides[get_token_verifier] = lambda: _Day58PrincipalVerifier()
+    dim_client = TestClient(dim_app)
+    r_dim = dim_client.post(
+        "/api/v1/knowledge/retrieve",
+        headers={"Authorization": "Bearer day58-tok"},
+        json={"query": "T1059"},
+    )
+    assert r_dim.status_code == 500
+    assert r_dim.json()["error_code"] == "embedding_dimension_mismatch"
+
+    # Stored corrupt payload STILL maps to malformed_stored_data without secret leakage
+    corrupt_qsvc = QdrantService()
+    corrupt_qsvc.client = SimpleNamespace(
+        search=AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    id="77777777-7777-4777-8777-777777777777",
+                    score=0.95,
+                    payload={
+                        "document_id": "88888888-8888-4888-8888-888888888888",
+                        "chunk_id": "77777777-7777-4777-8777-777777777777",
+                        "source_id": "misp_json_feed",
+                        "title": "Poisoned",
+                        "domain": "ioc_context",
+                        "chunk_index": 0,
+                        "total_chunks": 1,
+                        "collected_at": "2026-12-07T00:00:00Z",
+                        "text": "ok",
+                        "api_key": "RAW_CORRUPT_SECRET_58",
+                    },
+                )
+            ]
+        )
+    )
+    know_corrupt = ReadOnlyKnowledgeService(
+        retrieval_service=RAGRetrievalService(
+            store=QdrantKnowledgeStore(qdrant_svc=corrupt_qsvc),
+            embedding_adapter=DeterministicFixtureEmbeddingAdapter(vector_size=384),
+            collection_config=dim_cfg,
+            enabled=True,
+        ),
+        rag_enabled=True,
+        settings=Settings(_env_file=None, KNOWLEDGE_RAG_ENABLED=True),
+    )
+    corrupt_app = FastAPI()
+    corrupt_app.include_router(
+        build_unmounted_knowledge_router(service_provider=lambda: know_corrupt),
+        prefix="/api/v1/knowledge",
+    )
+    corrupt_app.dependency_overrides[get_token_verifier] = lambda: _Day58PrincipalVerifier()
+    r_corrupt = TestClient(corrupt_app).post(
+        "/api/v1/knowledge/retrieve",
+        headers={"Authorization": "Bearer day58-tok"},
+        json={"query": "T1059"},
+    )
+    assert r_corrupt.status_code == 500
+    assert r_corrupt.json()["error_code"] == "malformed_stored_data"
+    assert "RAW_CORRUPT_SECRET_58" not in r_corrupt.text
+
+    async def _run_live_cve() -> None:
+        live_q = QdrantService()
+        await live_q.connect()
+        if live_q.client is None:
+            pytest.skip("Live Qdrant unavailable for mixed-case ioc_ref check")
+        col_name = f"autosoc_int_day57_58_{uuid4().hex[:8]}"
+        cfg = QdrantCollectionConfig(collection_name=col_name, vector_size=64)
+        adapter = DeterministicFixtureEmbeddingAdapter(vector_size=64)
+        store = QdrantKnowledgeStore(qdrant_svc=live_q, timeout_seconds=10.0)
+        ing = KnowledgeIngestionService(
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+        )
+        rag = RAGRetrievalService(
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+        )
+        cve_doc = KnowledgeDocumentInput(
+            metadata=KnowledgeDocumentMetadata(
+                source_id="autosoc_synthetic_ioc_fixture",
+                external_id="int-cve-5758",
+                title="Synthetic CVE Advisory",
+                domain=KnowledgeDomainEnum.VENDOR_ADVISORY,
+                ioc_refs=["CVE-2026-5758"],
+                ioc_type="cve",
+                verdict="malicious",
+                collected_at="2026-12-07T12:00:00Z",
+                is_expired=False,
+                revoked=False,
+                is_untrusted_data=False,
+            ),
+            content="Line 1 advisory\nLine 2 CVE-2026-5758 remediation notes.",
+        )
+        try:
+            res_ing = await ing.ingest_document(cve_doc)
+            assert res_ing.status == KnowledgeIngestStatusEnum.INGESTED
+            hit_lower = await rag.retrieve(
+                RAGQueryRequest(
+                    query="CVE advisory",
+                    top_k=5,
+                    filters=RAGMetadataFilter(ioc_ref="cve-2026-5758", ioc_type="cve"),
+                )
+            )
+            assert hit_lower.status == RAGRetrievalStatusEnum.SUCCESS
+            assert hit_lower.result_count == 1
+            assert hit_lower.results[0].ioc_refs == ["CVE-2026-5758"]
+        finally:
+            if live_q.client is not None:
+                await live_q.client.delete_collection(collection_name=col_name)
+            await live_q.close()
+
+    asyncio.run(_run_live_cve())

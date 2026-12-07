@@ -139,6 +139,7 @@ describe("Day 57-58 Knowledge Explorer Deduplication & Semantic Retrieval (Mocke
   it("validates RAGQueryRequest bounds strictly without inventing backend fields", () => {
     expect(normalizeRagMitreTacticIdParam("execution")).toBe("TA0002")
     expect(normalizeRagMitreTacticIdParam("ta0011")).toBe("TA0011")
+    expect(normalizeRagMitreTacticIdParam("TA0099")).toBeNull()
     expect(normalizeRagMitreTacticIdParam("TA99999")).toBeNull()
 
     const valid = validateRagQueryRequest({
@@ -210,7 +211,7 @@ describe("Day 57-58 Knowledge Explorer Deduplication & Semantic Retrieval (Mocke
 
     const badAttack = validateRagQueryRequest({
       query: "ok",
-      filters: { mitre_technique: "T123", mitre_tactic: "TA99999" },
+      filters: { mitre_technique: "T123", mitre_tactic: "TA0099" },
     })
     expect(badAttack.valid).toBe(false)
     expect(badAttack.errors.length).toBeGreaterThanOrEqual(2)

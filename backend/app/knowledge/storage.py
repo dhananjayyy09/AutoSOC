@@ -137,7 +137,9 @@ def _build_qdrant_filter(filters: Optional[RAGMetadataFilter]) -> Optional[qm.Fi
             )
         )
     if effective.ioc_ref:
-        ioc_candidates = list(dict.fromkeys([effective.ioc_ref, effective.ioc_ref.lower()]))
+        ioc_candidates = list(
+            dict.fromkeys([effective.ioc_ref, effective.ioc_ref.lower(), effective.ioc_ref.upper()])
+        )
         must.append(
             qm.FieldCondition(
                 key="ioc_refs",

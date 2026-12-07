@@ -384,6 +384,19 @@ def build_unmounted_knowledge_router(
                 headers=headers,
             )
         if result.status == RAGRetrievalStatusEnum.ERROR:
+            msg_lower = (result.error_message or "").lower()
+            is_dim_mismatch = "dimension" in msg_lower and (
+                "mismatch" in msg_lower or "does not match" in msg_lower
+            )
+            if is_dim_mismatch:
+                return JSONResponse(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    content={
+                        "detail": "Configured embedding dimension does not match target knowledge collection",
+                        "error_code": "embedding_dimension_mismatch",
+                    },
+                    headers=headers,
+                )
             return JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={
