@@ -55,8 +55,11 @@ from app.knowledge.embeddings import (
     EmbeddingCompatibilityStatusEnum,
     KNOWN_OLLAMA_EMBEDDING_DIMENSIONS,
     LocalOllamaEmbeddingAdapter,
+    OllamaRuntimeReport,
+    OllamaRuntimeStatusEnum,
     build_embedding_adapter,
     inspect_embedding_compatibility,
+    probe_ollama_runtime,
     validate_embedding_vectors,
 )
 from app.knowledge.ingestion import KnowledgeIngestionService
@@ -127,6 +130,8 @@ __all__ = [
     "KnowledgeStorageUnavailableError",
     "KnowledgeValidationError",
     "LocalOllamaEmbeddingAdapter",
+    "OllamaRuntimeReport",
+    "OllamaRuntimeStatusEnum",
     "PostgresKnowledgePersistenceRepository",
     "QdrantCollectionConfig",
     "QdrantKnowledgeStore",
@@ -147,6 +152,7 @@ __all__ = [
     "evaluate_retrieved_chunk_operational_eligibility",
     "find_forbidden_knowledge_key",
     "inspect_embedding_compatibility",
+    "probe_ollama_runtime",
     "validate_embedding_vectors",
     "verify_chunk_qdrant_payload_consistency",
 ]

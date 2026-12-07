@@ -594,6 +594,7 @@ class RAGMetadataFilter(BaseModel):
     document_id: Optional[str] = Field(default=None, max_length=64)
     mitre_technique: Optional[str] = Field(default=None, max_length=16)
     mitre_tactic: Optional[str] = Field(default=None, max_length=16)
+    ioc_ref: Optional[str] = Field(default=None, max_length=256)
     ioc_type: Optional[str] = Field(default=None, max_length=32)
     verdict: Optional[str] = Field(default=None, max_length=32)
     exclude_expired: bool = True
@@ -636,6 +637,13 @@ class RAGMetadataFilter(BaseModel):
         if not _MITRE_TACTIC_RE.fullmatch(tok):
             raise ValueError("Invalid MITRE tactic filter")
         return tok
+
+    @field_validator("ioc_ref")
+    @classmethod
+    def _validate_ioc_ref(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        return _sanitize_single_line(value, field_name="ioc_ref", max_length=256)
 
 
 class RAGQueryRequest(BaseModel):

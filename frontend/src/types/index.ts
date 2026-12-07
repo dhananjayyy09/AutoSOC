@@ -2147,6 +2147,51 @@ export interface RagRetrievalResultRecord {
   schema_version?: string | null;
 }
 
+/**
+ * Bounded equality metadata filters aligned 1:1 with backend `RAGMetadataFilter`
+ * (`backend/app/knowledge/contracts.py`, `extra="forbid"`).
+ * @provisional Pending DJ Week 9 `/api/v1/knowledge/retrieve` route mount.
+ */
+export interface RagMetadataFilterPayload {
+  domain?: KnowledgeDomain | null;
+  source_id?: string | null;
+  tenant_id?: string | null;
+  document_id?: string | null;
+  mitre_technique?: string | null;
+  mitre_tactic?: string | null;
+  ioc_ref?: string | null;
+  ioc_type?: ThreatIntelIocType | string | null;
+  verdict?: ThreatIntelVerdict | string | null;
+  exclude_expired?: boolean;
+  exclude_revoked?: boolean;
+  exclude_untrusted?: boolean;
+}
+
+/**
+ * Bounded semantic retrieval query contract aligned 1:1 with backend `RAGQueryRequest`
+ * (`backend/app/knowledge/contracts.py`, `extra="forbid"`).
+ * @provisional Pending DJ Week 9 `/api/v1/knowledge/retrieve` route mount.
+ */
+export interface RagQueryRequestPayload {
+  query: string;
+  top_k?: number;
+  min_score?: number | null;
+  filters?: RagMetadataFilterPayload | null;
+  timeout_seconds?: number | null;
+}
+
+/**
+ * Response envelope returned by `queryKnowledgeRetrieveProvisional` (`POST /api/v1/knowledge/retrieve`).
+ * @provisional Pending DJ Week 9 `/api/v1/knowledge/retrieve` route mount.
+ */
+export interface RagRetrievalResponse {
+  supported: boolean;
+  result: RagRetrievalResultRecord | null;
+  httpStatus?: number;
+  errorCode?: string | null;
+  correlationId?: string | null;
+}
+
 /** Read-only Qdrant diagnostics states aligned with backend `KnowledgeDiagnosticsStateEnum`. */
 export type KnowledgeDiagnosticsState =
   | "disabled"

@@ -1,0 +1,190 @@
+# AutoSOC — Week 9 Daily Implementation Plan (DJ: Embedding Calibration, Knowledge Retrieval Composition & Corpus Reconciliation)
+
+**Document Status:** `ACTIVE — Days 57–58 COMPLETED | Days 59–63 PLANNED (NOT STARTED)`
+**Owner:** DJ *(Backend Architecture, Persistence, Qdrant Vector Infrastructure, Embedding Calibration, Infrastructure & Backend Integration)*
+**Phase / Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77; Current Week: Week 9, Days 57–63)*
+**Starting Git Baseline:** `develop` @ `aff1879` *(`merge: integrate AutoSOC Day 56`, integrating `d21bc97` / `878bc90`, Pranjal `ae37da8`, Shreyash `e531bf0`, and DJ Day 56 closeout atop `0b94258`)*
+**Scope Constraint:** Preserves the immutable 36-week, 11-phase roadmap cleanly (`Weeks 8–11 = Phase 3`). Zero unapproved Migration `013` or `014+` DDL execution, zero unapproved Phase 3 router mounts (`30` OpenAPI routes frozen), zero activation of `TI_ENABLED` / `TI_PERSISTENCE_ENABLED` / `TI_FEED_INGESTION_ENABLED` / `KNOWLEDGE_RAG_ENABLED` / external TI feeds, zero Phase 4+ capabilities (LLM triage, LangGraph, ML scoring, SHAP, Neo4j, SOAR, OpenAI), and zero edits to `001`–`012`, Phase 2 modules, `ChangeLog.md`, `Decisions.md`, `Flow.md`, `Week8_*`, `Week9_Pranjal_Daily_Plan.md`, or `Week9_Shreyash_Daily_Plan.md`.
+
+---
+
+## 1. Week 9 Objectives & Schedule (`Days 57–63`)
+
+### High-Level Week 9 Goals
+1. **Embedding & Vector Runtime Calibration (`Day 57`):** Inspect local Ollama availability/models without fabricating readiness, enforce exact dimension parity (`384d` `all-minilm` / `768d` `nomic-embed-text`) across `QdrantCollectionConfig`, embedding adapters, and `QdrantKnowledgeStore`, and enforce non-promotion of untrusted/revoked/expired/unknown chunks.
+2. **PostgreSQL + Qdrant Query Composition (`Day 57`, `D56-25`):** Compose SQL-owned document metadata filters (`knowledge_documents`) with Qdrant chunk-level MITRE and IOC tag lookups inside `ReadOnlyKnowledgeService` without creating duplicate Qdrant or persistence abstractions or altering Phase 2/PG table ownership.
+3. **Controlled Multi-Domain Corpus & SQL/Qdrant Reconciliation (`Day 58`):** Verify deterministic ingestion (`mitre_attack`, `ioc_context`, `threat_playbook`), SHA-256 deduplication, forbidden-key/nesting enforcement, and honest `qdrant_sync_status` + transaction rollback under partial failures.
+4. **Controlled Readiness, Cross-Team Alignment & Week 9 Progression (`Days 58–63`):** Audit unmounted Phase 3 routers and RBAC gating without mounting unapproved routes, and plan Days 59–63 strictly inside Phase 3 boundaries (hybrid ranking calibration, correlation-to-RAG evidence grounding, controlled approval-gated rollout prep, and Week 9 central closeout).
+
+### Week 9 Schedule Overview
+
+| Day | Title & Focus | Status |
+|---|---|---|
+| **Day 57** | Ollama Embedding Calibration, Dimension Parity & PG/Qdrant Query Composition (`D56-25`) | `COMPLETED` *(Live Ollama timeout `BLOCKED`; offline/mocked + live Qdrant verified)* |
+| **Day 58** | Controlled Multi-Domain Corpus Ingestion, SQL/Qdrant Reconciliation & Route Readiness Audit | `COMPLETED` *(013/014+ DDL & router mounts remain approval-gated)* |
+| **Day 59** | Multi-Domain Retrieval Ranking & Metadata Pushdown Calibration | `NOT STARTED` |
+| **Day 60** | Approval-Gated Persistence Live-Dry-Run & Migration `014+` Staging Verification *(Contingent on PO)* | `NOT STARTED` |
+| **Day 61** | Correlation-to-Knowledge Evidence Grounding & Cross-Domain Attribution Calibration | `NOT STARTED` |
+| **Day 62** | Pre-Mount Phase 3 API Performance, RBAC & Contract Alignment Hardening | `NOT STARTED` |
+| **Day 63** | Week 9 Central Backend Integration, Regression & Closeout Preparation | `NOT STARTED` |
+
+---
+
+## 2. Detailed Day-Wise Plan
+
+## Day 57 (Project Week 9, Day 1) — Ollama Embedding Calibration & Knowledge Retrieval Compatibility `[COMPLETED]`
+
+### Goals
+- Inspect live local Ollama runtime (`GET /api/tags`, CLI availability, configured provider/model/dimension/timeout) with deterministic fixture fallback if unreachable.
+- Verify exact vector dimension parity, empty/malformed/NaN/Inf rejection, and non-destructive Qdrant collection handling (`no` existing collection deletion/recreation).
+- Verify retrieval provenance (`source_id`, `source_version`, `collected_at`) and conservative lifecycle/trust/eligibility semantics (`exclude_expired`, `exclude_revoked`, `exclude_untrusted`) across MITRE, synthetic IOC context, and playbook fixtures.
+- Resolve Day 56 observation `D56-25` cleanly by composing SQL-owned metadata queries in PostgreSQL with Qdrant chunk-level MITRE and IOC tag filters inside `ReadOnlyKnowledgeService`.
+
+### Implementation Tasks
+1. **Task A — Ollama Runtime Inspection (`config.py`, `embeddings.py`):**
+   - Inspect current `Settings` embedding/Ollama defaults (`KNOWLEDGE_RAG_ENABLED=False`, `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"`, `KNOWLEDGE_EMBEDDING_DIMENSION=384`, `LLM_BASE_URL="http://localhost:11434"`).
+   - Perform single read-only probe against `http://127.0.0.1:11434/api/tags` and record reachability cleanly without retry storms.
+   - Add read-only `OllamaRuntimeReport` + `probe_ollama_runtime(...)` in `backend/app/knowledge/embeddings.py` inspecting runtime reachability, available local models, URL/secret hygiene, timeout/error classification, and documented `nomic-embed-text` (`768d`) vs `all-minilm` (`384d`) references without assuming local installation or PO approval.
+2. **Task B — Embedding & Qdrant Dimension Parity (`embeddings.py`, `contracts.py`, `storage.py`):**
+   - Verify `QdrantCollectionConfig`, `validate_embedding_vectors`, `LocalOllamaEmbeddingAdapter`, `DeterministicFixtureEmbeddingAdapter`, and `QdrantKnowledgeStore` reject dimension mismatches (`768 != 384`), empty/non-finite vectors, and adapter timeouts fail-closed, never persist vectors to SQL, and never recreate/delete existing Qdrant collections.
+   - Extend `RAGMetadataFilter` and `_build_qdrant_filter` cleanly with validated `ioc_ref` filtering alongside `mitre_technique` and `mitre_tactic`.
+3. **Task C — Retrieval Provenance & Eligibility (`storage.py`, `retrieval.py`, `contracts.py`):**
+   - Test mixed trusted, untrusted (`is_untrusted_data=True`), expired (`is_expired=True`), revoked (`revoked=True`), and unknown (`None`) chunks across curated MITRE, synthetic IOC, and playbook fixtures using `RAGRetrievalService` and `QdrantKnowledgeStore`.
+4. **Task D — PG + Qdrant Query Composition for `D56-25` (`storage.py`, `persistence.py`):**
+   - Add read-only chunk-tag lookup `query_document_metadata_by_filters(...)` in `QdrantKnowledgeStore` using existing `QdrantService` (`client.scroll` with forbidden-key inspection, zero vectors fetched/stored, bounded limit).
+   - Add parameterized `document_ids` filtering with empty-set short-circuit and explicit fail-closed guard (`PersistenceValidationError` if uncomposed tag filters are passed directly to SQL) in `PostgresKnowledgePersistenceRepository.list_documents`.
+   - Compose Qdrant tag lookup + SQL metadata query + non-eligibility Qdrant tag projection inside `ReadOnlyKnowledgeService.list_documents`, failing closed (`503`/`504`) if Qdrant is unreachable/missing while tag filters are requested.
+
+### Relevant Modules
+- `backend/app/core/config.py`
+- `backend/app/knowledge/contracts.py`
+- `backend/app/knowledge/embeddings.py`
+- `backend/app/knowledge/storage.py`
+- `backend/app/knowledge/retrieval.py`
+- `backend/app/knowledge/persistence.py`
+
+### Dependencies & Expected Deliverables
+- Depends on local Docker Qdrant (`127.0.0.1:6333`), host Ollama runtime (optional/blocked if offline), and Pranjal's `mitre/contracts.py` / `threat_sanitization.py` validators.
+- Deliverables: Read-only Ollama runtime probe helper & calibration report, `ioc_ref` + PG/Qdrant query composition implementation for `D56-25`, and Day 57 tests.
+
+### Acceptance Criteria & Verification Commands
+- Ollama timeout/unavailable handled cleanly without repeated retries; dimension mismatch & empty/bad vectors fail closed; unknown/untrusted chunks never promoted (`is_operational_eligible=False`); `D56-25` composed SQL+Qdrant queries filter accurately and respect ownership boundaries.
+- Commands (`under backend\`):
+  - `.\.venv\Scripts\python.exe -m compileall -q app tests`
+  - `.\.venv\Scripts\python.exe -m pytest tests/test_day57_58_embedding_knowledge_reconciliation.py -k "day57" -v`
+
+---
+
+## Day 58 (Project Week 9, Day 2) — Controlled Knowledge Corpus Ingestion & Persistence Reconciliation `[COMPLETED]`
+
+### Goals
+- Verify controlled multi-domain fixture ingestion across `mitre_attack`, `ioc_context`, and `threat_playbook`.
+- Verify end-to-end SHA-256 deduplication, deterministic UUID v5 chunk IDs, forbidden-key & JSON depth guards, and honest SQL-to-Qdrant chunk synchronization reconciliation under failure and recovery scenarios.
+- Perform a read-only readiness & authorization audit of Phase 3 routers (`/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, `/api/v1/knowledge/*`) and confirm Migration `013` / `014+` governance freeze.
+
+### Implementation Tasks
+1. **Tasks A & B — Controlled Corpus & Ingestion Verification (`ingestion.py`, `chunker.py`, `knowledge_adapter.py`, `knowledge_contracts.py`, `playbook_contracts.py`):**
+   - Construct deterministic non-sensitive fixtures for `mitre_attack`, `ioc_context`, and `threat_playbook`.
+   - Verify SHA-256 deduplication (`DEDUPLICATED`), deterministic `(char_start, char_end)` spans and UUID v5 IDs, attribution/trust/lifecycle preservation, all 13 `FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS`, JSON depth caps, embedding failure isolation, and Qdrant failure handling.
+2. **Task C — PostgreSQL / Qdrant Reconciliation & Recovery (`persistence.py`, `storage.py`):**
+   - Enhance `ApprovalGatedKnowledgePersistenceService` with approval-gated `ingest_and_reconcile_document(...)` and optional `verify_document_in_qdrant` / recovery checks inside `reconcile_chunks_with_qdrant(...)` so `"upserted"` is claimed ONLY after verified Qdrant upsert/presence, never masking Qdrant failures, dimension mismatches, missing collections, or rolled-back SQL transactions.
+   - Test all 7 required scenarios: success, duplicate document, missing collection, vector dimension mismatch, SQL transaction failure/rollback, Qdrant operation failure, and partial sync + verified recovery.
+3. **Task D — Phase 3 Route & Authorization Readiness Audit (`api/v1/endpoints/{threat_intelligence,mitre,knowledge}.py`, `_phase3_common.py`, `router.py`, `auth/rbac.py`):**
+   - Audit and verify all Phase 3 unmounted router DTOs, query/body validators, RBAC role dependencies (`READ_ACCESS_ROLES`, `ANALYST_OR_HIGHER_ROLES`), HTTP status mappings (`401`/`403`/`404`/`405`/`422`/`429`/`500`/`503`/`504`), and OpenAPI schema generation on an isolated test FastAPI app while confirming `backend/app/api/v1/router.py` remains untouched (`30` mounted routes).
+4. **Task E — Migration Governance Verification (`app/db/migrations/`, `app/db/session.py`, `app/core/config.py`):**
+   - Verify `12` immutable `.sql` files (`001`–`012`), zero `013`/`014+` DDL created/applied, `12` ORM tables, and all Phase 3 feature flags disabled (`False` / `"unconfigured"`).
+
+### Relevant Modules
+- `backend/app/knowledge/{chunker,contracts,embeddings,ingestion,persistence,retrieval,storage}.py`
+- `backend/app/mitre/knowledge_adapter.py`
+- `backend/app/threat_intelligence/{knowledge_contracts,playbook_contracts,persistence}.py`
+- `backend/app/api/v1/{router.py,endpoints/{_phase3_common,threat_intelligence,mitre,knowledge}.py}`
+- `backend/app/db/migrations/`, `backend/app/db/session.py`, `backend/app/core/config.py`
+
+### Dependencies & Expected Deliverables
+- Depends on Day 57 `QdrantKnowledgeStore` + `ReadOnlyKnowledgeService` composition and existing Phase 3 contracts.
+- Deliverables: Controlled ingestion + PG/Qdrant reconciliation methods and comprehensive `backend/tests/test_day57_58_embedding_knowledge_reconciliation.py`, isolated router readiness audit, and `docs/security/integration/day57-58_dj_implementation_report.md`.
+
+### Acceptance Criteria & Verification Commands
+- Zero false `"upserted"` / `reconciled=True` claims on Qdrant/SQL failure; SQL rollback leaves `0` orphan rows; Qdrant test collections completely cleaned up (`collections: []`); `30` OpenAPI routes and `12` migrations strictly unchanged.
+- Commands (`under backend\`):
+  - `.\.venv\Scripts\python.exe -m compileall -q app tests`
+  - `.\.venv\Scripts\python.exe -m pytest tests/test_day57_58_embedding_knowledge_reconciliation.py -v`
+  - `.\.venv\Scripts\python.exe -m pytest tests/test_day50_51_*.py tests/test_day52_53_*.py tests/test_day54_55_*.py tests/test_day56_week8_security_calibration.py tests/test_day57_58_embedding_knowledge_reconciliation.py -q`
+  - `.\.venv\Scripts\python.exe verify.py`
+
+---
+
+## Day 59 (Project Week 9, Day 3) — Multi-Domain Retrieval Ranking & Metadata Pushdown Calibration `[NOT STARTED]`
+- **Goal:** Benchmark deterministic score thresholds (`min_score`), multi-domain result diversity across `mitre_attack` / `ioc_context` / `threat_playbook`, and chunk-level metadata pushdown limits without introducing LLM synthesis.
+- **Tasks:** Calibrate `RAGRetrievalService` `min_score` / `top_k` behavior across synthetic fixtures; verify cross-tenant isolation (`tenant_id`) inside Qdrant filter queries and PG document listings; benchmark Qdrant scroll pagination bounds for high-card tag lookups.
+- **Relevant Modules:** `backend/app/knowledge/{retrieval,storage,persistence,contracts}.py`.
+- **Dependencies:** Day 57–58 query composition & reconciliation baseline; Pranjal retrieval evaluation metrics.
+- **Deliverables:** Multi-tenant filter isolation tests, Qdrant scroll ceiling benchmark notes, Day 59 pytest suite.
+- **Acceptance Criteria & Verification:** Zero cross-tenant chunk/document leakage; zero vector/LLM score fabrication; `pytest tests/test_day59_*.py -v`.
+
+## Day 60 (Project Week 9, Day 4) — Approval-Gated Persistence Live-Dry-Run & Migration `014+` Staging Verification `[NOT STARTED]`
+- **Goal:** Prepare clean execution harness for `014+` DDL verification if Project-Owner approves Decision `#6` (`013`) and Migration `014+`; otherwise execute isolated Postgres ephemeral-schema verification without modifying Phase 2 or live tables.
+- **Tasks:** Review `docs/database/initial-data-model.md` constraints against PostgreSQL 16 engine behavior; verify `PostgresThreatIntelPersistenceRepository` and `PostgresKnowledgePersistenceRepository` SQL statement plans (`EXPLAIN`) inside a clean gated harness; confirm `013` / `014+` rollback scripts cleanly.
+- **Dependencies:** **HARD GATE:** Explicit Project-Owner approval on Decision `#6` (`013`) and Migration `014+`.
+- **Deliverables:** SQL compatibility report & gated migration dry-run evidence.
+- **Acceptance Criteria & Verification:** If PO approval remains absent, zero DDL files added to `backend/app/db/migrations/` (`12` immutable files preserved); `test_day54_*`, `test_day60_*.py`, `verify.py`.
+
+## Day 61 (Project Week 9, Day 5) — Correlation-to-Knowledge Evidence Grounding & Cross-Domain Attribution Calibration `[NOT STARTED]`
+- **Goal:** Align `ReadOnlyThreatCorrelationService` outputs cleanly with `ReadOnlyKnowledgeService` document/chunk provenance records without mutating Phase 2 alerts or detections.
+- **Tasks:** Verify end-to-end deterministic trace from normalized IOC / ATT&CK ID -> Qdrant chunk provenance -> `KnowledgeDocumentReadDTO` -> read-only correlation evidence attachment; validate `CONFLICTING` / `is_untrusted_data` propagation across both layers.
+- **Relevant Modules:** `backend/app/threat_intelligence/{correlation,ioc_lifecycle,persistence}.py`, `backend/app/knowledge/{persistence,retrieval}.py`.
+- **Dependencies:** Pranjal Day 57–60 adversarial correlation/RAG grounding suites.
+- **Deliverables:** Cross-layer provenance grounding tests and Day 61 calibration notes.
+- **Acceptance Criteria & Verification:** Zero Phase 2 mutations; zero operational promotion of untrusted/unknown/revoked evidence; `pytest tests/test_day61_*.py -v`.
+
+## Day 62 (Project Week 9, Day 6) — Pre-Mount Phase 3 API Performance, RBAC & Contract Alignment Hardening `[NOT STARTED]`
+- **Goal:** Coordinate backend-frontend readiness across `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, and `/api/v1/knowledge/*` ahead of Week 9 closeout (including Shreyash's `/knowledge/retrieve` UI integration contracts).
+- **Tasks:** Stress-test unmounted Phase 3 routers under concurrent reads, rate limits (`429`), invalid filter combinations, malformed stored records (`500` secret-free), and OpenAPI diff verification; reconcile any Shreyash `/knowledge/retrieve` DTO adjustments.
+- **Relevant Modules:** `backend/app/api/v1/endpoints/{_phase3_common,threat_intelligence,mitre,knowledge}.py`, `backend/app/api/v1/router.py` *(mount gated)*.
+- **Dependencies:** Shreyash Day 57–61 frontend retrieval explorer work; Decision `#6`/`#7` mount approval.
+- **Deliverables:** Pre-mount API contract/load hardening tests and updated OpenAPI diff check.
+- **Acceptance Criteria & Verification:** Unapproved routes stay unmounted (`30` routes); isolated router suite `100%` passing.
+
+## Day 63 (Project Week 9, Day 7) — Week 9 Central Backend Integration, Regression & Closeout Preparation `[NOT STARTED]`
+- **Goal:** Consolidate Pranjal, Shreyash, and DJ Week 9 (`Days 57–63`) work, run full backend + Phase 2 regressions + infrastructure health probes, and publish Week 9 integration report (`CONDITIONALLY_READY` / `READY`).
+- **Tasks:** Reconcile cross-developer Week 9 contracts, verify Qdrant cleanliness & frozen governance invariants, track inherited Phase 2 Day 41 concurrency limitation separately, and prepare advisory Week 10 (`Days 64–65`) handoff.
+- **Deliverables:** `docs/security/integration/day63_week9_integration_report.md` (planned).
+- **Acceptance Criteria & Verification:** Full Week 8–9 + Phase 2 regression green, `verify.py` `4/4` OK, `collections: []`.
+
+---
+
+## 3. Dependencies, Approval Gates & Risks
+
+- **Hard Project-Owner Approval Gates (Blocked Unless Explicitly Approved):**
+  1. `Decision #6` / Migration `013` (`users`, `audit_logs`, JWT/OIDC `TokenVerifierProtocol`) — currently unapproved.
+  2. Migration `014+` (`ti_sources`, `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, `knowledge_documents`, `knowledge_document_chunks`) & `TI_PERSISTENCE_ENABLED=True` — currently unapproved (`12` immutable `.sql` files only).
+  3. Phase 3 Router Mounting (`backend/app/api/v1/router.py`) & `TI_ENABLED` / `KNOWLEDGE_RAG_ENABLED` / `TI_FEED_INGESTION_ENABLED` activation — currently unapproved (`30` OpenAPI routes frozen).
+  4. Live external TI feed polling (VT, AbuseIPDB, OTX, MISP, TAXII) — disabled by default.
+- **External Dependencies:**
+  - Local Ollama runtime (`127.0.0.1:11434/api/tags`) and installed embedding model (`nomic-embed-text` 768d or `all-minilm` 384d).
+  - Running Docker infrastructure (`Postgres`, `Redis`, `Qdrant`, `Kafka`) via `backend/verify.py`.
+- **Inherited Phase 2 Tracked Issues (Left Untouched Outside Phase 3 Scope):**
+  - `D56-08`/`D56-23` (`INT54-05`): Stochastic Day 41 async race in `tests/test_day41_concurrency_hardening.py::test_day41_pg_concurrent_duplicates_and_rollback_isolation`.
+  - `D56-09` (`INT54-23`): Transient cold Uvicorn/PG startup timeout mechanism (`INFRA_CONNECT_TIMEOUT_SECONDS=3.0`).
+
+---
+
+## 4. Actual Completion Evidence & Deviations *(Day 57–58 Verified Closeout)*
+
+### Verified Execution Summary (`develop @ aff1879`)
+- **`backend\.venv\Scripts\python.exe -m compileall -q app tests`** → `Exit 0` (`COMPILE_EXIT=0`).
+- **Acyclic Layering (`3/3` import orders)** → `ACYCLIC_1_OK`, `ACYCLIC_2_OK`, `ACYCLIC_3_OK`.
+- **Day 57–58 Focused Verification ([test_day57_58_embedding_knowledge_reconciliation.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day57_58_embedding_knowledge_reconciliation.py)):** **`7 passed, 0 failed, 0 skipped`** (`45` upstream `httpx._content.py:204` warnings inside `qdrant-client`) in `29.04s` (`D57_58_EXIT=0`), including **3 live isolated Qdrant tests**.
+- **Combined Phase 3 Suites (`11` files, Days 50–58):** **`126 passed, 0 failed, 0 skipped`** (`105` upstream `httpx` warnings) in `62.16s (0:01:02)` (`PHASE3_EXIT=0`).
+- **Full Backend Regression (`pytest tests -q -rs --tb=short`):** **`1,138 passed, 0 failed, 0 skipped`** (`105` upstream `httpx` warnings) in `879.11s (0:14:39)` (`FULL_EXIT=0`, including inherited Day 41 tests passing cleanly; Phase 2 code left untouched).
+- **Live Infrastructure & Cleanliness (`verify.py`, Qdrant & Governance):**
+  - Pre-test `verify.py`: Postgres `OK (165.24ms)`, Redis `OK (1.17ms)`, Qdrant `OK (18.4ms)`, Kafka `OK (4.68ms)` (`Exit 0`).
+  - Post-test `verify.py`: Postgres `OK (82.4ms)`, Redis `OK (1.46ms)`, Qdrant `OK (8.74ms)`, Kafka `OK (4.08ms)` (`Exit 0`).
+  - Post-test Qdrant `/collections`: `{"result":{"collections":[]},"status":"ok"}` (`collections: []`, clean teardown).
+  - Governance invariants verified post-test: `30` mounted OpenAPI routes, `12` immutable SQL migrations (`001`–`012`), `12` `Base.metadata` tables, all Phase 3 / Phase 4+ feature flags disabled (`False` / `"unconfigured"`), `git diff --check` exited `0`.
+
+### Recorded Deviations & Findings Fixed
+1. **Host Ollama Unreachable (`BLOCKED` External Runtime):** `ollama` CLI absent from PATH and single HTTP GET probe `http://127.0.0.1:11434/api/tags` (`timeout=2.0s`) timed out (`httpx.ConnectTimeout`). Per §4A, no retry loop was run; live model inference (`nomic-embed-text` 768d / `all-minilm` 384d) remains unverified locally while deterministic fixtures and mocked HTTP `httpx` compatibility paths were verified completely.
+2. **Multiline Summary Control-Character Defect Fixed (`backend/app/knowledge/persistence.py`):** During Day 58 corpus testing, `build_knowledge_persistence_records` passed raw `document.content[:512]` (containing Markdown newlines `\n`) into `sanitize_and_validate_text`, raising `ValueError: summary contains disallowed control characters`. Fixed cleanly by normalizing `re.sub(r"[\r\n\t]+", " ", document.content[:512]).strip()` prior to single-line sanitization.
+3. **Co-Present Shared Worktree Updates:** Shreyash's independent Day 57–58 frontend changes (`frontend/src/*`, `Week9_Shreyash_Daily_Plan.md`, `day57-58_shreyash_implementation_report.md`) coexist cleanly in the shared worktree and were preserved untouched; full implementation report is at [`day57-58_dj_implementation_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day57-58_dj_implementation_report.md).
