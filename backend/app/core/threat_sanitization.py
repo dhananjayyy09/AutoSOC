@@ -26,6 +26,7 @@ if PYDANTIC_V2:
 MAX_UNTRUSTED_TEXT_LENGTH = 2048
 MAX_TAG_LENGTH = 64
 MAX_REFERENCE_URL_LENGTH = 2048
+MAX_PAYLOAD_NESTING_DEPTH = 64
 
 _SCRIPT_BLOCK_RE = re.compile(
     r"<\s*(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
@@ -173,6 +174,18 @@ def validate_curated_reference_url(
     return checked
 
 
+def _strip_control_and_bidi_chars(text: str, *, allow_multiline: bool) -> Tuple[str, bool]:
+    """Strip unsafe ASCII/C1 control bytes and Unicode Bidi/zero-width spoofing characters."""
+    had_control = bool(
+        has_unsafe_control_chars(text, allow_multiline_tabs=allow_multiline)
+        or _UNSAFE_DOC_BINARY_RE.search(text)
+        or _BIDI_AND_ZERO_WIDTH_RE.search(text)
+    )
+    cleaned = _BIDI_AND_ZERO_WIDTH_RE.sub("", text)
+    cleaned = _UNSAFE_DOC_BINARY_RE.sub(" ", cleaned)
+    return cleaned, had_control
+
+
 def sanitize_untrusted_threat_text(
     raw_text: Any,
     *,
@@ -194,8 +207,7 @@ def sanitize_untrusted_threat_text(
     if not isinstance(raw_text, str):
         raise ValueError(f"{field_name} must be a string")
 
-    text = raw_text
-    had_control = has_unsafe_control_chars(text, allow_multiline_tabs=True)
+    text, had_control = _strip_control_and_bidi_chars(raw_text, allow_multiline=True)
 
     without_scripts, script_subs = _SCRIPT_BLOCK_RE.subn(" ", text)
     without_html, html_subs = _HTML_TAG_RE.subn(" ", without_scripts)
@@ -276,12 +288,8 @@ def sanitize_untrusted_markdown_text(
     if not isinstance(raw_text, str):
         raise ValueError(f"{field_name} must be a string")
 
-    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
-    had_control = bool(
-        _UNSAFE_DOC_BINARY_RE.search(text) or _BIDI_AND_ZERO_WIDTH_RE.search(text)
-    )
-    text = _BIDI_AND_ZERO_WIDTH_RE.sub("", text)
-    text = _UNSAFE_DOC_BINARY_RE.sub(" ", text)
+    text_norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    text, had_control = _strip_control_and_bidi_chars(text_norm, allow_multiline=True)
 
     without_scripts, script_subs = _SCRIPT_BLOCK_RE.subn(" ", text)
     without_html, html_subs = _HTML_TAG_RE.subn(" ", without_scripts)
@@ -394,26 +402,66 @@ FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
 )
 
 
-def find_forbidden_knowledge_key(obj: Any) -> Optional[str]:
+def _scan_containers_for_forbidden_keys_or_depth(
+    obj: Any,
+    *,
+    forbidden_keys: FrozenSet[str],
+    max_depth: int = MAX_PAYLOAD_NESTING_DEPTH,
+) -> Optional[str]:
     """
-    Recursively inspect dicts/lists/tuples/sets (case-insensitive keys) for forbidden
-    raw-telemetry or credential keys. Returns only the normalized offending key name
-    (never secret values), or None when clean.
+    Iteratively inspect nested dict/list/tuple/set/frozenset containers without Python stack recursion.
+    Returns normalized forbidden key name, `"excessive_nesting_depth"` if depth exceeds `max_depth`,
+    or `None` when clean.
     """
-    if isinstance(obj, dict):
-        for raw_key, val in obj.items():
-            key_norm = str(raw_key).strip().lower()
-            if key_norm in FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS:
-                return key_norm
-            nested = find_forbidden_knowledge_key(val)
-            if nested is not None:
-                return nested
-    elif isinstance(obj, (list, tuple, set, frozenset)):
-        for item in obj:
-            nested = find_forbidden_knowledge_key(item)
-            if nested is not None:
-                return nested
+    stack: List[Tuple[Any, int]] = [(obj, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            return "excessive_nesting_depth"
+        if isinstance(current, dict):
+            next_depth = depth + 1
+            for raw_key, val in current.items():
+                key_norm = str(raw_key).strip().lower()
+                if key_norm in forbidden_keys:
+                    return key_norm
+                if isinstance(val, (dict, list, tuple, set, frozenset)):
+                    if next_depth > max_depth:
+                        return "excessive_nesting_depth"
+                    stack.append((val, next_depth))
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            next_depth = depth + 1
+            for item in current:
+                if isinstance(item, (dict, list, tuple, set, frozenset)):
+                    if next_depth > max_depth:
+                        return "excessive_nesting_depth"
+                    stack.append((item, next_depth))
     return None
+
+
+def exceeds_max_nesting_depth(
+    obj: Any, *, max_depth: int = MAX_PAYLOAD_NESTING_DEPTH
+) -> bool:
+    """Return True when nested containers exceed `max_depth` without hitting RecursionError."""
+    return (
+        _scan_containers_for_forbidden_keys_or_depth(
+            obj, forbidden_keys=frozenset(), max_depth=max_depth
+        )
+        is not None
+    )
+
+
+def find_forbidden_knowledge_key(
+    obj: Any, *, max_depth: int = MAX_PAYLOAD_NESTING_DEPTH
+) -> Optional[str]:
+    """
+    Iteratively inspect dicts/lists/tuples/sets (case-insensitive keys) for forbidden
+    raw-telemetry or credential keys within bounded nesting depth (`max_depth`).
+    Returns only the normalized offending key name (never secret values), `"excessive_nesting_depth"`,
+    or None when clean.
+    """
+    return _scan_containers_for_forbidden_keys_or_depth(
+        obj, forbidden_keys=FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS, max_depth=max_depth
+    )
 
 
 def contains_forbidden_knowledge_keys(obj: Any) -> bool:
