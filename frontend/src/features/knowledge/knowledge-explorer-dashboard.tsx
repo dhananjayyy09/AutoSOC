@@ -177,6 +177,11 @@ export function KnowledgeExplorerDashboard({
   const isMountedRef = React.useRef(true)
   const resolvedDetailKeyRef = React.useRef<string | null>(null)
   const detailReqSeqRef = React.useRef(0)
+  const latestRequestedDocIdRef = React.useRef<string | null>(requestedDocumentId)
+
+  React.useEffect(() => {
+    latestRequestedDocIdRef.current = requestedDocumentId
+  }, [requestedDocumentId])
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -284,7 +289,7 @@ export function KnowledgeExplorerDashboard({
       setMitreTechInput(parsed.mitre_technique)
       setIocRefInput(parsed.ioc_ref)
       setSearchInput(parsed.search)
-      if (!parsed.documentId) {
+      if (parsed.documentId !== latestRequestedDocIdRef.current) {
         resolvedDetailKeyRef.current = null
         detailReqSeqRef.current += 1
         setSelectedDocument(null)
@@ -679,7 +684,7 @@ export function KnowledgeExplorerDashboard({
                     }}
                     className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <option value="">All Domains</option>
+                    <option value="">Any Stored Domain (Unfiltered)</option>
                     {DOMAIN_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}

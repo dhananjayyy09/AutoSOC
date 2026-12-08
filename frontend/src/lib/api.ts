@@ -3473,6 +3473,23 @@ function sanitizeSafeDisplayText(value: unknown, maxLength = 240): string | null
   return sanitizeOperationalText(cleaned, maxLength);
 }
 
+/**
+ * Sanitizes multi-line untrusted retrieved evidence text without truncating lines at `\n`,
+ * stripping Bidi overrides, zero-width characters, and C0/C1 control bytes while redacting inline secrets.
+ */
+function sanitizeSafeMultilineEvidenceText(value: unknown, maxLength = 8192): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(STRIP_SAFE_CONTROL_AND_BIDI_RE, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .trim();
+  if (!cleaned) return null;
+  const redacted = redactSensitiveText(cleaned).trim();
+  if (!redacted) return null;
+  return redacted.length > maxLength ? `${redacted.slice(0, maxLength - 3)}...` : redacted;
+}
+
 function sanitizeSafeIdentifierField(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== "string") return undefined;
   if (hasUnsafeControlChars(value)) return undefined;
@@ -7525,30 +7542,43 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
   if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) return null;
   const chunkId = sanitizeSafeIdentifierField(item.chunk_id, 128);
   const docId = sanitizeSafeIdentifierField(item.document_id, 128);
-  const sourceId = sanitizeSafeIdentifierField(item.source_id, 64);
-  const title = sanitizeSafeDisplayText(item.title, 256);
-  const text = sanitizeSafeDisplayText(item.text, 8192);
-  const domain = sanitizeSafeIdentifierField(item.domain, 64);
-  const collectedCheck = parseStrictOptionalIsoTimestampField(item, "collected_at");
-  const chunkIndex = parseStrictNonNegativeIntField(item.chunk_index);
-  const totalChunks = parseStrictNonNegativeIntField(item.total_chunks);
+  const text = sanitizeSafeMultilineEvidenceText(item.text, 8192);
   if (
     !chunkId ||
     !docId ||
-    !sourceId ||
-    !title ||
     !text ||
-    !domain ||
-    !collectedCheck.ok ||
-    !collectedCheck.value ||
-    chunkIndex === null ||
-    totalChunks === null ||
-    totalChunks < 1 ||
     typeof item.score !== "number" ||
     !Number.isFinite(item.score)
   ) {
     return null;
   }
+
+  const provenanceGaps: string[] = [];
+  const sourceId =
+    sanitizeSafeIdentifierField(item.source_id, 64) ??
+    sanitizeSafeDisplayText(item.source_id, 64) ??
+    null;
+  if (!sourceId) provenanceGaps.push("source_id");
+
+  const title = sanitizeSafeDisplayText(item.title, 256);
+  if (!title) provenanceGaps.push("title");
+
+  const domain = sanitizeSafeDisplayText(item.domain, 64);
+  if (!domain) provenanceGaps.push("domain");
+
+  const tenantId = sanitizeSafeDisplayText(item.tenant_id, 64);
+  const collectionVersion = sanitizeSafeDisplayText(item.collection_version, 32);
+
+  const collectedCheck = parseStrictOptionalIsoTimestampField(item, "collected_at");
+  const collectedAt = collectedCheck.ok ? collectedCheck.value : null;
+  if (!collectedAt) provenanceGaps.push("collected_at");
+
+  const chunkIndex = parseStrictNonNegativeIntField(item.chunk_index);
+  const totalChunks = parseStrictNonNegativeIntField(item.total_chunks);
+  const hasValidChunkPos =
+    chunkIndex !== null && totalChunks !== null && totalChunks >= 1 && chunkIndex < totalChunks;
+  if (!hasValidChunkPos) provenanceGaps.push("chunk_position");
+
   const uriResolution = resolveSafeAndCuratedSourceUri(
     item.source_uri,
     item.curated_source_uri
@@ -7560,19 +7590,19 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
   const revokedCheck = parseOptionalStrictBooleanField(item, "revoked");
   const isUntrustedCheck = parseOptionalStrictBooleanField(item, "is_untrusted_data");
   const eligibleCheck = parseOptionalStrictBooleanField(item, "is_operational_eligible");
-  if (
-    !isExpiredCheck.ok ||
-    !revokedCheck.ok ||
-    !isUntrustedCheck.ok ||
-    !eligibleCheck.ok
-  ) {
+  if (!isExpiredCheck.ok || !revokedCheck.ok || !isUntrustedCheck.ok || !eligibleCheck.ok) {
     return null;
   }
+  const safeIsExpired = isExpiredCheck.value;
+  const safeRevoked = revokedCheck.value;
+  const safeIsUntrusted = isUntrustedCheck.value;
+  const safeExplicitEligible = eligibleCheck.value;
+
   const computedEligible = resolveConservativeOperationalEligibility({
-    explicitEligible: eligibleCheck.value,
-    isExpired: isExpiredCheck.value,
-    revoked: revokedCheck.value,
-    isUntrustedData: isUntrustedCheck.value,
+    explicitEligible: safeExplicitEligible,
+    isExpired: safeIsExpired,
+    revoked: safeRevoked,
+    isUntrustedData: safeIsUntrusted,
     referenceNowMs: Date.now(),
   });
   return {
@@ -7582,26 +7612,29 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
     text,
     source_id: sourceId,
     external_id: sanitizeSafeIdentifierField(item.external_id, 128) ?? null,
-    title,
-    domain,
+    title: title ?? "Untitled Knowledge Chunk",
+    domain: domain ?? "unknown",
     source_uri: safeUri,
     ...(curatedUri ? { curated_source_uri: curatedUri } : {}),
     ...(unsafeUriBlocked ? { unsafe_url_blocked: true } : {}),
-    chunk_index: chunkIndex,
-    total_chunks: totalChunks,
+    tenant_id: tenantId,
+    collection_version: collectionVersion,
+    chunk_index: chunkIndex ?? 0,
+    total_chunks: totalChunks && totalChunks >= 1 ? totalChunks : 0,
     mitre_tactics: sanitizeBoundedDisplayStringList(item.mitre_tactics, 16, 64),
     mitre_techniques: sanitizeBoundedDisplayStringList(item.mitre_techniques, 32, 64),
     ioc_refs: sanitizeBoundedDisplayStringList(item.ioc_refs, 32, 256),
     tags: sanitizeBoundedDisplayStringList(item.tags, 32, 64),
-    collected_at: collectedCheck.value,
+    collected_at: collectedAt,
     source_version: sanitizeSafeDisplayText(item.source_version, 32),
-    is_expired: isExpiredCheck.value,
-    revoked: revokedCheck.value,
-    is_untrusted_data: isUntrustedCheck.value,
+    is_expired: safeIsExpired,
+    revoked: safeRevoked,
+    is_untrusted_data: safeIsUntrusted,
     is_operational_eligible: computedEligible,
     operational_status_reason: sanitizeSafeDisplayText(item.operational_status_reason, 256),
     ioc_type: normalizeCanonicalIocType(item.ioc_type),
     verdict: sanitizeSafeIdentifierField(item.verdict, 32)?.toLowerCase() ?? null,
+    ...(provenanceGaps.length > 0 ? { provenance_gaps: provenanceGaps } : {}),
   };
 }
 

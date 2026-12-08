@@ -68,6 +68,7 @@ from app.knowledge.contracts import (
     RAGQueryRequest,
     RAGRetrievalResult,
     RAGRetrievedChunk,
+    validate_strict_tenant_id,
 )
 from app.knowledge.embeddings import inspect_embedding_compatibility
 from app.knowledge.ingestion import KnowledgeIngestionService
@@ -483,6 +484,7 @@ class KnowledgePersistenceRepositoryProtocol(Protocol):
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
         source_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
         mitre_tactic: Optional[str] = None,
         ioc_ref: Optional[str] = None,
@@ -498,7 +500,7 @@ class KnowledgePersistenceRepositoryProtocol(Protocol):
     ) -> Tuple[List[KnowledgeDocumentPersistenceRecord], int]: ...
 
     async def get_document_with_chunks(
-        self, document_id: str
+        self, document_id: str, *, tenant_id: Optional[str] = None
     ) -> Optional[Tuple[KnowledgeDocumentPersistenceRecord, List[KnowledgeChunkReconciliationRecord]]]: ...
 
 
@@ -691,6 +693,7 @@ class PostgresKnowledgePersistenceRepository:
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
         source_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
         mitre_tactic: Optional[str] = None,
         ioc_ref: Optional[str] = None,
@@ -706,6 +709,12 @@ class PostgresKnowledgePersistenceRepository:
     ) -> Tuple[List[KnowledgeDocumentPersistenceRecord], int]:
         if sort_by not in ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS:
             raise PersistenceValidationError(f"Unsupported knowledge sort_by: {sort_by}")
+        norm_tenant: Optional[str] = None
+        if tenant_id is not None:
+            try:
+                norm_tenant = validate_strict_tenant_id(tenant_id, allow_none=False)
+            except KnowledgeValidationError as exc:
+                raise PersistenceValidationError(str(exc)) from exc
         has_chunk_tag_filters = bool(
             (mitre_technique and mitre_technique.strip())
             or (mitre_tactic and mitre_tactic.strip())
@@ -746,6 +755,9 @@ class PostgresKnowledgePersistenceRepository:
         if source_id is not None:
             clauses.append("source_id = :source_id")
             params["source_id"] = source_id.strip().lower()
+        if norm_tenant is not None:
+            clauses.append("tenant_id = :tenant_id")
+            params["tenant_id"] = norm_tenant
         if search is not None and search.strip():
             clauses.append("(title ILIKE :search_pat OR COALESCE(external_id, '') ILIKE :search_pat)")
             params["search_pat"] = f"%{search.strip()[:MAX_SEARCH_LENGTH]}%"
@@ -774,6 +786,12 @@ class PostgresKnowledgePersistenceRepository:
             rows = list(result.mappings().all()) if hasattr(result, "mappings") else []
             total = int(rows[0]["total_count"]) if rows else 0
             docs = [_row_to_knowledge_doc(r) for r in rows]
+            if norm_tenant is not None:
+                for doc in docs:
+                    if doc.tenant_id != norm_tenant:
+                        raise PersistenceValidationError(
+                            f"Stored knowledge document '{doc.document_id}' violated tenant boundary"
+                        )
             return docs, total
         except (asyncio.TimeoutError, TimeoutError) as exc:
             raise PersistenceTimeoutError("Postgres knowledge list timed out") from exc
@@ -783,16 +801,23 @@ class PostgresKnowledgePersistenceRepository:
             ) from exc
 
     async def get_document_with_chunks(
-        self, document_id: str
+        self, document_id: str, *, tenant_id: Optional[str] = None
     ) -> Optional[Tuple[KnowledgeDocumentPersistenceRecord, List[KnowledgeChunkReconciliationRecord]]]:
         doc_uuid = _validate_uuid_or_safe_id(document_id, field_name="document_id", require_uuid=True)
-        doc_sql = """
+        norm_tenant: Optional[str] = None
+        if tenant_id is not None:
+            try:
+                norm_tenant = validate_strict_tenant_id(tenant_id, allow_none=False)
+            except KnowledgeValidationError as exc:
+                raise PersistenceValidationError(str(exc)) from exc
+        tenant_clause = " AND tenant_id = :tenant_id" if norm_tenant is not None else ""
+        doc_sql = f"""
             SELECT document_id, tenant_id, source_id, ingestion_run_id, external_id,
                    title, domain, source_uri, source_version, content_sha256,
                    total_chunks, collection_name, collection_version,
                    is_expired, revoked, is_untrusted_data, collected_at, ingested_at
             FROM knowledge_documents
-            WHERE document_id = :document_id
+            WHERE document_id = :document_id{tenant_clause}
             LIMIT 1
         """
         chunk_sql = """
@@ -804,14 +829,20 @@ class PostgresKnowledgePersistenceRepository:
             ORDER BY chunk_index ASC
             LIMIT 512
         """
+        doc_params: Dict[str, Any] = {"document_id": doc_uuid}
+        if norm_tenant is not None:
+            doc_params["tenant_id"] = norm_tenant
         try:
-            res_doc = await self._exec(doc_sql, {"document_id": doc_uuid})
+            res_doc = await self._exec(doc_sql, doc_params)
             doc_row = res_doc.mappings().first() if hasattr(res_doc, "mappings") else None
             if doc_row is None:
                 return None
+            doc_rec = _row_to_knowledge_doc(doc_row)
+            if norm_tenant is not None and doc_rec.tenant_id != norm_tenant:
+                return None
             res_chunks = await self._exec(chunk_sql, {"document_id": doc_uuid})
             chunk_rows = list(res_chunks.mappings().all()) if hasattr(res_chunks, "mappings") else []
-            return _row_to_knowledge_doc(doc_row), [_row_to_knowledge_chunk(c) for c in chunk_rows]
+            return doc_rec, [_row_to_knowledge_chunk(c) for c in chunk_rows]
         except (asyncio.TimeoutError, TimeoutError) as exc:
             raise PersistenceTimeoutError("Postgres knowledge detail lookup timed out") from exc
         except (SQLAlchemyError, OSError) as exc:
@@ -821,9 +852,16 @@ class PostgresKnowledgePersistenceRepository:
 
 
 def _row_to_knowledge_doc(row: Dict[str, Any]) -> KnowledgeDocumentPersistenceRecord:
+    raw_tenant = row.get("tenant_id")
+    try:
+        explicit_tenant = validate_strict_tenant_id(raw_tenant, allow_none=False)
+    except KnowledgeValidationError as exc:
+        raise PersistenceValidationError(
+            "Stored knowledge document row missing explicit valid tenant_id"
+        ) from exc
     return KnowledgeDocumentPersistenceRecord(
         document_id=row["document_id"],
-        tenant_id=row.get("tenant_id") or DEFAULT_TENANT_ID,
+        tenant_id=explicit_tenant,
         source_id=row["source_id"],
         ingestion_run_id=row.get("ingestion_run_id"),
         external_id=row.get("external_id"),
@@ -941,6 +979,7 @@ class InMemoryKnowledgePersistenceRepository:
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
         source_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
         mitre_tactic: Optional[str] = None,
         ioc_ref: Optional[str] = None,
@@ -956,6 +995,12 @@ class InMemoryKnowledgePersistenceRepository:
     ) -> Tuple[List[KnowledgeDocumentPersistenceRecord], int]:
         if sort_by not in ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS:
             raise PersistenceValidationError(f"Unsupported knowledge sort_by: {sort_by}")
+        norm_tenant: Optional[str] = None
+        if tenant_id is not None:
+            try:
+                norm_tenant = validate_strict_tenant_id(tenant_id, allow_none=False)
+            except KnowledgeValidationError as exc:
+                raise PersistenceValidationError(str(exc)) from exc
         allowed_id_set = set(document_ids) if document_ids is not None else None
         if allowed_id_set is not None and not allowed_id_set:
             return [], 0
@@ -968,6 +1013,8 @@ class InMemoryKnowledgePersistenceRepository:
         filtered: List[KnowledgeDocumentPersistenceRecord] = []
         for doc in self.documents.values():
             if allowed_id_set is not None and doc.document_id not in allowed_id_set:
+                continue
+            if norm_tenant is not None and doc.tenant_id != norm_tenant:
                 continue
             if domain is not None and doc.domain != domain:
                 continue
@@ -998,10 +1045,18 @@ class InMemoryKnowledgePersistenceRepository:
         return filtered[offset : offset + limit], len(filtered)
 
     async def get_document_with_chunks(
-        self, document_id: str
+        self, document_id: str, *, tenant_id: Optional[str] = None
     ) -> Optional[Tuple[KnowledgeDocumentPersistenceRecord, List[KnowledgeChunkReconciliationRecord]]]:
+        norm_tenant: Optional[str] = None
+        if tenant_id is not None:
+            try:
+                norm_tenant = validate_strict_tenant_id(tenant_id, allow_none=False)
+            except KnowledgeValidationError as exc:
+                raise PersistenceValidationError(str(exc)) from exc
         doc = self.documents.get(document_id.strip())
         if doc is None:
+            return None
+        if norm_tenant is not None and doc.tenant_id != norm_tenant:
             return None
         return doc, list(self.chunks_by_doc.get(doc.document_id, []))
 
@@ -1377,6 +1432,9 @@ class KnowledgeDocumentListResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool
+    truncated: bool = False
+    diagnostic_code: Optional[str] = None
+    diagnostic_message: Optional[str] = None
 
 
 class ReadOnlyKnowledgeService:
@@ -1393,21 +1451,52 @@ class ReadOnlyKnowledgeService:
         repository: Optional[KnowledgePersistenceRepositoryProtocol] = None,
         rag_enabled: Optional[bool] = None,
         settings: Optional[Settings] = None,
+        tenant_id: Optional[str] = None,
     ) -> None:
         self._settings = settings or Settings()
+        try:
+            self._tenant_id = validate_strict_tenant_id(tenant_id, allow_none=True)
+        except KnowledgeValidationError as exc:
+            raise PersistenceValidationError(str(exc)) from exc
         self._qdrant_store = qdrant_store or QdrantKnowledgeStore(
             timeout_seconds=float(
                 getattr(self._settings, "KNOWLEDGE_QDRANT_TIMEOUT_SECONDS", 5.0)
             )
         )
-        self._retrieval_service = retrieval_service or RAGRetrievalService(
-            store=self._qdrant_store,
-            settings_obj=self._settings,
-            enabled=rag_enabled,
-        )
+        if retrieval_service is not None:
+            svc_tenant = getattr(retrieval_service, "tenant_id", None)
+            if self._tenant_id is not None and svc_tenant is not None and svc_tenant != self._tenant_id:
+                raise PersistenceValidationError(
+                    "retrieval_service tenant_id conflicts with ReadOnlyKnowledgeService tenant_id"
+                )
+            self._retrieval_service = retrieval_service
+        else:
+            self._retrieval_service = RAGRetrievalService(
+                store=self._qdrant_store,
+                settings_obj=self._settings,
+                enabled=rag_enabled,
+                tenant_id=self._tenant_id,
+            )
         self._repository = repository
         self._rag_enabled_override = rag_enabled
         self._in_memory_docs: Dict[str, KnowledgeDocumentReadDTO] = {}
+
+    @property
+    def tenant_id(self) -> Optional[str]:
+        return self._tenant_id
+
+    def _resolve_scoped_tenant(self, tenant_id: Optional[str]) -> Optional[str]:
+        arg_tenant: Optional[str] = None
+        if tenant_id is not None:
+            try:
+                arg_tenant = validate_strict_tenant_id(tenant_id, allow_none=False)
+            except KnowledgeValidationError as exc:
+                raise PersistenceValidationError(str(exc)) from exc
+        if self._tenant_id is not None and arg_tenant is not None and arg_tenant != self._tenant_id:
+            raise PersistenceValidationError(
+                "Requested tenant_id conflicts with ReadOnlyKnowledgeService tenant boundary"
+            )
+        return arg_tenant if arg_tenant is not None else self._tenant_id
 
     @property
     def rag_enabled(self) -> bool:
@@ -1501,6 +1590,7 @@ class ReadOnlyKnowledgeService:
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
         source_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
         mitre_tactic: Optional[str] = None,
         ioc_ref: Optional[str] = None,
@@ -1520,6 +1610,7 @@ class ReadOnlyKnowledgeService:
         if sort_by not in ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS:
             raise PersistenceValidationError(f"Unsupported sort_by field: {sort_by}")
 
+        norm_tenant = self._resolve_scoped_tenant(tenant_id)
         bounded_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
         bounded_offset = max(0, min(int(offset), MAX_QUERY_OFFSET))
 
@@ -1540,6 +1631,8 @@ class ReadOnlyKnowledgeService:
             repo_supports_tags = bool(getattr(self._repository, "supports_chunk_tag_filters", False))
             needs_tag_lookup = bool(norm_tech or norm_tac or norm_ioc)
             qdrant_tags_by_doc: Dict[str, Dict[str, List[str]]] = {}
+            qdrant_doc_tenants: Dict[str, Optional[str]] = {}
+            scroll_diag: Any = None
             composed_doc_ids: Optional[List[str]] = None
 
             if needs_tag_lookup and not repo_supports_tags:
@@ -1551,6 +1644,7 @@ class ReadOnlyKnowledgeService:
                 rag_filter = RAGMetadataFilter(
                     domain=domain,
                     source_id=norm_src,
+                    tenant_id=norm_tenant,
                     mitre_technique=norm_tech,
                     mitre_tactic=norm_tac,
                     ioc_ref=cleaned_ioc if norm_ioc else None,
@@ -1558,9 +1652,23 @@ class ReadOnlyKnowledgeService:
                     exclude_revoked=exclude_revoked,
                     exclude_untrusted=exclude_untrusted,
                 )
-                qdrant_tags_by_doc = await self._qdrant_store.query_document_metadata_by_filters(
-                    col_cfg, filters=rag_filter
-                )
+                if hasattr(self._qdrant_store, "scroll_document_metadata_by_filters"):
+                    scroll_res = await self._qdrant_store.scroll_document_metadata_by_filters(
+                        col_cfg, filters=rag_filter
+                    )
+                    qdrant_tags_by_doc = scroll_res.docs_tags
+                    qdrant_doc_tenants = scroll_res.doc_tenants
+                    scroll_diag = scroll_res.diagnostics
+                else:
+                    qdrant_tags_by_doc = await self._qdrant_store.query_document_metadata_by_filters(
+                        col_cfg, filters=rag_filter
+                    )
+                if norm_tenant is not None:
+                    for q_doc_id, q_tenant in qdrant_doc_tenants.items():
+                        if q_tenant != norm_tenant:
+                            raise PersistenceValidationError(
+                                f"Qdrant composed result for document '{q_doc_id}' violated tenant isolation"
+                            )
                 composed_doc_ids = list(qdrant_tags_by_doc.keys())
                 if not composed_doc_ids:
                     return KnowledgeDocumentListResponse(
@@ -1570,26 +1678,54 @@ class ReadOnlyKnowledgeService:
                         limit=bounded_limit,
                         offset=bounded_offset,
                         has_more=False,
+                        truncated=bool(scroll_diag.truncated) if scroll_diag else False,
+                        diagnostic_code=(
+                            scroll_diag.diagnostic_code
+                            if (scroll_diag and scroll_diag.truncated)
+                            else None
+                        ),
+                        diagnostic_message=(
+                            scroll_diag.truncation_reason
+                            if (scroll_diag and scroll_diag.truncated)
+                            else None
+                        ),
                     )
 
-            records, total = await self._repository.list_documents(
-                domain=domain,
-                source_id=source_id,
-                mitre_technique=norm_tech,
-                mitre_tactic=norm_tac,
-                ioc_ref=norm_ioc,
-                document_ids=composed_doc_ids,
-                search=search,
-                exclude_expired=exclude_expired,
-                exclude_revoked=exclude_revoked,
-                exclude_untrusted=exclude_untrusted,
-                sort_by=sort_by,
-                sort_order=sort_order,
-                limit=bounded_limit,
-                offset=bounded_offset,
-            )
+            repo_kwargs: Dict[str, Any] = {
+                "domain": domain,
+                "source_id": source_id,
+                "mitre_technique": norm_tech,
+                "mitre_tactic": norm_tac,
+                "ioc_ref": norm_ioc,
+                "document_ids": composed_doc_ids,
+                "search": search,
+                "exclude_expired": exclude_expired,
+                "exclude_revoked": exclude_revoked,
+                "exclude_untrusted": exclude_untrusted,
+                "sort_by": sort_by,
+                "sort_order": sort_order,
+                "limit": bounded_limit,
+                "offset": bounded_offset,
+            }
+            if norm_tenant is not None:
+                repo_kwargs["tenant_id"] = norm_tenant
+            records, total = await self._repository.list_documents(**repo_kwargs)
             dtos: List[KnowledgeDocumentReadDTO] = []
             for rec in records:
+                if norm_tenant is not None and rec.tenant_id != norm_tenant:
+                    raise PersistenceValidationError(
+                        f"Repository returned document '{rec.document_id}' outside tenant boundary"
+                    )
+                if rec.document_id in qdrant_doc_tenants:
+                    q_tenant = qdrant_doc_tenants[rec.document_id]
+                    if q_tenant is not None and q_tenant != rec.tenant_id:
+                        raise PersistenceValidationError(
+                            f"Tenant mismatch between Postgres and Qdrant for document '{rec.document_id}'"
+                        )
+                    if norm_tenant is not None and q_tenant is None:
+                        raise PersistenceValidationError(
+                            f"Qdrant payload missing tenant_id for scoped document '{rec.document_id}'"
+                        )
                 dto = self._to_read_dto(rec)
                 q_tags = qdrant_tags_by_doc.get(rec.document_id)
                 if q_tags:
@@ -1609,12 +1745,25 @@ class ReadOnlyKnowledgeService:
                 limit=bounded_limit,
                 offset=bounded_offset,
                 has_more=(bounded_offset + len(dtos)) < total,
+                truncated=bool(scroll_diag.truncated) if scroll_diag else False,
+                diagnostic_code=(
+                    scroll_diag.diagnostic_code
+                    if (scroll_diag and scroll_diag.truncated)
+                    else None
+                ),
+                diagnostic_message=(
+                    scroll_diag.truncation_reason
+                    if (scroll_diag and scroll_diag.truncated)
+                    else None
+                ),
             )
 
         norm_search = search.strip().lower()[:MAX_SEARCH_LENGTH] if search else None
 
         filtered: List[KnowledgeDocumentReadDTO] = []
         for doc in self._in_memory_docs.values():
+            if norm_tenant is not None and doc.tenant_id != norm_tenant:
+                continue
             if domain is not None and doc.domain != domain:
                 continue
             if norm_src is not None and doc.source_id != norm_src:
@@ -1652,25 +1801,43 @@ class ReadOnlyKnowledgeService:
             has_more=(bounded_offset + len(page)) < total,
         )
 
-    async def get_document_detail(self, document_id: str) -> Optional[KnowledgeDocumentReadDTO]:
+    async def get_document_detail(
+        self, document_id: str, *, tenant_id: Optional[str] = None
+    ) -> Optional[KnowledgeDocumentReadDTO]:
         if not self.rag_enabled:
             raise PersistenceUnavailableError(
                 "Knowledge document detail is disabled (KNOWLEDGE_RAG_ENABLED=false)"
             )
+        norm_tenant = self._resolve_scoped_tenant(tenant_id)
         doc_uuid = _validate_uuid_or_safe_id(document_id, field_name="document_id", require_uuid=True)
         if self._repository is not None:
-            res = await self._repository.get_document_with_chunks(doc_uuid)
+            if norm_tenant is not None:
+                res = await self._repository.get_document_with_chunks(doc_uuid, tenant_id=norm_tenant)
+            else:
+                res = await self._repository.get_document_with_chunks(doc_uuid)
             if res is None:
                 return None
             doc_rec, chunk_recs = res
+            if norm_tenant is not None and doc_rec.tenant_id != norm_tenant:
+                return None
             return self._to_read_dto(doc_rec, chunks=chunk_recs)
-        return self._in_memory_docs.get(doc_uuid)
+        dto = self._in_memory_docs.get(doc_uuid)
+        if dto is None:
+            return None
+        if norm_tenant is not None and dto.tenant_id != norm_tenant:
+            return None
+        return dto
 
-    async def retrieve_chunks(self, request: RAGQueryRequest) -> RAGRetrievalResult:
+    async def retrieve_chunks(
+        self, request: RAGQueryRequest, *, tenant_id: Optional[str] = None
+    ) -> RAGRetrievalResult:
         if not self.rag_enabled:
             raise PersistenceUnavailableError(
                 "Knowledge RAG retrieval is disabled (KNOWLEDGE_RAG_ENABLED=false)"
             )
+        norm_tenant = self._resolve_scoped_tenant(tenant_id)
+        if norm_tenant is not None:
+            return await self._retrieval_service.retrieve(request, tenant_id=norm_tenant)
         return await self._retrieval_service.retrieve(request)
 
 

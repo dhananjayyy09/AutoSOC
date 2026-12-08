@@ -19,7 +19,9 @@ import {
   buildKnowledgeHref,
   buildMitreHref,
   buildThreatIntelHref,
+  validateSafeRouteResourceId,
 } from "@/navigation/phase3-navigation"
+import { CrossEntityProvenanceChain } from "@/features/threat-intelligence/cross-entity-provenance-chain"
 import {
   IncidentStatusBadge,
   formatIncidentUtcTimestamp,
@@ -345,6 +347,91 @@ export function IncidentDetailPanel({
                 )
               })()}
             </section>
+
+            {(() => {
+              const currentIncidentHref = `/incidents?incidentId=${encodeURIComponent(incident.incident_id)}`
+              const primaryAlertId = validateSafeRouteResourceId(
+                linkedAlertIds[0] ?? relatedAlerts[0]?.alert_id ?? null
+              )
+              const primaryEventId = validateSafeRouteResourceId(
+                eventIds[0] ?? linkedEvents[0]?.event_id ?? null
+              )
+              const firstSafeTech =
+                (incident.mitre_techniques ?? [])
+                  .map((t) => normalizeMitreTechniqueIdParam(t))
+                  .find((t): t is string => t !== null) ?? null
+              const firstSafeTactic =
+                (incident.mitre_tactics ?? [])
+                  .map((t) => normalizeMitreTacticQueryParam(t))
+                  .find((t): t is string => t !== null) ?? null
+              const gaps: string[] = []
+              if (!primaryAlertId) gaps.push("No linked alert IDs attached to IncidentResponse")
+              if (!primaryEventId) gaps.push("No linked event IDs attached to IncidentResponse")
+              if (!firstSafeTech && !firstSafeTactic) {
+                gaps.push("No ATT&CK tactic or technique mappings returned on IncidentResponse")
+              }
+              gaps.push("Phase 3 Knowledge / TI / MITRE endpoints remain unmounted (HTTP 404)")
+              return (
+                <CrossEntityProvenanceChain
+                  steps={[
+                    {
+                      key: "inc-self",
+                      entityType: "Incident",
+                      state: "confirmed",
+                      statusLabel: "Confirmed Backend ID",
+                      identifier: incident.incident_id,
+                      detail: `Rule family: ${incident.rule_family ?? "unspecified"}`,
+                    },
+                    {
+                      key: "inc-alert",
+                      entityType: "Correlated Alert",
+                      state: primaryAlertId ? "confirmed" : "incomplete_provenance",
+                      statusLabel: primaryAlertId ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: primaryAlertId,
+                      detail: `${Math.max(relatedAlerts.length, linkedAlertIds.length)} alert(s) grouped`,
+                      href: primaryAlertId
+                        ? `/alerts?alertId=${encodeURIComponent(primaryAlertId)}`
+                        : null,
+                      linkLabel: "Inspect Primary Alert",
+                    },
+                    {
+                      key: "inc-event",
+                      entityType: "Source Event",
+                      state: primaryEventId ? "confirmed" : "incomplete_provenance",
+                      statusLabel: primaryEventId ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: primaryEventId,
+                      detail: `${Math.max(eventIds.length, linkedEvents.length)} event(s) linked`,
+                      href: primaryEventId ? `/events?search=${encodeURIComponent(primaryEventId)}` : null,
+                      linkLabel: "Inspect Source Event",
+                    },
+                    {
+                      key: "inc-phase3",
+                      entityType: "ATT&CK / Knowledge",
+                      state: firstSafeTech || firstSafeTactic ? "unmounted_phase3" : "absent",
+                      statusLabel:
+                        firstSafeTech || firstSafeTactic
+                          ? "Phase 3 Route Unmounted (HTTP 404)"
+                          : "No ATT&CK Mapping Supplied",
+                      identifier: firstSafeTech ?? firstSafeTactic,
+                      detail:
+                        firstSafeTech || firstSafeTactic
+                          ? "Related knowledge lookup awaits Phase 3 mount"
+                          : "IncidentResponse returned empty mitre_tactics & mitre_techniques",
+                      href:
+                        firstSafeTech || firstSafeTactic
+                          ? buildKnowledgeHref({
+                              mitreTechnique: firstSafeTech,
+                              mitreTactic: firstSafeTactic,
+                              returnTo: currentIncidentHref,
+                            })
+                          : null,
+                      linkLabel: "Related Knowledge Docs (Pending 404)",
+                    },
+                  ]}
+                  provenanceGaps={gaps}
+                />
+              )
+            })()}
 
             {/* Phase 2 Boundary Placeholder Notice (Never fabricate AI triage) */}
             <div

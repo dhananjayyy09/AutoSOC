@@ -21,9 +21,11 @@ from app.knowledge.contracts import (
     KnowledgeStorageUnavailableError,
     KnowledgeValidationError,
     QdrantCollectionConfig,
+    RAGMetadataFilter,
     RAGQueryRequest,
     RAGRetrievalResult,
     RAGRetrievalStatusEnum,
+    validate_strict_tenant_id,
 )
 from app.knowledge.embeddings import build_embedding_adapter
 from app.knowledge.storage import QdrantKnowledgeStore
@@ -41,10 +43,12 @@ class RAGRetrievalService:
         collection_config: Optional[QdrantCollectionConfig] = None,
         settings_obj: Optional[Any] = None,
         enabled: Optional[bool] = None,
+        tenant_id: Optional[str] = None,
     ) -> None:
         cfg = settings_obj if settings_obj is not None else settings
         self._settings = cfg
         self._enabled_override = enabled
+        self._tenant_id = validate_strict_tenant_id(tenant_id, allow_none=True)
         self._store = store if store is not None else QdrantKnowledgeStore()
         self._explicit_adapter = embedding_adapter
         self._collection_config = collection_config or QdrantCollectionConfig(
@@ -59,12 +63,21 @@ class RAGRetrievalService:
             return bool(self._enabled_override)
         return bool(getattr(self._settings, "KNOWLEDGE_RAG_ENABLED", False))
 
+    @property
+    def tenant_id(self) -> Optional[str]:
+        return self._tenant_id
+
     def resolve_embedding_adapter(self) -> Optional[EmbeddingAdapterProtocol]:
         if self._explicit_adapter is not None:
             return self._explicit_adapter
         return build_embedding_adapter(self._settings, require_enabled=False)
 
-    async def retrieve(self, request: RAGQueryRequest) -> RAGRetrievalResult:
+    async def retrieve(
+        self,
+        request: RAGQueryRequest,
+        *,
+        tenant_id: Optional[str] = None,
+    ) -> RAGRetrievalResult:
         """Execute one bounded RAG lookup returning attributed evidence chunks only."""
         start = time.perf_counter()
         top_k_max = int(getattr(self._settings, "KNOWLEDGE_RAG_TOP_K_MAX", 20))
@@ -93,6 +106,57 @@ class RAGRetrievalService:
                 error_message=f"top_k={request.top_k} exceeds configured limit {top_k_max}",
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
+
+        try:
+            scoped_arg = validate_strict_tenant_id(tenant_id, allow_none=True)
+        except KnowledgeValidationError as exc:
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                error_message=_scrub_secret_text(str(exc))[:256],
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        if self._tenant_id is not None and scoped_arg is not None and self._tenant_id != scoped_arg:
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                error_message="Conflicting tenant_id scope supplied to RAGRetrievalService.retrieve",
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        effective_tenant = scoped_arg if scoped_arg is not None else self._tenant_id
+        filter_tenant = request.filters.tenant_id if request.filters is not None else None
+        if effective_tenant is not None and filter_tenant is not None and filter_tenant != effective_tenant:
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                error_message="Filter tenant_id conflicts with enforced tenant isolation scope",
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        effective_filters = request.filters
+        if effective_tenant is not None:
+            if effective_filters is None:
+                effective_filters = RAGMetadataFilter(tenant_id=effective_tenant)
+            elif effective_filters.tenant_id is None:
+                effective_filters = effective_filters.model_copy(update={"tenant_id": effective_tenant})
+
+        resolved_tenant = effective_tenant or (
+            effective_filters.tenant_id if effective_filters is not None else None
+        )
 
         adapter = self.resolve_embedding_adapter()
         if adapter is None:
@@ -134,9 +198,15 @@ class RAGRetrievalService:
                 embed_resp.vectors[0],
                 top_k=effective_top_k,
                 min_score=request.min_score,
-                filters=request.filters,
+                filters=effective_filters,
                 timeout_seconds=request.timeout_seconds,
             )
+            if resolved_tenant is not None:
+                for chunk in chunks:
+                    if chunk.tenant_id != resolved_tenant:
+                        raise KnowledgeValidationError(
+                            "Retrieved chunk violated tenant isolation boundary"
+                        )
             status_val = (
                 RAGRetrievalStatusEnum.SUCCESS
                 if chunks
