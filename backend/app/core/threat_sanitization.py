@@ -88,6 +88,34 @@ _PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+    (
+        "encoded_powershell_payload",
+        re.compile(
+            r"\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]{0,60}(?:-(?:enc|encodedcommand|e)\s+[A-Za-z0-9+/]{16,}={0,2}|\[convert\]::frombase64string\s*\()",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "encoded_script_eval",
+        re.compile(
+            r"\b(?:eval|Function|exec|iex)\s*\(\s*(?:atob|decodeURIComponent|unescape|\[?(?:System\.)?Text\.Encoding[^\n]{0,40}FromBase64String)\s*\(",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "encoded_html_payload",
+        re.compile(
+            r"(?:%3c(?:script|iframe|svg|object|embed)\b|&#x?0*(?:3c|60);?\s*(?:script|iframe|svg)\b|\b(?:data|blocked_scheme)\s*:\s*text/html\s*(?:;\s*charset=[^;,]+)?\s*;\s*base64\s*,[A-Za-z0-9+/=]{8,})",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "base64_prompt_smuggling",
+        re.compile(
+            r"\bbase64[_\s:-]*(?:instruction|prompt|system|command)\s*[:=]\s*[A-Za-z0-9+/]{16,}={0,2}",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 
