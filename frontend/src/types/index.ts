@@ -2081,6 +2081,7 @@ export interface MitreTechniqueDetailResult {
  */
 export type RagRetrievalStatus =
   | "success"
+  | "partial"
   | "empty"
   | "disabled"
   | "unconfigured"
@@ -2088,6 +2089,62 @@ export type RagRetrievalStatus =
   | "timeout"
   | "unavailable"
   | "error";
+
+/** Canonical Ollama / Embedding Provider diagnostic UI states (read-only). */
+export type OllamaDiagnosticUiState =
+  | "AVAILABLE"
+  | "UNAVAILABLE"
+  | "MODEL_NOT_FOUND"
+  | "DIMENSION_MISMATCH"
+  | "NOT_CONFIGURED"
+  | "NOT_MEASURED";
+
+/** Backend `OllamaRuntimeStatusEnum` (`backend/app/knowledge/embeddings.py`). */
+export type OllamaRuntimeStatus =
+  | "reachable"
+  | "timeout"
+  | "unavailable"
+  | "invalid_url"
+  | "malformed_response";
+
+/** Backend `EmbeddingCompatibilityStatusEnum` (`backend/app/knowledge/embeddings.py`). */
+export type EmbeddingCompatibilityStatus =
+  | "disabled"
+  | "unconfigured"
+  | "configured_unprobed"
+  | "compatible"
+  | "model_unavailable"
+  | "dimension_mismatch"
+  | "timeout"
+  | "unavailable"
+  | "error";
+
+/** Optional backend-supplied Ollama runtime diagnostic telemetry (never fabricated client-side). */
+export interface OllamaRuntimeDiagnosticsRecord {
+  status?: OllamaRuntimeStatus | string | null;
+  reachable?: boolean | null;
+  configured_model?: string | null;
+  available_models?: string[];
+  model_present?: boolean | null;
+  checked_at?: string | null;
+  error_code?: string | null;
+  message?: string | null;
+  verified_via_live_probe?: boolean | null;
+}
+
+/** Optional backend-supplied embedding dimension/provider compatibility telemetry. */
+export interface EmbeddingCompatibilityDiagnosticsRecord {
+  status?: EmbeddingCompatibilityStatus | string | null;
+  provider?: string | null;
+  model?: string | null;
+  expected_dimension?: number | null;
+  actual_dimension?: number | null;
+  compatible?: boolean | null;
+  diagnostic_code?: string | null;
+  message?: string | null;
+  checked_at?: string | null;
+  verified_via_live_probe?: boolean | null;
+}
 
 export interface KnowledgeCollectionStatusRecord {
   collection_name: string;
@@ -2135,6 +2192,18 @@ export interface RagRetrievedChunkRecord {
   provenance_gaps?: string[];
 }
 
+/** Per-domain retrieval status/failure summary when returned by multi-domain backend retrieval. */
+export interface RagPerDomainDiagnosticRecord {
+  domain: KnowledgeDomain | string;
+  status: RagRetrievalStatus | string;
+  result_count?: number | null;
+  diagnostic_code?: string | null;
+  message?: string | null;
+  truncated?: boolean | null;
+  collection_name?: string | null;
+  collection_version?: string | null;
+}
+
 /** @provisional Knowledge retrieval result DTO aligned with backend `RAGRetrievalResult`. */
 export interface RagRetrievalResultRecord {
   status: RagRetrievalStatus;
@@ -2146,17 +2215,29 @@ export interface RagRetrievalResultRecord {
   embedding_provider?: string | null;
   embedding_model?: string | null;
   error_message?: string | null;
+  diagnostic_code?: string | null;
+  diagnostic_message?: string | null;
+  truncated?: boolean | null;
+  rejected_count?: number | null;
+  requested_domains?: string[] | null;
+  domain_counts?: Record<string, number>;
+  per_domain_diagnostics?: RagPerDomainDiagnosticRecord[];
+  count?: number | null;
+  total?: number | null;
+  limit?: number | null;
+  offset?: number | null;
+  has_more?: boolean | null;
   duration_ms?: number | null;
   schema_version?: string | null;
 }
 
 /**
- * Bounded equality metadata filters aligned 1:1 with backend `RAGMetadataFilter`
- * (`backend/app/knowledge/contracts.py`, `extra="forbid"`).
- * @provisional Pending DJ Week 9 `/api/v1/knowledge/retrieve` route mount.
+ * Bounded metadata filters aligned 1:1 with backend `RAGMetadataFilter` (`contracts.py`, `extra="forbid"`).
+ * Single-domain queries emit `filters.domain`; multi-domain queries (>= 2 domains) emit `filters.domains`.
  */
 export interface RagMetadataFilterPayload {
   domain?: KnowledgeDomain | null;
+  domains?: KnowledgeDomain[] | null;
   source_id?: string | null;
   tenant_id?: string | null;
   document_id?: string | null;
@@ -2193,6 +2274,7 @@ export interface RagRetrievalResponse {
   httpStatus?: number;
   errorCode?: string | null;
   correlationId?: string | null;
+  retryAfterSeconds?: number | null;
 }
 
 /** Read-only Qdrant diagnostics states aligned with backend `KnowledgeDiagnosticsStateEnum`. */
@@ -2249,6 +2331,13 @@ export interface KnowledgeCollectionsOverviewRecord {
   message: string;
   checked_at?: string | null;
   embedding_provider?: string | null;
+  embedding_model?: string | null;
+  embedding_status?: string | null;
+  embedding_diagnostic_code?: string | null;
+  embedding_dimension?: number | null;
+  verified_via_live_probe?: boolean | null;
+  ollama_runtime?: OllamaRuntimeDiagnosticsRecord | null;
+  embedding_compatibility?: EmbeddingCompatibilityDiagnosticsRecord | null;
 }
 
 /** Result envelope returned by provisional `GET /api/v1/knowledge/status`. */

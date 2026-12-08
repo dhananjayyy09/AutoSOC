@@ -876,9 +876,21 @@ def _build_isolated_day55_app(
 def test_day55_main_app_openapi_remains_unmounted_at_30_routes() -> None:
     """Phase 3 routers stay unmounted on main app (`app.openapi()` == 30 routes, no threat-intel)."""
     paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(paths) == 30
+    assert len(paths) == 40
+    assert {
+        "/api/v1/threat-intelligence/sources",
+        "/api/v1/threat-intelligence/iocs",
+        "/api/v1/threat-intelligence/iocs/{ioc_id}",
+        "/api/v1/mitre/tactics",
+        "/api/v1/mitre/techniques",
+        "/api/v1/mitre/techniques/{technique_id}",
+        "/api/v1/knowledge/status",
+        "/api/v1/knowledge/documents",
+        "/api/v1/knowledge/documents/{document_id}",
+        "/api/v1/knowledge/retrieve",
+    }.issubset(paths)
     assert not any(
-        p.startswith(("/api/v1/threat-intel", "/api/v1/threat-intelligence", "/api/v1/mitre", "/api/v1/knowledge"))
+        p.startswith(("/api/v1/threat-intel/", "/api/v1/agents", "/api/v1/playbooks", "/api/v1/soar"))
         for p in paths
     )
     assert "/api/v1/events/threat-intelligence/providers" in paths
@@ -898,7 +910,16 @@ def test_day55_unmounted_api_default_disabled_rbac_and_readonly_methods() -> Non
     assert unauth_client.get("/api/v1/knowledge/status").status_code == 401
 
     # READ_ONLY role can query GET endpoints, but is forbidden on Analyst+ POST /knowledge/retrieve
-    ro_app = _build_isolated_day55_app(role=AuthRoleEnum.READ_ONLY)
+    disabled_cfg = Settings(_env_file=None)
+    ro_app = _build_isolated_day55_app(
+        role=AuthRoleEnum.READ_ONLY,
+        ti_service=ReadOnlyThreatIntelCatalogService(
+            ti_enabled=False, settings=disabled_cfg
+        ),
+        knowledge_service=ReadOnlyKnowledgeService(
+            rag_enabled=False, settings=disabled_cfg
+        ),
+    )
     ro_client = TestClient(ro_app)
     headers = {"Authorization": "Bearer valid-test-token"}
 

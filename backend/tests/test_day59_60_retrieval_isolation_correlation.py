@@ -642,9 +642,13 @@ def test_day59_multi_domain_calibration_min_score_and_filter_contract() -> None:
 
     asyncio.run(_run())
 
-    # Singular filter contract & strict input validation checks
+    # Multi-domain filter contract & strict input validation checks
+    multi_f = RAGMetadataFilter(domains=["threat_playbook", "mitre_attack"])
+    assert [d.value for d in multi_f.effective_domains()] == ["mitre_attack", "threat_playbook"]
     with pytest.raises(ValueError):
-        RAGMetadataFilter(domains=["threat_playbook"])  # type: ignore[call-arg]
+        RAGMetadataFilter(domains=[])
+    with pytest.raises(ValueError):
+        RAGMetadataFilter(domain=KnowledgeDomainEnum.THREAT_PLAYBOOK, domains=["mitre_attack"])
     with pytest.raises(ValueError):
         RAGMetadataFilter(mitre_tactic="TA0099")
     with pytest.raises(ValueError):
@@ -1759,10 +1763,15 @@ def test_day60_approval_gates_premount_rbac_and_phase_freeze_invariants(
     assert not any(f.startswith(("013_", "014_", "015_")) for f in sql_files)
     assert len(Base.metadata.tables) == 12
     openapi_paths = set((app_main.app.openapi().get("paths") or {}).keys())
-    assert not any(p.startswith("/api/v1/knowledge") for p in openapi_paths)
-    assert len(openapi_paths) <= 30
+    assert len(openapi_paths) == 40
+    assert {
+        "/api/v1/knowledge/status",
+        "/api/v1/knowledge/documents",
+        "/api/v1/knowledge/documents/{document_id}",
+        "/api/v1/knowledge/retrieve",
+    }.issubset(openapi_paths)
 
-    default_cfg = Settings()
+    default_cfg = Settings(_env_file=None)
     assert default_cfg.KNOWLEDGE_RAG_ENABLED is False
     assert default_cfg.TI_PERSISTENCE_ENABLED is False
     assert default_cfg.TI_FEED_INGESTION_ENABLED is False

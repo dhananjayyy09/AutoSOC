@@ -20,16 +20,19 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import settings
 from app.knowledge.contracts import (
+    DEFAULT_COLLECTION_VERSION,
     EmbeddingAdapterProtocol,
     EmbeddingConfigurationError,
     EmbeddingDimensionMismatchError,
+    EmbeddingModelUnavailableError,
     EmbeddingRequest,
     EmbeddingResponse,
     EmbeddingTimeoutError,
     EmbeddingUnavailableError,
+    QdrantCollectionConfig,
 )
+from app.core.threat_sanitization import sanitize_embedding_text
 from app.llm.schemas import sanitize_base_url
-from app.threat_intelligence.provider_contract import _scrub_secret_text
 
 # Documented reference target dimensions for optional local Ollama embedding models.
 # IMPORTANT: Runtime ingestion NEVER infers vector dimension solely from model name;
@@ -38,6 +41,8 @@ KNOWN_OLLAMA_EMBEDDING_DIMENSIONS: Dict[str, int] = {
     "all-minilm": 384,
     "nomic-embed-text": 768,
 }
+DEFAULT_OLLAMA_EMBEDDING_MODEL = "all-minilm"
+SUPPORTED_OLLAMA_API_MODES = frozenset({"embed", "embeddings"})
 
 
 class EmbeddingCompatibilityStatusEnum(str, Enum):
@@ -47,6 +52,7 @@ class EmbeddingCompatibilityStatusEnum(str, Enum):
     UNCONFIGURED = "unconfigured"
     CONFIGURED_UNPROBED = "configured_unprobed"
     COMPATIBLE = "compatible"
+    MODEL_UNAVAILABLE = "model_unavailable"
     DIMENSION_MISMATCH = "dimension_mismatch"
     TIMEOUT = "timeout"
     UNAVAILABLE = "unavailable"
@@ -59,12 +65,16 @@ class EmbeddingCompatibilityReport(BaseModel):
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     status: EmbeddingCompatibilityStatusEnum
+    diagnostic_code: Optional[str] = None
     rag_enabled: bool
     provider_id: str
     model_name: str
+    api_mode: Optional[str] = None
     configured_dimension: int
+    qdrant_expected_dimension: Optional[int] = None
     observed_dimension: Optional[int] = None
     documented_reference_dimension: Optional[int] = None
+    model_available_in_runtime: Optional[bool] = None
     verified_via_live_probe: bool = False
     message: str
 
@@ -114,7 +124,7 @@ def _extract_ollama_model_names(payload: Any) -> Optional[List[str]]:
         raw_name = entry.get("name") or entry.get("model")
         if not isinstance(raw_name, str):
             continue
-        cleaned = _scrub_secret_text(raw_name.strip())[:128]
+        cleaned = sanitize_embedding_text(raw_name.strip())[:128]
         if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
             continue
         lowered = cleaned.lower()
@@ -154,7 +164,10 @@ async def probe_ollama_runtime(
     )
     effective_timeout = max(0.1, min(30.0, float(raw_timeout)))
 
-    clean_url = sanitize_base_url(getattr(cfg, "LLM_BASE_URL", None))
+    explicit_embed_url = getattr(cfg, "KNOWLEDGE_EMBEDDING_BASE_URL", None)
+    clean_url = sanitize_base_url(
+        explicit_embed_url if explicit_embed_url is not None else getattr(cfg, "LLM_BASE_URL", None)
+    )
     if not clean_url:
         return OllamaRuntimeReport(
             runtime_status=OllamaRuntimeStatusEnum.INVALID_URL,
@@ -168,7 +181,7 @@ async def probe_ollama_runtime(
             configured_model_available=False if model else None,
             documented_candidate_availability=candidate_defaults,
             timeout_seconds=effective_timeout,
-            message="LLM_BASE_URL is unset or invalid for Ollama runtime check",
+            message="Embedding/Ollama base URL is unset or invalid for runtime check",
         )
 
     try:
@@ -202,7 +215,7 @@ async def probe_ollama_runtime(
             configured_model_available=False if model else None,
             documented_candidate_availability=candidate_defaults,
             timeout_seconds=effective_timeout,
-            message=_scrub_secret_text(
+            message=sanitize_embedding_text(
                 f"Ollama runtime unreachable ({type(exc).__name__})"
             )[:256],
         )
@@ -391,10 +404,11 @@ class DeterministicFixtureEmbeddingAdapter:
             expected_dimension=self._vector_size,
             timeout_seconds=timeout_seconds,
         )
-        raw_vecs = [self._project_text_to_unit_vector(t) for t in req.texts]
+        safe_texts = [sanitize_embedding_text(t, preserve_multiline=True) for t in req.texts]
+        raw_vecs = [self._project_text_to_unit_vector(t) for t in safe_texts]
         validated = validate_embedding_vectors(
             raw_vecs,
-            expected_count=len(req.texts),
+            expected_count=len(safe_texts),
             expected_dimension=self._vector_size,
         )
         return EmbeddingResponse(
@@ -407,11 +421,35 @@ class DeterministicFixtureEmbeddingAdapter:
         )
 
 
+def _classify_ollama_http_error(resp: httpx.Response, *, model_name: str) -> EmbeddingUnavailableError:
+    """Distinguish missing model errors (HTTP 404 / not-found) from general provider outages."""
+    err_detail = ""
+    try:
+        body = resp.json()
+        if isinstance(body, dict) and isinstance(body.get("error"), str):
+            err_detail = sanitize_embedding_text(body["error"].strip())[:160]
+    except Exception:
+        err_detail = ""
+
+    low_detail = err_detail.lower()
+    is_missing_model = resp.status_code == 404 or (
+        resp.status_code == 400 and "model" in low_detail and "not found" in low_detail
+    )
+    if is_missing_model:
+        return EmbeddingModelUnavailableError(
+            f"Ollama embedding model '{model_name}' is unavailable (HTTP {resp.status_code})"
+        )
+    return EmbeddingUnavailableError(
+        f"Local embedding endpoint returned HTTP {resp.status_code}"
+    )
+
+
 class LocalOllamaEmbeddingAdapter:
     """
-    Provider-neutral adapter for a local Ollama `/api/embeddings` runtime.
-    Validates configured URL/model, enforces bounded timeouts, and raises explicit
-    dimension errors if returned embeddings do not match declared `vector_size`.
+    Provider-neutral adapter for a local Ollama embedding runtime.
+    Uses `/api/embed` (batch & single) by default (`api_mode="embed"`), or explicit
+    legacy `/api/embeddings` when `api_mode="embeddings"` is explicitly configured.
+    Never silently falls back across incompatible response formats or substitutes fixtures.
     """
 
     def __init__(
@@ -422,19 +460,26 @@ class LocalOllamaEmbeddingAdapter:
         vector_size: int,
         timeout_seconds: float = 10.0,
         max_batch_size: int = 16,
+        api_mode: str = "embed",
     ) -> None:
         clean_url = sanitize_base_url(base_url)
         clean_model = str(model_name or "").strip()
+        clean_mode = str(api_mode or "embed").strip().lower()
         if not clean_url:
             raise EmbeddingConfigurationError("Local Ollama embedding adapter requires a valid http(s) base_url")
         if not clean_model or len(clean_model) > 128:
             raise EmbeddingConfigurationError("Local Ollama embedding adapter requires a valid model_name")
+        if clean_mode not in SUPPORTED_OLLAMA_API_MODES:
+            raise EmbeddingConfigurationError(
+                f"Unsupported Ollama api_mode {api_mode!r}; allowed: {sorted(SUPPORTED_OLLAMA_API_MODES)}"
+            )
         if isinstance(vector_size, bool) or not isinstance(vector_size, int) or vector_size < 1 or vector_size > 4096:
             raise EmbeddingConfigurationError("vector_size must be an integer between 1 and 4096")
         if isinstance(max_batch_size, bool) or not isinstance(max_batch_size, int) or max_batch_size < 1 or max_batch_size > 128:
             raise EmbeddingConfigurationError("max_batch_size must be an integer between 1 and 128")
         self._base_url = clean_url
         self._model_name = clean_model
+        self._api_mode = clean_mode
         self._vector_size = vector_size
         self._timeout_seconds = max(0.1, min(120.0, float(timeout_seconds)))
         self._max_batch_size = max_batch_size
@@ -448,6 +493,10 @@ class LocalOllamaEmbeddingAdapter:
         return self._model_name
 
     @property
+    def api_mode(self) -> str:
+        return self._api_mode
+
+    @property
     def vector_size(self) -> int:
         return self._vector_size
 
@@ -458,6 +507,41 @@ class LocalOllamaEmbeddingAdapter:
     @property
     def max_batch_size(self) -> int:
         return self._max_batch_size
+
+    async def check_health(
+        self,
+        *,
+        probe_text: str = "autosoc embedding health verification",
+        timeout_seconds: Optional[float] = None,
+    ) -> EmbeddingCompatibilityReport:
+        """Verify runtime `/api/tags` availability and live vector dimensionality once without retrying."""
+        eff_timeout = (
+            max(0.1, min(120.0, float(timeout_seconds)))
+            if timeout_seconds is not None
+            else self._timeout_seconds
+        )
+        runtime_ns = type(
+            "_RuntimeCfg",
+            (),
+            {
+                "KNOWLEDGE_RAG_ENABLED": True,
+                "KNOWLEDGE_EMBEDDING_PROVIDER": self.provider_id,
+                "KNOWLEDGE_EMBEDDING_MODEL": self.model_name,
+                "KNOWLEDGE_EMBEDDING_DIMENSION": self.vector_size,
+                "KNOWLEDGE_EMBEDDING_BASE_URL": self._base_url,
+                "LLM_BASE_URL": self._base_url,
+                "KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS": eff_timeout,
+                "KNOWLEDGE_OLLAMA_API_MODE": self._api_mode,
+            },
+        )()
+        return await verify_embedding_lifecycle(
+            settings_obj=runtime_ns,
+            expected_collection_dimension=self._vector_size,
+            check_runtime_tags=True,
+            probe_inference=True,
+            probe_text=probe_text,
+            timeout_seconds=eff_timeout,
+        )
 
     async def embed_texts(
         self,
@@ -475,6 +559,14 @@ class LocalOllamaEmbeddingAdapter:
             expected_dimension=self._vector_size,
             timeout_seconds=timeout_seconds,
         )
+        req = req.model_copy(
+            update={
+                "texts": [
+                    sanitize_embedding_text(t, preserve_multiline=True)
+                    for t in req.texts
+                ]
+            }
+        )
         effective_timeout = (
             max(0.1, min(120.0, float(req.timeout_seconds)))
             if req.timeout_seconds is not None
@@ -483,21 +575,43 @@ class LocalOllamaEmbeddingAdapter:
         vectors: List[List[float]] = []
         try:
             async with httpx.AsyncClient(timeout=effective_timeout) as client:
-                for text in req.texts:
+                if self._api_mode == "embed":
                     resp = await client.post(
-                        f"{self._base_url}/api/embeddings",
-                        json={"model": self._model_name, "prompt": text},
+                        f"{self._base_url}/api/embed",
+                        json={"model": self._model_name, "input": list(req.texts)},
                     )
                     if resp.status_code >= 400:
-                        raise EmbeddingUnavailableError(
-                            f"Local embedding endpoint returned HTTP {resp.status_code}"
-                        )
+                        raise _classify_ollama_http_error(resp, model_name=self._model_name)
                     payload = resp.json()
-                    raw_vec = payload.get("embedding") if isinstance(payload, dict) else None
-                    if not isinstance(raw_vec, list):
-                        raise EmbeddingUnavailableError("Malformed embedding payload from local provider")
-                    vectors.append(raw_vec)
-        except (EmbeddingDimensionMismatchError, EmbeddingUnavailableError, EmbeddingConfigurationError):
+                    raw_vectors = payload.get("embeddings") if isinstance(payload, dict) else None
+                    if not isinstance(raw_vectors, list) or any(
+                        not isinstance(item, list) for item in raw_vectors
+                    ):
+                        raise EmbeddingUnavailableError(
+                            "Malformed `/api/embed` payload: expected list under 'embeddings'"
+                        )
+                    vectors = raw_vectors
+                else:
+                    for text in req.texts:
+                        resp = await client.post(
+                            f"{self._base_url}/api/embeddings",
+                            json={"model": self._model_name, "prompt": text},
+                        )
+                        if resp.status_code >= 400:
+                            raise _classify_ollama_http_error(resp, model_name=self._model_name)
+                        payload = resp.json()
+                        raw_vec = payload.get("embedding") if isinstance(payload, dict) else None
+                        if not isinstance(raw_vec, list):
+                            raise EmbeddingUnavailableError(
+                                "Malformed `/api/embeddings` payload: expected list under 'embedding'"
+                            )
+                        vectors.append(raw_vec)
+        except (
+            EmbeddingDimensionMismatchError,
+            EmbeddingModelUnavailableError,
+            EmbeddingUnavailableError,
+            EmbeddingConfigurationError,
+        ):
             raise
         except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
             raise EmbeddingTimeoutError(
@@ -551,12 +665,20 @@ def build_embedding_adapter(
             max_batch_size=max_batch,
         )
     if provider == "local_ollama":
+        explicit_embed_url = getattr(cfg, "KNOWLEDGE_EMBEDDING_BASE_URL", None)
+        ollama_base = (
+            explicit_embed_url
+            if explicit_embed_url is not None
+            else getattr(cfg, "LLM_BASE_URL", None)
+        )
+        api_mode = str(getattr(cfg, "KNOWLEDGE_OLLAMA_API_MODE", "embed") or "embed").strip().lower()
         return LocalOllamaEmbeddingAdapter(
-            base_url=getattr(cfg, "LLM_BASE_URL", None),
+            base_url=ollama_base,
             model_name=model,
             vector_size=vector_size,
             timeout_seconds=timeout,
             max_batch_size=max_batch,
+            api_mode=api_mode,
         )
     raise EmbeddingConfigurationError(f"Unsupported embedding provider: {provider!r}")
 
@@ -579,20 +701,52 @@ async def inspect_embedding_compatibility(
     Inspect configured embedding provider compatibility without assuming vector dimensions
     solely from model name. Preserves disabled/unconfigured states with zero network calls.
     """
+    return await verify_embedding_lifecycle(
+        settings_obj=settings_obj,
+        check_runtime_tags=False,
+        probe_inference=probe_live,
+        probe_text=probe_text,
+    )
+
+
+async def verify_embedding_lifecycle(
+    *,
+    settings_obj: Optional[Any] = None,
+    expected_collection_dimension: Optional[int] = None,
+    collection_config: Optional[QdrantCollectionConfig] = None,
+    check_runtime_tags: bool = True,
+    probe_inference: bool = False,
+    probe_text: str = "autosoc embedding dimension verification",
+    timeout_seconds: Optional[float] = None,
+) -> EmbeddingCompatibilityReport:
+    """
+    Validate embedding provider readiness, runtime model presence (`/api/tags`),
+    Qdrant vector dimension compatibility, and optional live inference without
+    silently substituting fixture embeddings or masking upstream failures.
+    """
     cfg = settings_obj if settings_obj is not None else settings
     rag_enabled = bool(getattr(cfg, "KNOWLEDGE_RAG_ENABLED", False))
     provider = str(getattr(cfg, "KNOWLEDGE_EMBEDDING_PROVIDER", "unconfigured") or "unconfigured").strip().lower()
     model = str(getattr(cfg, "KNOWLEDGE_EMBEDDING_MODEL", "") or "").strip()
     configured_dim = int(getattr(cfg, "KNOWLEDGE_EMBEDDING_DIMENSION", 384))
+    api_mode = str(getattr(cfg, "KNOWLEDGE_OLLAMA_API_MODE", "embed") or "embed").strip().lower() if provider == "local_ollama" else None
+    qdrant_dim = (
+        collection_config.vector_size
+        if collection_config is not None
+        else expected_collection_dimension
+    )
     doc_ref_dim = _lookup_documented_ollama_dimension(model) if provider == "local_ollama" else None
 
     if not rag_enabled:
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.DISABLED,
+            diagnostic_code="rag_disabled",
             rag_enabled=False,
             provider_id=provider,
             model_name=model,
+            api_mode=api_mode,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
             verified_via_live_probe=False,
             message="Knowledge RAG is disabled (KNOWLEDGE_RAG_ENABLED=False); no embedding calls permitted",
@@ -601,10 +755,13 @@ async def inspect_embedding_compatibility(
     if provider == "unconfigured":
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.UNCONFIGURED,
+            diagnostic_code="embedding_unconfigured",
             rag_enabled=True,
             provider_id="unconfigured",
             model_name=model,
+            api_mode=None,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=None,
             verified_via_live_probe=False,
             message="Embedding provider is unconfigured (KNOWLEDGE_EMBEDDING_PROVIDER='unconfigured')",
@@ -615,28 +772,108 @@ async def inspect_embedding_compatibility(
     except EmbeddingConfigurationError as exc:
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.ERROR,
+            diagnostic_code="embedding_configuration_error",
             rag_enabled=True,
             provider_id=provider,
             model_name=model,
+            api_mode=api_mode,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
             verified_via_live_probe=False,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
 
     if adapter is None:
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.UNCONFIGURED,
+            diagnostic_code="embedding_unconfigured",
             rag_enabled=True,
             provider_id=provider,
             model_name=model,
+            api_mode=api_mode,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
             verified_via_live_probe=False,
             message="No embedding adapter could be built for current settings",
         )
 
-    if not probe_live:
+    if qdrant_dim is not None and configured_dim != qdrant_dim:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.DIMENSION_MISMATCH,
+            diagnostic_code="embedding_dimension_mismatch",
+            rag_enabled=True,
+            provider_id=adapter.provider_id,
+            model_name=adapter.model_name,
+            api_mode=api_mode,
+            configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
+            documented_reference_dimension=doc_ref_dim,
+            verified_via_live_probe=False,
+            message=(
+                f"Configured embedding dimension {configured_dim} does not match "
+                f"target Qdrant collection dimension {qdrant_dim}"
+            ),
+        )
+
+    model_in_runtime: Optional[bool] = None
+    if provider == "local_ollama" and check_runtime_tags:
+        runtime = await probe_ollama_runtime(
+            settings_obj=cfg,
+            timeout_seconds=timeout_seconds,
+        )
+        if runtime.runtime_status == OllamaRuntimeStatusEnum.TIMEOUT:
+            return EmbeddingCompatibilityReport(
+                status=EmbeddingCompatibilityStatusEnum.TIMEOUT,
+                diagnostic_code="ollama_timeout",
+                rag_enabled=True,
+                provider_id=adapter.provider_id,
+                model_name=adapter.model_name,
+                api_mode=api_mode,
+                configured_dimension=configured_dim,
+                qdrant_expected_dimension=qdrant_dim,
+                documented_reference_dimension=doc_ref_dim,
+                model_available_in_runtime=None,
+                verified_via_live_probe=False,
+                message=runtime.message,
+            )
+        if runtime.runtime_status != OllamaRuntimeStatusEnum.REACHABLE:
+            return EmbeddingCompatibilityReport(
+                status=EmbeddingCompatibilityStatusEnum.UNAVAILABLE,
+                diagnostic_code="ollama_unavailable",
+                rag_enabled=True,
+                provider_id=adapter.provider_id,
+                model_name=adapter.model_name,
+                api_mode=api_mode,
+                configured_dimension=configured_dim,
+                qdrant_expected_dimension=qdrant_dim,
+                documented_reference_dimension=doc_ref_dim,
+                model_available_in_runtime=False,
+                verified_via_live_probe=False,
+                message=runtime.message,
+            )
+        model_in_runtime = runtime.configured_model_available
+        if runtime.configured_model_available is False:
+            return EmbeddingCompatibilityReport(
+                status=EmbeddingCompatibilityStatusEnum.MODEL_UNAVAILABLE,
+                diagnostic_code="embedding_model_unavailable",
+                rag_enabled=True,
+                provider_id=adapter.provider_id,
+                model_name=adapter.model_name,
+                api_mode=api_mode,
+                configured_dimension=configured_dim,
+                qdrant_expected_dimension=qdrant_dim,
+                documented_reference_dimension=doc_ref_dim,
+                model_available_in_runtime=False,
+                verified_via_live_probe=False,
+                message=(
+                    f"Ollama runtime is reachable, but embedding model '{adapter.model_name}' "
+                    "is not installed"
+                ),
+            )
+
+    if not probe_inference:
         note = (
             f"Documented reference for '{model}': {doc_ref_dim}d; live probe not run (dimension never assumed from name alone)"
             if doc_ref_dim is not None
@@ -644,60 +881,111 @@ async def inspect_embedding_compatibility(
         )
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.CONFIGURED_UNPROBED,
+            diagnostic_code="embedding_configured_unprobed",
             rag_enabled=True,
             provider_id=adapter.provider_id,
             model_name=adapter.model_name,
+            api_mode=api_mode,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
+            model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=False,
             message=note,
         )
 
     try:
-        resp = await adapter.embed_texts([probe_text])
+        resp = await adapter.embed_texts([probe_text], timeout_seconds=timeout_seconds)
     except EmbeddingDimensionMismatchError as exc:
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.DIMENSION_MISMATCH,
+            diagnostic_code="embedding_dimension_mismatch",
             rag_enabled=True,
             provider_id=adapter.provider_id,
             model_name=adapter.model_name,
+            api_mode=api_mode,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
+            model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
+        )
+    except EmbeddingModelUnavailableError as exc:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.MODEL_UNAVAILABLE,
+            diagnostic_code="embedding_model_unavailable",
+            rag_enabled=True,
+            provider_id=adapter.provider_id,
+            model_name=adapter.model_name,
+            api_mode=api_mode,
+            configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
+            documented_reference_dimension=doc_ref_dim,
+            model_available_in_runtime=False,
+            verified_via_live_probe=True,
+            message=sanitize_embedding_text(str(exc))[:256],
         )
     except EmbeddingTimeoutError as exc:
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.TIMEOUT,
+            diagnostic_code="ollama_timeout" if provider == "local_ollama" else "embedding_timeout",
             rag_enabled=True,
             provider_id=adapter.provider_id,
             model_name=adapter.model_name,
+            api_mode=api_mode,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
+            model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
     except EmbeddingUnavailableError as exc:
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.UNAVAILABLE,
+            diagnostic_code="ollama_unavailable" if provider == "local_ollama" else "embedding_unavailable",
             rag_enabled=True,
             provider_id=adapter.provider_id,
             model_name=adapter.model_name,
+            api_mode=api_mode,
             configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
+            model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
 
     observed = len(resp.vectors[0]) if resp.vectors else 0
+    if qdrant_dim is not None and observed != qdrant_dim:
+        return EmbeddingCompatibilityReport(
+            status=EmbeddingCompatibilityStatusEnum.DIMENSION_MISMATCH,
+            diagnostic_code="embedding_dimension_mismatch",
+            rag_enabled=True,
+            provider_id=resp.provider_id,
+            model_name=resp.model_name,
+            api_mode=api_mode,
+            configured_dimension=configured_dim,
+            qdrant_expected_dimension=qdrant_dim,
+            observed_dimension=observed,
+            documented_reference_dimension=doc_ref_dim,
+            model_available_in_runtime=model_in_runtime,
+            verified_via_live_probe=not resp.is_deterministic_fixture,
+            message=f"Live embedding dimension {observed} does not match Qdrant collection dimension {qdrant_dim}",
+        )
     return EmbeddingCompatibilityReport(
         status=EmbeddingCompatibilityStatusEnum.COMPATIBLE,
+        diagnostic_code="ok",
         rag_enabled=True,
         provider_id=resp.provider_id,
         model_name=resp.model_name,
+        api_mode=api_mode,
         configured_dimension=configured_dim,
+        qdrant_expected_dimension=qdrant_dim,
         observed_dimension=observed,
         documented_reference_dimension=doc_ref_dim,
+        model_available_in_runtime=model_in_runtime,
         verified_via_live_probe=not resp.is_deterministic_fixture,
         message=f"Verified embedding dimension {observed} matches configured dimension {configured_dim}",
     )

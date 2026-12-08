@@ -9,6 +9,7 @@ Also houses the staged `AUTH_ENFORCE_EVENT_ROUTES` dependencies for `/api/v1/eve
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Optional
 
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -44,15 +45,45 @@ def _extract_client_scope_ip(request: Request) -> str:
     return "unknown"
 
 
+_SAFE_TENANT_SCOPE_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
+
+
+def build_rate_limit_scope(
+    request: Request,
+    principal: AuthenticatedPrincipal,
+) -> str:
+    """
+    Build a deterministic Redis rate-limit key isolated per authenticated tenant
+    (when bound on the principal), user, and endpoint path.
+    """
+    raw_tenant = getattr(principal, "tenant_id", None)
+    if raw_tenant is None:
+        return f"api:{principal.user_id}:{request.url.path}"
+    if not isinstance(raw_tenant, str) or any(
+        ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw_tenant
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid authenticated tenant context",
+        )
+    cleaned_tenant = raw_tenant.strip().lower()
+    if not _SAFE_TENANT_SCOPE_RE.fullmatch(cleaned_tenant):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid authenticated tenant context",
+        )
+    return f"api:tenant:{cleaned_tenant}:{principal.user_id}:{request.url.path}"
+
+
 async def enforce_authenticated_rate_limit(
     request: Request,
     principal: AuthenticatedPrincipal,
     redis_client: Any,
 ) -> None:
-    """Enforce bounded per-user fixed-window rate limits via Redis."""
+    """Enforce bounded per-user/per-tenant fixed-window rate limits via Redis."""
     if not settings.WEEK7_RATE_LIMIT_ENABLED:
         return
-    scope = f"api:{principal.user_id}:{request.url.path}"
+    scope = build_rate_limit_scope(request, principal)
     outcome = await redis_client.check_rate_limit(
         scope,
         limit=settings.WEEK7_RATE_LIMIT_PER_MINUTE,

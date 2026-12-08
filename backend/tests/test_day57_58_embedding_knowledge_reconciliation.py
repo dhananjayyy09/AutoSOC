@@ -287,7 +287,7 @@ def test_day57_ollama_runtime_inspection_and_compatibility_matrix() -> None:
         )
         ok_384 = MagicMock()
         ok_384.status_code = 200
-        ok_384.json.return_value = {"embedding": [0.05] * 384}
+        ok_384.json.return_value = {"embeddings": [[0.05] * 384]}
         emb_client = MagicMock()
         emb_client.__aenter__ = AsyncMock(return_value=emb_client)
         emb_client.__aexit__ = AsyncMock(return_value=None)
@@ -335,7 +335,7 @@ def test_day57_vector_dimension_parity_bad_vectors_and_non_destructive_qdrant() 
         # Empty embedding vector returned -> EmbeddingDimensionMismatchError
         empty_resp = MagicMock()
         empty_resp.status_code = 200
-        empty_resp.json.return_value = {"embedding": []}
+        empty_resp.json.return_value = {"embeddings": [[]]}
         c1 = MagicMock()
         c1.__aenter__ = AsyncMock(return_value=c1)
         c1.__aexit__ = AsyncMock(return_value=None)
@@ -1091,9 +1091,21 @@ def test_day58_phase3_routers_rbac_openapi_and_governance_readiness_audit() -> N
     assert len(Base.metadata.tables) == 12
 
     main_paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(main_paths) == 30
+    assert len(main_paths) == 40
+    assert {
+        f"{TI_READ_ONLY_ROUTER_PREFIX}/sources",
+        f"{TI_READ_ONLY_ROUTER_PREFIX}/iocs",
+        f"{TI_READ_ONLY_ROUTER_PREFIX}/iocs/{{ioc_id}}",
+        f"{MITRE_READ_ONLY_ROUTER_PREFIX}/tactics",
+        f"{MITRE_READ_ONLY_ROUTER_PREFIX}/techniques",
+        f"{MITRE_READ_ONLY_ROUTER_PREFIX}/techniques/{{technique_id}}",
+        f"{KNOWLEDGE_READ_ONLY_ROUTER_PREFIX}/status",
+        f"{KNOWLEDGE_READ_ONLY_ROUTER_PREFIX}/documents",
+        f"{KNOWLEDGE_READ_ONLY_ROUTER_PREFIX}/documents/{{document_id}}",
+        f"{KNOWLEDGE_READ_ONLY_ROUTER_PREFIX}/retrieve",
+    }.issubset(main_paths)
     assert not any(
-        p.startswith(("/api/v1/threat-intel", TI_READ_ONLY_ROUTER_PREFIX, MITRE_READ_ONLY_ROUTER_PREFIX, KNOWLEDGE_READ_ONLY_ROUTER_PREFIX))
+        p.startswith(("/api/v1/threat-intel/", "/api/v1/agents", "/api/v1/playbooks", "/api/v1/soar"))
         for p in main_paths
     )
 

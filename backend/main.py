@@ -69,7 +69,7 @@ def create_app() -> FastAPI:
             "X-Request-ID",
             "X-Correlation-ID",
         ],
-        expose_headers=["X-Request-ID", "X-Correlation-ID"],
+        expose_headers=["X-Request-ID", "X-Correlation-ID", "Retry-After"],
     )
 
     # ---- Exception handlers ----

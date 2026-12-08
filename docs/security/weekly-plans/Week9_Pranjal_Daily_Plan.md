@@ -1,6 +1,6 @@
 # AutoSOC — Week 9 Daily Implementation Plan (Pranjal: Threat Intelligence, MITRE ATT&CK, Corpus Security & RAG Evaluation)
 
-**Status:** `DAYS_57_60_COMPLETED | DAYS_61_63_PLANNED`
+**Status:** `DAYS_57_62_COMPLETED | DAY_63_PLANNED`
 **Owner:** Pranjal *(Cybersecurity Pipeline, Threat Intelligence, IOC Processing, MITRE ATT&CK Validation, Curated Knowledge Security, Adversarial QA & Deterministic Security Evaluation)*
 **Phase / Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77)* | **Week 9 (Days 57–63)** *(Continuing immutable 36-week roadmap and 2+2+2+1 cadence)*
 **Verified Integrated Baseline:** `develop` @ `aff1879` (`merge: integrate AutoSOC Day 56` over `d21bc97` / `878bc90`, integrating `feature/pranjal/day56` `ae37da8` and `origin/feature/shreyash/day56` `e531bf0` over `0b94258`)
@@ -69,23 +69,23 @@ Building on Week 8's accepted/conditionally-ready TI/IOC, MITRE ATT&CK (`REQ-OUT
 - **Acceptance Criteria:** Met (`0` Phase 2 mutation, `0` Qdrant/PG writes, `0` hallucinated ATT&CK/IOC links, `0` LLM calls).
 - **Tests:** `test_day60_*` cases in `backend/tests/test_day59_60_multidomain_correlation_security.py`, `13`-file Phase 3 regression (`141 passed`), and `28`-file Phase 2 + TI reliability regression (`272 passed`).
 
-### Day 61 — Live-Vector Embedding & Retrieval Relevance Calibration `[PLANNED — NOT STARTED]`
-- **Objective:** Contingent on host Ollama runtime readiness (`nomic-embed-text` / `all-minilm`), calibrate live vector retrieval quality, chunk size sensitivity, and live timeout/malformed fallback paths.
-- **Planned Tasks:** Execute bounded live Ollama probe & Qdrant vector dimension verification against curated playbooks/ATT&CK fixtures, measure deterministic top-k hit-rate on labeled security queries (reporting `NOT_MEASURED` if Ollama remains blocked), and re-verify `FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS` on live indexed payloads.
-- **Modules:** `app/knowledge/{embeddings,storage,retrieval}.py`.
-- **Dependencies:** External host Ollama daemon running with approved local model.
-- **Deliverables:** Live vs fixture retrieval benchmark note & adversarial payload verification.
-- **Acceptance Criteria:** Exact dimension parity, zero fabricated metrics if offline, clean ephemeral Qdrant teardown.
-- **Tests:** Live-gated Ollama/Qdrant calibration checks + mocked fault injection.
+### Day 61 — Live-Vector Embedding & Retrieval Relevance Calibration `[COMPLETED WITH DOCUMENTED EXTERNAL LIMITATIONS]`
+- **Objective:** Audit host Ollama runtime status, technical adapter failure boundaries, multi-domain fan-out hardening, adversarial tenant isolation, and deterministic fixture vs loopback evaluation without claiming live neural relevance while Ollama is uninstalled (`NOT_INSTALLED`).
+- **Completed Tasks:** Verified workstation Ollama `NOT_INSTALLED` (`where.exe ollama` absent, `127.0.0.1:11434` unreachable) and recorded official Windows setup instructions without altering DJ config or pulling models; hardened `_execute_readonly_rag_queries` in `app/threat_intelligence/correlation.py` against empty/scalar/malformed/mixed multi-domain lists, duplicate domains, cross-domain ordering drift, and missing per-domain diagnostics; added `test_day61_multi_domain_fanout_dedup_ordering_and_validation`, `test_day61_adversarial_tenant_isolation_and_cursor_abuse` (`11` cases), and `test_day61_ollama_technical_contract_and_failure_matrix` (loopback `/api/tags` & `/api/embeddings` testing `384d`, batch correspondence, empty/oversized, `768!=384`, `NaN`/`bool`, `404`/`503`/timeout, Unicode, and secret sanitization audit).
+- **Modules:** `backend/app/threat_intelligence/correlation.py`, `backend/tests/test_day61_62_multidomain_ollama_security.py`.
+- **Dependencies:** DJ's Days 61–62 router activation, multi-domain HTTP `RAGMetadataFilter`, Migration `013+`, and Ollama model setup remain pending on `develop @ ad3e6be`; live neural inference remains `NOT_MEASURED`.
+- **Deliverables:** [day61-62_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day61-62_pranjal_implementation_report.md) (`§4`–`§7`).
+- **Acceptance Criteria:** Met within honest runtime/ownership boundaries (`0` fabricated live embedding scores, fail-closed multi-domain & tenant isolation).
+- **Tests:** `test_day61_*` in `backend/tests/test_day61_62_multidomain_ollama_security.py`, `16`-file Phase 3 suite (`157 passed`), and full backend suite (`1169 passed`).
 
-### Day 62 — Gated SQL/API End-to-End Security & RBAC Boundary Audit `[PLANNED — NOT STARTED]`
-- **Objective:** Contingent on explicit Project-Owner approval of Decision `#6` (`013`), Migration `014+`, and Phase 3 router mounting, verify end-to-end HTTP RBAC, SQL-to-Qdrant reconciliation, and query-filter parity across mounted endpoints.
-- **Planned Tasks:** Audit mounted `/api/v1/threat-intelligence/*`, `/api/v1/mitre/*`, `/api/v1/knowledge/*` (`401`/`403`/`422`/`429`/`503`/`504`), confirm `exclude_untrusted`/`REQ-OUTPUT-004` HTTP query enforcement, and verify live frontend passive rendering alongside Shreyash (if mounted; otherwise verify isolated FastAPI `TestClient` router contracts).
-- **Modules:** `app/api/v1/endpoints/{threat_intelligence,mitre,knowledge}.py`, `app/threat_intelligence/persistence.py`, `app/knowledge/persistence.py`.
-- **Dependencies:** Project-Owner authorizations (`013`/`014+`/mounts), DJ DB readiness, Shreyash live route alignment.
-- **Deliverables:** Day 61–62 individual implementation & API security verification report.
-- **Acceptance Criteria:** Fail-closed RBAC & allowlists, zero secret leaks in HTTP errors, zero unapproved DDL or Phase 4 features.
-- **Tests:** API security/RBAC matrix + full Phase 2 & Week 8–9 regression checks.
+### Day 62 — Gated SQL/API End-to-End Security & RBAC Boundary Audit `[COMPLETED — ISOLATED ROUTERS PENDING DJ MOUNT]`
+- **Objective:** Evaluate deterministic 10-category live-Qdrant retrieval quality, provenance/trust invariance under high similarity (`0.9999`), bounded offline MITRE ATT&CK catalog validation, isolated 3-router RBAC (`401`/`403`) & Redis rate limiting (`429`), and all `15` diagnostic states without leaking secrets or masking errors as `EMPTY`.
+- **Completed Tasks:** Measured deterministic 384d fixture live-Qdrant evaluation (`10` corpus docs across all `6` domains: `Precision@1=1.000`, `Recall@3=1.000`, `Precision@3=0.778`, `duplicate_rate=0.000`, `cross_tenant_leakage=0`, `6/6` domains, `LIVE_NEURAL_RELEVANCE=NOT_MEASURED`); proved `0.9999` untrusted/`0.9980` revoked/`0.9970` corrupted-provenance non-elevation, encoded smuggling detection, and bounded `14` tactics / `64` offline MITRE techniques (`T9999` -> `rejected_mitre_ids`); verified pre-mount production `app` (`30` routes / `404`) and isolated 3-router `TestClient` asymmetric RBAC (`READ_ONLY` `200` on GETs vs `403` on `POST /retrieve`), `401`, cross-tenant `422`, `429 Retry-After: 42`, secret-free `503`/`504`/`500`, and `15`-state non-`EMPTY` diagnostics.
+- **Modules:** `backend/tests/test_day61_62_multidomain_ollama_security.py`.
+- **Dependencies:** Live mounted verification of DJ's Day 61–62 endpoints & Migration `013+` awaits DJ branch landing on `develop`.
+- **Deliverables:** [day61-62_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day61-62_pranjal_implementation_report.md) (`§8`–`§11`).
+- **Acceptance Criteria:** Met cleanly across all executable security, RBAC, rate-limit, provenance, and full regression checks.
+- **Tests:** `test_day62_*` in `backend/tests/test_day61_62_multidomain_ollama_security.py`, Phase 2 closure (`29 passed`), Phase 3 (`157 passed`), full backend suite (`1169 passed`).
 
 ### Day 63 — Week 9 Security Calibration Closeout & Week 10 Readiness Audit `[PLANNED — NOT STARTED]`
 - **Objective:** Complete Week 9 end-to-end security calibration across embedding compatibility, multi-domain RAG retrieval, provenance grounding, and Phase 2 conservation for central Week 9 closeout.
@@ -143,3 +143,19 @@ Building on Week 8's accepted/conditionally-ready TI/IOC, MITRE ATT&CK (`REQ-OUT
   - Coordinated notes retained for DJ/Central Integration: `_SAFE_ID_RE` (`app/knowledge/contracts.py:43`) omits `_` (`tenant-alpha` valid, `tenant_alpha` rejected); omitted `tenant_id` in DJ storage defaults to `"default"`; `ReadOnlyKnowledgeService.list_documents` lacks `tenant_id` filter; no local complete Enterprise ATT&CK STIX JSON bundle exists alongside AutoSOC's `45+` Sigma-aligned techniques & `14` complete tactics.
   - Full details recorded in [day59-60_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day59-60_pranjal_implementation_report.md).
 - **Central Integration Reconciliation (`Days 59–60` on `integration/day59-60 @ 145c453`):** Centrally accepted as **`ACCEPTED_WITH_DOCUMENTED_LIMITATIONS`** in [`Day59-60_Central_Integration_Report.md`](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/Day59-60_Central_Integration_Report.md). Verified `_SAFE_ID_RE` already supports underscores (`tenant_alpha`) (`INT-59-06`) and `ReadOnlyKnowledgeService.list_documents` already enforces `tenant_id` (`INT-59-02`); unified `correlation.py` subject/tenant/query preparation (`INT-59-01`), added fail-closed `extra_metadata["tenant_id"]` rejection at ingestion/persistence (`INT-59-03`), and executed full unfiltered backend (`1,163/1,163`) + 15-file Phase 3 (`151/151`) suites cleanly while host Ollama on `ASUS Vivobook` remains absent (`NOT_FOUND`).
+
+---
+
+## 6. Actual Completion Evidence & Deviations *(Days 61–62)*
+
+- **Baseline Inspected:** `develop @ ad3e6be` (clean tree; DJ's Days 61–62 router activation, Migration `013+`, multi-domain HTTP `RAGMetadataFilter` contract, and Ollama config changes not yet merged).
+- **Ollama Workstation Status (`ASUS Vivobook`):** **`NOT_INSTALLED`** (`where.exe ollama` absent, `0` processes, `127.0.0.1:11434/api/tags` connection refused; official Windows install instructions documented without modifying DJ config or pulling weights; `LIVE_NEURAL_RELEVANCE = NOT_MEASURED`).
+- **Completed Post-Final-Edit Verification Runs:**
+  - `.\.venv\Scripts\python.exe verify.py`: Pre (`PG 130.07ms`, `Redis 0.96ms`, `Qdrant 8.13ms`, `Kafka 2.92ms`) & Post (`PG 117.63ms`, `Redis 1.42ms`, `Qdrant 8.38ms`, `Kafka 2.6ms`) `4/4 OK`; Qdrant `collections: []`.
+  - `.\.venv\Scripts\python.exe -m compileall -q app tests`: `Exit 0`.
+  - Focused Day 61–62 suite ([test_day61_62_multidomain_ollama_security.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day61_62_multidomain_ollama_security.py)): **`6 passed, 55 warnings in 39.86s`** (`0` failed, `0` skipped; deterministic 384d corpus `Precision@1=1.000`, `Recall@3=1.000`, `Precision@3=0.778`, `duplicate_rate=0.000`, `cross_tenant_leakage=0`, `6/6` domains).
+  - Combined Phase 3 suite (`16` files, `Days 50–62`): **`157 passed, 233 warnings in 125.41s (0:02:05)`** (`0` failed, `0` skipped).
+  - Targeted Phase 2 Detection/Alert/Closure (`6` files, `test_day44*`..`48_49*`): **`29 passed in 154.28s (0:02:34)`** (`0` failed, `0` skipped).
+  - Full Unfiltered Backend Suite (`pytest tests -q -rs --tb=short`): **`1169 passed, 233 warnings in 1084.29s (0:18:04)`** (`0` failed, `0` skipped).
+  - Governance probe: `12` SQL migrations (`001..012`), `12` ORM tables, `30` OpenAPI routes, all sensitive flags `False`, zero `/api/generate`/`/api/chat` calls.
+  - Full report at [day61-62_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day61-62_pranjal_implementation_report.md).

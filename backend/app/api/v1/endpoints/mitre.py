@@ -26,6 +26,7 @@ from app.api.v1.endpoints._phase3_common import (
     validation_errors_json_response,
 )
 from app.auth.rbac import READ_ACCESS_ROLES, AuthenticatedPrincipal
+from app.core.config import settings as app_settings
 from app.core.rate_limit import require_rate_limited_roles
 from app.events.query_contract import MAX_SEARCH_LENGTH
 from app.events.validation import has_unsafe_control_chars
@@ -76,19 +77,21 @@ def _normalize_subtechnique_id(raw: str) -> str:
     return norm
 
 
+def get_mitre_catalog_service() -> ReadOnlyThreatIntelCatalogService:
+    """FastAPI dependency returning a settings-bound ReadOnlyThreatIntelCatalogService for MITRE."""
+    return ReadOnlyThreatIntelCatalogService(settings=app_settings)
+
+
 def build_unmounted_mitre_router(
     *,
     service_provider: Optional[Callable[[], ReadOnlyThreatIntelCatalogService]] = None,
 ) -> APIRouter:
     """
-    Construct the unmounted canonical `/api/v1/mitre/*` APIRouter with Bearer RBAC
+    Construct the canonical `/api/v1/mitre/*` APIRouter with Bearer RBAC
     (`READ_ACCESS_ROLES`), rate limiting, and strict `REQ-OUTPUT-004` validation.
     """
     router = APIRouter()
-    default_service = ReadOnlyThreatIntelCatalogService()
-
-    def _get_service() -> ReadOnlyThreatIntelCatalogService:
-        return service_provider() if service_provider is not None else default_service
+    dep_service = service_provider if service_provider is not None else get_mitre_catalog_service
 
     require_read_principal = require_rate_limited_roles(*READ_ACCESS_ROLES)
 
@@ -101,7 +104,7 @@ def build_unmounted_mitre_router(
     async def list_mitre_tactics(
         request: Request,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyThreatIntelCatalogService = Depends(_get_service),
+        service: ReadOnlyThreatIntelCatalogService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, _ALLOWED_TACTICS_QUERY_KEYS)
         if rejected is not None:
@@ -129,7 +132,7 @@ def build_unmounted_mitre_router(
     async def list_mitre_techniques(
         request: Request,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyThreatIntelCatalogService = Depends(_get_service),
+        service: ReadOnlyThreatIntelCatalogService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, _ALLOWED_TECHNIQUES_QUERY_KEYS)
         if rejected is not None:
@@ -238,7 +241,7 @@ def build_unmounted_mitre_router(
         request: Request,
         technique_id: str,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyThreatIntelCatalogService = Depends(_get_service),
+        service: ReadOnlyThreatIntelCatalogService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, frozenset())
         if rejected is not None:
@@ -276,7 +279,12 @@ def build_unmounted_mitre_router(
     return router
 
 
+router = build_unmounted_mitre_router()
+
+
 __all__ = [
     "MITRE_READ_ONLY_ROUTER_PREFIX",
     "build_unmounted_mitre_router",
+    "get_mitre_catalog_service",
+    "router",
 ]
