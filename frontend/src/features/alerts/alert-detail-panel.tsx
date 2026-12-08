@@ -21,8 +21,10 @@ import {
   buildMitreHref,
   buildThreatIntelHref,
   extractSafeIocDeepLinkTarget,
+  validateSafeRouteResourceId,
   type SafeIocDeepLinkTarget,
 } from "@/navigation/phase3-navigation"
+import { CrossEntityProvenanceChain } from "@/features/threat-intelligence/cross-entity-provenance-chain"
 import {
   AlertStatusBadge,
   formatAlertUtcTimestamp,
@@ -413,6 +415,101 @@ export function AlertDetailPanel({
               })()}
             </section>
 
+            {(() => {
+              const currentAlertHref = `/alerts?alertId=${encodeURIComponent(alert.alert_id)}`
+              const safeIncidentId = validateSafeRouteResourceId(alert.incident_id)
+              const primaryResultId = validateSafeRouteResourceId(
+                alert.latest_detection_result_id ?? detectionRefs[0] ?? null
+              )
+              const primaryEventId = validateSafeRouteResourceId(
+                eventIds[0] ?? linkedEvents[0]?.event_id ?? null
+              )
+              const firstTech =
+                (alert.mitre_techniques ?? [])
+                  .map((t) => normalizeMitreTechniqueIdParam(t))
+                  .find((t): t is string => t !== null) ?? null
+              const firstIoc =
+                [
+                  alert.source_ip,
+                  alert.destination_ip,
+                  ...evidenceItems.flatMap((i) => [i.indicator, typeof i.value === "string" ? i.value : null]),
+                ]
+                  .map((c) => extractSafeIocDeepLinkTarget(c))
+                  .find((c): c is SafeIocDeepLinkTarget => c !== null) ?? null
+              const gaps: string[] = []
+              if (!primaryResultId) gaps.push("No DetectionResult ID linked to AlertResponse")
+              if (!primaryEventId) gaps.push("No source event IDs linked to AlertResponse")
+              if (!firstTech) gaps.push("No validated MITRE ATT&CK technique IDs returned on alert")
+              gaps.push("Phase 3 Knowledge / TI / MITRE endpoints remain unmounted (HTTP 404)")
+              return (
+                <CrossEntityProvenanceChain
+                  steps={[
+                    {
+                      key: "alert-incident",
+                      entityType: "Correlated Incident",
+                      state: safeIncidentId ? "confirmed" : "absent",
+                      statusLabel: safeIncidentId ? "Confirmed Backend ID" : "Standalone Alert",
+                      identifier: safeIncidentId,
+                      detail: safeIncidentId
+                        ? `Rule family: ${alert.rule_family ?? "unspecified"}`
+                        : "Alert is not linked to an incident_id",
+                      href: safeIncidentId
+                        ? `/incidents?incidentId=${encodeURIComponent(safeIncidentId)}`
+                        : null,
+                      linkLabel: "Inspect Correlated Incident",
+                    },
+                    {
+                      key: "alert-detres",
+                      entityType: "DetectionResult",
+                      state: primaryResultId ? "confirmed" : "incomplete_provenance",
+                      statusLabel: primaryResultId ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: primaryResultId,
+                      detail: `${detectionRefs.length} linked detection result(s)`,
+                      href: primaryResultId
+                        ? buildDetectionsHref({
+                            tab: "results",
+                            resultId: primaryResultId,
+                            returnTo: currentAlertHref,
+                          })
+                        : null,
+                      linkLabel: "Inspect DetectionResult",
+                    },
+                    {
+                      key: "alert-event",
+                      entityType: "Source Event",
+                      state: primaryEventId ? "confirmed" : "incomplete_provenance",
+                      statusLabel: primaryEventId ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: primaryEventId,
+                      detail: `${Math.max(eventIds.length, linkedEvents.length)} linked source event(s)`,
+                      href: primaryEventId ? `/events?search=${encodeURIComponent(primaryEventId)}` : null,
+                      linkLabel: "Inspect Source Event",
+                    },
+                    {
+                      key: "alert-phase3",
+                      entityType: "Phase 3 Evidence",
+                      state: "unmounted_phase3",
+                      statusLabel: "Phase 3 Route Unmounted (HTTP 404)",
+                      identifier: firstTech ?? firstIoc?.search ?? null,
+                      detail:
+                        firstTech || firstIoc
+                          ? "Validated ATT&CK/IOC pivot (routes unmounted until PO approval)"
+                          : "No ATT&CK or IOC identifier extracted",
+                      href:
+                        firstTech || firstIoc
+                          ? buildKnowledgeHref({
+                              mitreTechnique: firstTech,
+                              iocRef: firstIoc?.search ?? null,
+                              returnTo: currentAlertHref,
+                            })
+                          : null,
+                      linkLabel: "Open Knowledge Base (Pending 404)",
+                    },
+                  ]}
+                  provenanceGaps={gaps}
+                />
+              )
+            })()}
+
             {/* Status Workflow Controls */}
             <AlertStatusControls
               alert={alert}
@@ -447,14 +544,30 @@ export function AlertDetailPanel({
                     Linked DetectionResult IDs ({detectionRefs.length})
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    {detectionRefs.map((detId) => (
-                      <span
-                        key={detId}
-                        className="rounded border bg-background px-2 py-0.5 font-mono text-xs text-foreground"
-                      >
-                        {detId}
-                      </span>
-                    ))}
+                    {detectionRefs.map((detId) => {
+                      const safeDetId = validateSafeRouteResourceId(detId)
+                      return safeDetId ? (
+                        <Link
+                          key={detId}
+                          href={buildDetectionsHref({
+                            tab: "results",
+                            resultId: safeDetId,
+                            returnTo: `/alerts?alertId=${encodeURIComponent(alert.alert_id)}`,
+                          })}
+                          className="inline-flex items-center gap-1 rounded border bg-background px-2 py-0.5 font-mono text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span className="break-all">{detId}</span>
+                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        </Link>
+                      ) : (
+                        <span
+                          key={detId}
+                          className="break-all rounded border bg-background px-2 py-0.5 font-mono text-xs text-foreground"
+                        >
+                          {detId}
+                        </span>
+                      )
+                    })}
                   </div>
                 </div>
               ) : (

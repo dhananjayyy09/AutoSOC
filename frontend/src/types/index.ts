@@ -2108,20 +2108,22 @@ export interface RagRetrievedChunkRecord {
   document_id: string;
   score: number;
   text: string;
-  source_id: string;
+  source_id: string | null;
   external_id?: string | null;
   title: string;
   domain: string;
   source_uri?: string | null;
   curated_source_uri?: string | null;
   unsafe_url_blocked?: boolean;
+  tenant_id?: string | null;
+  collection_version?: string | null;
   chunk_index: number;
   total_chunks: number;
   mitre_tactics: string[];
   mitre_techniques: string[];
   ioc_refs: string[];
   tags: string[];
-  collected_at: string;
+  collected_at: string | null;
   source_version?: string | null;
   is_expired: boolean | null;
   revoked: boolean | null;
@@ -2130,6 +2132,7 @@ export interface RagRetrievedChunkRecord {
   operational_status_reason?: string | null;
   ioc_type?: string | null;
   verdict?: string | null;
+  provenance_gaps?: string[];
 }
 
 /** @provisional Knowledge retrieval result DTO aligned with backend `RAGRetrievalResult`. */

@@ -1432,7 +1432,7 @@ def test_day60_full_provenance_no_inferred_matches_and_zero_mutation_llm_guardra
     assert ref.source_id == "curated_internal_ioc"
     assert ref.source_version == "2.1.0"
     assert ref.domain == "ioc_context"
-    assert ref.collected_at == "2026-12-08T00:00:00.000Z"
+    assert ref.collected_at == "2026-12-08T00:00:00Z"
     assert ref.mitre_tactics == ["TA0002", "TA0011"]
     assert ref.mitre_techniques == ["T1059.001"]
     assert ref.ioc_refs == ["c2-alpha.example.invalid"]

@@ -27,6 +27,7 @@ import {
   validateSafeInternalReturnPath,
   validateSafeRouteResourceId,
 } from "@/navigation/phase3-navigation"
+import { CrossEntityProvenanceChain } from "@/features/threat-intelligence/cross-entity-provenance-chain"
 import type { KnowledgeDocumentRecord } from "@/types"
 
 interface KnowledgeDocumentDetailPanelProps {
@@ -515,6 +516,91 @@ export function KnowledgeDocumentDetailPanel({
               </div>
             )}
           </div>
+
+          {(() => {
+            const safeTech =
+              document.mitre_techniques
+                .map((t) => normalizeMitreTechniqueIdParam(t))
+                .find((t): t is string => t !== null) ?? null
+            const safeIoc =
+              document.ioc_refs
+                .map((i) => extractSafeIocDeepLinkTarget(i))
+                .find((i): i is NonNullable<typeof i> => i !== null) ?? null
+            const docGaps: string[] = []
+            if (!document.collected_at) docGaps.push("Missing collected_at timestamp")
+            if (!document.provenance) docGaps.push("Missing provenance description")
+            if (!document.content_sha256) docGaps.push("Missing content_sha256 integrity digest")
+            if (
+              document.is_expired === null ||
+              document.revoked === null ||
+              document.is_untrusted_data === null
+            ) {
+              docGaps.push("Nullable lifecycle or trust metadata treated as not eligible")
+            }
+            if (document.chunks.length === 0) {
+              docGaps.push("No chunk excerpts returned on detail payload")
+            }
+            return (
+              <CrossEntityProvenanceChain
+                steps={[
+                  {
+                    key: "kdoc-source",
+                    entityType: "Source",
+                    state: safeSourceId && document.collected_at ? "confirmed" : "incomplete_provenance",
+                    statusLabel:
+                      safeSourceId && document.collected_at
+                        ? "Confirmed Backend ID"
+                        : "Provenance Incomplete",
+                    identifier: document.source_id,
+                    detail: `${document.source_name ?? "Source"}${document.source_version ? ` v${document.source_version}` : ""}`,
+                    href: safeSourceId
+                      ? buildThreatIntelHref({ sourceId: safeSourceId, returnTo: currentContextHref })
+                      : null,
+                    linkLabel: "Inspect Source in TI (Pending 404)",
+                  },
+                  {
+                    key: "kdoc-doc",
+                    entityType: "Knowledge Document",
+                    state: document.is_operational_eligible ? "confirmed" : "incomplete_provenance",
+                    statusLabel: document.is_operational_eligible
+                      ? "Confirmed Grounded Document"
+                      : document.is_untrusted_data === true
+                        ? "Untrusted External Knowledge"
+                        : "Not Operationally Eligible",
+                    identifier: document.document_id,
+                    detail: `Domain: ${document.domain}${document.collection_version ? ` · ${document.collection_version}` : ""}`,
+                  },
+                  {
+                    key: "kdoc-chunk",
+                    entityType: "Knowledge Chunk",
+                    state: document.chunks.length > 0 ? "confirmed" : "incomplete_provenance",
+                    statusLabel:
+                      document.chunks.length > 0 ? "Confirmed Backend ID" : "Provenance Incomplete",
+                    identifier: document.chunks[0]?.chunk_id ?? null,
+                    detail: `${document.chunks.length} chunk record(s) attached`,
+                  },
+                  {
+                    key: "kdoc-pivot",
+                    entityType: "ATT&CK / IOC Context",
+                    state: safeTech || safeIoc ? "candidate_pivot" : "absent",
+                    statusLabel: safeTech || safeIoc ? "Validated Pivot" : "Not Supplied",
+                    identifier: safeTech ?? safeIoc?.search ?? null,
+                    href: safeTech
+                      ? buildMitreHref({ techniqueId: safeTech, returnTo: currentContextHref })
+                      : safeIoc
+                        ? buildThreatIntelHref({
+                            search: safeIoc.search,
+                            iocType: safeIoc.iocType,
+                            returnTo: currentContextHref,
+                          })
+                        : null,
+                    linkLabel: safeTech ? "Inspect in MITRE (Pending 404)" : "Inspect in TI (Pending 404)",
+                  },
+                ]}
+                provenanceGaps={docGaps}
+              />
+            )
+          })()}
         </CardContent>
       </Card>
     </section>

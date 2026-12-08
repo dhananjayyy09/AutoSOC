@@ -20,12 +20,15 @@ import {
   normalizeMitreTechniqueIdParam,
 } from "@/lib/api"
 import {
+  buildDetectionsHref,
   buildKnowledgeHref,
   buildMitreHref,
   buildThreatIntelHref,
   extractSafeIocDeepLinkTarget,
+  validateSafeRouteResourceId,
   type SafeIocDeepLinkTarget,
 } from "@/navigation/phase3-navigation"
+import { CrossEntityProvenanceChain } from "@/features/threat-intelligence/cross-entity-provenance-chain"
 import type { DetectionResult } from "@/types"
 
 interface DetectionResultDetailPanelProps {
@@ -491,6 +494,103 @@ export function DetectionResultDetailPanel({
                 </p>
               )}
             </section>
+
+            {(() => {
+              const returnHref = `/detections?tab=results&resultId=${encodeURIComponent(result.detection_id)}`
+              const validRuleId =
+                provenance?.rule_id && validateSafeRouteResourceId(provenance.rule_id)
+                  ? provenance.rule_id
+                  : null
+              const safeEventId = validateSafeRouteResourceId(result.source_event_id)
+              const firstSafeTech =
+                result.mitre_techniques
+                  .map((t) => normalizeMitreTechniqueIdParam(t))
+                  .find((t): t is string => t !== null) ?? null
+              const firstSafeIoc =
+                result.matched_indicators
+                  .map((ind) => extractSafeIocDeepLinkTarget(ind))
+                  .find((t): t is SafeIocDeepLinkTarget => t !== null) ?? null
+              const gaps: string[] = []
+              if (!provenance) gaps.push("Rule catalog provenance metadata absent on DetectionResult")
+              if (!firstSafeTech) gaps.push("No valid MITRE technique IDs attached to DetectionResult")
+              gaps.push("Phase 3 Knowledge & TI endpoints remain unmounted (HTTP 404)")
+              return (
+                <CrossEntityProvenanceChain
+                  steps={[
+                    {
+                      key: "res-rule",
+                      entityType: "Sigma Rule Provenance",
+                      state: validRuleId ? "confirmed" : "incomplete_provenance",
+                      statusLabel: validRuleId ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: validRuleId ?? provenance?.rule_id ?? null,
+                      detail: provenance?.title ?? "Rule provenance metadata",
+                      href: validRuleId
+                        ? buildDetectionsHref({ tab: "sigma", ruleId: validRuleId, returnTo: returnHref })
+                        : null,
+                      linkLabel: "Inspect Rule in Sigma Catalog",
+                    },
+                    {
+                      key: "res-event",
+                      entityType: "Source Event",
+                      state: safeEventId ? "confirmed" : "incomplete_provenance",
+                      statusLabel: safeEventId ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: safeEventId,
+                      detail: result.source_event_ref.host
+                        ? formatSafeDetectionEvidenceValue(result.source_event_ref.host, 128)
+                        : "Source event record",
+                      href: safeEventId ? `/events?search=${encodeURIComponent(safeEventId)}` : null,
+                      linkLabel: "Open Linked Source Event",
+                    },
+                    {
+                      key: "res-attack-ioc",
+                      entityType: "ATT&CK / Candidate Indicator",
+                      state: firstSafeTech
+                        ? "confirmed"
+                        : firstSafeIoc
+                          ? "candidate_pivot"
+                          : "absent",
+                      statusLabel: firstSafeTech
+                        ? "Confirmed Backend ID"
+                        : firstSafeIoc
+                          ? "Candidate Indicator"
+                          : "Not Supplied",
+                      identifier: firstSafeTech ?? firstSafeIoc?.search ?? null,
+                      detail: firstSafeIoc
+                        ? `Indicator pivot: ${firstSafeIoc.search}`
+                        : "Validated ATT&CK or observable pivot",
+                      href: firstSafeTech
+                        ? buildMitreHref({ techniqueId: firstSafeTech, returnTo: returnHref })
+                        : firstSafeIoc
+                          ? buildThreatIntelHref({
+                              search: firstSafeIoc.search,
+                              iocType: firstSafeIoc.iocType,
+                              returnTo: returnHref,
+                            })
+                          : null,
+                      linkLabel: firstSafeTech ? "Inspect in MITRE (Pending 404)" : "Inspect in TI (Pending 404)",
+                    },
+                    {
+                      key: "res-knowledge",
+                      entityType: "Knowledge Context",
+                      state: "unmounted_phase3",
+                      statusLabel: "Phase 3 Route Unmounted (HTTP 404)",
+                      identifier: firstSafeIoc?.search ?? firstSafeTech,
+                      detail: "Knowledge lookup awaits Phase 3 route mounting.",
+                      href:
+                        firstSafeTech || firstSafeIoc
+                          ? buildKnowledgeHref({
+                              mitreTechnique: firstSafeTech,
+                              iocRef: firstSafeIoc?.search ?? null,
+                              returnTo: returnHref,
+                            })
+                          : null,
+                      linkLabel: "Related Knowledge Docs (Pending 404)",
+                    },
+                  ]}
+                  provenanceGaps={gaps}
+                />
+              )
+            })()}
           </div>
         )}
       </CardContent>

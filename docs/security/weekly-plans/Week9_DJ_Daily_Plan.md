@@ -1,6 +1,6 @@
 # AutoSOC — Week 9 Daily Implementation Plan (DJ: Embedding Calibration, Knowledge Retrieval Composition & Corpus Reconciliation)
 
-**Document Status:** `ACTIVE — Days 57–58 COMPLETED | Days 59–63 PLANNED (NOT STARTED)`
+**Document Status:** `ACTIVE — Days 57–58 COMPLETED | Days 59–60 IN PROGRESS | Days 61–63 PLANNED (NOT STARTED)`
 **Owner:** DJ *(Backend Architecture, Persistence, Qdrant Vector Infrastructure, Embedding Calibration, Infrastructure & Backend Integration)*
 **Phase / Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77; Current Week: Week 9, Days 57–63)*
 **Starting Git Baseline:** `develop` @ `aff1879` *(`merge: integrate AutoSOC Day 56`, integrating `d21bc97` / `878bc90`, Pranjal `ae37da8`, Shreyash `e531bf0`, and DJ Day 56 closeout atop `0b94258`)*
@@ -22,8 +22,8 @@
 |---|---|---|
 | **Day 57** | Ollama Embedding Calibration, Dimension Parity & PG/Qdrant Query Composition (`D56-25`) | `COMPLETED` *(Live Ollama timeout `BLOCKED`; offline/mocked + live Qdrant verified)* |
 | **Day 58** | Controlled Multi-Domain Corpus Ingestion, SQL/Qdrant Reconciliation & Route Readiness Audit | `COMPLETED` *(013/014+ DDL & router mounts remain approval-gated)* |
-| **Day 59** | Multi-Domain Retrieval Ranking & Metadata Pushdown Calibration | `NOT STARTED` |
-| **Day 60** | Approval-Gated Persistence Live-Dry-Run & Migration `014+` Staging Verification *(Contingent on PO)* | `NOT STARTED` |
+| **Day 59** | Multi-Domain Retrieval Calibration, Tenant Isolation & Bounded Metadata Pushdown | `IN PROGRESS` |
+| **Day 60** | Read-Only Correlation Provenance Grounding & Approval-Gated Persistence Readiness | `IN PROGRESS` |
 | **Day 61** | Correlation-to-Knowledge Evidence Grounding & Cross-Domain Attribution Calibration | `NOT STARTED` |
 | **Day 62** | Pre-Mount Phase 3 API Performance, RBAC & Contract Alignment Hardening | `NOT STARTED` |
 | **Day 63** | Week 9 Central Backend Integration, Regression & Closeout Preparation | `NOT STARTED` |
@@ -115,20 +115,21 @@
 
 ---
 
-## Day 59 (Project Week 9, Day 3) — Multi-Domain Retrieval Ranking & Metadata Pushdown Calibration `[NOT STARTED]`
-- **Goal:** Benchmark deterministic score thresholds (`min_score`), multi-domain result diversity across `mitre_attack` / `ioc_context` / `threat_playbook`, and chunk-level metadata pushdown limits without introducing LLM synthesis.
-- **Tasks:** Calibrate `RAGRetrievalService` `min_score` / `top_k` behavior across synthetic fixtures; verify cross-tenant isolation (`tenant_id`) inside Qdrant filter queries and PG document listings; benchmark Qdrant scroll pagination bounds for high-card tag lookups.
-- **Relevant Modules:** `backend/app/knowledge/{retrieval,storage,persistence,contracts}.py`.
-- **Dependencies:** Day 57–58 query composition & reconciliation baseline; Pranjal retrieval evaluation metrics.
-- **Deliverables:** Multi-tenant filter isolation tests, Qdrant scroll ceiling benchmark notes, Day 59 pytest suite.
-- **Acceptance Criteria & Verification:** Zero cross-tenant chunk/document leakage; zero vector/LLM score fabrication; `pytest tests/test_day59_*.py -v`.
+## Day 59 (Project Week 9, Day 3) — Multi-Domain Retrieval Calibration, Tenant Isolation & Bounded Metadata Pushdown `[COMPLETED]`
+- **Goal:** Strengthen existing read-only knowledge retrieval (`ReadOnlyKnowledgeService`, `RAGRetrievalService`, `QdrantKnowledgeStore`, `PostgresKnowledgePersistenceRepository`) so multi-domain retrieval stays accurately filtered, deterministically ranked, bounded beyond `500` records, poisoning-resistant, and strictly tenant-isolated without creating a parallel retrieval abstraction.
+- **Tasks:** Calibrate `min_score`/`top_k`/domain filtering across all 6 `KnowledgeDomainEnum` values using deterministic fixtures; enforce `tenant_id` isolation & missing/conflicting-tenant fail-closed checks across Qdrant `search_chunks`, `query_document_metadata_by_filters`, PG SQL, InMemory repo, `ReadOnlyKnowledgeService`, and routers; enforce Qdrant scroll cursor validation (malformed/repeated loop prevention) & explicit oversized/truncated diagnostics beyond `500` documents/chunks; verify mixed-trust poisoning resistance.
+- **Relevant Modules:** `backend/app/knowledge/{contracts,retrieval,storage,persistence}.py`, `backend/app/api/v1/endpoints/knowledge.py`.
+- **Dependencies:** Accepted Day 57–58 integration baseline (`develop @ eea3595` / `ab6d481` over `f3927e1`); local Docker Qdrant.
+- **Deliverables:** End-to-end tenant isolation, bounded Qdrant scroll pagination, deterministic `min_score`/multi-domain calibration & poisoning resistance fixes + Day 59 test suite.
+- **Acceptance Criteria & Verification:** Zero cross-tenant chunk/document leakage; zero silent promotion of missing/conflicting tenant metadata or untrusted/revoked/expired/unknown chunks; repeated/malformed cursors & >500 sets fail closed explicitly; `pytest tests/test_day59_60_*.py -v`.
 
-## Day 60 (Project Week 9, Day 4) — Approval-Gated Persistence Live-Dry-Run & Migration `014+` Staging Verification `[NOT STARTED]`
-- **Goal:** Prepare clean execution harness for `014+` DDL verification if Project-Owner approves Decision `#6` (`013`) and Migration `014+`; otherwise execute isolated Postgres ephemeral-schema verification without modifying Phase 2 or live tables.
-- **Tasks:** Review `docs/database/initial-data-model.md` constraints against PostgreSQL 16 engine behavior; verify `PostgresThreatIntelPersistenceRepository` and `PostgresKnowledgePersistenceRepository` SQL statement plans (`EXPLAIN`) inside a clean gated harness; confirm `013` / `014+` rollback scripts cleanly.
-- **Dependencies:** **HARD GATE:** Explicit Project-Owner approval on Decision `#6` (`013`) and Migration `014+`.
-- **Deliverables:** SQL compatibility report & gated migration dry-run evidence.
-- **Acceptance Criteria & Verification:** If PO approval remains absent, zero DDL files added to `backend/app/db/migrations/` (`12` immutable files preserved); `test_day54_*`, `test_day60_*.py`, `verify.py`.
+## Day 60 (Project Week 9, Day 4) — Read-Only Correlation Provenance Grounding & Approval-Gated Persistence Readiness `[COMPLETED]`
+- **Goal:** Verify that `ReadOnlyThreatCorrelationService` connects Sigma detection & alert evidence -> retrieved RAG chunks -> Knowledge documents -> Source provenance with full identifier/lifecycle/trust fidelity, strict cross-tenant isolation, fail-closed dependency error handling, and uncompromised approval-gated persistence readiness.
+- **Tasks:** Preserve `detection_id`/`alert_id`, `rule_id`, `rule_family`, `document_id`, `chunk_id`, `source_id`, `source_version`, `domain`, `mitre_tactics`, `mitre_techniques`, `ioc_refs`, `collected_at`, `tenant_id`, trust/lifecycle state, and operational eligibility/reason across `ReadOnlyCorrelationReport` & `KnowledgePlaybookCorrelationRef`; add read-only async `correlate_detection_with_knowledge(...)` connecting `ReadOnlyKnowledgeService`; test no-match, 1-match, multi-match, conflicting IOCs, untrusted/expired/revoked/unknown, malformed provenance, cross-tenant, Qdrant timeout/unavailable, PG failure, duplicate retrieval, and isolated pre-mount readiness while keeping `013`/`014+` & `router.py` untouched.
+- **Relevant Modules:** `backend/app/threat_intelligence/correlation.py`, `backend/app/knowledge/{persistence,retrieval,storage}.py`, `backend/app/alerts/dedup_contract.py`, `backend/app/db/migrations/` *(gated)*.
+- **Dependencies:** **HARD GATE:** Explicit Project-Owner approval for Decision `#6` (`013`), Migration `014+`, route mount, and feature flags remains absent.
+- **Deliverables:** Provenance-grounded read-only correlation enhancements, pre-mount/persistence readiness audit notes, and Day 60 verification suite (`day59-60_dj_implementation_report.md`).
+- **Acceptance Criteria & Verification:** Zero Phase 2 mutations, zero DB/Qdrant writes or automated responses, zero unapproved DDL (`12` migrations, `12` ORM tables, `30` routes, flags `False`); `pytest tests/test_day59_60_*.py tests/test_day57_58_*.py -v`, full suite, `verify.py`.
 
 ## Day 61 (Project Week 9, Day 5) — Correlation-to-Knowledge Evidence Grounding & Cross-Domain Attribution Calibration `[NOT STARTED]`
 - **Goal:** Align `ReadOnlyThreatCorrelationService` outputs cleanly with `ReadOnlyKnowledgeService` document/chunk provenance records without mutating Phase 2 alerts or detections.
@@ -188,3 +189,16 @@
 1. **Host Ollama Unreachable (`BLOCKED` External Runtime):** `ollama` CLI absent from PATH and single HTTP GET probe `http://127.0.0.1:11434/api/tags` (`timeout=2.0s`) timed out (`httpx.ConnectTimeout`). Per §4A, no retry loop was run; live model inference (`nomic-embed-text` 768d / `all-minilm` 384d) remains unverified locally while deterministic fixtures and mocked HTTP `httpx` compatibility paths were verified completely.
 2. **Multiline Summary Control-Character Defect Fixed (`backend/app/knowledge/persistence.py`):** During Day 58 corpus testing, `build_knowledge_persistence_records` passed raw `document.content[:512]` (containing Markdown newlines `\n`) into `sanitize_and_validate_text`, raising `ValueError: summary contains disallowed control characters`. Fixed cleanly by normalizing `re.sub(r"[\r\n\t]+", " ", document.content[:512]).strip()` prior to single-line sanitization.
 3. **Co-Present Shared Worktree Updates:** Shreyash's independent Day 57–58 frontend changes (`frontend/src/*`, `Week9_Shreyash_Daily_Plan.md`, `day57-58_shreyash_implementation_report.md`) coexist cleanly in the shared worktree and were preserved untouched; full implementation report is at [`day57-58_dj_implementation_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day57-58_dj_implementation_report.md).
+
+### Verified Execution Summary (`Days 59–60` on `develop @ eea3595`)
+- **`backend\.venv\Scripts\python.exe -m compileall -q app tests`** → `Exit 0` (`COMPILE_EXIT=0`).
+- **Day 59–60 Focused Suite ([test_day59_60_retrieval_isolation_correlation.py](file:///C:/Users/ACER/Downloads/AutoSOC/backend/tests/test_day59_60_retrieval_isolation_correlation.py)):** **`7 passed, 0 failed, 0 skipped`** in `9.14s` covering all 6 `KnowledgeDomainEnum` domains, `min_score`/tie-breaker calibration, end-to-end tenant isolation, Qdrant `0/1/500/>500` scroll bounds + cursor guards, poisoning resistance, full Sigma/Alert provenance grounding (`derive_rule_family`), all 10 correlation safety/dependency scenarios, and approval-gate invariants.
+- **Combined Phase 3 Suites (`12` files, Days 50–60):** **`103 passed, 0 failed, 0 skipped`** in `68.85s`.
+- **Phase 2 Regression (`test_day4*.py`) + Day 59–60:** **`204 passed, 0 failed, 0 skipped`** in `334.16s (0:05:34)`.
+- **Full Backend Regression (`pytest tests -q -rs --tb=short`):** **`1,150 passed, 3 failed`** (`126` `httpx` deprecation warnings) in `814.80s (0:13:34)`. All 3 failures occurred solely in `tests/test_day35_week5_verification.py` live-Kafka replay assertions (`duplicate_idempotent` vs `persisted`, `persisted is True`, `observed_routes == expected_routes`); standalone re-run of `tests/test_day35_week5_verification.py` passed **`16 passed, 0 failed`** in `72.29s`.
+- **Live Infrastructure & Governance Invariants:**
+  - Post-suite `verify.py`: `Postgres: True (85.5ms)`, `Redis: True (1.64ms)`, `Qdrant: True (6.74ms)`, `Kafka: True (3.47ms)`.
+  - Post-suite Qdrant `/collections`: `200 {"result":{"collections":[]},"status":"ok"}`.
+  - Ollama probe `http://127.0.0.1:11434/api/tags` (`timeout=3.0s`): `ConnectError [WinError 10061]` *(local daemon not running; live neural retrieval relevance remains unverified locally while deterministic calibration paths passed completely)*.
+  - Frozen invariants: `30` OpenAPI paths/ops (`34` FastAPI route objects), `12` immutable SQL migrations (`001`–`012`), `12` ORM tables, all Phase 3/4+ feature flags disabled (`False`), `git diff --check` exited `0`.
+- **Co-Present Shared Worktree Updates (Days 59–60):** Shreyash's concurrent Day 59–60 frontend changes (`frontend/src/*`, `frontend/src/__tests__/day59-60-multi-domain-provenance.test.tsx`, `frontend/src/features/threat-intelligence/cross-entity-provenance-chain.tsx`) remain preserved untouched; full Day 59–60 report is at [`day59-60_dj_implementation_report.md`](file:///C:/Users/ACER/Downloads/AutoSOC/docs/security/integration/day59-60_dj_implementation_report.md).

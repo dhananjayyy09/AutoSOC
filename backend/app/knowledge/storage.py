@@ -10,9 +10,12 @@ classification without breaking `QdrantService` diagnostics.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import logging
+import math
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 from qdrant_client.http import models as qm
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
@@ -36,10 +39,89 @@ from app.knowledge.contracts import (
     RAGMetadataFilter,
     RAGRetrievedChunk,
     find_forbidden_knowledge_key,
+    validate_strict_tenant_id,
 )
 from app.knowledge.embeddings import validate_embedding_vectors
 from app.services.qdrant_client import QdrantService, qdrant_service
 from app.threat_intelligence.provider_contract import _scrub_secret_text
+
+logger = logging.getLogger(__name__)
+
+MAX_QDRANT_SCROLL_DOCUMENTS = 500
+MAX_QDRANT_SCROLL_POINTS = 5000
+DEFAULT_SCROLL_PAGE_LIMIT = 256
+
+
+class QdrantMetadataScrollDiagnostics(BaseModel):
+    """Explicit bounded pagination diagnostic emitted for Qdrant metadata scrolls."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scanned_points: int = Field(default=0, ge=0)
+    pages_fetched: int = Field(default=0, ge=0)
+    unique_documents: int = Field(default=0, ge=0)
+    truncated: bool = False
+    truncation_reason: Optional[str] = None
+    diagnostic_code: str = Field(default="qdrant_scroll_complete", min_length=1, max_length=64)
+    next_offset_present: bool = False
+    incomplete: bool = False
+
+
+class QdrantMetadataScrollResult(BaseModel):
+    """Structured result + pagination diagnostics for bounded Qdrant metadata scrolls."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    docs_tags: Dict[str, Dict[str, List[str]]] = Field(default_factory=dict)
+    doc_tenants: Dict[str, Optional[str]] = Field(default_factory=dict)
+    diagnostics: QdrantMetadataScrollDiagnostics
+
+
+def _extract_valid_payload_tenant(payload: Dict[str, Any]) -> Optional[str]:
+    """Extract and validate payload tenant_id without silently defaulting missing values."""
+    if "tenant_id" not in payload or payload.get("tenant_id") is None:
+        return None
+    return validate_strict_tenant_id(payload.get("tenant_id"), allow_none=False)
+
+
+def _validate_scroll_cursor(
+    next_offset: Any,
+    *,
+    previous_cursor: Any,
+    seen_cursors: Set[str],
+) -> Any:
+    """Validate Qdrant scroll cursor token and reject repeated or malformed cursors."""
+    if next_offset is None:
+        return None
+    if isinstance(next_offset, bool):
+        raise KnowledgeValidationError("Malformed Qdrant scroll cursor: boolean is invalid")
+    if isinstance(next_offset, int):
+        if next_offset < 0:
+            raise KnowledgeValidationError(
+                "Malformed Qdrant scroll cursor: negative integer offset"
+            )
+        cursor_key = f"int:{next_offset}"
+    elif isinstance(next_offset, str):
+        if (
+            not next_offset.strip()
+            or len(next_offset) > 128
+            or ".." in next_offset
+            or any(ch.isspace() for ch in next_offset)
+            or has_unsafe_control_chars(next_offset)
+        ):
+            raise KnowledgeValidationError("Malformed Qdrant scroll cursor string")
+        cursor_key = f"str:{next_offset}"
+    else:
+        raise KnowledgeValidationError(
+            f"Unsupported Qdrant scroll cursor type: {type(next_offset).__name__}"
+        )
+
+    if next_offset == previous_cursor or cursor_key in seen_cursors:
+        raise KnowledgeValidationError(
+            "Repeated Qdrant scroll cursor detected; aborting pagination loop"
+        )
+    seen_cursors.add(cursor_key)
+    return next_offset
 
 _DISTANCE_MAP = {
     EmbeddingDistanceEnum.COSINE: qm.Distance.COSINE,
@@ -194,6 +276,7 @@ class QdrantKnowledgeStore:
             if timeout_seconds is not None
             else settings.KNOWLEDGE_QDRANT_TIMEOUT_SECONDS
         )
+        self.last_scroll_diagnostics: Optional[QdrantMetadataScrollDiagnostics] = None
 
     def _effective_timeout(self, timeout_seconds: Optional[float]) -> float:
         raw = timeout_seconds if timeout_seconds is not None else self._default_timeout
@@ -785,11 +868,22 @@ class QdrantKnowledgeStore:
         )
         if isinstance(top_k, bool) or not isinstance(top_k, int):
             raise KnowledgeValidationError("top_k must be an integer")
+        if min_score is not None:
+            if (
+                isinstance(min_score, bool)
+                or not isinstance(min_score, (int, float))
+                or math.isnan(float(min_score))
+                or math.isinf(float(min_score))
+                or float(min_score) < 0.0
+                or float(min_score) > 1.0
+            ):
+                raise KnowledgeValidationError("min_score must be a finite float in [0.0, 1.0]")
         bounded_k = max(1, min(50, top_k))
         client = self._require_client()
         timeout = self._effective_timeout(timeout_seconds)
         qdrant_filter = _build_qdrant_filter(filters)
         effective = filters or RAGMetadataFilter()
+        norm_ioc_filter = effective.ioc_ref.strip().lower() if effective.ioc_ref else None
 
         try:
             hits = await asyncio.wait_for(
@@ -813,6 +907,7 @@ class QdrantKnowledgeStore:
             ) from exc
 
         results: List[RAGRetrievedChunk] = []
+        doc_seen_tenants: Dict[str, Optional[str]] = {}
         for point in hits or []:
             payload = getattr(point, "payload", None)
             if not isinstance(payload, dict):
@@ -833,6 +928,7 @@ class QdrantKnowledgeStore:
                     or not isinstance(raw_total_chunks, int)
                 ):
                     raise ValueError("chunk_index and total_chunks must be strict integers")
+                chunk_tenant = _extract_valid_payload_tenant(payload)
                 chunk = RAGRetrievedChunk(
                     chunk_id=str(payload.get("chunk_id") or getattr(point, "id", "")),
                     document_id=str(payload["document_id"]),
@@ -843,7 +939,7 @@ class QdrantKnowledgeStore:
                     title=str(payload["title"]),
                     domain=domain_val,
                     source_uri=payload.get("source_uri"),
-                    tenant_id=str(payload.get("tenant_id") or DEFAULT_TENANT_ID),
+                    tenant_id=chunk_tenant,
                     chunk_index=raw_chunk_index,
                     total_chunks=raw_total_chunks,
                     mitre_tactics=list(payload.get("mitre_tactics") or []),
@@ -861,35 +957,86 @@ class QdrantKnowledgeStore:
                         payload.get("collection_version") or DEFAULT_COLLECTION_VERSION
                     ),
                 )
-                if effective.exclude_expired and chunk.is_expired is not False:
-                    continue
-                if effective.exclude_revoked and chunk.revoked is not False:
-                    continue
-                if effective.exclude_untrusted and chunk.is_untrusted_data is not False:
-                    continue
-                results.append(chunk)
             except Exception as exc:
                 raise KnowledgeValidationError(
                     f"Malformed Qdrant chunk payload returned ({type(exc).__name__})"
                 ) from exc
-        return results
 
-    async def query_document_metadata_by_filters(
+            if chunk.document_id in doc_seen_tenants and doc_seen_tenants[chunk.document_id] != chunk.tenant_id:
+                raise KnowledgeValidationError(
+                    f"Conflicting tenant_id across chunks for document '{chunk.document_id}'"
+                )
+            doc_seen_tenants[chunk.document_id] = chunk.tenant_id
+
+            if effective.tenant_id is not None and chunk.tenant_id != effective.tenant_id:
+                continue
+            if effective.domain is not None and chunk.domain != effective.domain:
+                continue
+            if effective.source_id is not None and chunk.source_id.strip().lower() != effective.source_id:
+                continue
+            if effective.document_id is not None and chunk.document_id != effective.document_id:
+                continue
+            if (
+                effective.mitre_technique is not None
+                and effective.mitre_technique not in [t.strip().upper() for t in chunk.mitre_techniques]
+            ):
+                continue
+            if (
+                effective.mitre_tactic is not None
+                and effective.mitre_tactic not in [t.strip().upper() for t in chunk.mitre_tactics]
+            ):
+                continue
+            if norm_ioc_filter is not None and norm_ioc_filter not in [
+                r.strip().lower() for r in chunk.ioc_refs if isinstance(r, str)
+            ]:
+                continue
+            if effective.ioc_type is not None and (chunk.ioc_type or "").strip().lower() != effective.ioc_type:
+                continue
+            if effective.verdict is not None and (chunk.verdict or "").strip().lower() != effective.verdict:
+                continue
+            if min_score is not None and chunk.score < float(min_score):
+                continue
+            if effective.exclude_expired and chunk.is_expired is not False:
+                continue
+            if effective.exclude_revoked and chunk.revoked is not False:
+                continue
+            if effective.exclude_untrusted and chunk.is_untrusted_data is not False:
+                continue
+            results.append(chunk)
+
+        results.sort(key=lambda c: (-c.score, c.document_id, c.chunk_index, c.chunk_id))
+        return results[:bounded_k]
+
+    async def scroll_document_metadata_by_filters(
         self,
         config: QdrantCollectionConfig,
         *,
         filters: RAGMetadataFilter,
         max_points: int = 2000,
+        max_documents: int = MAX_QDRANT_SCROLL_DOCUMENTS,
+        page_size: int = DEFAULT_SCROLL_PAGE_LIMIT,
         timeout_seconds: Optional[float] = None,
-    ) -> Dict[str, Dict[str, List[str]]]:
+    ) -> QdrantMetadataScrollResult:
         """
-        Read-only bounded Qdrant scroll returning matching `document_id` keys and
-        Qdrant-owned chunk tag metadata (`mitre_tactics`, `mitre_techniques`,
-        `ioc_refs`, `tags`) without fetching vectors or mutating Qdrant state.
+        Read-only bounded Qdrant scroll returning matching `document_id` metadata,
+        per-document tenant_ids, and explicit non-silent pagination diagnostics.
         """
         if isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 1:
             raise KnowledgeValidationError("max_points must be a positive integer")
-        bounded_max = min(max_points, 5000)
+        if (
+            isinstance(max_documents, bool)
+            or not isinstance(max_documents, int)
+            or max_documents < 1
+        ):
+            raise KnowledgeValidationError("max_documents must be a positive integer")
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
+            raise KnowledgeValidationError("page_size must be a positive integer")
+
+        bounded_max = min(max_points, MAX_QDRANT_SCROLL_POINTS)
+        bounded_max_docs = min(max_documents, MAX_QDRANT_SCROLL_DOCUMENTS)
+        bounded_page_size = min(page_size, DEFAULT_SCROLL_PAGE_LIMIT)
+        max_pages = max(16, (bounded_max // max(1, min(bounded_page_size, 64))) + 4)
+
         client = self._require_client()
         timeout = self._effective_timeout(timeout_seconds)
         qdrant_filter = _build_qdrant_filter(filters)
@@ -908,13 +1055,22 @@ class QdrantKnowledgeStore:
                 )
 
             docs_tags: Dict[str, Dict[str, List[str]]] = {}
+            doc_tenants: Dict[str, Optional[str]] = {}
+            all_seen_doc_tenants: Dict[str, Optional[str]] = {}
             offset_cursor: Any = None
+            seen_cursors: Set[str] = set()
             scanned = 0
+            pages_fetched = 0
+            truncated = False
+            incomplete = False
+            truncation_reason: Optional[str] = None
+            diagnostic_code = "qdrant_scroll_complete"
+            last_next_offset: Any = None
             norm_ioc = filters.ioc_ref.strip().lower() if filters.ioc_ref else None
 
-            while scanned < bounded_max:
-                page_limit = min(256, bounded_max - scanned)
-                records, next_offset = await asyncio.wait_for(
+            while scanned < bounded_max and pages_fetched < max_pages:
+                page_limit = min(bounded_page_size, bounded_max - scanned)
+                scroll_res = await asyncio.wait_for(
                     client.scroll(
                         collection_name=config.collection_name,
                         scroll_filter=qdrant_filter,
@@ -925,9 +1081,27 @@ class QdrantKnowledgeStore:
                     ),
                     timeout=timeout,
                 )
+                if not isinstance(scroll_res, (tuple, list)) or len(scroll_res) != 2:
+                    raise KnowledgeValidationError(
+                        "Malformed scroll response tuple returned by Qdrant client"
+                    )
+                records, next_offset = scroll_res
+                pages_fetched += 1
                 batch = list(records or [])
+                last_next_offset = next_offset
+
                 if not batch:
+                    if next_offset is not None:
+                        raise KnowledgeValidationError(
+                            "Qdrant scroll returned empty page with non-null next_offset cursor"
+                        )
                     break
+
+                validated_next = _validate_scroll_cursor(
+                    next_offset,
+                    previous_cursor=offset_cursor,
+                    seen_cursors=seen_cursors,
+                )
                 scanned += len(batch)
 
                 for point in batch:
@@ -945,18 +1119,39 @@ class QdrantKnowledgeStore:
                             "Malformed Qdrant chunk payload: missing document_id"
                         )
                     doc_id = doc_id_raw.strip()
+                    payload_tenant = _extract_valid_payload_tenant(payload)
+                    if (
+                        doc_id in all_seen_doc_tenants
+                        and all_seen_doc_tenants[doc_id] != payload_tenant
+                    ):
+                        raise KnowledgeValidationError(
+                            f"Conflicting tenant_id across chunks for document '{doc_id}'"
+                        )
+                    all_seen_doc_tenants[doc_id] = payload_tenant
 
+                    if filters.tenant_id is not None and payload_tenant != filters.tenant_id:
+                        continue
                     if filters.domain is not None and payload.get("domain") != filters.domain.value:
                         continue
                     if filters.source_id and str(payload.get("source_id") or "").strip().lower() != filters.source_id:
                         continue
-                    if filters.tenant_id and str(payload.get("tenant_id") or "").strip().lower() != filters.tenant_id:
-                        continue
                     if filters.document_id and doc_id != filters.document_id:
                         continue
-                    if filters.mitre_technique and filters.mitre_technique not in (payload.get("mitre_techniques") or []):
+                    if filters.mitre_technique and filters.mitre_technique not in [
+                        str(t).strip().upper()
+                        for t in (payload.get("mitre_techniques") or [])
+                        if isinstance(t, str)
+                    ]:
                         continue
-                    if filters.mitre_tactic and filters.mitre_tactic not in (payload.get("mitre_tactics") or []):
+                    if filters.mitre_tactic and filters.mitre_tactic not in [
+                        str(t).strip().upper()
+                        for t in (payload.get("mitre_tactics") or [])
+                        if isinstance(t, str)
+                    ]:
+                        continue
+                    if filters.ioc_type and str(payload.get("ioc_type") or "").strip().lower() != filters.ioc_type:
+                        continue
+                    if filters.verdict and str(payload.get("verdict") or "").strip().lower() != filters.verdict:
                         continue
                     if filters.exclude_expired and payload.get("is_expired") is not False:
                         continue
@@ -973,6 +1168,18 @@ class QdrantKnowledgeStore:
                         if norm_ioc not in payload_iocs:
                             continue
 
+                    if doc_id not in docs_tags and len(docs_tags) >= bounded_max_docs:
+                        truncated = True
+                        incomplete = True
+                        diagnostic_code = "qdrant_scroll_truncated_max_documents"
+                        truncation_reason = (
+                            f"Qdrant metadata scroll truncated cleanly at max_documents="
+                            f"{bounded_max_docs}; additional matching documents remain"
+                        )
+                        logger.warning(truncation_reason)
+                        break
+
+                    doc_tenants[doc_id] = payload_tenant
                     bucket = docs_tags.setdefault(
                         doc_id,
                         {
@@ -1000,11 +1207,48 @@ class QdrantKnowledgeStore:
                                 if val not in target and len(target) < cap:
                                     target.append(val)
 
-                if next_offset is None or len(batch) < page_limit:
+                if truncated:
                     break
-                offset_cursor = next_offset
+                if validated_next is None:
+                    break
+                if scanned >= bounded_max:
+                    truncated = True
+                    incomplete = True
+                    diagnostic_code = "qdrant_scroll_truncated_max_points"
+                    truncation_reason = (
+                        f"Qdrant metadata scroll truncated cleanly at max_points={bounded_max} "
+                        "with remaining cursor"
+                    )
+                    logger.warning(truncation_reason)
+                    break
+                if pages_fetched >= max_pages:
+                    truncated = True
+                    incomplete = True
+                    diagnostic_code = "qdrant_scroll_truncated_max_pages"
+                    truncation_reason = (
+                        f"Qdrant metadata scroll truncated cleanly at max_pages={max_pages} "
+                        "with remaining cursor"
+                    )
+                    logger.warning(truncation_reason)
+                    break
+                offset_cursor = validated_next
 
-            return docs_tags
+            diagnostics = QdrantMetadataScrollDiagnostics(
+                scanned_points=scanned,
+                pages_fetched=pages_fetched,
+                unique_documents=len(docs_tags),
+                truncated=truncated,
+                truncation_reason=truncation_reason,
+                diagnostic_code=diagnostic_code,
+                next_offset_present=last_next_offset is not None,
+                incomplete=incomplete,
+            )
+            self.last_scroll_diagnostics = diagnostics
+            return QdrantMetadataScrollResult(
+                docs_tags=docs_tags,
+                doc_tenants=doc_tenants,
+                diagnostics=diagnostics,
+            )
         except (KnowledgeValidationError, KnowledgeStorageUnavailableError):
             raise
         except asyncio.TimeoutError as exc:
@@ -1015,3 +1259,23 @@ class QdrantKnowledgeStore:
             raise KnowledgeStorageUnavailableError(
                 f"Qdrant metadata lookup failed ({type(exc).__name__})"
             ) from exc
+
+    async def query_document_metadata_by_filters(
+        self,
+        config: QdrantCollectionConfig,
+        *,
+        filters: RAGMetadataFilter,
+        max_points: int = 2000,
+        timeout_seconds: Optional[float] = None,
+    ) -> Dict[str, Dict[str, List[str]]]:
+        """
+        Backward-compatible wrapper over `scroll_document_metadata_by_filters`,
+        recording explicit pagination diagnostics in `self.last_scroll_diagnostics`.
+        """
+        res = await self.scroll_document_metadata_by_filters(
+            config,
+            filters=filters,
+            max_points=max_points,
+            timeout_seconds=timeout_seconds,
+        )
+        return res.docs_tags
