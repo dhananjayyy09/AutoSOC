@@ -176,10 +176,30 @@ class KnowledgeIngestionService:
                 adapter.max_batch_size,
             )
             all_vectors: List[List[float]] = []
+            enriched_chunks: List[Any] = []
             for offset in range(0, len(chunks), batch_size):
-                batch_texts = [c.text for c in chunks[offset : offset + batch_size]]
+                batch_chunks = chunks[offset : offset + batch_size]
+                batch_texts = [c.text for c in batch_chunks]
                 embed_resp = await adapter.embed_texts(batch_texts)
                 all_vectors.extend(embed_resp.vectors)
+                ctx_window = getattr(embed_resp, "context_window_tokens", None)
+                token_counts = getattr(embed_resp, "token_counts", None)
+                for b_idx, ch in enumerate(batch_chunks):
+                    meta_updates: dict[str, Any] = {}
+                    if (
+                        isinstance(token_counts, list)
+                        and b_idx < len(token_counts)
+                        and token_counts[b_idx] is not None
+                    ):
+                        meta_updates["measured_token_count"] = token_counts[b_idx]
+                    if ctx_window is not None:
+                        meta_updates["model_context_window_tokens"] = ctx_window
+                    if meta_updates:
+                        ch = ch.model_copy(
+                            update={"metadata": ch.metadata.model_copy(update=meta_updates)}
+                        )
+                    enriched_chunks.append(ch)
+            chunks = enriched_chunks
 
             upserted = await self._store.upsert_chunks(
                 self._collection_config,

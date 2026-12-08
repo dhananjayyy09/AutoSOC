@@ -1683,6 +1683,7 @@ class ReadOnlyKnowledgeService:
             model=compat.model_name or None,
             expected_dimension=compat.qdrant_expected_dimension or compat.configured_dimension,
             actual_dimension=compat.observed_dimension,
+            observed_dimension=compat.observed_dimension,
             compatible=(
                 True
                 if compat.verified_via_live_probe
