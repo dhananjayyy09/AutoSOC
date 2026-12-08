@@ -207,6 +207,17 @@ export function CrossEntityProvenanceChain({
                 </div>
               )}
 
+              {step.conflictGroup && (
+                <div>
+                  <Badge
+                    variant="outline"
+                    className="max-w-full whitespace-normal break-words border-amber-500/40 bg-amber-500/10 font-mono text-[10px] text-amber-300"
+                  >
+                    {redactSensitiveText(step.conflictGroup)}
+                  </Badge>
+                </div>
+              )}
+
               {step.identifier ? (
                 <p className="break-all font-mono text-[11px] text-foreground">
                   {redactSensitiveText(step.identifier)}
