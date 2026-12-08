@@ -22,6 +22,7 @@ from app.knowledge.contracts import (
     KnowledgeIngestResult,
     KnowledgeIngestStatusEnum,
     QdrantCollectionConfig,
+    validate_strict_tenant_id,
 )
 from app.knowledge.embeddings import build_embedding_adapter
 from app.knowledge.storage import QdrantKnowledgeStore
@@ -89,6 +90,26 @@ class KnowledgeIngestionService:
                 status=KnowledgeIngestStatusEnum.FAILED,
                 collection_name=self._collection_config.collection_name,
                 error_message=f"Document size {doc_bytes} bytes exceeds configured limit {max_doc_bytes}",
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        try:
+            doc_tenant_id = validate_strict_tenant_id(document.metadata.tenant_id, allow_none=False)
+            extra_meta = getattr(document, "extra_metadata", None) or {}
+            if "tenant_id" in extra_meta:
+                extra_tenant_id = validate_strict_tenant_id(
+                    extra_meta.get("tenant_id"), allow_none=False
+                )
+                if extra_tenant_id != doc_tenant_id:
+                    raise ValueError(
+                        f"Conflicting tenant_id between document metadata ('{doc_tenant_id}') "
+                        f"and extra_metadata ('{extra_tenant_id}')"
+                    )
+        except Exception as exc:
+            return KnowledgeIngestResult(
+                status=KnowledgeIngestStatusEnum.FAILED,
+                collection_name=self._collection_config.collection_name,
+                error_message=_scrub_secret_text(str(exc))[:256],
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 

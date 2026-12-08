@@ -466,12 +466,13 @@ class ReadOnlyThreatCorrelationService:
         *,
         call_tenant_id: Optional[str],
         subject_tenant_id: Optional[str],
-        knowledge_service: Optional["ReadOnlyKnowledgeService"] = None,
+        knowledge_service: Optional[Any] = None,
     ) -> Optional[str]:
         arg_tenant = validate_strict_tenant_id(call_tenant_id, allow_none=True)
+        raw_svc_tenant = getattr(knowledge_service, "tenant_id", None) if knowledge_service is not None else None
         svc_tenant = (
-            validate_strict_tenant_id(getattr(knowledge_service, "tenant_id", None), allow_none=True)
-            if knowledge_service is not None
+            validate_strict_tenant_id(raw_svc_tenant, allow_none=True)
+            if not callable(raw_svc_tenant)
             else None
         )
         enforced = self._tenant_id
@@ -488,6 +489,80 @@ class ReadOnlyThreatCorrelationService:
             )
         return enforced if enforced is not None else subject_tenant_id
 
+    @staticmethod
+    def _validate_subject_type(
+        subject: Any,
+        subject_type: CorrelationSubjectTypeEnum,
+    ) -> None:
+        if subject_type == CorrelationSubjectTypeEnum.DETECTION:
+            from app.detection.contracts import DetectionResponse
+            from app.detection.schemas import DetectionResult
+
+            if not isinstance(subject, (DetectionResult, DetectionResponse)):
+                raise TypeError("Expected DetectionResult or DetectionResponse")
+        else:
+            from app.alerts.schemas import AlertDetailResponse, AlertResponse
+            from app.detection.schemas import Alert as LegacyAlert
+
+            if not isinstance(subject, (LegacyAlert, AlertResponse, AlertDetailResponse)):
+                raise TypeError("Expected Alert, AlertResponse, or AlertDetailResponse")
+
+    def _prepare_subject_context(
+        self,
+        *,
+        subject: Any,
+        subject_type: CorrelationSubjectTypeEnum,
+        enrichment: Optional["EnrichmentResult"],
+        call_tenant_id: Optional[str],
+        scoped_service: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Validate subject contract, secret keys, tenant boundaries, observables, and rule/MITRE attribution."""
+        self._validate_subject_type(subject, subject_type)
+        bad_key = find_forbidden_knowledge_key(subject.model_dump(mode="python"))
+        if bad_key is not None:
+            raise ValueError(
+                f"Forbidden raw telemetry or credential key in {subject_type.value} input: {bad_key!r}"
+            )
+
+        rule_id, rule_family, subject_tenant = _extract_subject_rule_and_tenant(subject)
+        _, _, subject_tactics = _extract_rule_and_tactic_attribution(subject)
+        scoped_tenant = self._resolve_correlation_tenant(
+            call_tenant_id=call_tenant_id,
+            subject_tenant_id=subject_tenant,
+            knowledge_service=scoped_service,
+        )
+
+        if subject_type == CorrelationSubjectTypeEnum.DETECTION:
+            extracted, warnings = self._extract_detection_observables(subject, enrichment=enrichment)
+            subject_id = subject.detection_id
+            subject_summary = getattr(subject, "explanation", None) or getattr(
+                subject, "matched_condition_summary", None
+            )
+            mitre_prefix = "detection"
+        else:
+            extracted, warnings = self._extract_alert_observables(subject, enrichment=enrichment)
+            subject_id = subject.alert_id
+            subject_summary = (
+                getattr(subject, "explanation", None)
+                or getattr(subject, "description", None)
+                or getattr(subject, "title", None)
+            )
+            mitre_prefix = "alert"
+
+        raw_mitre = list(getattr(subject, "mitre_techniques", ()) or ())
+        mitre_sources = {tid: f"{mitre_prefix}.mitre_techniques" for tid in raw_mitre}
+        return {
+            "subject_id": subject_id,
+            "tenant_id": scoped_tenant,
+            "rule_id": rule_id,
+            "rule_family": rule_family,
+            "subject_summary": subject_summary,
+            "extracted": extracted,
+            "warnings": warnings,
+            "mitre_sources": mitre_sources,
+            "subject_tactics": subject_tactics,
+        }
+
     def correlate_detection(
         self,
         detection: Union["DetectionResult", "DetectionResponse"],
@@ -502,47 +577,29 @@ class ReadOnlyThreatCorrelationService:
         _is_rag_degraded: bool = False,
         _rag_query_count: int = 0,
         _extra_rag_warnings: Sequence[str] = (),
+        _prepared_context: Optional[Dict[str, Any]] = None,
     ) -> ReadOnlyCorrelationReport:
         """Correlate one Phase 2 `DetectionResult` or `DetectionResponse` strictly read-only."""
-        from app.detection.contracts import DetectionResponse
-        from app.detection.schemas import DetectionResult
-
-        if not isinstance(detection, (DetectionResult, DetectionResponse)):
-            raise TypeError("Expected DetectionResult or DetectionResponse")
-
-        bad_key = find_forbidden_knowledge_key(detection.model_dump(mode="python"))
-        if bad_key is not None:
-            raise ValueError(
-                f"Forbidden raw telemetry or credential key in detection input: {bad_key!r}"
-            )
-
-        rule_id, rule_family, subject_tenant = _extract_subject_rule_and_tenant(detection)
-        scoped_tenant = self._resolve_correlation_tenant(
+        ctx = _prepared_context or self._prepare_subject_context(
+            subject=detection,
+            subject_type=CorrelationSubjectTypeEnum.DETECTION,
+            enrichment=enrichment,
             call_tenant_id=tenant_id,
-            subject_tenant_id=subject_tenant,
         )
-
-        extracted, warnings = self._extract_detection_observables(detection, enrichment=enrichment)
-        raw_mitre = list(getattr(detection, "mitre_techniques", ()) or ())
-        mitre_sources = {tid: "detection.mitre_techniques" for tid in raw_mitre}
-        subject_summary = getattr(detection, "explanation", None) or getattr(
-            detection, "matched_condition_summary", None
-        )
-        _, _, subject_tactics = _extract_rule_and_tactic_attribution(detection)
         return self._evaluate_correlation(
             subject_type=CorrelationSubjectTypeEnum.DETECTION,
-            subject_id=detection.detection_id,
-            tenant_id=scoped_tenant,
-            rule_id=rule_id,
-            rule_family=rule_family,
-            subject_text=subject_summary,
-            extracted=extracted,
-            mitre_field_map=mitre_sources,
+            subject_id=ctx["subject_id"],
+            tenant_id=ctx["tenant_id"],
+            rule_id=ctx["rule_id"],
+            rule_family=ctx["rule_family"],
+            subject_text=ctx["subject_summary"],
+            extracted=ctx["extracted"],
+            mitre_field_map=ctx["mitre_sources"],
             extra_chunks=retrieved_chunks,
             include_historical=include_historical,
             reference_now_iso=reference_now_iso,
-            extraction_warnings=warnings,
-            subject_mitre_tactics=subject_tactics,
+            extraction_warnings=ctx["warnings"],
+            subject_mitre_tactics=ctx["subject_tactics"],
             rag_retrieval_status=_rag_status,
             rag_dependency_error=_rag_dependency_error,
             is_rag_degraded=_is_rag_degraded,
@@ -564,52 +621,103 @@ class ReadOnlyThreatCorrelationService:
         _is_rag_degraded: bool = False,
         _rag_query_count: int = 0,
         _extra_rag_warnings: Sequence[str] = (),
+        _prepared_context: Optional[Dict[str, Any]] = None,
     ) -> ReadOnlyCorrelationReport:
         """Correlate one Phase 2 `Alert`, `AlertResponse`, or `AlertDetailResponse` strictly read-only."""
-        from app.alerts.schemas import AlertDetailResponse, AlertResponse
-        from app.detection.schemas import Alert as LegacyAlert
-
-        if not isinstance(alert, (LegacyAlert, AlertResponse, AlertDetailResponse)):
-            raise TypeError("Expected Alert, AlertResponse, or AlertDetailResponse")
-
-        bad_key = find_forbidden_knowledge_key(alert.model_dump(mode="python"))
-        if bad_key is not None:
-            raise ValueError(
-                f"Forbidden raw telemetry or credential key in alert input: {bad_key!r}"
-            )
-
-        rule_id, rule_family, subject_tenant = _extract_subject_rule_and_tenant(alert)
-        scoped_tenant = self._resolve_correlation_tenant(
+        ctx = _prepared_context or self._prepare_subject_context(
+            subject=alert,
+            subject_type=CorrelationSubjectTypeEnum.ALERT,
+            enrichment=enrichment,
             call_tenant_id=tenant_id,
-            subject_tenant_id=subject_tenant,
         )
-
-        extracted, warnings = self._extract_alert_observables(alert, enrichment=enrichment)
-        raw_mitre = list(getattr(alert, "mitre_techniques", ()) or ())
-        mitre_sources = {tid: "alert.mitre_techniques" for tid in raw_mitre}
-        subject_summary = getattr(alert, "explanation", None) or getattr(
-            alert, "description", None
-        ) or getattr(alert, "title", None)
-        _, _, subject_tactics = _extract_rule_and_tactic_attribution(alert)
         return self._evaluate_correlation(
             subject_type=CorrelationSubjectTypeEnum.ALERT,
-            subject_id=alert.alert_id,
-            tenant_id=scoped_tenant,
-            rule_id=rule_id,
-            rule_family=rule_family,
-            subject_text=subject_summary,
-            extracted=extracted,
-            mitre_field_map=mitre_sources,
+            subject_id=ctx["subject_id"],
+            tenant_id=ctx["tenant_id"],
+            rule_id=ctx["rule_id"],
+            rule_family=ctx["rule_family"],
+            subject_text=ctx["subject_summary"],
+            extracted=ctx["extracted"],
+            mitre_field_map=ctx["mitre_sources"],
             extra_chunks=retrieved_chunks,
             include_historical=include_historical,
             reference_now_iso=reference_now_iso,
-            extraction_warnings=warnings,
-            subject_mitre_tactics=subject_tactics,
+            extraction_warnings=ctx["warnings"],
+            subject_mitre_tactics=ctx["subject_tactics"],
             rag_retrieval_status=_rag_status,
             rag_dependency_error=_rag_dependency_error,
             is_rag_degraded=_is_rag_degraded,
             rag_query_count=_rag_query_count,
             extra_advisory_warnings=_extra_rag_warnings,
+        )
+
+    async def _correlate_subject_with_rag(
+        self,
+        *,
+        subject: Any,
+        subject_type: CorrelationSubjectTypeEnum,
+        rag_service: Optional[Union["RAGRetrievalService", "ReadOnlyKnowledgeService"]],
+        query: Optional[str],
+        domains: Optional[Sequence[Union["KnowledgeDomainEnum", str]]],
+        mitre_technique: Optional[str],
+        ioc_ref: Optional[str],
+        top_k: int,
+        min_score: Optional[float],
+        timeout_seconds: Optional[float],
+        exclude_expired: bool,
+        exclude_revoked: bool,
+        exclude_untrusted: bool,
+        enrichment: Optional["EnrichmentResult"],
+        extra_retrieved_chunks: Sequence["RAGRetrievedChunk"],
+        include_historical: bool,
+        reference_now_iso: Optional[str],
+        tenant_id: Optional[str],
+    ) -> ReadOnlyCorrelationReport:
+        ctx = self._prepare_subject_context(
+            subject=subject,
+            subject_type=subject_type,
+            enrichment=enrichment,
+            call_tenant_id=tenant_id,
+            scoped_service=rag_service,
+        )
+        query_text = query or _build_sanitized_rag_query_for_subject(
+            subject_type=subject_type,
+            subject=subject,
+            extracted=ctx["extracted"],
+        )
+        chunks, rag_status, dep_error, is_degraded, q_count, rag_warnings = await _execute_readonly_rag_queries(
+            rag_service=rag_service,
+            query_text=query_text,
+            domains=domains,
+            tenant_id=ctx["tenant_id"],
+            mitre_technique=mitre_technique,
+            ioc_ref=ioc_ref,
+            top_k=top_k,
+            min_score=min_score,
+            timeout_seconds=timeout_seconds,
+            exclude_expired=exclude_expired,
+            exclude_revoked=exclude_revoked,
+            exclude_untrusted=exclude_untrusted,
+        )
+        combined = [*chunks, *list(extra_retrieved_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]]
+        correlate_fn = (
+            self.correlate_detection
+            if subject_type == CorrelationSubjectTypeEnum.DETECTION
+            else self.correlate_alert
+        )
+        return correlate_fn(
+            subject,
+            enrichment=enrichment,
+            retrieved_chunks=combined,
+            include_historical=include_historical,
+            reference_now_iso=reference_now_iso,
+            tenant_id=ctx["tenant_id"],
+            _rag_status=rag_status,
+            _rag_dependency_error=dep_error,
+            _is_rag_degraded=is_degraded,
+            _rag_query_count=q_count,
+            _extra_rag_warnings=rag_warnings,
+            _prepared_context=ctx,
         )
 
     async def correlate_detection_with_rag(
@@ -637,28 +745,12 @@ class ReadOnlyThreatCorrelationService:
         Execute bounded read-only RAG chunk retrieval and correlate against a Phase 2
         detection without mutating detection/DB/Qdrant or invoking any LLM.
         """
-        from app.detection.contracts import DetectionResponse
-        from app.detection.schemas import DetectionResult
-
-        if not isinstance(detection, (DetectionResult, DetectionResponse)):
-            raise TypeError("Expected DetectionResult or DetectionResponse")
-        bad_key = find_forbidden_knowledge_key(detection.model_dump(mode="python"))
-        if bad_key is not None:
-            raise ValueError(
-                f"Forbidden raw telemetry or credential key in detection input: {bad_key!r}"
-            )
-        effective_tenant_id = self._resolve_effective_tenant_id(tenant_id)
-        extracted, _ = self._extract_detection_observables(detection, enrichment=enrichment)
-        query_text = query or _build_sanitized_rag_query_for_subject(
-            subject_type=CorrelationSubjectTypeEnum.DETECTION,
+        return await self._correlate_subject_with_rag(
             subject=detection,
-            extracted=extracted,
-        )
-        chunks, rag_status, dep_error, is_degraded, q_count, rag_warnings = await _execute_readonly_rag_queries(
+            subject_type=CorrelationSubjectTypeEnum.DETECTION,
             rag_service=rag_service,
-            query_text=query_text,
+            query=query,
             domains=domains,
-            tenant_id=effective_tenant_id,
             mitre_technique=mitre_technique,
             ioc_ref=ioc_ref,
             top_k=top_k,
@@ -667,20 +759,11 @@ class ReadOnlyThreatCorrelationService:
             exclude_expired=exclude_expired,
             exclude_revoked=exclude_revoked,
             exclude_untrusted=exclude_untrusted,
-        )
-        combined = [*chunks, *list(extra_retrieved_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]]
-        return self.correlate_detection(
-            detection,
             enrichment=enrichment,
-            retrieved_chunks=combined,
+            extra_retrieved_chunks=extra_retrieved_chunks,
             include_historical=include_historical,
             reference_now_iso=reference_now_iso,
-            tenant_id=effective_tenant_id,
-            _rag_status=rag_status,
-            _rag_dependency_error=dep_error,
-            _is_rag_degraded=is_degraded,
-            _rag_query_count=q_count,
-            _extra_rag_warnings=rag_warnings,
+            tenant_id=tenant_id,
         )
 
     async def correlate_alert_with_rag(
@@ -708,28 +791,12 @@ class ReadOnlyThreatCorrelationService:
         Execute bounded read-only RAG chunk retrieval and correlate against a Phase 2
         alert without mutating alert/DB/Qdrant or invoking any LLM.
         """
-        from app.alerts.schemas import AlertDetailResponse, AlertResponse
-        from app.detection.schemas import Alert as LegacyAlert
-
-        if not isinstance(alert, (LegacyAlert, AlertResponse, AlertDetailResponse)):
-            raise TypeError("Expected Alert, AlertResponse, or AlertDetailResponse")
-        bad_key = find_forbidden_knowledge_key(alert.model_dump(mode="python"))
-        if bad_key is not None:
-            raise ValueError(
-                f"Forbidden raw telemetry or credential key in alert input: {bad_key!r}"
-            )
-        effective_tenant_id = self._resolve_effective_tenant_id(tenant_id)
-        extracted, _ = self._extract_alert_observables(alert, enrichment=enrichment)
-        query_text = query or _build_sanitized_rag_query_for_subject(
-            subject_type=CorrelationSubjectTypeEnum.ALERT,
+        return await self._correlate_subject_with_rag(
             subject=alert,
-            extracted=extracted,
-        )
-        chunks, rag_status, dep_error, is_degraded, q_count, rag_warnings = await _execute_readonly_rag_queries(
+            subject_type=CorrelationSubjectTypeEnum.ALERT,
             rag_service=rag_service,
-            query_text=query_text,
+            query=query,
             domains=domains,
-            tenant_id=effective_tenant_id,
             mitre_technique=mitre_technique,
             ioc_ref=ioc_ref,
             top_k=top_k,
@@ -738,20 +805,11 @@ class ReadOnlyThreatCorrelationService:
             exclude_expired=exclude_expired,
             exclude_revoked=exclude_revoked,
             exclude_untrusted=exclude_untrusted,
-        )
-        combined = [*chunks, *list(extra_retrieved_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]]
-        return self.correlate_alert(
-            alert,
             enrichment=enrichment,
-            retrieved_chunks=combined,
+            extra_retrieved_chunks=extra_retrieved_chunks,
             include_historical=include_historical,
             reference_now_iso=reference_now_iso,
-            tenant_id=effective_tenant_id,
-            _rag_status=rag_status,
-            _rag_dependency_error=dep_error,
-            _is_rag_degraded=is_degraded,
-            _rag_query_count=q_count,
-            _extra_rag_warnings=rag_warnings,
+            tenant_id=tenant_id,
         )
 
     def correlate_batch(
@@ -888,6 +946,75 @@ class ReadOnlyThreatCorrelationService:
             timeout_seconds=timeout_seconds,
         )
 
+    async def _hydrate_grounded_chunks(
+        self,
+        *,
+        chunks: Sequence["RAGRetrievedChunk"],
+        knowledge_service: "ReadOnlyKnowledgeService",
+        scoped_tenant: Optional[str],
+    ) -> List["RAGRetrievedChunk"]:
+        from app.knowledge.contracts import RAGRetrievedChunk as _RAGRetrievedChunk
+
+        verified_docs: Dict[str, Any] = {}
+        for ch in chunks:
+            if scoped_tenant is not None and ch.tenant_id != scoped_tenant:
+                raise KnowledgeValidationError(
+                    f"Retrieved chunk '{ch.chunk_id}' violated tenant boundary '{scoped_tenant}'"
+                )
+            if ch.document_id not in verified_docs:
+                detail = await knowledge_service.get_document_detail(
+                    ch.document_id, tenant_id=scoped_tenant
+                )
+                if detail is None:
+                    raise KnowledgeValidationError(
+                        f"Retrieved chunk '{ch.chunk_id}' lacks accessible parent document '{ch.document_id}'"
+                    )
+                verified_docs[ch.document_id] = detail
+            detail = verified_docs[ch.document_id]
+            if (
+                detail.source_id.strip().lower() != ch.source_id.strip().lower()
+                or detail.domain != ch.domain
+                or (scoped_tenant is not None and detail.tenant_id != scoped_tenant)
+            ):
+                raise KnowledgeValidationError(
+                    f"Qdrant-to-Postgres provenance mismatch on chunk '{ch.chunk_id}' for document '{ch.document_id}'"
+                )
+
+        hydrated_chunks: List["RAGRetrievedChunk"] = []
+        for ch in chunks:
+            detail = verified_docs[ch.document_id]
+            hydrated_chunks.append(
+                _RAGRetrievedChunk(
+                    chunk_id=ch.chunk_id,
+                    document_id=ch.document_id,
+                    score=ch.score,
+                    text=ch.text,
+                    source_id=detail.source_id,
+                    external_id=ch.external_id or detail.external_id,
+                    title=detail.title,
+                    domain=detail.domain,
+                    source_uri=ch.source_uri or detail.source_uri,
+                    tenant_id=detail.tenant_id,
+                    chunk_index=ch.chunk_index,
+                    total_chunks=ch.total_chunks,
+                    mitre_tactics=ch.mitre_tactics or list(detail.mitre_tactics),
+                    mitre_techniques=ch.mitre_techniques or list(detail.mitre_techniques),
+                    ioc_refs=ch.ioc_refs or list(detail.ioc_refs),
+                    tags=ch.tags or list(detail.tags),
+                    collected_at=ch.collected_at or detail.collected_at,
+                    source_version=ch.source_version or detail.source_version,
+                    is_expired=_merge_conservative_optional_bad_flag(ch.is_expired, detail.is_expired),
+                    revoked=_merge_conservative_optional_bad_flag(ch.revoked, detail.revoked),
+                    is_untrusted_data=_merge_conservative_optional_bad_flag(
+                        ch.is_untrusted_data, detail.is_untrusted_data
+                    ),
+                    ioc_type=ch.ioc_type,
+                    verdict=ch.verdict,
+                    collection_version=ch.collection_version or detail.collection_version,
+                )
+            )
+        return hydrated_chunks
+
     async def _correlate_subject_with_knowledge(
         self,
         *,
@@ -907,64 +1034,19 @@ class ReadOnlyThreatCorrelationService:
         verify_document_lineage: bool,
         timeout_seconds: Optional[float],
     ) -> ReadOnlyCorrelationReport:
-        bad_key = find_forbidden_knowledge_key(subject.model_dump(mode="python"))
-        if bad_key is not None:
-            raise ValueError(
-                f"Forbidden raw telemetry or credential key in {subject_type.value} input: {bad_key!r}"
-            )
-
-        rule_id, rule_family, subject_tenant = _extract_subject_rule_and_tenant(subject)
-        scoped_tenant = self._resolve_correlation_tenant(
+        ctx = self._prepare_subject_context(
+            subject=subject,
+            subject_type=subject_type,
+            enrichment=enrichment,
             call_tenant_id=tenant_id,
-            subject_tenant_id=subject_tenant,
-            knowledge_service=knowledge_service,
+            scoped_service=knowledge_service,
         )
-
-        if subject_type == CorrelationSubjectTypeEnum.DETECTION:
-            extracted, warnings = self._extract_detection_observables(subject, enrichment=enrichment)
-            subject_id = subject.detection_id
-            subject_summary = getattr(subject, "explanation", None) or getattr(
-                subject, "matched_condition_summary", None
-            )
-            title_or_rule = getattr(subject, "rule_name", None) or rule_id
-            mitre_prefix = "detection"
-        else:
-            extracted, warnings = self._extract_alert_observables(subject, enrichment=enrichment)
-            subject_id = subject.alert_id
-            subject_summary = (
-                getattr(subject, "explanation", None)
-                or getattr(subject, "description", None)
-                or getattr(subject, "title", None)
-            )
-            title_or_rule = getattr(subject, "title", None) or rule_id
-            mitre_prefix = "alert"
-
-        raw_mitre = list(getattr(subject, "mitre_techniques", ()) or ())
-        mitre_sources = {tid: f"{mitre_prefix}.mitre_techniques" for tid in raw_mitre}
-
-        query_parts: List[str] = []
-        if isinstance(title_or_rule, str) and title_or_rule.strip():
-            sanitized_rule, _ = sanitize_untrusted_threat_text(
-                title_or_rule, field_name="correlation.query.rule", allow_empty=True
-            )
-            if sanitized_rule:
-                query_parts.append(" ".join(sanitized_rule.split()))
-        if raw_mitre:
-            sanitized_mitre = [str(m).strip() for m in raw_mitre if isinstance(m, str) and m.strip()]
-            if sanitized_mitre:
-                query_parts.append(" ".join(sanitized_mitre[:8]))
-        if isinstance(subject_summary, str) and subject_summary.strip():
-            sanitized_sum, _ = sanitize_untrusted_threat_text(
-                subject_summary, field_name="correlation.query.summary", allow_empty=True
-            )
-            if sanitized_sum:
-                query_parts.append(" ".join(sanitized_sum.split()))
-        if extracted:
-            query_parts.extend(ref.canonical_value for ref in extracted[:6])
-        query_text = " ".join(p for p in query_parts if p).strip()
-        if not query_text:
-            query_text = f"{subject_type.value} {subject_id}"
-        query_text = query_text[: min(512, MAX_RAG_QUERY_LENGTH)]
+        scoped_tenant = ctx["tenant_id"]
+        query_text = _build_sanitized_rag_query_for_subject(
+            subject_type=subject_type,
+            subject=subject,
+            extracted=ctx["extracted"],
+        )
 
         rag_filter = RAGMetadataFilter(
             domain=domain,
@@ -1000,90 +1082,29 @@ class ReadOnlyThreatCorrelationService:
 
         grounded_chunks: List["RAGRetrievedChunk"] = list(rag_res.results)
         if verify_document_lineage and grounded_chunks:
-            from app.knowledge.contracts import RAGRetrievedChunk as _RAGRetrievedChunk
+            grounded_chunks = await self._hydrate_grounded_chunks(
+                chunks=grounded_chunks,
+                knowledge_service=knowledge_service,
+                scoped_tenant=scoped_tenant,
+            )
 
-            verified_docs: Dict[str, Any] = {}
-            for ch in grounded_chunks:
-                if scoped_tenant is not None and ch.tenant_id != scoped_tenant:
-                    raise KnowledgeValidationError(
-                        f"Retrieved chunk '{ch.chunk_id}' violated tenant boundary '{scoped_tenant}'"
-                    )
-                if ch.document_id not in verified_docs:
-                    detail = await knowledge_service.get_document_detail(
-                        ch.document_id, tenant_id=scoped_tenant
-                    )
-                    if detail is None:
-                        raise KnowledgeValidationError(
-                            f"Retrieved chunk '{ch.chunk_id}' lacks accessible parent document '{ch.document_id}'"
-                        )
-                    verified_docs[ch.document_id] = detail
-                detail = verified_docs[ch.document_id]
-                if (
-                    detail.source_id.strip().lower() != ch.source_id.strip().lower()
-                    or detail.domain != ch.domain
-                    or (scoped_tenant is not None and detail.tenant_id != scoped_tenant)
-                ):
-                    raise KnowledgeValidationError(
-                        f"Qdrant-to-Postgres provenance mismatch on chunk '{ch.chunk_id}' for document '{ch.document_id}'"
-                    )
-
-            hydrated_chunks: List["RAGRetrievedChunk"] = []
-            for ch in grounded_chunks:
-                detail = verified_docs[ch.document_id]
-                eff_expired = _merge_conservative_optional_bad_flag(ch.is_expired, detail.is_expired)
-                eff_revoked = _merge_conservative_optional_bad_flag(ch.revoked, detail.revoked)
-                eff_untrusted = _merge_conservative_optional_bad_flag(
-                    ch.is_untrusted_data, detail.is_untrusted_data
-                )
-                hydrated_chunks.append(
-                    _RAGRetrievedChunk(
-                        chunk_id=ch.chunk_id,
-                        document_id=ch.document_id,
-                        score=ch.score,
-                        text=ch.text,
-                        source_id=detail.source_id,
-                        external_id=ch.external_id or detail.external_id,
-                        title=detail.title,
-                        domain=detail.domain,
-                        source_uri=ch.source_uri or detail.source_uri,
-                        tenant_id=detail.tenant_id,
-                        chunk_index=ch.chunk_index,
-                        total_chunks=ch.total_chunks,
-                        mitre_tactics=ch.mitre_tactics or list(detail.mitre_tactics),
-                        mitre_techniques=ch.mitre_techniques or list(detail.mitre_techniques),
-                        ioc_refs=ch.ioc_refs or list(detail.ioc_refs),
-                        tags=ch.tags or list(detail.tags),
-                        collected_at=ch.collected_at or detail.collected_at,
-                        source_version=ch.source_version or detail.source_version,
-                        is_expired=eff_expired,
-                        revoked=eff_revoked,
-                        is_untrusted_data=eff_untrusted,
-                        ioc_type=ch.ioc_type,
-                        verdict=ch.verdict,
-                        collection_version=ch.collection_version or detail.collection_version,
-                    )
-                )
-            grounded_chunks = hydrated_chunks
-
-        _, _, subject_tactics = _extract_rule_and_tactic_attribution(subject)
-        return self._evaluate_correlation(
-            subject_type=subject_type,
-            subject_id=subject_id,
-            tenant_id=scoped_tenant,
-            rule_id=rule_id,
-            rule_family=rule_family,
-            subject_text=subject_summary,
-            extracted=extracted,
-            mitre_field_map=mitre_sources,
-            extra_chunks=grounded_chunks,
+        correlate_fn = (
+            self.correlate_detection
+            if subject_type == CorrelationSubjectTypeEnum.DETECTION
+            else self.correlate_alert
+        )
+        return correlate_fn(
+            subject,
+            enrichment=enrichment,
+            retrieved_chunks=grounded_chunks,
             include_historical=include_historical,
             reference_now_iso=reference_now_iso,
-            extraction_warnings=warnings,
-            subject_mitre_tactics=subject_tactics,
-            rag_retrieval_status=rag_res.status.value,
-            rag_dependency_error=None,
-            is_rag_degraded=False,
-            rag_query_count=1,
+            tenant_id=scoped_tenant,
+            _rag_status=rag_res.status.value,
+            _rag_dependency_error=None,
+            _is_rag_degraded=False,
+            _rag_query_count=1,
+            _prepared_context=ctx,
         )
 
     def _collect_enrichment_observables(
@@ -1936,30 +1957,7 @@ def _normalize_optional_tenant_id(
 def _extract_rule_and_tactic_attribution(
     subject: Any,
 ) -> Tuple[Optional[str], Optional[str], List[str]]:
-    from app.alerts.dedup_contract import derive_rule_family
-
-    raw_rule_id = (
-        getattr(subject, "rule_id", None)
-        or getattr(subject, "detector_id", None)
-        or getattr(subject, "model_id", None)
-    )
-    rule_id = str(raw_rule_id).strip() if isinstance(raw_rule_id, str) and raw_rule_id.strip() else None
-    raw_family = getattr(subject, "rule_family", None)
-    rule_meta = getattr(subject, "rule_metadata", None) or getattr(subject, "metadata", None)
-    rule_family: Optional[str] = None
-    if isinstance(raw_family, str) and raw_family.strip():
-        rule_family = raw_family.strip().lower()
-    elif isinstance(rule_meta, Mapping) and isinstance(rule_meta.get("rule_family"), str) and str(rule_meta.get("rule_family")).strip():
-        rule_family = str(rule_meta.get("rule_family")).strip().lower()
-    elif rule_id is not None:
-        try:
-            rule_family = derive_rule_family(
-                detector_type=getattr(subject, "detector_type", None),
-                detector_id=rule_id,
-                rule_metadata=rule_meta if isinstance(rule_meta, Mapping) else None,
-            )
-        except Exception:
-            rule_family = None
+    rule_id, rule_family, _ = _extract_subject_rule_and_tenant(subject)
 
     tactics: List[str] = []
     seen_tactics: Set[str] = set()

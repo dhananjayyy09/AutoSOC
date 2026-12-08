@@ -3,6 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import {
+  AlertTriangle,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -925,6 +926,26 @@ export function KnowledgeExplorerDashboard({
                     className="h-[140px]"
                   />
                 )}
+
+              {!documentsError && documentsResult?.supported && documentsResult.truncated && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-foreground">
+                      Bounded Diagnostic Window Reached
+                      {documentsResult.diagnostic_code ? ` (${documentsResult.diagnostic_code})` : ""}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {documentsResult.diagnostic_message ??
+                        "Backend Qdrant metadata fallback truncated at its diagnostic safety cap; refine filters to inspect narrower slices."}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {!documentsError && documentsResult?.supported && documents.length > 0 && (
                 <>

@@ -2269,6 +2269,7 @@ export type KnowledgeDocumentSortField =
 export interface KnowledgeDocumentQueryParams {
   domain?: KnowledgeDomain | string;
   source_id?: string;
+  tenant_id?: string;
   mitre_technique?: string;
   mitre_tactic?: string;
   ioc_ref?: string;
@@ -2374,6 +2375,9 @@ export interface KnowledgeDocumentsListResult {
   limit: number;
   offset: number;
   has_more: boolean;
+  truncated?: boolean;
+  diagnostic_code?: string | null;
+  diagnostic_message?: string | null;
 }
 
 /** Single knowledge document detail response from provisional `GET /api/v1/knowledge/documents/{document_id}`. */

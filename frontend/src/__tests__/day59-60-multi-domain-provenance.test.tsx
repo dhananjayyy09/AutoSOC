@@ -19,6 +19,7 @@ import {
   KNOWLEDGE_STATUS_ENDPOINT,
   clearAuthAccessToken,
   normalizeRagRetrievedChunk,
+  validateKnowledgeDocumentQueryParams,
 } from "@/lib/api"
 import { parseKnowledgeUrlState } from "@/navigation/phase3-navigation"
 
@@ -549,5 +550,73 @@ describe("Day 59-60 Multi-Domain Retrieval UX, Tenant Safety & Cross-Entity Prov
     })
     expect(await screen.findByText("First Popstate Document")).toBeInTheDocument()
     expect(getSpy).toHaveBeenCalledWith(`${KNOWLEDGE_DOCUMENTS_ENDPOINT}/doc-two`, expect.anything())
+  })
+
+  it("Day 60 Central Integration: validates tenant_id query params cleanly and renders bounded truncation diagnostic banner", async () => {
+    const validUnderscoreTenant = validateKnowledgeDocumentQueryParams({
+      tenant_id: "Tenant_Alpha",
+      domain: "threat_playbook",
+      limit: 10,
+    })
+    expect(validUnderscoreTenant.valid).toBe(true)
+    expect(validUnderscoreTenant.sanitized.tenant_id).toBe("tenant_alpha")
+
+    const invalidTenant = validateKnowledgeDocumentQueryParams({
+      tenant_id: "bad tenant!",
+    })
+    expect(invalidTenant.valid).toBe(false)
+
+    jest.spyOn(ApiClient, "get").mockImplementation(async (path: string) => {
+      if (path.startsWith(KNOWLEDGE_STATUS_ENDPOINT)) {
+        throw new ApiError(404, "Not mounted")
+      }
+      if (path.startsWith(KNOWLEDGE_DOCUMENTS_ENDPOINT)) {
+        return {
+          items: [
+            {
+              document_id: "doc-trunc-1",
+              tenant_id: "tenant_alpha",
+              source_id: "curated-pack",
+              title: "Truncated Window Document",
+              domain: "threat_playbook",
+              collected_at: "2026-12-07T08:00:00Z",
+              is_expired: false,
+              revoked: false,
+              is_untrusted_data: false,
+              is_operational_eligible: true,
+              mitre_tactics: [],
+              mitre_techniques: [],
+              ioc_refs: [],
+              tags: [],
+              chunks: [],
+              external_references: [],
+            },
+          ],
+          count: 1,
+          total: 500,
+          limit: 20,
+          offset: 0,
+          has_more: true,
+          truncated: true,
+          diagnostic_code: "QDRANT_SCROLL_CAP_REACHED",
+          diagnostic_message: "Qdrant metadata fallback stopped at 500 documents.",
+        }
+      }
+      throw new ApiError(404, "Not mounted")
+    })
+
+    window.history.replaceState({}, "", "/knowledge")
+    render(
+      <AuthProvider initialUser={ANALYST_USER} initialStatus="authenticated" skipInitialCheck>
+        <KnowledgeExplorerDashboard
+          initialUrlState={parseKnowledgeUrlState(new URLSearchParams(""))}
+          urlQueryKey=""
+        />
+      </AuthProvider>
+    )
+
+    expect(await screen.findByText("Truncated Window Document")).toBeInTheDocument()
+    expect(screen.getByText(/Bounded Diagnostic Window Reached \(QDRANT_SCROLL_CAP_REACHED\)/)).toBeInTheDocument()
+    expect(screen.getByText("Qdrant metadata fallback stopped at 500 documents.")).toBeInTheDocument()
   })
 })

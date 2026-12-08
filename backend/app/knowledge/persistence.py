@@ -397,6 +397,20 @@ def build_knowledge_persistence_records(
     doc_id = document.document_id()
     content_sha = document.content_sha256()
     meta = document.metadata
+    try:
+        resolved_tenant_id = validate_strict_tenant_id(meta.tenant_id, allow_none=False)
+        extra_meta = getattr(document, "extra_metadata", None) or {}
+        if "tenant_id" in extra_meta:
+            extra_tenant_id = validate_strict_tenant_id(
+                extra_meta.get("tenant_id"), allow_none=False
+            )
+            if extra_tenant_id != resolved_tenant_id:
+                raise ValueError(
+                    f"Conflicting tenant_id between document metadata ('{resolved_tenant_id}') "
+                    f"and extra_metadata ('{extra_tenant_id}')"
+                )
+    except ValueError as exc:
+        raise PersistenceValidationError(str(exc)) from exc
     summary_excerpt = re.sub(r"[\r\n\t]+", " ", document.content[:512]).strip()
     summary_text = sanitize_and_validate_text(
         summary_excerpt, field_name="summary", max_length=1024, allow_none=True
@@ -404,7 +418,7 @@ def build_knowledge_persistence_records(
 
     doc_rec = KnowledgeDocumentPersistenceRecord(
         document_id=doc_id,
-        tenant_id=meta.tenant_id,
+        tenant_id=resolved_tenant_id,
         source_id=meta.source_id,
         ingestion_run_id=ingestion_run_id,
         external_id=meta.external_id,
@@ -433,6 +447,14 @@ def build_knowledge_persistence_records(
         if meta_ch.document_id != doc_id:
             raise PersistenceValidationError(
                 f"Chunk document_id {meta_ch.document_id} does not match parent {doc_id}"
+            )
+        try:
+            chunk_tenant_id = validate_strict_tenant_id(meta_ch.tenant_id, allow_none=False)
+        except ValueError as exc:
+            raise PersistenceValidationError(str(exc)) from exc
+        if chunk_tenant_id != resolved_tenant_id:
+            raise PersistenceValidationError(
+                f"Chunk tenant_id {chunk_tenant_id} does not match parent {resolved_tenant_id}"
             )
         if meta_ch.chunk_index != idx:
             raise PersistenceValidationError(

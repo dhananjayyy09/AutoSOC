@@ -7508,6 +7508,7 @@ export const VALID_KNOWLEDGE_DOC_SORT_FIELDS: ReadonlySet<string> = new Set([
 const VALID_KNOWLEDGE_DOCUMENT_QUERY_KEYS: ReadonlySet<string> = new Set([
   "domain",
   "source_id",
+  "tenant_id",
   "mitre_technique",
   "mitre_tactic",
   "ioc_ref",
@@ -8032,6 +8033,7 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
     offset: number;
     domain?: KnowledgeDomain;
     source_id?: string;
+    tenant_id?: string;
     mitre_technique?: string;
     mitre_tactic?: string;
     ioc_ref?: string;
@@ -8082,6 +8084,20 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
       errors.push("source_id must be a valid safe identifier");
     } else {
       safeSourceId = params.source_id.trim().toLowerCase();
+    }
+  }
+
+  let safeTenantId: string | undefined;
+  if (params.tenant_id !== undefined && params.tenant_id !== "") {
+    if (typeof params.tenant_id !== "string" || hasUnsafeControlChars(params.tenant_id)) {
+      errors.push("tenant_id must be a safe identifier matching ^[a-z0-9][a-z0-9._:-]{1,63}$");
+    } else {
+      const cleanedTenant = params.tenant_id.trim().toLowerCase();
+      if (!RAG_SAFE_ID_RE.test(cleanedTenant)) {
+        errors.push("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$");
+      } else {
+        safeTenantId = cleanedTenant;
+      }
     }
   }
 
@@ -8180,6 +8196,7 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
       offset: offsetCheck.ok ? offsetCheck.value : 0,
       ...(safeDomain ? { domain: safeDomain } : {}),
       ...(safeSourceId ? { source_id: safeSourceId } : {}),
+      ...(safeTenantId ? { tenant_id: safeTenantId } : {}),
       ...(safeTechnique ? { mitre_technique: safeTechnique } : {}),
       ...(safeTactic ? { mitre_tactic: safeTactic } : {}),
       ...(safeIocRef ? { ioc_ref: safeIocRef } : {}),
@@ -8208,6 +8225,7 @@ export function buildKnowledgeDocumentsQueryString(
   if (s.offset > 0) sp.set("offset", String(s.offset));
   if (s.domain) sp.set("domain", s.domain);
   if (s.source_id) sp.set("source_id", s.source_id);
+  if (s.tenant_id) sp.set("tenant_id", s.tenant_id);
   if (s.mitre_technique) sp.set("mitre_technique", s.mitre_technique);
   if (s.mitre_tactic) sp.set("mitre_tactic", s.mitre_tactic);
   if (s.ioc_ref) sp.set("ioc_ref", s.ioc_ref);
@@ -8249,10 +8267,16 @@ export const queryKnowledgeDocumentsProvisional = async (
     if (items.length !== rawSlice.length) {
       throw new Error("Malformed response from knowledge documents endpoint");
     }
+    const truncated = res.truncated === true;
+    const diagnosticCode = sanitizeSafeIdentifierField(res.diagnostic_code, 64) ?? null;
+    const diagnosticMessage = sanitizeSafeDisplayText(res.diagnostic_message, 256);
     return {
       supported: true,
       items,
       ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
+      truncated,
+      diagnostic_code: diagnosticCode,
+      diagnostic_message: diagnosticMessage,
     };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -8264,6 +8288,9 @@ export const queryKnowledgeDocumentsProvisional = async (
         limit: safeLimit,
         offset: safeOffset,
         has_more: false,
+        truncated: false,
+        diagnostic_code: null,
+        diagnostic_message: null,
       };
     }
     throw error;
@@ -8277,18 +8304,29 @@ export const queryKnowledgeDocumentsProvisional = async (
  */
 export const fetchKnowledgeDocumentByIdProvisional = async (
   documentId: string,
-  options: ProvisionalRequestOptions = {}
+  options: ProvisionalRequestOptions & { tenantId?: string } = {}
 ): Promise<KnowledgeDocumentDetailResult> => {
   const trimmedId = validateResourceIdentifier(
     documentId,
     "Knowledge document ID is required",
     "Invalid Knowledge document ID"
   );
+  let detailPath = `${KNOWLEDGE_DOCUMENTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`;
+  if (options.tenantId !== undefined && options.tenantId !== "") {
+    if (hasUnsafeControlChars(options.tenantId)) {
+      throw new Error("Invalid tenant_id parameter");
+    }
+    const safeTenant = options.tenantId.trim().toLowerCase();
+    if (!RAG_SAFE_ID_RE.test(safeTenant)) {
+      throw new Error("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$");
+    }
+    detailPath += `?tenant_id=${encodeURIComponent(safeTenant)}`;
+  }
   try {
-    const res = await ApiClient.get<Record<string, unknown>>(
-      `${KNOWLEDGE_DOCUMENTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
-      { cache: "no-store", signal: options.signal }
-    );
+    const res = await ApiClient.get<Record<string, unknown>>(detailPath, {
+      cache: "no-store",
+      signal: options.signal,
+    });
     const doc = normalizeKnowledgeDocumentRecord(res);
     if (!doc) {
       throw new Error("Malformed response from knowledge document detail endpoint");
