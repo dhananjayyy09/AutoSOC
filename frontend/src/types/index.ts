@@ -2139,6 +2139,7 @@ export interface EmbeddingCompatibilityDiagnosticsRecord {
   model?: string | null;
   expected_dimension?: number | null;
   actual_dimension?: number | null;
+  observed_dimension?: number | null;
   compatible?: boolean | null;
   diagnostic_code?: string | null;
   message?: string | null;

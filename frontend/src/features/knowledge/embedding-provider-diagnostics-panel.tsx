@@ -34,6 +34,9 @@ interface ResolvedEmbeddingDiagnostics {
   availableModels: string[]
   expectedDimension: number | null
   actualDimension: number | null
+  reachableLabel: string
+  verifiedLiveProbeLabel: string
+  compatibilityStatusLabel: string
   compatibleLabel: string
   checkedAt: string | null
   probeModeLabel: string
@@ -72,6 +75,9 @@ export function resolveEmbeddingDiagnosticsView(
       availableModels: [],
       expectedDimension: null,
       actualDimension: null,
+      reachableLabel: "Unknown (Not probed)",
+      verifiedLiveProbeLabel: "No (false / unmounted)",
+      compatibilityStatusLabel: "not_measured",
       compatibleLabel: "Unknown / Not measured",
       checkedAt: null,
       probeModeLabel: "Unprobed — /api/v1/knowledge/status returned HTTP 404 or no payload",
@@ -100,6 +106,7 @@ export function resolveEmbeddingDiagnosticsView(
     overview.collections[0]?.expected_vector_size ??
     null
   const actualDimension =
+    comp?.observed_dimension ??
     comp?.actual_dimension ??
     overview.collections[0]?.actual_vector_size ??
     null
@@ -109,6 +116,26 @@ export function resolveEmbeddingDiagnosticsView(
     overview.checked_at ??
     null
   const embeddingStatus = overview.embedding_status?.toLowerCase() ?? null
+  const compatibilityStatusLabel =
+    comp?.status ?? embeddingStatus ?? overview.state ?? "not_measured"
+  const anyVerifiedTrue =
+    ollama?.verified_via_live_probe === true ||
+    comp?.verified_via_live_probe === true ||
+    overview.verified_via_live_probe === true
+  const verifiedLiveProbeLabel =
+    ollama?.verified_via_live_probe === false ||
+    comp?.verified_via_live_probe === false ||
+    overview.verified_via_live_probe === false
+      ? "No (verified_via_live_probe: false)"
+      : anyVerifiedTrue
+        ? "Yes (verified_via_live_probe: true)"
+        : "No (not live-verified)"
+  const reachableLabel =
+    ollama?.reachable === true
+      ? "Reachable (true)"
+      : ollama?.reachable === false
+        ? "Unreachable (false)"
+        : "Not probed (absent)"
   const codeCandidates = [
     comp?.diagnostic_code,
     ollama?.error_code,
@@ -139,7 +166,13 @@ export function resolveEmbeddingDiagnosticsView(
       availableModels,
       expectedDimension,
       actualDimension,
-      compatibleLabel: "Incompatible (Dimension mismatch)",
+      reachableLabel,
+      verifiedLiveProbeLabel,
+      compatibilityStatusLabel,
+      compatibleLabel:
+        typeof expectedDimension === "number" && typeof actualDimension === "number"
+          ? `Incompatible (Mismatch: expected ${expectedDimension}d vs observed ${actualDimension}d — unusable until aligned)`
+          : "Incompatible (Dimension mismatch — model unusable until dimensions align)",
       checkedAt,
       probeModeLabel:
         comp?.verified_via_live_probe === true || overview.verified_via_live_probe === true
@@ -170,6 +203,9 @@ export function resolveEmbeddingDiagnosticsView(
       availableModels,
       expectedDimension,
       actualDimension,
+      reachableLabel,
+      verifiedLiveProbeLabel,
+      compatibilityStatusLabel,
       compatibleLabel: "Incompatible (Model not installed in Ollama)",
       checkedAt,
       probeModeLabel:
@@ -205,6 +241,9 @@ export function resolveEmbeddingDiagnosticsView(
       availableModels,
       expectedDimension,
       actualDimension,
+      reachableLabel,
+      verifiedLiveProbeLabel,
+      compatibilityStatusLabel,
       compatibleLabel: "Disabled / Unconfigured",
       checkedAt,
       probeModeLabel:
@@ -244,6 +283,9 @@ export function resolveEmbeddingDiagnosticsView(
       availableModels,
       expectedDimension,
       actualDimension,
+      reachableLabel,
+      verifiedLiveProbeLabel,
+      compatibilityStatusLabel,
       compatibleLabel: "Unavailable (Runtime unreachable or timed out)",
       checkedAt,
       probeModeLabel:
@@ -270,6 +312,7 @@ export function resolveEmbeddingDiagnosticsView(
     embeddingStatus === "configured_unprobed" ||
     codeCandidates.some((c) => c.includes("NOT_MEASURED") || c.includes("UNPROBED"))
 
+  // Strict guarantee: unknown or omitted verified_via_live_probe never promotes to AVAILABLE.
   const liveProbeVerified =
     !explicitlyUnprobed &&
     ((ollama?.verified_via_live_probe === true &&
@@ -280,10 +323,8 @@ export function resolveEmbeddingDiagnosticsView(
         comp?.compatible === true) ||
       (overview.verified_via_live_probe === true &&
         overview.state === "healthy" &&
-        provider.toLowerCase() !== "unconfigured") ||
-      (embeddingStatus === "compatible" &&
-        (provider.toLowerCase() === "local_ollama" || provider.toLowerCase() === "ollama") &&
-        overview.state === "healthy"))
+        provider.toLowerCase() !== "unconfigured" &&
+        (embeddingStatus === null || embeddingStatus === "compatible")))
 
   if (!liveProbeVerified) {
     return {
@@ -293,6 +334,9 @@ export function resolveEmbeddingDiagnosticsView(
       availableModels,
       expectedDimension,
       actualDimension,
+      reachableLabel,
+      verifiedLiveProbeLabel,
+      compatibilityStatusLabel,
       compatibleLabel:
         isFixtureProvider
           ? "Not Measured (Deterministic Fixture Provider Only)"
@@ -321,6 +365,9 @@ export function resolveEmbeddingDiagnosticsView(
     availableModels,
     expectedDimension,
     actualDimension,
+    reachableLabel,
+    verifiedLiveProbeLabel,
+    compatibilityStatusLabel,
     compatibleLabel: "Compatible (Verified via live probe)",
     checkedAt,
     probeModeLabel: "Verified via live backend Ollama/embedding probe",
@@ -460,7 +507,7 @@ export function EmbeddingProviderDiagnosticsPanel({
                 </dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">Dimensions (Expected / Actual)</dt>
+                <dt className="text-muted-foreground">Dimensions (Expected / Observed)</dt>
                 <dd className="mt-0.5 font-mono font-medium text-foreground">
                   {typeof view.expectedDimension === "number" ? view.expectedDimension : "—"} /{" "}
                   {typeof view.actualDimension === "number" ? view.actualDimension : "—"}
@@ -470,6 +517,20 @@ export function EmbeddingProviderDiagnosticsPanel({
                 <dt className="text-muted-foreground">Last Checked (UTC)</dt>
                 <dd className="mt-0.5 break-all font-mono text-foreground">
                   {view.checkedAt ?? "Not supplied"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Provider Reachable</dt>
+                <dd className="mt-0.5 font-mono text-foreground">{view.reachableLabel}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Live Probe Verified</dt>
+                <dd className="mt-0.5 font-mono text-foreground">{view.verifiedLiveProbeLabel}</dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="text-muted-foreground">Compatibility Status</dt>
+                <dd className="mt-0.5 font-mono text-foreground">
+                  {view.compatibilityStatusLabel}
                 </dd>
               </div>
             </dl>
