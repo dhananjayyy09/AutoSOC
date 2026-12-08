@@ -19,8 +19,9 @@ from __future__ import annotations
 
 from enum import Enum
 import hashlib
+import inspect
 import re
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from app.core.logging import sanitize_log_text
 from app.core.threat_sanitization import (
@@ -56,6 +57,7 @@ from app.threat_intelligence.playbook_contracts import (
     CuratedPlaybookCorpusService,
     CuratedThreatPlaybookRecord,
 )
+from app.threat_intelligence.provider_contract import _scrub_secret_text
 from app.threat_intelligence.schemas import ObservableVerdictEnum
 
 if TYPE_CHECKING:
@@ -63,7 +65,14 @@ if TYPE_CHECKING:
     from app.detection.contracts import DetectionResponse
     from app.detection.schemas import Alert as LegacyAlert, DetectionResult
     from app.events.enrichment_contract import EnrichmentResult
-    from app.knowledge.contracts import KnowledgeDocumentInput, RAGRetrievedChunk
+    from app.knowledge.contracts import (
+        KnowledgeDocumentInput,
+        KnowledgeDomainEnum,
+        RAGRetrievalResult,
+        RAGRetrievedChunk,
+    )
+    from app.knowledge.persistence import ReadOnlyKnowledgeService
+    from app.knowledge.retrieval import RAGRetrievalService
 
 if PYDANTIC_V2:
     from pydantic import ConfigDict
@@ -205,9 +214,14 @@ class KnowledgePlaybookCorrelationRef(BaseModel):
     source_id: str
     source_version: Optional[str] = None
     source_uri: Optional[str] = None
+    collected_at: Optional[str] = None
+    tenant_id: Optional[str] = None
     match_strength: MatchStrengthEnum
     matched_fields: List[str] = Field(default_factory=list)
     matched_on: List[str] = Field(default_factory=list)
+    mitre_tactics: List[str] = Field(default_factory=list)
+    mitre_techniques: List[str] = Field(default_factory=list)
+    ioc_refs: List[str] = Field(default_factory=list)
     is_expired: Optional[bool] = None
     revoked: Optional[bool] = None
     lifecycle_state: LifecycleStateEnum
@@ -217,6 +231,8 @@ class KnowledgePlaybookCorrelationRef(BaseModel):
     trust_label: str
     is_operationally_eligible: bool = False
     eligibility_reason: Optional[str] = None
+    provenance_valid: bool = True
+    provenance_issues: List[str] = Field(default_factory=list)
 
 
 class ReadOnlyCorrelationReport(BaseModel):
@@ -228,6 +244,10 @@ class ReadOnlyCorrelationReport(BaseModel):
     correlation_id: str
     subject_type: CorrelationSubjectTypeEnum
     subject_id: str
+    rule_id: Optional[str] = None
+    rule_family: Optional[str] = None
+    tenant_id: Optional[str] = None
+    subject_mitre_tactics: List[str] = Field(default_factory=list)
     evaluated_at: str
     read_only: bool = True
     action_taken: str = "none_read_only"
@@ -247,6 +267,11 @@ class ReadOnlyCorrelationReport(BaseModel):
     has_untrusted_or_unknown_trust_evidence: bool = False
     trusted_operational_match_count: int = 0
     untrusted_or_unknown_operational_match_count: int = 0
+    tenant_isolated_excluded_count: int = 0
+    rag_retrieval_status: Optional[str] = None
+    rag_dependency_error: Optional[str] = None
+    is_rag_degraded: bool = False
+    rag_query_count: int = 0
     advisory_warnings: List[str] = Field(default_factory=list)
     extraction_warnings: List[str] = Field(default_factory=list)
 
@@ -347,6 +372,7 @@ class ReadOnlyThreatCorrelationService:
         playbook_corpus: Optional[CuratedPlaybookCorpusService] = None,
         knowledge_documents: Sequence[KnowledgeDocumentInput] = (),
         retrieved_chunks: Sequence[RAGRetrievedChunk] = (),
+        tenant_id: Optional[str] = None,
     ) -> None:
         self._ti_service = ti_service
         self._mitre_kb = mitre_kb or (
@@ -360,6 +386,15 @@ class ReadOnlyThreatCorrelationService:
         self._playbook_corpus = playbook_corpus
         self._knowledge_documents = list(knowledge_documents)[:MAX_KNOWLEDGE_REFS_CHECKED]
         self._retrieved_chunks = list(retrieved_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]
+        self._tenant_id = _normalize_optional_tenant_id(tenant_id, field_name="tenant_id")
+
+    def _resolve_effective_tenant_id(self, tenant_id: Optional[str]) -> Optional[str]:
+        call_tid = _normalize_optional_tenant_id(tenant_id, field_name="tenant_id")
+        if self._tenant_id is not None and call_tid is not None and call_tid != self._tenant_id:
+            raise ValueError(
+                "Requested tenant_id conflicts with tenant-scoped correlation service"
+            )
+        return call_tid if call_tid is not None else self._tenant_id
 
     def correlate_detection(
         self,
@@ -369,6 +404,12 @@ class ReadOnlyThreatCorrelationService:
         retrieved_chunks: Sequence["RAGRetrievedChunk"] = (),
         include_historical: bool = True,
         reference_now_iso: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        _rag_status: Optional[str] = None,
+        _rag_dependency_error: Optional[str] = None,
+        _is_rag_degraded: bool = False,
+        _rag_query_count: int = 0,
+        _extra_rag_warnings: Sequence[str] = (),
     ) -> ReadOnlyCorrelationReport:
         """Correlate one Phase 2 `DetectionResult` or `DetectionResponse` strictly read-only."""
         from app.detection.contracts import DetectionResponse
@@ -383,12 +424,14 @@ class ReadOnlyThreatCorrelationService:
                 f"Forbidden raw telemetry or credential key in detection input: {bad_key!r}"
             )
 
+        effective_tenant_id = self._resolve_effective_tenant_id(tenant_id)
         extracted, warnings = self._extract_detection_observables(detection, enrichment=enrichment)
         raw_mitre = list(getattr(detection, "mitre_techniques", ()) or ())
         mitre_sources = {tid: "detection.mitre_techniques" for tid in raw_mitre}
         subject_summary = getattr(detection, "explanation", None) or getattr(
             detection, "matched_condition_summary", None
         )
+        rule_id, rule_family, subject_tactics = _extract_rule_and_tactic_attribution(detection)
         return self._evaluate_correlation(
             subject_type=CorrelationSubjectTypeEnum.DETECTION,
             subject_id=detection.detection_id,
@@ -399,6 +442,15 @@ class ReadOnlyThreatCorrelationService:
             include_historical=include_historical,
             reference_now_iso=reference_now_iso,
             extraction_warnings=warnings,
+            rule_id=rule_id,
+            rule_family=rule_family,
+            tenant_id=effective_tenant_id,
+            subject_mitre_tactics=subject_tactics,
+            rag_retrieval_status=_rag_status,
+            rag_dependency_error=_rag_dependency_error,
+            is_rag_degraded=_is_rag_degraded,
+            rag_query_count=_rag_query_count,
+            extra_advisory_warnings=_extra_rag_warnings,
         )
 
     def correlate_alert(
@@ -409,6 +461,12 @@ class ReadOnlyThreatCorrelationService:
         retrieved_chunks: Sequence["RAGRetrievedChunk"] = (),
         include_historical: bool = True,
         reference_now_iso: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        _rag_status: Optional[str] = None,
+        _rag_dependency_error: Optional[str] = None,
+        _is_rag_degraded: bool = False,
+        _rag_query_count: int = 0,
+        _extra_rag_warnings: Sequence[str] = (),
     ) -> ReadOnlyCorrelationReport:
         """Correlate one Phase 2 `Alert`, `AlertResponse`, or `AlertDetailResponse` strictly read-only."""
         from app.alerts.schemas import AlertDetailResponse, AlertResponse
@@ -423,12 +481,14 @@ class ReadOnlyThreatCorrelationService:
                 f"Forbidden raw telemetry or credential key in alert input: {bad_key!r}"
             )
 
+        effective_tenant_id = self._resolve_effective_tenant_id(tenant_id)
         extracted, warnings = self._extract_alert_observables(alert, enrichment=enrichment)
         raw_mitre = list(getattr(alert, "mitre_techniques", ()) or ())
         mitre_sources = {tid: "alert.mitre_techniques" for tid in raw_mitre}
         subject_summary = getattr(alert, "explanation", None) or getattr(
             alert, "description", None
         ) or getattr(alert, "title", None)
+        rule_id, rule_family, subject_tactics = _extract_rule_and_tactic_attribution(alert)
         return self._evaluate_correlation(
             subject_type=CorrelationSubjectTypeEnum.ALERT,
             subject_id=alert.alert_id,
@@ -439,6 +499,157 @@ class ReadOnlyThreatCorrelationService:
             include_historical=include_historical,
             reference_now_iso=reference_now_iso,
             extraction_warnings=warnings,
+            rule_id=rule_id,
+            rule_family=rule_family,
+            tenant_id=effective_tenant_id,
+            subject_mitre_tactics=subject_tactics,
+            rag_retrieval_status=_rag_status,
+            rag_dependency_error=_rag_dependency_error,
+            is_rag_degraded=_is_rag_degraded,
+            rag_query_count=_rag_query_count,
+            extra_advisory_warnings=_extra_rag_warnings,
+        )
+
+    async def correlate_detection_with_rag(
+        self,
+        detection: Union["DetectionResult", "DetectionResponse"],
+        *,
+        rag_service: Optional[Union["RAGRetrievalService", "ReadOnlyKnowledgeService"]] = None,
+        query: Optional[str] = None,
+        domains: Optional[Sequence[Union["KnowledgeDomainEnum", str]]] = None,
+        mitre_technique: Optional[str] = None,
+        ioc_ref: Optional[str] = None,
+        top_k: int = 5,
+        min_score: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        exclude_expired: bool = True,
+        exclude_revoked: bool = True,
+        exclude_untrusted: bool = False,
+        enrichment: Optional["EnrichmentResult"] = None,
+        extra_retrieved_chunks: Sequence["RAGRetrievedChunk"] = (),
+        include_historical: bool = True,
+        reference_now_iso: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> ReadOnlyCorrelationReport:
+        """
+        Execute bounded read-only RAG chunk retrieval and correlate against a Phase 2
+        detection without mutating detection/DB/Qdrant or invoking any LLM.
+        """
+        from app.detection.contracts import DetectionResponse
+        from app.detection.schemas import DetectionResult
+
+        if not isinstance(detection, (DetectionResult, DetectionResponse)):
+            raise TypeError("Expected DetectionResult or DetectionResponse")
+        bad_key = find_forbidden_knowledge_key(detection.model_dump(mode="python"))
+        if bad_key is not None:
+            raise ValueError(
+                f"Forbidden raw telemetry or credential key in detection input: {bad_key!r}"
+            )
+        effective_tenant_id = self._resolve_effective_tenant_id(tenant_id)
+        extracted, _ = self._extract_detection_observables(detection, enrichment=enrichment)
+        query_text = query or _build_sanitized_rag_query_for_subject(
+            subject_type=CorrelationSubjectTypeEnum.DETECTION,
+            subject=detection,
+            extracted=extracted,
+        )
+        chunks, rag_status, dep_error, is_degraded, q_count, rag_warnings = await _execute_readonly_rag_queries(
+            rag_service=rag_service,
+            query_text=query_text,
+            domains=domains,
+            tenant_id=effective_tenant_id,
+            mitre_technique=mitre_technique,
+            ioc_ref=ioc_ref,
+            top_k=top_k,
+            min_score=min_score,
+            timeout_seconds=timeout_seconds,
+            exclude_expired=exclude_expired,
+            exclude_revoked=exclude_revoked,
+            exclude_untrusted=exclude_untrusted,
+        )
+        combined = [*chunks, *list(extra_retrieved_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]]
+        return self.correlate_detection(
+            detection,
+            enrichment=enrichment,
+            retrieved_chunks=combined,
+            include_historical=include_historical,
+            reference_now_iso=reference_now_iso,
+            tenant_id=effective_tenant_id,
+            _rag_status=rag_status,
+            _rag_dependency_error=dep_error,
+            _is_rag_degraded=is_degraded,
+            _rag_query_count=q_count,
+            _extra_rag_warnings=rag_warnings,
+        )
+
+    async def correlate_alert_with_rag(
+        self,
+        alert: Union["LegacyAlert", "AlertResponse", "AlertDetailResponse"],
+        *,
+        rag_service: Optional[Union["RAGRetrievalService", "ReadOnlyKnowledgeService"]] = None,
+        query: Optional[str] = None,
+        domains: Optional[Sequence[Union["KnowledgeDomainEnum", str]]] = None,
+        mitre_technique: Optional[str] = None,
+        ioc_ref: Optional[str] = None,
+        top_k: int = 5,
+        min_score: Optional[float] = None,
+        timeout_seconds: Optional[float] = None,
+        exclude_expired: bool = True,
+        exclude_revoked: bool = True,
+        exclude_untrusted: bool = False,
+        enrichment: Optional["EnrichmentResult"] = None,
+        extra_retrieved_chunks: Sequence["RAGRetrievedChunk"] = (),
+        include_historical: bool = True,
+        reference_now_iso: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> ReadOnlyCorrelationReport:
+        """
+        Execute bounded read-only RAG chunk retrieval and correlate against a Phase 2
+        alert without mutating alert/DB/Qdrant or invoking any LLM.
+        """
+        from app.alerts.schemas import AlertDetailResponse, AlertResponse
+        from app.detection.schemas import Alert as LegacyAlert
+
+        if not isinstance(alert, (LegacyAlert, AlertResponse, AlertDetailResponse)):
+            raise TypeError("Expected Alert, AlertResponse, or AlertDetailResponse")
+        bad_key = find_forbidden_knowledge_key(alert.model_dump(mode="python"))
+        if bad_key is not None:
+            raise ValueError(
+                f"Forbidden raw telemetry or credential key in alert input: {bad_key!r}"
+            )
+        effective_tenant_id = self._resolve_effective_tenant_id(tenant_id)
+        extracted, _ = self._extract_alert_observables(alert, enrichment=enrichment)
+        query_text = query or _build_sanitized_rag_query_for_subject(
+            subject_type=CorrelationSubjectTypeEnum.ALERT,
+            subject=alert,
+            extracted=extracted,
+        )
+        chunks, rag_status, dep_error, is_degraded, q_count, rag_warnings = await _execute_readonly_rag_queries(
+            rag_service=rag_service,
+            query_text=query_text,
+            domains=domains,
+            tenant_id=effective_tenant_id,
+            mitre_technique=mitre_technique,
+            ioc_ref=ioc_ref,
+            top_k=top_k,
+            min_score=min_score,
+            timeout_seconds=timeout_seconds,
+            exclude_expired=exclude_expired,
+            exclude_revoked=exclude_revoked,
+            exclude_untrusted=exclude_untrusted,
+        )
+        combined = [*chunks, *list(extra_retrieved_chunks)[:MAX_KNOWLEDGE_REFS_CHECKED]]
+        return self.correlate_alert(
+            alert,
+            enrichment=enrichment,
+            retrieved_chunks=combined,
+            include_historical=include_historical,
+            reference_now_iso=reference_now_iso,
+            tenant_id=effective_tenant_id,
+            _rag_status=rag_status,
+            _rag_dependency_error=dep_error,
+            _is_rag_degraded=is_degraded,
+            _rag_query_count=q_count,
+            _extra_rag_warnings=rag_warnings,
         )
 
     def correlate_batch(
@@ -455,12 +666,14 @@ class ReadOnlyThreatCorrelationService:
         *,
         include_historical: bool = True,
         reference_now_iso: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[ReadOnlyCorrelationReport]:
         """Correlate a bounded batch of Phase 2 detections/alerts without mutating any item."""
         from app.alerts.schemas import AlertDetailResponse, AlertResponse
         from app.detection.contracts import DetectionResponse
         from app.detection.schemas import Alert as LegacyAlert, DetectionResult
 
+        effective_tenant_id = self._resolve_effective_tenant_id(tenant_id)
         if len(subjects) > MAX_CORRELATION_BATCH_SIZE:
             raise ValueError(
                 f"Batch size {len(subjects)} exceeds ceiling {MAX_CORRELATION_BATCH_SIZE}"
@@ -473,6 +686,7 @@ class ReadOnlyThreatCorrelationService:
                         item,
                         include_historical=include_historical,
                         reference_now_iso=reference_now_iso,
+                        tenant_id=effective_tenant_id,
                     )
                 )
             elif isinstance(item, (LegacyAlert, AlertResponse, AlertDetailResponse)):
@@ -481,6 +695,7 @@ class ReadOnlyThreatCorrelationService:
                         item,
                         include_historical=include_historical,
                         reference_now_iso=reference_now_iso,
+                        tenant_id=effective_tenant_id,
                     )
                 )
             else:
@@ -680,6 +895,15 @@ class ReadOnlyThreatCorrelationService:
         include_historical: bool,
         reference_now_iso: Optional[str],
         extraction_warnings: List[str],
+        rule_id: Optional[str] = None,
+        rule_family: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        subject_mitre_tactics: Sequence[str] = (),
+        rag_retrieval_status: Optional[str] = None,
+        rag_dependency_error: Optional[str] = None,
+        is_rag_degraded: bool = False,
+        rag_query_count: int = 0,
+        extra_advisory_warnings: Sequence[str] = (),
     ) -> ReadOnlyCorrelationReport:
         eval_ts = normalize_utc_timestamp_strict(
             reference_now_iso or utc_now_canonical_iso(), field_name="reference_now_iso"
@@ -687,7 +911,7 @@ class ReadOnlyThreatCorrelationService:
         registry = _sync_ti_service_into_registry(
             self._ti_service, self._registry, reference_now_iso=eval_ts
         )
-        advisory_warnings: List[str] = []
+        advisory_warnings: List[str] = list(extra_advisory_warnings)
 
         if isinstance(subject_text, str) and subject_text.strip():
             _, text_flags = sanitize_untrusted_threat_text(
@@ -758,12 +982,13 @@ class ReadOnlyThreatCorrelationService:
         if include_historical:
             valid_mitre_ids |= {m.technique_id for m in hist_mitre}
 
-        op_refs, hist_refs, ref_warnings = self._correlate_knowledge_and_playbooks(
+        op_refs, hist_refs, ref_warnings, tenant_excluded_count = self._correlate_knowledge_and_playbooks(
             matched_ioc_values=matched_ioc_values,
             valid_mitre_ids=valid_mitre_ids,
             extra_chunks=extra_chunks,
             include_historical=include_historical,
             eval_ts=eval_ts,
+            tenant_id=tenant_id,
         )
         advisory_warnings.extend(ref_warnings)
 
@@ -793,13 +1018,20 @@ class ReadOnlyThreatCorrelationService:
             )
         )
 
-        cid_seed = f"{subject_type.value}|{subject_id}|{eval_ts}|{len(all_ioc_matches)}|{len(op_refs)}"
+        cid_seed = (
+            f"{subject_type.value}|{subject_id}|{eval_ts}|"
+            f"{tenant_id or ''}|{len(all_ioc_matches)}|{len(op_refs)}|{rag_retrieval_status or ''}"
+        )
         correlation_id = "corr_" + hashlib.sha256(cid_seed.encode("utf-8")).hexdigest()[:24]
 
         return ReadOnlyCorrelationReport(
             correlation_id=correlation_id,
             subject_type=subject_type,
             subject_id=subject_id,
+            rule_id=rule_id,
+            rule_family=rule_family,
+            tenant_id=tenant_id,
+            subject_mitre_tactics=list(subject_mitre_tactics),
             evaluated_at=eval_ts,
             read_only=True,
             action_taken="none_read_only",
@@ -819,6 +1051,11 @@ class ReadOnlyThreatCorrelationService:
             has_untrusted_or_unknown_trust_evidence=has_untrusted_or_unknown,
             trusted_operational_match_count=trusted_op_count,
             untrusted_or_unknown_operational_match_count=untrusted_op_count,
+            tenant_isolated_excluded_count=tenant_excluded_count,
+            rag_retrieval_status=rag_retrieval_status,
+            rag_dependency_error=rag_dependency_error,
+            is_rag_degraded=is_rag_degraded,
+            rag_query_count=rag_query_count,
             advisory_warnings=sorted(set(advisory_warnings))[:64],
             extraction_warnings=extraction_warnings[:64],
         )
@@ -906,22 +1143,26 @@ class ReadOnlyThreatCorrelationService:
         extra_chunks: Sequence[RAGRetrievedChunk],
         include_historical: bool,
         eval_ts: str,
+        tenant_id: Optional[str] = None,
     ) -> Tuple[
         List[KnowledgePlaybookCorrelationRef],
         List[KnowledgePlaybookCorrelationRef],
         List[str],
+        int,
     ]:
         op_refs: List[KnowledgePlaybookCorrelationRef] = []
         hist_refs: List[KnowledgePlaybookCorrelationRef] = []
         warnings: List[str] = []
+        tenant_excluded_count = 0
 
         # 1. Curated Playbooks
         if self._playbook_corpus is not None:
             for pb in self._playbook_corpus.list_playbooks():
-                ioc_hits = sorted(
-                    {ioc.canonical_value for ioc in pb.referenced_iocs if ioc.canonical_value in matched_ioc_values}
+                ioc_hits = _match_ioc_refs_case_insensitive(
+                    [ioc.canonical_value for ioc in pb.referenced_iocs],
+                    matched_ioc_values,
                 )
-                mitre_hits = sorted(set(pb.mitre_techniques) & valid_mitre_ids)
+                mitre_hits = _match_mitre_technique_refs(pb.mitre_techniques, valid_mitre_ids)
                 if not ioc_hits and not mitre_hits:
                     continue
                 strength = (
@@ -933,6 +1174,23 @@ class ReadOnlyThreatCorrelationService:
                     [f"playbook.referenced_iocs[{v}]" for v in ioc_hits]
                     + [f"playbook.mitre_techniques[{m}]" for m in mitre_hits]
                 )
+                raw_collected_at = (
+                    pb.provenance.ingested_at
+                    or pb.provenance.updated_at
+                    or pb.provenance.published_at
+                )
+                canon_collected_at, prov_ok, prov_issues = _validate_reference_provenance(
+                    document_id=pb.document_id,
+                    source_id=pb.source_id,
+                    collected_at=raw_collected_at,
+                )
+                if not prov_ok:
+                    warnings.append(
+                        sanitize_log_text(
+                            f"Curated playbook provenance issue flagged: {'; '.join(prov_issues)}",
+                            max_length=160,
+                        )
+                    )
                 life = evaluate_ioc_observation_lifecycle(
                     first_seen=pb.provenance.published_at,
                     last_seen=pb.provenance.updated_at,
@@ -946,12 +1204,17 @@ class ReadOnlyThreatCorrelationService:
                     revoked=life.revoked,
                     is_untrusted_data=trust.is_untrusted_data,
                     source_id=pb.source_id,
-                    collected_at=pb.provenance.ingested_at or pb.provenance.updated_at,
+                    collected_at=canon_collected_at,
                 )
-                is_ref_op = bool(life.is_lifecycle_active and op_ok)
+                is_ref_op = bool(life.is_lifecycle_active and op_ok and prov_ok)
                 ref_reason = None
                 if not is_ref_op:
-                    ref_reason = "; ".join(life.reasons) if not life.is_lifecycle_active else op_reason
+                    if not life.is_lifecycle_active:
+                        ref_reason = "; ".join(life.reasons)
+                    elif not prov_ok:
+                        ref_reason = "; ".join(prov_issues)
+                    else:
+                        ref_reason = op_reason
                 ref = KnowledgePlaybookCorrelationRef(
                     reference_kind="curated_playbook",
                     document_id=pb.document_id,
@@ -961,9 +1224,13 @@ class ReadOnlyThreatCorrelationService:
                     source_id=pb.source_id,
                     source_version=pb.source_version,
                     source_uri=pb.provenance.reference_url,
+                    collected_at=canon_collected_at or raw_collected_at,
                     match_strength=strength,
                     matched_fields=fields,
                     matched_on=ioc_hits or mitre_hits,
+                    mitre_tactics=[str(t).strip().upper() for t in pb.mitre_tactics if isinstance(t, str) and t.strip()],
+                    mitre_techniques=[str(m).strip().upper() for m in pb.mitre_techniques if isinstance(m, str) and m.strip()],
+                    ioc_refs=[ioc.canonical_value for ioc in pb.referenced_iocs],
                     is_expired=life.is_expired,
                     revoked=life.revoked,
                     lifecycle_state=life.lifecycle_state,
@@ -973,6 +1240,8 @@ class ReadOnlyThreatCorrelationService:
                     trust_label=trust.trust_label,
                     is_operationally_eligible=is_ref_op,
                     eligibility_reason=ref_reason,
+                    provenance_valid=prov_ok,
+                    provenance_issues=prov_issues,
                 )
                 if ref.is_operationally_eligible:
                     op_refs.append(ref)
@@ -986,10 +1255,34 @@ class ReadOnlyThreatCorrelationService:
                 warnings.append(f"KnowledgeDocument skipped due to forbidden key '{bad_key}'")
                 continue
             meta = doc.metadata
-            ioc_hits = sorted(set(meta.ioc_refs) & matched_ioc_values)
-            mitre_hits = sorted(set(meta.mitre_techniques) & valid_mitre_ids)
+            tenant_ok, doc_tid, tenant_warn = _check_reference_tenant_isolation(
+                raw_tenant_id=getattr(meta, "tenant_id", None),
+                extra_metadata=getattr(doc, "extra_metadata", None),
+                expected_tenant_id=tenant_id,
+            )
+            if not tenant_ok:
+                tenant_excluded_count += 1
+                if tenant_warn:
+                    warnings.append(tenant_warn)
+                continue
+
+            ioc_hits = _match_ioc_refs_case_insensitive(meta.ioc_refs, matched_ioc_values)
+            mitre_hits = _match_mitre_technique_refs(meta.mitre_techniques, valid_mitre_ids)
             if not ioc_hits and not mitre_hits:
                 continue
+            doc_id = doc.document_id()
+            canon_collected_at, prov_ok, prov_issues = _validate_reference_provenance(
+                document_id=doc_id,
+                source_id=meta.source_id,
+                collected_at=meta.collected_at,
+            )
+            if not prov_ok:
+                warnings.append(
+                    sanitize_log_text(
+                        f"KnowledgeDocument provenance issue flagged: {'; '.join(prov_issues)}",
+                        max_length=160,
+                    )
+                )
             life = evaluate_ioc_observation_lifecycle(
                 is_expired=meta.is_expired,
                 revoked=meta.revoked,
@@ -1001,20 +1294,27 @@ class ReadOnlyThreatCorrelationService:
                 revoked=life.revoked,
                 is_untrusted_data=trust.is_untrusted_data,
                 source_id=meta.source_id,
-                collected_at=meta.collected_at,
+                collected_at=canon_collected_at,
             )
-            is_doc_op = bool(life.is_lifecycle_active and op_ok)
+            is_doc_op = bool(life.is_lifecycle_active and op_ok and prov_ok)
             doc_reason = None
             if not is_doc_op:
-                doc_reason = "; ".join(life.reasons) if not life.is_lifecycle_active else op_reason
+                if not life.is_lifecycle_active:
+                    doc_reason = "; ".join(life.reasons)
+                elif not prov_ok:
+                    doc_reason = "; ".join(prov_issues)
+                else:
+                    doc_reason = op_reason
             ref = KnowledgePlaybookCorrelationRef(
                 reference_kind="knowledge_document",
-                document_id=doc.document_id(),
+                document_id=doc_id,
                 title=meta.title,
                 domain=meta.domain.value,
                 source_id=meta.source_id,
                 source_version=meta.source_version,
                 source_uri=meta.source_uri,
+                collected_at=canon_collected_at or meta.collected_at,
+                tenant_id=doc_tid,
                 match_strength=(
                     MatchStrengthEnum.EXACT_IOC_MATCH
                     if ioc_hits
@@ -1025,6 +1325,9 @@ class ReadOnlyThreatCorrelationService:
                     + [f"knowledge_document.mitre_techniques[{m}]" for m in mitre_hits]
                 ),
                 matched_on=ioc_hits or mitre_hits,
+                mitre_tactics=list(meta.mitre_tactics),
+                mitre_techniques=list(meta.mitre_techniques),
+                ioc_refs=list(meta.ioc_refs),
                 is_expired=life.is_expired,
                 revoked=life.revoked,
                 lifecycle_state=life.lifecycle_state,
@@ -1034,6 +1337,8 @@ class ReadOnlyThreatCorrelationService:
                 trust_label=trust.trust_label,
                 is_operationally_eligible=is_doc_op,
                 eligibility_reason=doc_reason,
+                provenance_valid=prov_ok,
+                provenance_issues=prov_issues,
             )
             if ref.is_operationally_eligible:
                 op_refs.append(ref)
@@ -1052,11 +1357,36 @@ class ReadOnlyThreatCorrelationService:
                 warnings.append(f"Retrieved chunk skipped due to forbidden key '{bad_key}'")
                 continue
 
-            ioc_hits = sorted(set(ch.ioc_refs) & matched_ioc_values)
-            mitre_hits = sorted(set(ch.mitre_techniques) & valid_mitre_ids)
+            tenant_ok, ch_tid, tenant_warn = _check_reference_tenant_isolation(
+                raw_tenant_id=getattr(ch, "tenant_id", None),
+                extra_metadata=None,
+                expected_tenant_id=tenant_id,
+            )
+            if not tenant_ok:
+                tenant_excluded_count += 1
+                if tenant_warn:
+                    warnings.append(tenant_warn)
+                continue
+
+            ioc_hits = _match_ioc_refs_case_insensitive(ch.ioc_refs, matched_ioc_values)
+            mitre_hits = _match_mitre_technique_refs(ch.mitre_techniques, valid_mitre_ids)
             if not ioc_hits and not mitre_hits:
                 continue
 
+            canon_collected_at, prov_ok, prov_issues = _validate_reference_provenance(
+                document_id=ch.document_id,
+                source_id=ch.source_id,
+                collected_at=ch.collected_at,
+                chunk_index=getattr(ch, "chunk_index", None),
+                total_chunks=getattr(ch, "total_chunks", None),
+            )
+            if not prov_ok:
+                warnings.append(
+                    sanitize_log_text(
+                        f"Retrieved chunk provenance issue flagged: {'; '.join(prov_issues)}",
+                        max_length=160,
+                    )
+                )
             life = evaluate_ioc_observation_lifecycle(
                 is_expired=ch.is_expired,
                 revoked=ch.revoked,
@@ -1068,12 +1398,17 @@ class ReadOnlyThreatCorrelationService:
                 revoked=life.revoked,
                 is_untrusted_data=trust.is_untrusted_data,
                 source_id=ch.source_id,
-                collected_at=ch.collected_at,
+                collected_at=canon_collected_at,
             )
-            is_chunk_op = bool(life.is_lifecycle_active and op_ok)
+            is_chunk_op = bool(life.is_lifecycle_active and op_ok and prov_ok)
             chunk_reason = None
             if not is_chunk_op:
-                chunk_reason = "; ".join(life.reasons) if not life.is_lifecycle_active else op_reason
+                if not life.is_lifecycle_active:
+                    chunk_reason = "; ".join(life.reasons)
+                elif not prov_ok:
+                    chunk_reason = "; ".join(prov_issues)
+                else:
+                    chunk_reason = op_reason
             ref = KnowledgePlaybookCorrelationRef(
                 reference_kind="qdrant_chunk",
                 document_id=ch.document_id,
@@ -1083,6 +1418,8 @@ class ReadOnlyThreatCorrelationService:
                 source_id=ch.source_id,
                 source_version=ch.source_version,
                 source_uri=ch.source_uri,
+                collected_at=canon_collected_at or ch.collected_at,
+                tenant_id=ch_tid,
                 match_strength=(
                     MatchStrengthEnum.EXACT_IOC_MATCH
                     if ioc_hits
@@ -1093,6 +1430,9 @@ class ReadOnlyThreatCorrelationService:
                     + [f"qdrant_chunk.mitre_techniques[{m}]" for m in mitre_hits]
                 ),
                 matched_on=ioc_hits or mitre_hits,
+                mitre_tactics=list(ch.mitre_tactics),
+                mitre_techniques=list(ch.mitre_techniques),
+                ioc_refs=list(ch.ioc_refs),
                 is_expired=life.is_expired,
                 revoked=life.revoked,
                 lifecycle_state=life.lifecycle_state,
@@ -1102,13 +1442,15 @@ class ReadOnlyThreatCorrelationService:
                 trust_label=trust.trust_label,
                 is_operationally_eligible=is_chunk_op,
                 eligibility_reason=chunk_reason,
+                provenance_valid=prov_ok,
+                provenance_issues=prov_issues,
             )
             if ref.is_operationally_eligible:
                 op_refs.append(ref)
             elif include_historical:
                 hist_refs.append(ref)
 
-        return op_refs, hist_refs, warnings
+        return op_refs, hist_refs, warnings, tenant_excluded_count
 
 
 def _build_correlated_ioc_evidence(
@@ -1180,3 +1522,395 @@ def _build_correlated_ioc_evidence(
         eligibility_reasons=list(assessment.eligibility_reasons),
         related_mitre_techniques=sorted(mitre_set)[:32],
     )
+
+
+def _normalize_optional_tenant_id(
+    value: Optional[str],
+    *,
+    field_name: str = "tenant_id",
+) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str) or has_unsafe_control_chars(value):
+        raise ValueError(f"{field_name} must be a valid single-line identifier")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        raise ValueError(f"{field_name} cannot be blank when explicitly provided")
+    if len(cleaned) > 64:
+        raise ValueError(f"{field_name} exceeds maximum length of 64 characters")
+    return cleaned
+
+
+def _extract_rule_and_tactic_attribution(
+    subject: Any,
+) -> Tuple[Optional[str], Optional[str], List[str]]:
+    from app.alerts.dedup_contract import derive_rule_family
+
+    raw_rule_id = (
+        getattr(subject, "rule_id", None)
+        or getattr(subject, "detector_id", None)
+        or getattr(subject, "model_id", None)
+    )
+    rule_id = str(raw_rule_id).strip() if isinstance(raw_rule_id, str) and raw_rule_id.strip() else None
+    raw_family = getattr(subject, "rule_family", None)
+    rule_meta = getattr(subject, "rule_metadata", None) or getattr(subject, "metadata", None)
+    rule_family: Optional[str] = None
+    if isinstance(raw_family, str) and raw_family.strip():
+        rule_family = raw_family.strip().lower()
+    elif isinstance(rule_meta, Mapping) and isinstance(rule_meta.get("rule_family"), str) and str(rule_meta.get("rule_family")).strip():
+        rule_family = str(rule_meta.get("rule_family")).strip().lower()
+    elif rule_id is not None:
+        try:
+            rule_family = derive_rule_family(
+                detector_type=getattr(subject, "detector_type", None),
+                detector_id=rule_id,
+                rule_metadata=rule_meta if isinstance(rule_meta, Mapping) else None,
+            )
+        except Exception:
+            rule_family = None
+
+    tactics: List[str] = []
+    seen_tactics: Set[str] = set()
+    for t in getattr(subject, "mitre_tactics", ()) or ():
+        if not isinstance(t, str):
+            continue
+        tok = t.strip().upper().removeprefix("ATTACK.")
+        if tok and tok not in seen_tactics:
+            seen_tactics.add(tok)
+            tactics.append(tok)
+    return rule_id, rule_family, tactics
+
+
+def _match_ioc_refs_case_insensitive(
+    raw_refs: Sequence[Any],
+    matched_ioc_values: Set[str],
+) -> List[str]:
+    if not raw_refs or not matched_ioc_values:
+        return []
+    exact_map: Dict[str, str] = {v: v for v in matched_ioc_values}
+    lower_non_url: Dict[str, str] = {v.lower(): v for v in matched_ioc_values if "://" not in v}
+    lower_url_map: Dict[str, str] = {v.lower(): v for v in matched_ioc_values if "://" in v}
+
+    hits: Set[str] = set()
+    for raw in raw_refs:
+        if not isinstance(raw, str):
+            continue
+        tok = raw.strip()
+        if not tok:
+            continue
+        if tok in exact_map:
+            hits.add(exact_map[tok])
+            continue
+        if "://" not in tok:
+            matched = lower_non_url.get(tok.lower())
+            if matched is not None:
+                hits.add(matched)
+            continue
+        try:
+            canon_url = normalize_ioc_value(IOCTypeEnum.URL, tok)
+            if canon_url in exact_map:
+                hits.add(exact_map[canon_url])
+                continue
+        except Exception:
+            pass
+        matched_url = lower_url_map.get(tok.lower())
+        if matched_url is not None:
+            hits.add(matched_url)
+    return sorted(hits)
+
+
+def _match_mitre_technique_refs(
+    raw_techniques: Sequence[Any],
+    valid_mitre_ids: Set[str],
+) -> List[str]:
+    if not raw_techniques or not valid_mitre_ids:
+        return []
+    hits: Set[str] = set()
+    for raw in raw_techniques:
+        if not isinstance(raw, str):
+            continue
+        tok = raw.strip().upper().removeprefix("ATTACK.")
+        if tok in valid_mitre_ids:
+            hits.add(tok)
+    return sorted(hits)
+
+
+def _check_reference_tenant_isolation(
+    *,
+    raw_tenant_id: Any,
+    extra_metadata: Any,
+    expected_tenant_id: Optional[str],
+) -> Tuple[bool, Optional[str], Optional[str]]:
+    if not isinstance(raw_tenant_id, str) or has_unsafe_control_chars(raw_tenant_id) or not raw_tenant_id.strip():
+        return (
+            False,
+            None,
+            "Excluded knowledge reference with missing or blank tenant_id",
+        )
+    ref_tid = raw_tenant_id.strip().lower()
+    if isinstance(extra_metadata, Mapping) and "tenant_id" in extra_metadata:
+        extra_raw = extra_metadata.get("tenant_id")
+        if not isinstance(extra_raw, str) or has_unsafe_control_chars(extra_raw) or not extra_raw.strip():
+            return (
+                False,
+                ref_tid,
+                "Excluded knowledge document due to blank or invalid extra_metadata tenant_id",
+            )
+        if extra_raw.strip().lower() != ref_tid:
+            return (
+                False,
+                ref_tid,
+                "Excluded knowledge document due to conflicting extra_metadata tenant_id",
+            )
+    if expected_tenant_id is not None and ref_tid != expected_tenant_id:
+        return (
+            False,
+            ref_tid,
+            "Excluded cross-tenant knowledge reference outside requested tenant boundary",
+        )
+    return True, ref_tid, None
+
+
+def _validate_reference_provenance(
+    *,
+    document_id: Any,
+    source_id: Any,
+    collected_at: Any,
+    chunk_index: Optional[int] = None,
+    total_chunks: Optional[int] = None,
+) -> Tuple[Optional[str], bool, List[str]]:
+    issues: List[str] = []
+    if not isinstance(document_id, str) or has_unsafe_control_chars(document_id) or not document_id.strip():
+        issues.append("missing_or_invalid_document_id")
+    if not isinstance(source_id, str) or has_unsafe_control_chars(source_id) or not source_id.strip():
+        issues.append("missing_or_invalid_source_id")
+
+    canonical_collected: Optional[str] = None
+    if not isinstance(collected_at, str) or has_unsafe_control_chars(collected_at) or not collected_at.strip():
+        issues.append("missing_or_invalid_collected_at")
+    else:
+        try:
+            canonical_collected = normalize_utc_timestamp_strict(
+                collected_at, field_name="collected_at"
+            )
+        except Exception:
+            issues.append("unparseable_collected_at")
+
+    if chunk_index is not None and total_chunks is not None:
+        if (
+            isinstance(chunk_index, bool)
+            or isinstance(total_chunks, bool)
+            or not isinstance(chunk_index, int)
+            or not isinstance(total_chunks, int)
+            or total_chunks < 1
+            or chunk_index < 0
+            or chunk_index >= total_chunks
+        ):
+            issues.append("invalid_chunk_span_bounds")
+
+    return canonical_collected, len(issues) == 0, issues
+
+
+def _build_sanitized_rag_query_for_subject(
+    *,
+    subject_type: CorrelationSubjectTypeEnum,
+    subject: Any,
+    extracted: Sequence[ExtractedObservableRef],
+) -> str:
+    parts: List[str] = []
+    raw_title = (
+        getattr(subject, "rule_name", None)
+        or getattr(subject, "title", None)
+        or getattr(subject, "explanation", None)
+        or getattr(subject, "matched_condition_summary", None)
+    )
+    if isinstance(raw_title, str) and raw_title.strip():
+        scrubbed = _scrub_secret_text(raw_title)
+        sanitized, _ = sanitize_untrusted_threat_text(
+            scrubbed, field_name=f"{subject_type.value}.rag_query_text", allow_empty=True
+        )
+        single = re.sub(r"[\x00-\x1f\x7f-\x9f\r\n\t]+", " ", sanitized).strip()
+        if single:
+            parts.append(single[:280])
+
+    mitre_tokens = [
+        str(m).strip().upper()
+        for m in (getattr(subject, "mitre_techniques", ()) or ())
+        if isinstance(m, str) and m.strip()
+    ][:6]
+    if mitre_tokens:
+        parts.append("MITRE " + " ".join(mitre_tokens))
+
+    ioc_tokens: List[str] = []
+    for ref in extracted[:6]:
+        if ref.canonical_value not in ioc_tokens:
+            ioc_tokens.append(ref.canonical_value)
+    if ioc_tokens:
+        parts.append("IOC " + " ".join(ioc_tokens))
+
+    combined = " | ".join(parts).strip()
+    if not combined:
+        combined = f"Security threat correlation evidence for {subject_type.value}"
+    return combined[:512]
+
+
+async def _execute_readonly_rag_queries(
+    *,
+    rag_service: Optional[Any],
+    query_text: str,
+    domains: Optional[Sequence[Union["KnowledgeDomainEnum", str]]],
+    tenant_id: Optional[str],
+    mitre_technique: Optional[str],
+    ioc_ref: Optional[str],
+    top_k: int,
+    min_score: Optional[float],
+    timeout_seconds: Optional[float],
+    exclude_expired: bool,
+    exclude_revoked: bool,
+    exclude_untrusted: bool,
+) -> Tuple[List["RAGRetrievedChunk"], str, Optional[str], bool, int, List[str]]:
+    from app.knowledge.contracts import (
+        EmbeddingTimeoutError,
+        EmbeddingUnavailableError,
+        KnowledgeDomainEnum,
+        KnowledgeStorageTimeoutError,
+        KnowledgeStorageUnavailableError,
+        KnowledgeValidationError,
+        RAGMetadataFilter,
+        RAGQueryRequest,
+        RAGRetrievalStatusEnum,
+    )
+    from app.threat_intelligence.persistence import PersistenceUnavailableError
+
+    if rag_service is None:
+        return (
+            [],
+            "unconfigured",
+            "No read-only RAG retrieval service supplied",
+            True,
+            0,
+            ["Read-only RAG retrieval skipped: no RAG retrieval service supplied"],
+        )
+
+    domain_targets: List[Optional[KnowledgeDomainEnum]]
+    if domains:
+        domain_targets = [
+            d if isinstance(d, KnowledgeDomainEnum) else KnowledgeDomainEnum(str(d).strip().lower())
+            for d in domains
+        ]
+    else:
+        domain_targets = [None]
+
+    collected_chunks: List["RAGRetrievedChunk"] = []
+    seen_chunk_ids: Set[str] = set()
+    warnings: List[str] = []
+    query_count = 0
+    saw_success = False
+    saw_empty = False
+    degraded_statuses: List[str] = []
+    degraded_errors: List[str] = []
+
+    candidates = [
+        getattr(rag_service, "retrieve_chunks", None),
+        getattr(rag_service, "retrieve", None),
+    ]
+    call_fn = next(
+        (fn for fn in candidates if fn is not None and inspect.iscoroutinefunction(fn)),
+        None,
+    ) or next((fn for fn in candidates if callable(fn)), None)
+    if call_fn is None:
+        return (
+            [],
+            "unconfigured",
+            "Supplied rag_service lacks retrieve/retrieve_chunks",
+            True,
+            0,
+            ["Read-only RAG retrieval misconfigured cleanly"],
+        )
+
+    for dom in domain_targets[:12]:
+        metadata_filter = RAGMetadataFilter(
+            domain=dom,
+            tenant_id=tenant_id,
+            mitre_technique=mitre_technique,
+            ioc_ref=ioc_ref,
+            exclude_expired=exclude_expired,
+            exclude_revoked=exclude_revoked,
+            exclude_untrusted=exclude_untrusted,
+        )
+        request = RAGQueryRequest(
+            query=query_text,
+            top_k=top_k,
+            min_score=min_score,
+            filters=metadata_filter,
+            timeout_seconds=timeout_seconds,
+        )
+        query_count += 1
+        try:
+            result = await call_fn(request)
+        except PersistenceUnavailableError as exc:
+            msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
+            status_tok = "disabled" if "disabled" in msg.lower() else "unavailable"
+            degraded_statuses.append(status_tok)
+            degraded_errors.append(msg or "Knowledge persistence unavailable")
+            warnings.append(f"RAG dependency failure ({status_tok}): {msg}")
+            continue
+        except (EmbeddingTimeoutError, KnowledgeStorageTimeoutError, TimeoutError) as exc:
+            msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
+            degraded_statuses.append("timeout")
+            degraded_errors.append(msg or "Knowledge retrieval timed out")
+            warnings.append(f"RAG dependency failure (timeout): {msg}")
+            continue
+        except (EmbeddingUnavailableError, KnowledgeStorageUnavailableError, ConnectionError) as exc:
+            msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
+            degraded_statuses.append("unavailable")
+            degraded_errors.append(msg or "Knowledge retrieval service unavailable")
+            warnings.append(f"RAG dependency failure (unavailable): {msg}")
+            continue
+        except KnowledgeValidationError as exc:
+            msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
+            degraded_statuses.append("invalid_query")
+            degraded_errors.append(msg or "Invalid RAG correlation query")
+            warnings.append(f"RAG validation failure: {msg}")
+            continue
+        except Exception as exc:
+            msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
+            degraded_statuses.append("error")
+            degraded_errors.append(msg or "Unexpected RAG correlation failure")
+            warnings.append(f"RAG dependency failure (error): {msg}")
+            continue
+
+        if result.status == RAGRetrievalStatusEnum.SUCCESS:
+            saw_success = True
+            for chunk in result.results:
+                if chunk.chunk_id not in seen_chunk_ids:
+                    seen_chunk_ids.add(chunk.chunk_id)
+                    collected_chunks.append(chunk)
+        elif result.status == RAGRetrievalStatusEnum.EMPTY:
+            saw_empty = True
+        else:
+            degraded_statuses.append(result.status.value)
+            err_txt = _scrub_secret_text(
+                sanitize_log_text(result.error_message or result.status.value, max_length=200)
+            )
+            degraded_errors.append(err_txt)
+            warnings.append(f"RAG retrieval degraded ({result.status.value}): {err_txt}")
+
+    if degraded_statuses:
+        final_status = degraded_statuses[0]
+        final_error = "; ".join(dict.fromkeys(degraded_errors))[:256]
+        is_degraded = True
+    elif saw_success:
+        final_status = RAGRetrievalStatusEnum.SUCCESS.value
+        final_error = None
+        is_degraded = False
+    elif saw_empty:
+        final_status = RAGRetrievalStatusEnum.EMPTY.value
+        final_error = None
+        is_degraded = False
+    else:
+        final_status = RAGRetrievalStatusEnum.EMPTY.value
+        final_error = None
+        is_degraded = False
+
+    return collected_chunks, final_status, final_error, is_degraded, query_count, warnings
