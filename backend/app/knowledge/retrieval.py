@@ -9,12 +9,14 @@ semantics — never generating natural-language conclusions or autonomous action
 from __future__ import annotations
 
 import time
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
 from app.knowledge.contracts import (
     EmbeddingAdapterProtocol,
+    EmbeddingConfigurationError,
     EmbeddingDimensionMismatchError,
+    EmbeddingModelUnavailableError,
     EmbeddingTimeoutError,
     EmbeddingUnavailableError,
     KnowledgeStorageTimeoutError,
@@ -22,9 +24,11 @@ from app.knowledge.contracts import (
     KnowledgeValidationError,
     QdrantCollectionConfig,
     RAGMetadataFilter,
+    RAGPerDomainDiagnostic,
     RAGQueryRequest,
     RAGRetrievalResult,
     RAGRetrievalStatusEnum,
+    RAGRetrievedChunk,
     validate_strict_tenant_id,
 )
 from app.knowledge.embeddings import build_embedding_adapter
@@ -82,68 +86,150 @@ class RAGRetrievalService:
         start = time.perf_counter()
         top_k_max = int(getattr(self._settings, "KNOWLEDGE_RAG_TOP_K_MAX", 20))
         effective_top_k = min(request.top_k, top_k_max)
+        requested_domains = (
+            list(request.filters.effective_domains())
+            if request.filters is not None
+            else []
+        )
+
+        def _domain_diags(
+            status_val: RAGRetrievalStatusEnum,
+            diag_code: str,
+            *,
+            counts: Optional[Dict[str, int]] = None,
+            message: Optional[str] = None,
+        ) -> List[RAGPerDomainDiagnostic]:
+            if not requested_domains:
+                return []
+            out: List[RAGPerDomainDiagnostic] = []
+            for d_enum in requested_domains:
+                cnt = int((counts or {}).get(d_enum.value, 0))
+                if status_val == RAGRetrievalStatusEnum.SUCCESS and cnt == 0:
+                    d_status = RAGRetrievalStatusEnum.EMPTY
+                    d_code = "empty_retrieval"
+                    d_msg = f"No matching chunks found for domain '{d_enum.value}'"
+                elif status_val == RAGRetrievalStatusEnum.SUCCESS:
+                    d_status = RAGRetrievalStatusEnum.SUCCESS
+                    d_code = "ok"
+                    d_msg = f"Returned {cnt} chunk(s) for domain '{d_enum.value}'"
+                else:
+                    d_status = status_val
+                    d_code = diag_code
+                    d_msg = message
+                out.append(
+                    RAGPerDomainDiagnostic(
+                        domain=d_enum,
+                        status=d_status,
+                        result_count=cnt,
+                        diagnostic_code=d_code,
+                        message=d_msg,
+                        truncated=False,
+                        collection_name=self._collection_config.collection_name,
+                        collection_version=self._collection_config.collection_version,
+                    )
+                )
+            return out
 
         if not self.enabled:
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.DISABLED,
+                diagnostic_code="rag_disabled",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=request.top_k,
                 result_count=0,
                 results=[],
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.DISABLED,
+                    "rag_disabled",
+                    message="Knowledge RAG retrieval is disabled by configuration",
+                ),
                 error_message="Knowledge RAG retrieval is disabled by configuration",
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 
         if request.top_k > top_k_max:
+            msg = f"top_k={request.top_k} exceeds configured limit {top_k_max}"
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                diagnostic_code="invalid_query",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=request.top_k,
                 result_count=0,
                 results=[],
-                error_message=f"top_k={request.top_k} exceeds configured limit {top_k_max}",
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.INVALID_QUERY,
+                    "invalid_query",
+                    message=msg,
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 
         try:
             scoped_arg = validate_strict_tenant_id(tenant_id, allow_none=True)
         except KnowledgeValidationError as exc:
+            msg = _scrub_secret_text(str(exc))[:256]
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                diagnostic_code="invalid_query",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
                 result_count=0,
                 results=[],
-                error_message=_scrub_secret_text(str(exc))[:256],
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.INVALID_QUERY,
+                    "invalid_query",
+                    message=msg,
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 
         if self._tenant_id is not None and scoped_arg is not None and self._tenant_id != scoped_arg:
+            msg = "Conflicting tenant_id scope supplied to RAGRetrievalService.retrieve"
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                diagnostic_code="invalid_query",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
                 result_count=0,
                 results=[],
-                error_message="Conflicting tenant_id scope supplied to RAGRetrievalService.retrieve",
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.INVALID_QUERY,
+                    "invalid_query",
+                    message=msg,
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 
         effective_tenant = scoped_arg if scoped_arg is not None else self._tenant_id
         filter_tenant = request.filters.tenant_id if request.filters is not None else None
         if effective_tenant is not None and filter_tenant is not None and filter_tenant != effective_tenant:
+            msg = "Filter tenant_id conflicts with enforced tenant isolation scope"
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                diagnostic_code="invalid_query",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
                 result_count=0,
                 results=[],
-                error_message="Filter tenant_id conflicts with enforced tenant isolation scope",
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.INVALID_QUERY,
+                    "invalid_query",
+                    message=msg,
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 
@@ -158,22 +244,56 @@ class RAGRetrievalService:
             effective_filters.tenant_id if effective_filters is not None else None
         )
 
-        adapter = self.resolve_embedding_adapter()
-        if adapter is None:
+        try:
+            adapter = self.resolve_embedding_adapter()
+        except EmbeddingConfigurationError as exc:
+            msg = _scrub_secret_text(str(exc))[:256]
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.UNCONFIGURED,
+                diagnostic_code="embedding_configuration_error",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
                 result_count=0,
                 results=[],
-                error_message="Embedding adapter is not configured",
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.UNCONFIGURED,
+                    "embedding_configuration_error",
+                    message=msg,
+                ),
+                error_message=msg,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+
+        if adapter is None:
+            msg = "Embedding adapter is not configured"
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.UNCONFIGURED,
+                diagnostic_code="embedding_unconfigured",
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.UNCONFIGURED,
+                    "embedding_unconfigured",
+                    message=msg,
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 
         if adapter.vector_size != self._collection_config.vector_size:
+            msg = (
+                f"Embedding dimension {adapter.vector_size} does not match "
+                f"collection dimension {self._collection_config.vector_size}"
+            )
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.ERROR,
+                diagnostic_code="embedding_dimension_mismatch",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
@@ -181,19 +301,23 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=(
-                    f"Embedding dimension {adapter.vector_size} does not match "
-                    f"collection dimension {self._collection_config.vector_size}"
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.ERROR,
+                    "embedding_dimension_mismatch",
+                    message=msg,
                 ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
 
+        is_ollama = adapter.provider_id == "local_ollama"
         try:
             embed_resp = await adapter.embed_texts(
                 [request.query],
                 timeout_seconds=request.timeout_seconds,
             )
-            chunks = await self._store.search_chunks(
+            raw_chunks = await self._store.search_chunks(
                 self._collection_config,
                 embed_resp.vectors[0],
                 top_k=effective_top_k,
@@ -201,31 +325,59 @@ class RAGRetrievalService:
                 filters=effective_filters,
                 timeout_seconds=request.timeout_seconds,
             )
-            if resolved_tenant is not None:
-                for chunk in chunks:
-                    if chunk.tenant_id != resolved_tenant:
-                        raise KnowledgeValidationError(
-                            "Retrieved chunk violated tenant isolation boundary"
-                        )
+            deduped_chunks: List[RAGRetrievedChunk] = []
+            seen_chunk_ids: set[str] = set()
+            for chunk in raw_chunks:
+                if resolved_tenant is not None and chunk.tenant_id != resolved_tenant:
+                    raise KnowledgeValidationError(
+                        "Retrieved chunk violated tenant isolation boundary"
+                    )
+                if chunk.chunk_id in seen_chunk_ids:
+                    continue
+                seen_chunk_ids.add(chunk.chunk_id)
+                deduped_chunks.append(chunk)
+
+            domain_counts: Dict[str, int] = {}
+            for chunk in deduped_chunks:
+                d_val = chunk.domain.value
+                domain_counts[d_val] = domain_counts.get(d_val, 0) + 1
+
             status_val = (
                 RAGRetrievalStatusEnum.SUCCESS
-                if chunks
+                if deduped_chunks
                 else RAGRetrievalStatusEnum.EMPTY
             )
+            diag_code = "ok" if deduped_chunks else "empty_retrieval"
             return RAGRetrievalResult(
                 status=status_val,
+                diagnostic_code=diag_code,
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
-                result_count=len(chunks),
-                results=chunks,
+                result_count=len(deduped_chunks),
+                results=deduped_chunks,
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
+                requested_domains=requested_domains,
+                domain_counts=domain_counts,
+                per_domain_diagnostics=_domain_diags(
+                    status_val,
+                    diag_code,
+                    counts=domain_counts,
+                    message=(
+                        "No matching chunks returned"
+                        if status_val == RAGRetrievalStatusEnum.EMPTY
+                        else None
+                    ),
+                ),
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
-        except (EmbeddingTimeoutError, KnowledgeStorageTimeoutError) as exc:
+        except EmbeddingTimeoutError as exc:
+            code = "ollama_timeout" if is_ollama else "embedding_timeout"
+            msg = _scrub_secret_text(str(exc))[:256] or "Embedding generation timed out"
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.TIMEOUT,
+                diagnostic_code=code,
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
@@ -233,12 +385,35 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=_scrub_secret_text(str(exc))[:256] or "Knowledge retrieval timed out",
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(RAGRetrievalStatusEnum.TIMEOUT, code, message=msg),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
-        except (EmbeddingUnavailableError, KnowledgeStorageUnavailableError) as exc:
+        except KnowledgeStorageTimeoutError as exc:
+            msg = _scrub_secret_text(str(exc))[:256] or "Qdrant retrieval timed out"
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.TIMEOUT,
+                diagnostic_code="qdrant_timeout",
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.TIMEOUT, "qdrant_timeout", message=msg
+                ),
+                error_message=msg,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+        except EmbeddingModelUnavailableError as exc:
+            msg = _scrub_secret_text(str(exc))[:256] or "Configured embedding model unavailable"
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.UNAVAILABLE,
+                diagnostic_code="embedding_model_unavailable",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
@@ -246,12 +421,19 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=_scrub_secret_text(str(exc))[:256] or "Knowledge retrieval service unavailable",
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.UNAVAILABLE, "embedding_model_unavailable", message=msg
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
-        except (EmbeddingDimensionMismatchError, KnowledgeValidationError) as exc:
+        except EmbeddingUnavailableError as exc:
+            code = "ollama_unavailable" if is_ollama else "embedding_unavailable"
+            msg = _scrub_secret_text(str(exc))[:256] or "Embedding provider unavailable"
             return RAGRetrievalResult(
-                status=RAGRetrievalStatusEnum.ERROR,
+                status=RAGRetrievalStatusEnum.UNAVAILABLE,
+                diagnostic_code=code,
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
@@ -259,12 +441,75 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=_scrub_secret_text(str(exc))[:256] or type(exc).__name__,
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.UNAVAILABLE, code, message=msg
+                ),
+                error_message=msg,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+        except KnowledgeStorageUnavailableError as exc:
+            msg = _scrub_secret_text(str(exc))[:256] or "Qdrant service unavailable"
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.UNAVAILABLE,
+                diagnostic_code="qdrant_unavailable",
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.UNAVAILABLE, "qdrant_unavailable", message=msg
+                ),
+                error_message=msg,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+        except EmbeddingDimensionMismatchError as exc:
+            msg = _scrub_secret_text(str(exc))[:256] or type(exc).__name__
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.ERROR,
+                diagnostic_code="embedding_dimension_mismatch",
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.ERROR, "embedding_dimension_mismatch", message=msg
+                ),
+                error_message=msg,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+        except KnowledgeValidationError as exc:
+            msg = _scrub_secret_text(str(exc))[:256] or type(exc).__name__
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.ERROR,
+                diagnostic_code="malformed_stored_data",
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                embedding_provider=adapter.provider_id,
+                embedding_model=adapter.model_name,
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.ERROR, "malformed_stored_data", message=msg
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
         except Exception as exc:
+            msg = f"Knowledge retrieval failed ({type(exc).__name__})"
             return RAGRetrievalResult(
                 status=RAGRetrievalStatusEnum.ERROR,
+                diagnostic_code="internal_server_error",
                 collection_name=self._collection_config.collection_name,
                 query_length=len(request.query),
                 top_k_requested=effective_top_k,
@@ -272,6 +517,10 @@ class RAGRetrievalService:
                 results=[],
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
-                error_message=f"Knowledge retrieval failed ({type(exc).__name__})",
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.ERROR, "internal_server_error", message=msg
+                ),
+                error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )

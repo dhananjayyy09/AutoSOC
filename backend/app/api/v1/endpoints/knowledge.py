@@ -33,6 +33,7 @@ from app.auth.rbac import (
     READ_ACCESS_ROLES,
     AuthenticatedPrincipal,
 )
+from app.core.config import settings as app_settings
 from app.core.logging import sanitize_log_text
 from app.core.rate_limit import require_rate_limited_roles
 from app.events.query_contract import MAX_SEARCH_LENGTH, SortOrderEnum
@@ -62,6 +63,7 @@ _ALLOWED_STATUS_QUERY_KEYS = frozenset({"collection_name"})
 _ALLOWED_DOCUMENTS_QUERY_KEYS = frozenset(
     {
         "domain",
+        "domains",
         "source_id",
         "tenant_id",
         "mitre_technique",
@@ -139,19 +141,21 @@ def _normalize_sort_by(raw: str) -> str:
     return cleaned
 
 
+def get_knowledge_service() -> ReadOnlyKnowledgeService:
+    """FastAPI dependency returning a settings-bound ReadOnlyKnowledgeService."""
+    return ReadOnlyKnowledgeService(settings=app_settings)
+
+
 def build_unmounted_knowledge_router(
     *,
     service_provider: Optional[Callable[[], ReadOnlyKnowledgeService]] = None,
 ) -> APIRouter:
     """
-    Construct the unmounted canonical `/api/v1/knowledge/*` APIRouter with Bearer RBAC,
+    Construct the canonical `/api/v1/knowledge/*` APIRouter with Bearer RBAC,
     rate limiting, Qdrant read-only diagnostics, and bounded RAG retrieval.
     """
     router = APIRouter()
-    default_service = ReadOnlyKnowledgeService()
-
-    def _get_service() -> ReadOnlyKnowledgeService:
-        return service_provider() if service_provider is not None else default_service
+    dep_service = service_provider if service_provider is not None else get_knowledge_service
 
     require_read_principal = require_rate_limited_roles(*READ_ACCESS_ROLES)
     require_analyst_principal = require_rate_limited_roles(*ANALYST_OR_HIGHER_ROLES)
@@ -165,7 +169,7 @@ def build_unmounted_knowledge_router(
     async def get_knowledge_status(
         request: Request,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyKnowledgeService = Depends(_get_service),
+        service: ReadOnlyKnowledgeService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, _ALLOWED_STATUS_QUERY_KEYS)
         if rejected is not None:
@@ -194,25 +198,31 @@ def build_unmounted_knowledge_router(
     async def list_knowledge_documents(
         request: Request,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyKnowledgeService = Depends(_get_service),
+        service: ReadOnlyKnowledgeService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, _ALLOWED_DOCUMENTS_QUERY_KEYS)
         if rejected is not None:
             return rejected
 
         errors: List[Dict[str, str]] = []
+        has_domain_error = False
         limit_val, offset_val, page_errors = parse_pagination_params(request)
         errors.extend(page_errors)
 
         qp = request.query_params
+        has_domain_key = "domain" in qp
+        has_domains_key = "domains" in qp
+
         raw_domain, err = parse_bounded_query_str(qp.get("domain"), field="domain", max_length=64)
         if err:
             errors.append(err)
+            has_domain_error = True
         domain_enum: Optional[KnowledgeDomainEnum] = None
         if raw_domain is not None:
             try:
                 domain_enum = KnowledgeDomainEnum(raw_domain.lower())
             except ValueError:
+                has_domain_error = True
                 errors.append(
                     {
                         "field": "query -> domain",
@@ -220,6 +230,110 @@ def build_unmounted_knowledge_router(
                         "type": "value_error",
                     }
                 )
+        elif has_domain_key:
+            has_domain_error = True
+            errors.append(
+                {
+                    "field": "query -> domain",
+                    "message": "domain query parameter must not be blank",
+                    "type": "value_error",
+                }
+            )
+
+        domains_list: Optional[List[KnowledgeDomainEnum]] = None
+        if has_domains_key:
+            raw_domains_entries = qp.getlist("domains")
+            raw_tokens: List[str] = []
+            blank_segment = False
+            bad_char_segment = False
+            for raw_entry in raw_domains_entries:
+                if has_unsafe_control_chars(raw_entry):
+                    bad_char_segment = True
+                    break
+                parts = raw_entry.split(",")
+                for part in parts:
+                    cleaned_part = part.strip().lower()
+                    if not cleaned_part:
+                        blank_segment = True
+                    else:
+                        raw_tokens.append(cleaned_part)
+            if bad_char_segment:
+                has_domain_error = True
+                errors.append(
+                    {
+                        "field": "query -> domains",
+                        "message": "domains contains disallowed control characters",
+                        "type": "value_error",
+                    }
+                )
+            elif blank_segment or not raw_tokens:
+                has_domain_error = True
+                errors.append(
+                    {
+                        "field": "query -> domains",
+                        "message": "domains must not be empty or contain blank items",
+                        "type": "value_error",
+                    }
+                )
+            elif len(raw_tokens) > len(KnowledgeDomainEnum):
+                has_domain_error = True
+                errors.append(
+                    {
+                        "field": "query -> domains",
+                        "message": f"domains cannot contain more than {len(KnowledgeDomainEnum)} items",
+                        "type": "value_error",
+                    }
+                )
+            else:
+                parsed_domains: List[KnowledgeDomainEnum] = []
+                seen_domains: set[KnowledgeDomainEnum] = set()
+                for tok in raw_tokens:
+                    if len(tok) > 64:
+                        has_domain_error = True
+                        errors.append(
+                            {
+                                "field": "query -> domains",
+                                "message": "domains token exceeds maximum length",
+                                "type": "value_error",
+                            }
+                        )
+                        break
+                    try:
+                        d_enum = KnowledgeDomainEnum(tok)
+                    except ValueError:
+                        has_domain_error = True
+                        errors.append(
+                            {
+                                "field": "query -> domains",
+                                "message": f"Unsupported knowledge domain '{tok}' in domains",
+                                "type": "value_error",
+                            }
+                        )
+                        break
+                    if d_enum in seen_domains:
+                        has_domain_error = True
+                        errors.append(
+                            {
+                                "field": "query -> domains",
+                                "message": f"Duplicate knowledge domain '{d_enum.value}' in domains",
+                                "type": "value_error",
+                            }
+                        )
+                        break
+                    seen_domains.add(d_enum)
+                    parsed_domains.append(d_enum)
+                if len(parsed_domains) == len(raw_tokens):
+                    domains_list = sorted(parsed_domains, key=lambda d: d.value)
+
+        if has_domain_key and has_domains_key:
+            has_domain_error = True
+            errors.append(
+                {
+                    "field": "query -> domains",
+                    "message": "Specify either 'domain' or 'domains', not both",
+                    "type": "value_error",
+                }
+            )
 
         source_val, err = parse_bounded_query_str(
             qp.get("source_id"),
@@ -308,25 +422,39 @@ def build_unmounted_knowledge_router(
                 )
 
         if errors:
-            return validation_errors_json_response(request, errors)
+            resp = validation_errors_json_response(request, errors)
+            if has_domain_error:
+                import json as _json
+
+                payload_data = _json.loads(resp.body.decode("utf-8"))
+                payload_data["error_code"] = "invalid_domain_filter"
+                return JSONResponse(
+                    status_code=resp.status_code,
+                    content=payload_data,
+                    headers=dict(resp.headers),
+                )
+            return resp
 
         try:
-            return await service.list_documents(
-                domain=domain_enum,
-                source_id=source_val,
-                tenant_id=tenant_val,
-                mitre_technique=tech_val,
-                mitre_tactic=tactic_val,
-                ioc_ref=ioc_ref_val,
-                search=search_val,
-                exclude_expired=bool(ex_exp),
-                exclude_revoked=bool(ex_rev),
-                exclude_untrusted=bool(ex_untrusted),
-                sort_by=sort_by_val or "collected_at",
-                sort_order=sort_order_enum,
-                limit=limit_val,
-                offset=offset_val,
-            )
+            list_kwargs: Dict[str, Any] = {
+                "domain": domain_enum,
+                "source_id": source_val,
+                "tenant_id": tenant_val,
+                "mitre_technique": tech_val,
+                "mitre_tactic": tactic_val,
+                "ioc_ref": ioc_ref_val,
+                "search": search_val,
+                "exclude_expired": bool(ex_exp),
+                "exclude_revoked": bool(ex_rev),
+                "exclude_untrusted": bool(ex_untrusted),
+                "sort_by": sort_by_val or "collected_at",
+                "sort_order": sort_order_enum,
+                "limit": limit_val,
+                "offset": offset_val,
+            }
+            if domains_list is not None:
+                list_kwargs["domains"] = domains_list
+            return await service.list_documents(**list_kwargs)
         except Exception as exc:
             return map_service_exception_response(request, exc, context="knowledge.documents.list")
 
@@ -340,7 +468,7 @@ def build_unmounted_knowledge_router(
         request: Request,
         document_id: str,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyKnowledgeService = Depends(_get_service),
+        service: ReadOnlyKnowledgeService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_QUERY_KEYS)
         if rejected is not None:
@@ -391,7 +519,7 @@ def build_unmounted_knowledge_router(
         request: Request,
         payload: RAGQueryRequest,
         _principal: AuthenticatedPrincipal = Depends(require_analyst_principal),
-        service: ReadOnlyKnowledgeService = Depends(_get_service),
+        service: ReadOnlyKnowledgeService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, frozenset())
         if rejected is not None:
@@ -408,6 +536,18 @@ def build_unmounted_knowledge_router(
                     field="auth -> tenant_id",
                     message=str(exc),
                 )
+
+        if (
+            principal_tenant is not None
+            and payload.filters is not None
+            and payload.filters.tenant_id is not None
+            and payload.filters.tenant_id != principal_tenant
+        ):
+            return single_validation_error_response(
+                request,
+                field="body -> filters -> tenant_id",
+                message="Filter tenant_id conflicts with authenticated principal tenant boundary",
+            )
 
         try:
             result = await service.retrieve_chunks(payload, tenant_id=principal_tenant)
@@ -426,7 +566,7 @@ def build_unmounted_knowledge_router(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 content={
                     "detail": sanitize_log_text(result.error_message or "Knowledge retrieval timed out", max_length=200),
-                    "error_code": "dependency_timeout",
+                    "error_code": result.diagnostic_code or "dependency_timeout",
                 },
                 headers=headers,
             )
@@ -439,14 +579,15 @@ def build_unmounted_knowledge_router(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={
                     "detail": sanitize_log_text(result.error_message or "Knowledge retrieval unavailable", max_length=200),
-                    "error_code": "service_unavailable",
+                    "error_code": result.diagnostic_code or "service_unavailable",
                 },
                 headers=headers,
             )
         if result.status == RAGRetrievalStatusEnum.ERROR:
             msg_lower = (result.error_message or "").lower()
-            is_dim_mismatch = "dimension" in msg_lower and (
-                "mismatch" in msg_lower or "does not match" in msg_lower
+            is_dim_mismatch = result.diagnostic_code == "embedding_dimension_mismatch" or (
+                "dimension" in msg_lower
+                and ("mismatch" in msg_lower or "does not match" in msg_lower)
             )
             if is_dim_mismatch:
                 return JSONResponse(
@@ -461,7 +602,7 @@ def build_unmounted_knowledge_router(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={
                     "detail": "Malformed or policy-rejected stored knowledge payload",
-                    "error_code": "malformed_stored_data",
+                    "error_code": result.diagnostic_code or "malformed_stored_data",
                 },
                 headers=headers,
             )
@@ -470,7 +611,12 @@ def build_unmounted_knowledge_router(
     return router
 
 
+router = build_unmounted_knowledge_router()
+
+
 __all__ = [
     "KNOWLEDGE_READ_ONLY_ROUTER_PREFIX",
     "build_unmounted_knowledge_router",
+    "get_knowledge_service",
+    "router",
 ]

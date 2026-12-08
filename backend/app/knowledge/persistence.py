@@ -481,6 +481,62 @@ def build_knowledge_persistence_records(
     return doc_rec, chunk_recs
 
 
+def _resolve_requested_domains(
+    domain: Optional[KnowledgeDomainEnum],
+    domains: Optional[Sequence[KnowledgeDomainEnum]],
+) -> Optional[List[KnowledgeDomainEnum]]:
+    """Validate single-domain vs multi-domain precedence and normalize deterministically."""
+    if domain is not None and domains is not None:
+        raise PersistenceValidationError("Specify either 'domain' or 'domains', not both")
+    if domains is not None:
+        if isinstance(domains, (str, bytes, dict)):
+            raise PersistenceValidationError("domains must be a non-empty sequence of knowledge domains")
+        raw_seq = list(domains)
+        if not raw_seq:
+            raise PersistenceValidationError(
+                "domains must not be empty; omit domains or supply at least one domain"
+            )
+        if len(raw_seq) > len(KnowledgeDomainEnum):
+            raise PersistenceValidationError(
+                f"domains cannot contain more than {len(KnowledgeDomainEnum)} entries"
+            )
+        parsed: List[KnowledgeDomainEnum] = []
+        seen: set[KnowledgeDomainEnum] = set()
+        for item in raw_seq:
+            if isinstance(item, KnowledgeDomainEnum):
+                enum_val = item
+            elif isinstance(item, str):
+                cleaned = item.strip().lower()
+                if not cleaned or has_unsafe_control_chars(item):
+                    raise PersistenceValidationError("domains item must be a valid knowledge domain")
+                try:
+                    enum_val = KnowledgeDomainEnum(cleaned)
+                except ValueError as exc:
+                    raise PersistenceValidationError(
+                        f"Unsupported knowledge domain '{cleaned}' in domains"
+                    ) from exc
+            else:
+                raise PersistenceValidationError("domains items must be valid knowledge domains")
+            if enum_val in seen:
+                raise PersistenceValidationError(
+                    f"Duplicate knowledge domain '{enum_val.value}' in domains"
+                )
+            seen.add(enum_val)
+            parsed.append(enum_val)
+        return sorted(parsed, key=lambda d: d.value)
+    if domain is not None:
+        if isinstance(domain, KnowledgeDomainEnum):
+            return [domain]
+        if isinstance(domain, str):
+            cleaned = domain.strip().lower()
+            try:
+                return [KnowledgeDomainEnum(cleaned)]
+            except ValueError as exc:
+                raise PersistenceValidationError(f"Unsupported knowledge domain '{cleaned}'") from exc
+        raise PersistenceValidationError("domain must be a valid KnowledgeDomainEnum")
+    return None
+
+
 class KnowledgePersistenceRepositoryProtocol(Protocol):
     """Repository boundary for `knowledge_documents` & `knowledge_document_chunks`."""
 
@@ -505,6 +561,7 @@ class KnowledgePersistenceRepositoryProtocol(Protocol):
         self,
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
+        domains: Optional[Sequence[KnowledgeDomainEnum]] = None,
         source_id: Optional[str] = None,
         tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
@@ -714,6 +771,7 @@ class PostgresKnowledgePersistenceRepository:
         self,
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
+        domains: Optional[Sequence[KnowledgeDomainEnum]] = None,
         source_id: Optional[str] = None,
         tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
@@ -751,6 +809,7 @@ class PostgresKnowledgePersistenceRepository:
         bounded_offset = max(0, min(int(offset), MAX_QUERY_OFFSET))
         clauses = ["1 = 1"]
         params: Dict[str, Any] = {"limit": bounded_limit, "offset": bounded_offset}
+        req_domains = _resolve_requested_domains(domain, domains)
         if document_ids is not None:
             validated_ids: List[str] = []
             seen_ids = set()
@@ -771,9 +830,17 @@ class PostgresKnowledgePersistenceRepository:
                 placeholders.append(f":{pname}")
                 params[pname] = uid
             clauses.append(f"document_id IN ({', '.join(placeholders)})")
-        if domain is not None:
-            clauses.append("domain = :domain")
-            params["domain"] = domain.value
+        if req_domains is not None:
+            if len(req_domains) == 1:
+                clauses.append("domain = :domain")
+                params["domain"] = req_domains[0].value
+            else:
+                dom_placeholders: List[str] = []
+                for idx, d_enum in enumerate(req_domains):
+                    pname = f"domain_{idx}"
+                    dom_placeholders.append(f":{pname}")
+                    params[pname] = d_enum.value
+                clauses.append(f"domain IN ({', '.join(dom_placeholders)})")
         if source_id is not None:
             clauses.append("source_id = :source_id")
             params["source_id"] = source_id.strip().lower()
@@ -1000,6 +1067,7 @@ class InMemoryKnowledgePersistenceRepository:
         self,
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
+        domains: Optional[Sequence[KnowledgeDomainEnum]] = None,
         source_id: Optional[str] = None,
         tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
@@ -1031,6 +1099,8 @@ class InMemoryKnowledgePersistenceRepository:
         norm_tac = normalize_mitre_tactic_id(mitre_tactic) if mitre_tactic else None
         norm_ioc = ioc_ref.strip().lower() if ioc_ref else None
         norm_search = search.strip().lower() if search else None
+        req_domains = _resolve_requested_domains(domain, domains)
+        allowed_domains = set(req_domains) if req_domains is not None else None
 
         filtered: List[KnowledgeDocumentPersistenceRecord] = []
         for doc in self.documents.values():
@@ -1038,7 +1108,7 @@ class InMemoryKnowledgePersistenceRepository:
                 continue
             if norm_tenant is not None and doc.tenant_id != norm_tenant:
                 continue
-            if domain is not None and doc.domain != domain:
+            if allowed_domains is not None and doc.domain not in allowed_domains:
                 continue
             if norm_src is not None and doc.source_id != norm_src:
                 continue
@@ -1457,6 +1527,8 @@ class KnowledgeDocumentListResponse(BaseModel):
     truncated: bool = False
     diagnostic_code: Optional[str] = None
     diagnostic_message: Optional[str] = None
+    requested_domains: List[KnowledgeDomainEnum] = Field(default_factory=list)
+    domain_counts: Dict[str, int] = Field(default_factory=dict)
 
 
 class ReadOnlyKnowledgeService:
@@ -1603,14 +1675,21 @@ class ReadOnlyKnowledgeService:
             settings_obj=self._settings,
             enabled=self.rag_enabled,
         )
+        overview_updates: Dict[str, Any] = {
+            "embedding_model": compat.model_name or None,
+            "embedding_status": compat.status.value,
+            "embedding_diagnostic_code": compat.diagnostic_code,
+            "embedding_dimension": compat.configured_dimension,
+        }
         if compat.provider_id and not overview.embedding_provider:
-            overview = overview.model_copy(update={"embedding_provider": compat.provider_id})
-        return overview
+            overview_updates["embedding_provider"] = compat.provider_id
+        return overview.model_copy(update=overview_updates)
 
     async def list_documents(
         self,
         *,
         domain: Optional[KnowledgeDomainEnum] = None,
+        domains: Optional[Sequence[KnowledgeDomainEnum]] = None,
         source_id: Optional[str] = None,
         tenant_id: Optional[str] = None,
         mitre_technique: Optional[str] = None,
@@ -1632,6 +1711,7 @@ class ReadOnlyKnowledgeService:
         if sort_by not in ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS:
             raise PersistenceValidationError(f"Unsupported sort_by field: {sort_by}")
 
+        req_domains = _resolve_requested_domains(domain, domains)
         norm_tenant = self._resolve_scoped_tenant(tenant_id)
         bounded_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
         bounded_offset = max(0, min(int(offset), MAX_QUERY_OFFSET))
@@ -1649,6 +1729,7 @@ class ReadOnlyKnowledgeService:
                     raise PersistenceValidationError("ioc_ref must not exceed 256 characters")
                 norm_ioc = cleaned_ioc.lower()
 
+        requested_domains_out = list(req_domains) if req_domains is not None else []
         if self._repository is not None:
             repo_supports_tags = bool(getattr(self._repository, "supports_chunk_tag_filters", False))
             needs_tag_lookup = bool(norm_tech or norm_tac or norm_ioc)
@@ -1664,7 +1745,7 @@ class ReadOnlyKnowledgeService:
                     collection_version=str(getattr(self._settings, "KNOWLEDGE_COLLECTION_VERSION", "1.0.0")),
                 )
                 rag_filter = RAGMetadataFilter(
-                    domain=domain,
+                    domains=list(req_domains) if req_domains is not None else None,
                     source_id=norm_src,
                     tenant_id=norm_tenant,
                     mitre_technique=norm_tech,
@@ -1711,10 +1792,12 @@ class ReadOnlyKnowledgeService:
                             if (scroll_diag and scroll_diag.truncated)
                             else None
                         ),
+                        requested_domains=requested_domains_out,
+                        domain_counts={},
                     )
 
             repo_kwargs: Dict[str, Any] = {
-                "domain": domain,
+                "domain": req_domains[0] if (req_domains is not None and len(req_domains) == 1) else None,
                 "source_id": source_id,
                 "mitre_technique": norm_tech,
                 "mitre_tactic": norm_tac,
@@ -1729,10 +1812,13 @@ class ReadOnlyKnowledgeService:
                 "limit": bounded_limit,
                 "offset": bounded_offset,
             }
+            if req_domains is not None and len(req_domains) > 1:
+                repo_kwargs["domains"] = req_domains
             if norm_tenant is not None:
                 repo_kwargs["tenant_id"] = norm_tenant
             records, total = await self._repository.list_documents(**repo_kwargs)
             dtos: List[KnowledgeDocumentReadDTO] = []
+            domain_counts: Dict[str, int] = {}
             for rec in records:
                 if norm_tenant is not None and rec.tenant_id != norm_tenant:
                     raise PersistenceValidationError(
@@ -1759,6 +1845,7 @@ class ReadOnlyKnowledgeService:
                             "tags": dto.tags or list(q_tags["tags"]),
                         }
                     )
+                domain_counts[dto.domain.value] = domain_counts.get(dto.domain.value, 0) + 1
                 dtos.append(dto)
             return KnowledgeDocumentListResponse(
                 items=dtos,
@@ -1778,15 +1865,18 @@ class ReadOnlyKnowledgeService:
                     if (scroll_diag and scroll_diag.truncated)
                     else None
                 ),
+                requested_domains=requested_domains_out,
+                domain_counts=domain_counts,
             )
 
         norm_search = search.strip().lower()[:MAX_SEARCH_LENGTH] if search else None
+        allowed_domains = set(req_domains) if req_domains is not None else None
 
         filtered: List[KnowledgeDocumentReadDTO] = []
         for doc in self._in_memory_docs.values():
             if norm_tenant is not None and doc.tenant_id != norm_tenant:
                 continue
-            if domain is not None and doc.domain != domain:
+            if allowed_domains is not None and doc.domain not in allowed_domains:
                 continue
             if norm_src is not None and doc.source_id != norm_src:
                 continue
@@ -1814,6 +1904,9 @@ class ReadOnlyKnowledgeService:
 
         total = len(filtered)
         page = filtered[bounded_offset : bounded_offset + bounded_limit]
+        domain_counts_mem: Dict[str, int] = {}
+        for doc in page:
+            domain_counts_mem[doc.domain.value] = domain_counts_mem.get(doc.domain.value, 0) + 1
         return KnowledgeDocumentListResponse(
             items=page,
             count=len(page),
@@ -1821,6 +1914,8 @@ class ReadOnlyKnowledgeService:
             limit=bounded_limit,
             offset=bounded_offset,
             has_more=(bounded_offset + len(page)) < total,
+            requested_domains=requested_domains_out,
+            domain_counts=domain_counts_mem,
         )
 
     async def get_document_detail(

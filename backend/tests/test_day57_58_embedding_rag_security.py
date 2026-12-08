@@ -441,8 +441,8 @@ def test_day57_embedding_compatibility_unavailable_timeout_malformed_and_mismatc
         malformed_payloads: List[Any] = [
             ["not_a_dict"],
             {"model": "all-minilm"},
-            {"embedding": "not_a_list"},
-            {"embedding": [True] + [0.1] * 383},
+            {"embeddings": "not_a_list"},
+            {"embeddings": [[True] + [0.1] * 383]},
         ]
         adapter = LocalOllamaEmbeddingAdapter(
             base_url="http://127.0.0.1:11434",
@@ -457,7 +457,7 @@ def test_day57_embedding_compatibility_unavailable_timeout_malformed_and_mismatc
                     await adapter.embed_texts(["test probe"])
 
         # Raw JSON NaN/Infinity or HTML non-JSON from endpoint
-        for raw_text in ('{"embedding": [NaN]}', "<html>502 Bad Gateway</html>"):
+        for raw_text in ('{"embeddings": [[NaN]]}', "<html>502 Bad Gateway</html>"):
             with _patch_httpx_mock_transport(
                 lambda _req, txt=raw_text: httpx.Response(200, text=txt)
             ):
@@ -466,7 +466,7 @@ def test_day57_embedding_compatibility_unavailable_timeout_malformed_and_mismatc
 
         # 8. Wrong returned vector dimensionality (768 vs expected 384) -> DIMENSION_MISMATCH
         with _patch_httpx_mock_transport(
-            lambda _req: httpx.Response(200, json={"embedding": [0.1] * 768})
+            lambda _req: httpx.Response(200, json={"embeddings": [[0.1] * 768]})
         ):
             rep_dim = await inspect_embedding_compatibility(settings_obj=s_ollama, probe_live=True)
         assert rep_dim.status == EmbeddingCompatibilityStatusEnum.DIMENSION_MISMATCH
@@ -475,7 +475,7 @@ def test_day57_embedding_compatibility_unavailable_timeout_malformed_and_mismatc
 
         # 9. Valid local Ollama probe -> COMPATIBLE with verified_via_live_probe=True
         with _patch_httpx_mock_transport(
-            lambda _req: httpx.Response(200, json={"embedding": [0.05] * 384})
+            lambda _req: httpx.Response(200, json={"embeddings": [[0.05] * 384]})
         ):
             rep_ok = await inspect_embedding_compatibility(settings_obj=s_ollama, probe_live=True)
         assert rep_ok.status == EmbeddingCompatibilityStatusEnum.COMPATIBLE
@@ -967,8 +967,12 @@ def test_day58_query_input_security_matrix_and_req_output_004(
 
     with pytest.raises(ValidationError):
         RAGQueryRequest(query="T1059", unexpected_extra="blocked")  # type: ignore[call-arg]
+    multi_dom = RAGMetadataFilter(domains=["threat_playbook", "mitre_attack"])
+    assert [d.value for d in multi_dom.effective_domains()] == ["mitre_attack", "threat_playbook"]
     with pytest.raises(ValidationError):
-        RAGMetadataFilter(domains=["threat_playbook"])  # type: ignore[call-arg]
+        RAGMetadataFilter(domains=[])
+    with pytest.raises(ValidationError):
+        RAGMetadataFilter(domain=KnowledgeDomainEnum.MITRE_ATTACK, domains=["threat_playbook"])
     ioc_filter = RAGMetadataFilter(ioc_ref="  203.0.113.10  ")
     assert ioc_filter.ioc_ref == "203.0.113.10"
     for bad_ioc_ref in ("203.0.113.10\u202e", "203.0.113.10\n", "a" * 257):
@@ -1186,6 +1190,11 @@ def test_day58_provenance_grounding_and_readonly_no_llm_guarantee() -> None:
                 "results",
                 "embedding_provider",
                 "embedding_model",
+                "diagnostic_code",
+                "requested_domains",
+                "domain_counts",
+                "per_domain_diagnostics",
+                "truncated",
                 "error_message",
                 "duration_ms",
                 "schema_version",

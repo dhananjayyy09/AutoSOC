@@ -16,7 +16,7 @@ from enum import Enum
 import hashlib
 import math
 import re
-from typing import Any, Dict, FrozenSet, List, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Dict, FrozenSet, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -96,6 +96,10 @@ class EmbeddingTimeoutError(EmbeddingError):
 
 class EmbeddingUnavailableError(EmbeddingError):
     """Raised when an embedding service is unreachable or returns malformed payloads."""
+
+
+class EmbeddingModelUnavailableError(EmbeddingUnavailableError):
+    """Raised when the configured embedding model is missing or not loaded on the provider."""
 
 
 class KnowledgeDomainEnum(str, Enum):
@@ -626,6 +630,7 @@ class RAGMetadataFilter(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     domain: Optional[KnowledgeDomainEnum] = None
+    domains: Optional[List[KnowledgeDomainEnum]] = Field(default=None, max_length=6)
     source_id: Optional[str] = Field(default=None, max_length=64)
     tenant_id: Optional[str] = Field(default=None, max_length=64)
     document_id: Optional[str] = Field(default=None, max_length=64)
@@ -707,6 +712,56 @@ class RAGMetadataFilter(BaseModel):
                 "ioc_type filter must be one of ip, domain, url, file_hash, cve, or email"
             )
         return cleaned
+
+    @field_validator("domains", mode="before")
+    @classmethod
+    def _validate_domains(cls, value: Any) -> Optional[List[KnowledgeDomainEnum]]:
+        if value is None:
+            return None
+        if isinstance(value, (str, bytes, dict)) or not isinstance(value, (list, tuple)):
+            raise ValueError("domains must be a non-empty list of valid knowledge domains")
+        if len(value) == 0:
+            raise ValueError("domains must not be empty; omit domains or provide at least one domain")
+        if len(value) > len(KnowledgeDomainEnum):
+            raise ValueError(
+                f"domains cannot contain more than {len(KnowledgeDomainEnum)} items"
+            )
+        parsed: List[KnowledgeDomainEnum] = []
+        seen: set[KnowledgeDomainEnum] = set()
+        for raw_item in value:
+            if isinstance(raw_item, KnowledgeDomainEnum):
+                enum_val = raw_item
+            elif isinstance(raw_item, str):
+                if _UNSAFE_SINGLELINE_CONTROL_RE.search(raw_item):
+                    raise ValueError("domains item contains unsafe control characters")
+                cleaned = raw_item.strip().lower()
+                if not cleaned:
+                    raise ValueError("domains items must not be empty")
+                try:
+                    enum_val = KnowledgeDomainEnum(cleaned)
+                except ValueError as exc:
+                    raise ValueError(f"Unsupported knowledge domain '{cleaned}' in domains") from exc
+            else:
+                raise ValueError("domains items must be valid knowledge domain strings")
+            if enum_val in seen:
+                raise ValueError(f"Duplicate knowledge domain '{enum_val.value}' in domains")
+            seen.add(enum_val)
+            parsed.append(enum_val)
+        return sorted(parsed, key=lambda d: d.value)
+
+    @model_validator(mode="after")
+    def _validate_domain_precedence(self) -> "RAGMetadataFilter":
+        if self.domain is not None and self.domains is not None:
+            raise ValueError("Specify either 'domain' or 'domains', not both")
+        return self
+
+    def effective_domains(self) -> Tuple[KnowledgeDomainEnum, ...]:
+        """Return deterministically sorted target domains from either `domains` or `domain`."""
+        if self.domains is not None:
+            return tuple(sorted(self.domains, key=lambda d: d.value))
+        if self.domain is not None:
+            return (self.domain,)
+        return ()
 
     @field_validator("verdict")
     @classmethod
@@ -827,6 +882,28 @@ class RAGRetrievedChunk(BaseModel):
         return self
 
 
+class RAGPerDomainDiagnostic(BaseModel):
+    """Sanitized per-domain status breakdown for multi-domain RAG retrieval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    domain: KnowledgeDomainEnum
+    status: RAGRetrievalStatusEnum
+    result_count: int = Field(default=0, ge=0)
+    diagnostic_code: Optional[str] = Field(default=None, max_length=64)
+    message: Optional[str] = Field(default=None, max_length=256)
+    truncated: bool = False
+    collection_name: Optional[str] = None
+    collection_version: str = DEFAULT_COLLECTION_VERSION
+
+    @field_validator("message")
+    @classmethod
+    def _scrub_domain_diag_msg(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return _scrub_secret_text(value)[:256]
+
+
 class RAGRetrievalResult(BaseModel):
     """
     Bounded retrieval result containing strictly source-attributed knowledge evidence.
@@ -843,6 +920,11 @@ class RAGRetrievalResult(BaseModel):
     results: List[RAGRetrievedChunk] = Field(default_factory=list)
     embedding_provider: Optional[str] = None
     embedding_model: Optional[str] = None
+    diagnostic_code: Optional[str] = Field(default=None, max_length=64)
+    requested_domains: List[KnowledgeDomainEnum] = Field(default_factory=list)
+    domain_counts: Dict[str, int] = Field(default_factory=dict)
+    per_domain_diagnostics: List[RAGPerDomainDiagnostic] = Field(default_factory=list)
+    truncated: bool = False
     error_message: Optional[str] = Field(default=None, max_length=256)
     duration_ms: float = Field(default=0.0, ge=0.0)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
@@ -903,6 +985,10 @@ class KnowledgeCollectionsOverview(BaseModel):
     message: str = Field(max_length=256)
     checked_at: str = Field(default_factory=_utc_now_iso)
     embedding_provider: Optional[str] = None
+    embedding_model: Optional[str] = Field(default=None, max_length=128)
+    embedding_status: Optional[str] = Field(default=None, max_length=64)
+    embedding_diagnostic_code: Optional[str] = Field(default=None, max_length=64)
+    embedding_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
 
     @field_validator("message")
     @classmethod

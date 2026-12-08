@@ -188,9 +188,14 @@ def _extract_vector_params(collection_info: Any) -> Tuple[Optional[int], Optiona
 def _build_qdrant_filter(filters: Optional[RAGMetadataFilter]) -> Optional[qm.Filter]:
     effective = filters if filters is not None else RAGMetadataFilter()
     must: List[qm.FieldCondition] = []
-    if effective.domain is not None:
+    target_domains = [d.value for d in effective.effective_domains()]
+    if len(target_domains) == 1:
         must.append(
-            qm.FieldCondition(key="domain", match=qm.MatchValue(value=effective.domain.value))
+            qm.FieldCondition(key="domain", match=qm.MatchValue(value=target_domains[0]))
+        )
+    elif len(target_domains) > 1:
+        must.append(
+            qm.FieldCondition(key="domain", match=qm.MatchAny(any=target_domains))
         )
     if effective.source_id:
         must.append(
@@ -908,6 +913,7 @@ class QdrantKnowledgeStore:
 
         results: List[RAGRetrievedChunk] = []
         doc_seen_tenants: Dict[str, Optional[str]] = {}
+        allowed_domains = set(effective.effective_domains())
         for point in hits or []:
             payload = getattr(point, "payload", None)
             if not isinstance(payload, dict):
@@ -970,7 +976,7 @@ class QdrantKnowledgeStore:
 
             if effective.tenant_id is not None and chunk.tenant_id != effective.tenant_id:
                 continue
-            if effective.domain is not None and chunk.domain != effective.domain:
+            if allowed_domains and chunk.domain not in allowed_domains:
                 continue
             if effective.source_id is not None and chunk.source_id.strip().lower() != effective.source_id:
                 continue
@@ -1005,7 +1011,16 @@ class QdrantKnowledgeStore:
             results.append(chunk)
 
         results.sort(key=lambda c: (-c.score, c.document_id, c.chunk_index, c.chunk_id))
-        return results[:bounded_k]
+        deduped_results: List[RAGRetrievedChunk] = []
+        seen_chunk_ids: Set[str] = set()
+        for chunk in results:
+            if chunk.chunk_id in seen_chunk_ids:
+                continue
+            seen_chunk_ids.add(chunk.chunk_id)
+            deduped_results.append(chunk)
+            if len(deduped_results) >= bounded_k:
+                break
+        return deduped_results
 
     async def scroll_document_metadata_by_filters(
         self,
@@ -1067,6 +1082,7 @@ class QdrantKnowledgeStore:
             diagnostic_code = "qdrant_scroll_complete"
             last_next_offset: Any = None
             norm_ioc = filters.ioc_ref.strip().lower() if filters.ioc_ref else None
+            allowed_domain_values = {d.value for d in filters.effective_domains()}
 
             while scanned < bounded_max and pages_fetched < max_pages:
                 page_limit = min(bounded_page_size, bounded_max - scanned)
@@ -1131,7 +1147,7 @@ class QdrantKnowledgeStore:
 
                     if filters.tenant_id is not None and payload_tenant != filters.tenant_id:
                         continue
-                    if filters.domain is not None and payload.get("domain") != filters.domain.value:
+                    if allowed_domain_values and payload.get("domain") not in allowed_domain_values:
                         continue
                     if filters.source_id and str(payload.get("source_id") or "").strip().lower() != filters.source_id:
                         continue

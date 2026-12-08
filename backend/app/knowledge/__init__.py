@@ -14,6 +14,7 @@ from app.knowledge.contracts import (
     EmbeddingDimensionMismatchError,
     EmbeddingDistanceEnum,
     EmbeddingError,
+    EmbeddingModelUnavailableError,
     EmbeddingRequest,
     EmbeddingResponse,
     EmbeddingTimeoutError,
@@ -38,6 +39,7 @@ from app.knowledge.contracts import (
     KnowledgeValidationError,
     QdrantCollectionConfig,
     RAGMetadataFilter,
+    RAGPerDomainDiagnostic,
     RAGQueryRequest,
     RAGRetrievalResult,
     RAGRetrievalStatusEnum,
@@ -50,6 +52,7 @@ from app.knowledge.contracts import (
     find_forbidden_knowledge_key,
 )
 from app.knowledge.embeddings import (
+    DEFAULT_OLLAMA_EMBEDDING_MODEL,
     DeterministicFixtureEmbeddingAdapter,
     EmbeddingCompatibilityReport,
     EmbeddingCompatibilityStatusEnum,
@@ -57,10 +60,12 @@ from app.knowledge.embeddings import (
     LocalOllamaEmbeddingAdapter,
     OllamaRuntimeReport,
     OllamaRuntimeStatusEnum,
+    SUPPORTED_OLLAMA_API_MODES,
     build_embedding_adapter,
     inspect_embedding_compatibility,
     probe_ollama_runtime,
     validate_embedding_vectors,
+    verify_embedding_lifecycle,
 )
 from app.knowledge.ingestion import KnowledgeIngestionService
 from app.knowledge.persistence import (
@@ -89,6 +94,7 @@ __all__ = [
     "ApprovalGatedKnowledgePersistenceService",
     "DEFAULT_COLLECTION_VERSION",
     "DEFAULT_TENANT_ID",
+    "DEFAULT_OLLAMA_EMBEDDING_MODEL",
     "DeterministicFixtureEmbeddingAdapter",
     "EmbeddingAdapterProtocol",
     "EmbeddingCompatibilityReport",
@@ -97,6 +103,7 @@ __all__ = [
     "EmbeddingDimensionMismatchError",
     "EmbeddingDistanceEnum",
     "EmbeddingError",
+    "EmbeddingModelUnavailableError",
     "EmbeddingRequest",
     "EmbeddingResponse",
     "EmbeddingTimeoutError",
@@ -136,12 +143,14 @@ __all__ = [
     "QdrantCollectionConfig",
     "QdrantKnowledgeStore",
     "RAGMetadataFilter",
+    "RAGPerDomainDiagnostic",
     "RAGQueryRequest",
     "RAGRetrievalResult",
     "RAGRetrievalService",
     "RAGRetrievalStatusEnum",
     "RAGRetrievedChunk",
     "ReadOnlyKnowledgeService",
+    "SUPPORTED_OLLAMA_API_MODES",
     "build_embedding_adapter",
     "build_knowledge_persistence_records",
     "chunk_knowledge_document",
@@ -155,4 +164,5 @@ __all__ = [
     "probe_ollama_runtime",
     "validate_embedding_vectors",
     "verify_chunk_qdrant_payload_consistency",
+    "verify_embedding_lifecycle",
 ]

@@ -348,7 +348,7 @@ def test_day51_embedding_determinism_and_dimension_mismatch() -> None:
         assert ollama.is_deterministic_fixture is False
         bad_dim_resp = MagicMock()
         bad_dim_resp.status_code = 200
-        bad_dim_resp.json.return_value = {"embedding": [0.1] * 768}
+        bad_dim_resp.json.return_value = {"embeddings": [[0.1] * 768]}
         mock_client = MagicMock()
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=None)

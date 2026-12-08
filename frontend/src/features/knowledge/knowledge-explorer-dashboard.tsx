@@ -61,6 +61,7 @@ import type {
   KnowledgeDomain,
   KnowledgeStatusResult,
 } from "@/types"
+import { EmbeddingProviderDiagnosticsPanel } from "./embedding-provider-diagnostics-panel"
 import { KnowledgeDocumentDetailPanel } from "./knowledge-document-detail-panel"
 import { KnowledgeRetrievalPanel } from "./knowledge-retrieval-panel"
 import { KnowledgeStatusPanel } from "./knowledge-status-panel"
@@ -592,6 +593,17 @@ export function KnowledgeExplorerDashboard({
           }}
         />
 
+        <EmbeddingProviderDiagnosticsPanel
+          statusResult={statusResult}
+          isLoading={isLoadingStatus}
+          error={statusError}
+          onRetry={() => {
+            setIsLoadingStatus(true)
+            setStatusError(null)
+            setStatusTick((n) => n + 1)
+          }}
+        />
+
         {effectiveSelectedDocument || requestedDocumentId ? (
           <KnowledgeDocumentDetailPanel
             document={effectiveSelectedDocument}
@@ -869,22 +881,46 @@ export function KnowledgeExplorerDashboard({
               </form>
 
               {documentsError && (
-                <ErrorState
-                  title={
-                    documentsError.httpStatus === 401
-                      ? "Authentication required for knowledge documents"
-                      : documentsError.httpStatus === 403
-                        ? "Access denied viewing knowledge documents"
-                        : "Unable to load knowledge documents"
-                  }
-                  description={documentsError.classified.userMessage}
-                  correlationId={documentsError.classified.correlationId}
-                  onRetry={() => {
-                    setIsLoadingDocuments(true)
-                    setDocumentsError(null)
-                    setDocumentsTick((n) => n + 1)
-                  }}
-                />
+                <div className="space-y-2">
+                  <ErrorState
+                    title="Unable to load knowledge documents"
+                    description={documentsError.classified.userMessage}
+                    correlationId={documentsError.classified.correlationId}
+                    onRetry={
+                      documentsError.httpStatus === 401 ||
+                      documentsError.httpStatus === 403 ||
+                      documentsError.httpStatus === 429
+                        ? undefined
+                        : () => {
+                            setIsLoadingDocuments(true)
+                            setDocumentsError(null)
+                            setDocumentsTick((n) => n + 1)
+                          }
+                    }
+                  />
+                  {(documentsError.httpStatus === 401 ||
+                    documentsError.httpStatus === 403 ||
+                    documentsError.httpStatus === 429) && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {documentsError.httpStatus === 401 && (
+                        <Link
+                          href="/login"
+                          className="inline-flex h-8 items-center rounded-md border border-input bg-background px-3 font-medium text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          Sign In
+                        </Link>
+                      )}
+                      {typeof documentsError.classified.retryAfterSeconds === "number" && (
+                        <Badge variant="outline" className="font-mono text-[10px] text-amber-300">
+                          Retry-After: {documentsError.classified.retryAfterSeconds}s
+                        </Badge>
+                      )}
+                      <span>
+                        Automatic retries disabled for HTTP {documentsError.httpStatus}.
+                      </span>
+                    </div>
+                  )}
+                </div>
               )}
 
               {isLoadingDocuments && !documentsResult && !documentsError && (
@@ -941,7 +977,7 @@ export function KnowledgeExplorerDashboard({
                     </p>
                     <p className="text-muted-foreground">
                       {documentsResult.diagnostic_message ??
-                        "Backend Qdrant metadata fallback truncated at its diagnostic safety cap; refine filters to inspect narrower slices."}
+                        "The backend returned a bounded subset of matching documents at its diagnostic safety cap without scanning the entire collection; refine filters to inspect narrower slices."}
                     </p>
                   </div>
                 </div>

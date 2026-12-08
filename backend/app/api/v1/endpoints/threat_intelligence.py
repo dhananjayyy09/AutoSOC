@@ -26,6 +26,7 @@ from app.api.v1.endpoints._phase3_common import (
     validation_errors_json_response,
 )
 from app.auth.rbac import READ_ACCESS_ROLES, AuthenticatedPrincipal
+from app.core.config import settings as app_settings
 from app.core.rate_limit import require_rate_limited_roles
 from app.events.query_contract import MAX_SEARCH_LENGTH, SortOrderEnum
 from app.events.validation import has_unsafe_control_chars
@@ -111,19 +112,23 @@ def _normalize_sort_order(raw: str) -> SortOrderEnum:
         raise ValueError("Unsupported sort_order; expected asc or desc") from exc
 
 
+def get_threat_intel_catalog_service() -> ReadOnlyThreatIntelCatalogService:
+    """FastAPI dependency returning a settings-bound ReadOnlyThreatIntelCatalogService."""
+    return ReadOnlyThreatIntelCatalogService(settings=app_settings)
+
+
 def build_unmounted_threat_intelligence_router(
     *,
     service_provider: Optional[Callable[[], ReadOnlyThreatIntelCatalogService]] = None,
 ) -> APIRouter:
     """
-    Construct the unmounted canonical `/api/v1/threat-intelligence/*` APIRouter
+    Construct the canonical `/api/v1/threat-intelligence/*` APIRouter
     with Bearer RBAC (`READ_ACCESS_ROLES`), rate limiting, and strict query allowlists.
     """
     router = APIRouter()
-    default_service = ReadOnlyThreatIntelCatalogService()
-
-    def _get_service() -> ReadOnlyThreatIntelCatalogService:
-        return service_provider() if service_provider is not None else default_service
+    dep_service = (
+        service_provider if service_provider is not None else get_threat_intel_catalog_service
+    )
 
     require_read_principal = require_rate_limited_roles(*READ_ACCESS_ROLES)
 
@@ -136,7 +141,7 @@ def build_unmounted_threat_intelligence_router(
     async def list_threat_intel_sources(
         request: Request,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyThreatIntelCatalogService = Depends(_get_service),
+        service: ReadOnlyThreatIntelCatalogService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, _ALLOWED_SOURCES_QUERY_KEYS)
         if rejected is not None:
@@ -158,7 +163,7 @@ def build_unmounted_threat_intelligence_router(
     async def list_threat_intel_iocs(
         request: Request,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyThreatIntelCatalogService = Depends(_get_service),
+        service: ReadOnlyThreatIntelCatalogService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, _ALLOWED_IOC_QUERY_KEYS)
         if rejected is not None:
@@ -292,7 +297,7 @@ def build_unmounted_threat_intelligence_router(
         request: Request,
         ioc_id: str,
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
-        service: ReadOnlyThreatIntelCatalogService = Depends(_get_service),
+        service: ReadOnlyThreatIntelCatalogService = Depends(dep_service),
     ) -> Any:
         rejected = reject_unknown_query_params(request, frozenset())
         if rejected is not None:
@@ -326,7 +331,12 @@ def build_unmounted_threat_intelligence_router(
     return router
 
 
+router = build_unmounted_threat_intelligence_router()
+
+
 __all__ = [
     "TI_READ_ONLY_ROUTER_PREFIX",
     "build_unmounted_threat_intelligence_router",
+    "get_threat_intel_catalog_service",
+    "router",
 ]

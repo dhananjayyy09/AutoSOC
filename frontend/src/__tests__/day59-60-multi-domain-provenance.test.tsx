@@ -203,7 +203,8 @@ describe("Day 59-60 Multi-Domain Retrieval UX, Tenant Safety & Cross-Entity Prov
     // Never expose client-side tenant selector dropdown
     expect(screen.queryByLabelText(/tenant/i)).not.toBeInTheDocument()
 
-    await user.selectOptions(screen.getByLabelText("Retrieval domain filter"), "threat_playbook")
+    // Day 61-62 UI evolved singular <select> into bounded multi-domain checkboxes; toggle canonical domain directly
+    await user.click(screen.getByRole("checkbox", { name: /Threat Playbook/i }))
     await user.type(screen.getByLabelText("Semantic knowledge query"), "powershell encoded")
     await user.click(screen.getByRole("button", { name: /Search Evidence/i }))
 
@@ -232,8 +233,9 @@ describe("Day 59-60 Multi-Domain Retrieval UX, Tenant Safety & Cross-Entity Prov
     expect(screen.getByText(/Provenance Incomplete \(source_id/i)).toBeInTheDocument()
     expect(screen.getByText("Chunk position unavailable")).toBeInTheDocument()
 
-    // Changing filter immediately clears stale chunks before next search
-    await user.selectOptions(screen.getByLabelText("Retrieval domain filter"), "mitre_attack")
+    // Changing domain filter immediately clears stale chunks before next search
+    await user.click(screen.getByRole("checkbox", { name: /Threat Playbook/i }))
+    await user.click(screen.getByRole("checkbox", { name: /MITRE ATT&CK/i }))
     expect(screen.queryByText("Untrusted External High-Match Note")).not.toBeInTheDocument()
     expect(screen.getByText(/Retrieval filters modified — previous results cleared/i)).toBeInTheDocument()
 
@@ -552,7 +554,7 @@ describe("Day 59-60 Multi-Domain Retrieval UX, Tenant Safety & Cross-Entity Prov
     expect(getSpy).toHaveBeenCalledWith(`${KNOWLEDGE_DOCUMENTS_ENDPOINT}/doc-two`, expect.anything())
   })
 
-  it("Day 60 Central Integration: validates tenant_id query params cleanly and renders bounded truncation diagnostic banner", async () => {
+  it("Day 60 Central Integration (INT-59-07): validates tenant_id query params cleanly and renders bounded truncation diagnostic banner", async () => {
     const validUnderscoreTenant = validateKnowledgeDocumentQueryParams({
       tenant_id: "Tenant_Alpha",
       domain: "threat_playbook",
@@ -616,7 +618,9 @@ describe("Day 59-60 Multi-Domain Retrieval UX, Tenant Safety & Cross-Entity Prov
     )
 
     expect(await screen.findByText("Truncated Window Document")).toBeInTheDocument()
-    expect(screen.getByText(/Bounded Diagnostic Window Reached \(QDRANT_SCROLL_CAP_REACHED\)/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Bounded Diagnostic Window Reached \(QDRANT_SCROLL_CAP_REACHED\)/)
+    ).toBeInTheDocument()
     expect(screen.getByText("Qdrant metadata fallback stopped at 500 documents.")).toBeInTheDocument()
   })
 })
