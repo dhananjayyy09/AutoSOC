@@ -2175,6 +2175,9 @@ async def _execute_readonly_rag_queries(
     exclude_revoked: bool,
     exclude_untrusted: bool,
 ) -> Tuple[List["RAGRetrievedChunk"], str, Optional[str], bool, int, List[str]]:
+    from collections.abc import Sequence as AbcSequence
+    from pydantic import ValidationError
+
     from app.knowledge.contracts import (
         EmbeddingTimeoutError,
         EmbeddingUnavailableError,
@@ -2198,23 +2201,70 @@ async def _execute_readonly_rag_queries(
             ["Read-only RAG retrieval skipped: no RAG retrieval service supplied"],
         )
 
+    warnings: List[str] = []
     domain_targets: List[Optional[KnowledgeDomainEnum]]
-    if domains:
-        domain_targets = [
-            d if isinstance(d, KnowledgeDomainEnum) else KnowledgeDomainEnum(str(d).strip().lower())
-            for d in domains
-        ]
-    else:
+    if domains is None:
         domain_targets = [None]
+    else:
+        if isinstance(domains, (str, bytes)) or not isinstance(domains, AbcSequence):
+            return (
+                [],
+                RAGRetrievalStatusEnum.INVALID_QUERY.value,
+                "domains must be a non-empty sequence of supported KnowledgeDomainEnum values",
+                True,
+                0,
+                ["Invalid multi-domain specification: expected sequence of domains"],
+            )
+        if len(domains) == 0:
+            return (
+                [],
+                RAGRetrievalStatusEnum.INVALID_QUERY.value,
+                "Empty domains list rejected for multi-domain correlation",
+                True,
+                0,
+                ["Empty domains list rejected fail-closed before RAG fan-out"],
+            )
+        parsed_domains: List[KnowledgeDomainEnum] = []
+        for idx, raw_dom in enumerate(domains):
+            if isinstance(raw_dom, KnowledgeDomainEnum):
+                parsed_domains.append(raw_dom)
+                continue
+            if not isinstance(raw_dom, str) or has_unsafe_control_chars(raw_dom) or not raw_dom.strip():
+                return (
+                    [],
+                    RAGRetrievalStatusEnum.INVALID_QUERY.value,
+                    f"Malformed domain entry at index {idx}",
+                    True,
+                    0,
+                    [f"Malformed domain entry at domains[{idx}] rejected fail-closed"],
+                )
+            try:
+                parsed_domains.append(KnowledgeDomainEnum(raw_dom.strip().lower()))
+            except ValueError:
+                clean_tok = _scrub_secret_text(sanitize_log_text(raw_dom, max_length=64))
+                return (
+                    [],
+                    RAGRetrievalStatusEnum.INVALID_QUERY.value,
+                    f"Unsupported knowledge domain '{clean_tok}' at index {idx}",
+                    True,
+                    0,
+                    [f"Unsupported knowledge domain '{clean_tok}' at domains[{idx}] rejected fail-closed"],
+                )
+        dedup_domains = list(dict.fromkeys(parsed_domains))
+        if len(dedup_domains) < len(parsed_domains):
+            warnings.append(
+                f"Deduplicated duplicate domains in multi-domain fan-out ({len(parsed_domains)} -> {len(dedup_domains)})"
+            )
+        domain_targets = list(dedup_domains[: len(KnowledgeDomainEnum)])
 
     collected_chunks: List["RAGRetrievedChunk"] = []
     seen_chunk_ids: Set[str] = set()
-    warnings: List[str] = []
     query_count = 0
     saw_success = False
     saw_empty = False
     degraded_statuses: List[str] = []
     degraded_errors: List[str] = []
+    per_domain_diag: List[str] = []
 
     candidates = [
         getattr(rag_service, "retrieve_chunks", None),
@@ -2234,23 +2284,36 @@ async def _execute_readonly_rag_queries(
             ["Read-only RAG retrieval misconfigured cleanly"],
         )
 
-    for dom in domain_targets[:12]:
-        metadata_filter = RAGMetadataFilter(
-            domain=dom,
-            tenant_id=tenant_id,
-            mitre_technique=mitre_technique,
-            ioc_ref=ioc_ref,
-            exclude_expired=exclude_expired,
-            exclude_revoked=exclude_revoked,
-            exclude_untrusted=exclude_untrusted,
-        )
-        request = RAGQueryRequest(
-            query=query_text,
-            top_k=top_k,
-            min_score=min_score,
-            filters=metadata_filter,
-            timeout_seconds=timeout_seconds,
-        )
+    for dom in domain_targets:
+        dom_label = dom.value if dom is not None else "all"
+        try:
+            metadata_filter = RAGMetadataFilter(
+                domain=dom,
+                tenant_id=tenant_id,
+                mitre_technique=mitre_technique,
+                ioc_ref=ioc_ref,
+                exclude_expired=exclude_expired,
+                exclude_revoked=exclude_revoked,
+                exclude_untrusted=exclude_untrusted,
+            )
+            request = RAGQueryRequest(
+                query=query_text,
+                top_k=top_k,
+                min_score=min_score,
+                filters=metadata_filter,
+                timeout_seconds=timeout_seconds,
+            )
+        except (ValidationError, KnowledgeValidationError, ValueError) as exc:
+            msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
+            per_domain_diag.append(f"{dom_label}=invalid_query:0")
+            return (
+                [],
+                RAGRetrievalStatusEnum.INVALID_QUERY.value,
+                msg or "Invalid RAG correlation query parameters",
+                True,
+                query_count,
+                [*warnings, f"RAG validation failure ({dom_label}): {msg}"],
+            )
         query_count += 1
         try:
             result = await call_fn(request)
@@ -2259,48 +2322,70 @@ async def _execute_readonly_rag_queries(
             status_tok = "disabled" if "disabled" in msg.lower() else "unavailable"
             degraded_statuses.append(status_tok)
             degraded_errors.append(msg or "Knowledge persistence unavailable")
-            warnings.append(f"RAG dependency failure ({status_tok}): {msg}")
+            per_domain_diag.append(f"{dom_label}={status_tok}:0")
+            warnings.append(f"RAG dependency failure ({dom_label}/{status_tok}): {msg}")
             continue
         except (EmbeddingTimeoutError, KnowledgeStorageTimeoutError, TimeoutError) as exc:
             msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
             degraded_statuses.append("timeout")
             degraded_errors.append(msg or "Knowledge retrieval timed out")
-            warnings.append(f"RAG dependency failure (timeout): {msg}")
+            per_domain_diag.append(f"{dom_label}=timeout:0")
+            warnings.append(f"RAG dependency failure ({dom_label}/timeout): {msg}")
             continue
         except (EmbeddingUnavailableError, KnowledgeStorageUnavailableError, ConnectionError) as exc:
             msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
             degraded_statuses.append("unavailable")
             degraded_errors.append(msg or "Knowledge retrieval service unavailable")
-            warnings.append(f"RAG dependency failure (unavailable): {msg}")
+            per_domain_diag.append(f"{dom_label}=unavailable:0")
+            warnings.append(f"RAG dependency failure ({dom_label}/unavailable): {msg}")
             continue
         except KnowledgeValidationError as exc:
             msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
             degraded_statuses.append("invalid_query")
             degraded_errors.append(msg or "Invalid RAG correlation query")
-            warnings.append(f"RAG validation failure: {msg}")
+            per_domain_diag.append(f"{dom_label}=invalid_query:0")
+            warnings.append(f"RAG validation failure ({dom_label}): {msg}")
             continue
         except Exception as exc:
             msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
             degraded_statuses.append("error")
             degraded_errors.append(msg or "Unexpected RAG correlation failure")
-            warnings.append(f"RAG dependency failure (error): {msg}")
+            per_domain_diag.append(f"{dom_label}=error:0")
+            warnings.append(f"RAG dependency failure ({dom_label}/error): {msg}")
             continue
 
         if result.status == RAGRetrievalStatusEnum.SUCCESS:
             saw_success = True
+            new_hits = 0
             for chunk in result.results:
                 if chunk.chunk_id not in seen_chunk_ids:
                     seen_chunk_ids.add(chunk.chunk_id)
                     collected_chunks.append(chunk)
+                    new_hits += 1
+            per_domain_diag.append(f"{dom_label}=success:{len(result.results)}(unique_added:{new_hits})")
         elif result.status == RAGRetrievalStatusEnum.EMPTY:
             saw_empty = True
+            per_domain_diag.append(f"{dom_label}=empty:0")
         else:
             degraded_statuses.append(result.status.value)
             err_txt = _scrub_secret_text(
                 sanitize_log_text(result.error_message or result.status.value, max_length=200)
             )
             degraded_errors.append(err_txt)
-            warnings.append(f"RAG retrieval degraded ({result.status.value}): {err_txt}")
+            per_domain_diag.append(f"{dom_label}={result.status.value}:0")
+            warnings.append(f"RAG retrieval degraded ({dom_label}/{result.status.value}): {err_txt}")
+
+    if collected_chunks:
+        collected_chunks.sort(
+            key=lambda ch: (
+                -float(ch.score),
+                str(ch.document_id),
+                int(ch.chunk_index),
+                str(ch.chunk_id),
+            )
+        )
+    if len(domain_targets) > 1 or per_domain_diag:
+        warnings.append("Per-domain RAG diagnostics: " + ", ".join(per_domain_diag))
 
     if degraded_statuses:
         final_status = degraded_statuses[0]
