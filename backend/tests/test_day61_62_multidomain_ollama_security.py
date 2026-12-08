@@ -265,16 +265,30 @@ def _start_mock_ollama_server() -> Tuple[http.server.ThreadingHTTPServer, int, D
             self.send_response(404)
             self.end_headers()
 
+        def _write_json_bytes(self, status_code: int, raw_body: bytes) -> None:
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw_body)))
+            self.end_headers()
+            try:
+                self.wfile.write(raw_body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                return
+
         def do_POST(self) -> None:  # noqa: N802
-            if self.path != "/api/embeddings":
-                self.send_response(404)
-                self.end_headers()
+            if self.path not in {"/api/embeddings", "/api/embed"}:
+                self._write_json_bytes(404, b'{"error":"endpoint not found"}')
                 return
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
             payload = json.loads(raw.decode("utf-8"))
-            prompt = payload.get("prompt", "")
-            state["seen_prompts"].append(prompt)
+            is_embed_batch = self.path == "/api/embed"
+            if is_embed_batch:
+                raw_input = payload.get("input", [])
+                prompts = [raw_input] if isinstance(raw_input, str) else list(raw_input or [])
+            else:
+                prompts = [payload.get("prompt", "")]
+            state["seen_prompts"].extend(prompts)
 
             if state["delay_seconds"] > 0:
                 import time
@@ -283,44 +297,33 @@ def _start_mock_ollama_server() -> Tuple[http.server.ThreadingHTTPServer, int, D
 
             mode = state["mode"]
             if mode == "model_404":
-                self.send_response(404)
-                self.end_headers()
-                self.wfile.write(b'{"error":"model \'all-minilm\' not found"}')
+                self._write_json_bytes(404, b'{"error":"model \'all-minilm\' not found"}')
                 return
             if mode == "unavailable_503":
-                self.send_response(503)
-                self.end_headers()
-                self.wfile.write(b'{"error":"ollama busy"}')
+                self._write_json_bytes(503, b'{"error":"ollama busy"}')
                 return
             if mode == "malformed_json":
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b'{"embedding":"not-a-list"}')
+                bad = b'{"embeddings":"not-a-list"}' if is_embed_batch else b'{"embedding":"not-a-list"}'
+                self._write_json_bytes(200, bad)
                 return
             if mode == "dim_768":
-                vec = [round(0.01 * ((i % 7) + 1), 6) for i in range(768)]
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                try:
-                    self.wfile.write(json.dumps({"embedding": vec}).encode("utf-8"))
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                    return
+                vecs_768 = [[round(0.01 * ((i % 7) + 1), 6) for i in range(768)] for _ in prompts]
+                body_obj = {"embeddings": vecs_768} if is_embed_batch else {"embedding": vecs_768[0]}
+                self._write_json_bytes(200, json.dumps(body_obj).encode("utf-8"))
                 return
 
             # Deterministic 384d hash-projection based on prompt so batch ordering & consistency are testable
-            digest = prompt.encode("utf-8")
-            vec = [0.0] * 384
-            for i in range(384):
-                b = digest[i % max(1, len(digest))] if digest else 0
-                vec[i] = round(((b + (i % 19)) / 300.0), 6)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            try:
-                self.wfile.write(json.dumps({"embedding": vec}).encode("utf-8"))
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                return
+            vecs_384 = []
+            for prompt_item in prompts:
+                digest = str(prompt_item).encode("utf-8")
+                vec = [0.0] * 384
+                for i in range(384):
+                    b = digest[i % max(1, len(digest))] if digest else 0
+                    vec[i] = round(((b + (i % 19)) / 300.0), 6)
+                vecs_384.append(vec)
+            body_obj = {"embeddings": vecs_384} if is_embed_batch else {"embedding": vecs_384[0]}
+            self._write_json_bytes(200, json.dumps(body_obj).encode("utf-8"))
+            return
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = server.server_address[1]
@@ -350,9 +353,17 @@ def test_day61_multi_domain_fanout_dedup_ordering_and_validation() -> None:
         "vendor_advisory",
     ]
 
-    # DJ's HTTP/RAGMetadataFilter contract remains singular until DJ's Day 61-62 router update
-    with pytest.raises(ValidationError):
-        RAGMetadataFilter(domains=["threat_playbook", "ioc_context"])  # type: ignore[call-arg]
+    # Canonical multi-domain filter contract authorized for Day 61-62 (strict, deduplicated)
+    f_authorized = RAGMetadataFilter(domains=["threat_playbook", "ioc_context"])
+    assert [d.value for d in f_authorized.effective_domains()] == ["ioc_context", "threat_playbook"]
+    for bad_kw in (
+        {"domains": []},
+        {"domains": ["threat_playbook", "threat_playbook"]},
+        {"domain": "ioc_context", "domains": ["threat_playbook"]},
+        {"domains": [d.value for d in KnowledgeDomainEnum] + ["mitre_attack"]},
+    ):
+        with pytest.raises(ValidationError):
+            RAGMetadataFilter(**bad_kw)  # type: ignore[arg-type]
 
     async def _run() -> None:
         live_qdrant = QdrantService()
@@ -1302,13 +1313,13 @@ def test_day62_phase3_rbac_ratelimit_and_diagnostic_classification() -> None:
     Redis 429 rate limiting, zero secret disclosure in errors, and all 15 diagnostic states
     confirming EMPTY is never emitted for dependency failures.
     """
-    # Production route-gate invariant
+    # Mounted read-only Phase 3 router surface invariant (30 existing + 10 read-only Phase 3 routes)
     prod_paths = set(app_main.app.openapi()["paths"].keys())
-    assert len(prod_paths) == 30
+    assert len(prod_paths) == 40
     prod_client = TestClient(app_main.app)
-    assert prod_client.post("/api/v1/knowledge/retrieve", json={"query": "ps"}).status_code == 404
-    assert prod_client.get("/api/v1/threat-intelligence/sources").status_code == 404
-    assert prod_client.get("/api/v1/mitre/tactics").status_code == 404
+    assert prod_client.post("/api/v1/knowledge/retrieve", json={"query": "ps"}).status_code == 401
+    assert prod_client.get("/api/v1/threat-intelligence/sources").status_code == 401
+    assert prod_client.get("/api/v1/mitre/tactics").status_code == 401
 
     # Prepare isolated multi-router FastAPI app backed by ReadOnlyKnowledgeService & ReadOnlyThreatIntelCatalogService
     repo = InMemoryKnowledgePersistenceRepository()
@@ -1466,7 +1477,7 @@ def test_day62_phase3_rbac_ratelimit_and_diagnostic_classification() -> None:
     c503 = TestClient(_build_app(an_principal, know_override=svc_503))
     r_pg_down = c503.get("/api/v1/knowledge/documents")
     assert r_pg_down.status_code == 503
-    assert r_pg_down.json()["error_code"] == "service_unavailable"
+    assert r_pg_down.json()["error_code"] == "postgres_unavailable"
     assert "SuperSecretPass123!" not in r_pg_down.text
     assert "sk-secret999" not in r_pg_down.text
 

@@ -1675,11 +1675,34 @@ class ReadOnlyKnowledgeService:
             settings_obj=self._settings,
             enabled=self.rag_enabled,
         )
+        from app.knowledge.contracts import EmbeddingCompatibilityDiagnosticsSummary
+
+        compat_summary = EmbeddingCompatibilityDiagnosticsSummary(
+            status=compat.status.value,
+            provider=compat.provider_id or overview.embedding_provider,
+            model=compat.model_name or None,
+            expected_dimension=compat.qdrant_expected_dimension or compat.configured_dimension,
+            actual_dimension=compat.observed_dimension,
+            compatible=(
+                True
+                if compat.verified_via_live_probe
+                and compat.status.value == "compatible"
+                else False
+                if compat.status.value == "dimension_mismatch"
+                else None
+            ),
+            diagnostic_code=compat.diagnostic_code,
+            message=compat.message[:256] if compat.message else None,
+            checked_at=getattr(compat, "checked_at", None) or overview.checked_at,
+            verified_via_live_probe=compat.verified_via_live_probe,
+        )
         overview_updates: Dict[str, Any] = {
             "embedding_model": compat.model_name or None,
             "embedding_status": compat.status.value,
             "embedding_diagnostic_code": compat.diagnostic_code,
             "embedding_dimension": compat.configured_dimension,
+            "verified_via_live_probe": compat.verified_via_live_probe,
+            "embedding_compatibility": compat_summary,
         }
         if compat.provider_id and not overview.embedding_provider:
             overview_updates["embedding_provider"] = compat.provider_id

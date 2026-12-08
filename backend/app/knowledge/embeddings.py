@@ -31,8 +31,8 @@ from app.knowledge.contracts import (
     EmbeddingUnavailableError,
     QdrantCollectionConfig,
 )
+from app.core.threat_sanitization import sanitize_embedding_text
 from app.llm.schemas import sanitize_base_url
-from app.threat_intelligence.provider_contract import _scrub_secret_text
 
 # Documented reference target dimensions for optional local Ollama embedding models.
 # IMPORTANT: Runtime ingestion NEVER infers vector dimension solely from model name;
@@ -124,7 +124,7 @@ def _extract_ollama_model_names(payload: Any) -> Optional[List[str]]:
         raw_name = entry.get("name") or entry.get("model")
         if not isinstance(raw_name, str):
             continue
-        cleaned = _scrub_secret_text(raw_name.strip())[:128]
+        cleaned = sanitize_embedding_text(raw_name.strip())[:128]
         if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
             continue
         lowered = cleaned.lower()
@@ -215,7 +215,7 @@ async def probe_ollama_runtime(
             configured_model_available=False if model else None,
             documented_candidate_availability=candidate_defaults,
             timeout_seconds=effective_timeout,
-            message=_scrub_secret_text(
+            message=sanitize_embedding_text(
                 f"Ollama runtime unreachable ({type(exc).__name__})"
             )[:256],
         )
@@ -404,10 +404,11 @@ class DeterministicFixtureEmbeddingAdapter:
             expected_dimension=self._vector_size,
             timeout_seconds=timeout_seconds,
         )
-        raw_vecs = [self._project_text_to_unit_vector(t) for t in req.texts]
+        safe_texts = [sanitize_embedding_text(t, preserve_multiline=True) for t in req.texts]
+        raw_vecs = [self._project_text_to_unit_vector(t) for t in safe_texts]
         validated = validate_embedding_vectors(
             raw_vecs,
-            expected_count=len(req.texts),
+            expected_count=len(safe_texts),
             expected_dimension=self._vector_size,
         )
         return EmbeddingResponse(
@@ -426,7 +427,7 @@ def _classify_ollama_http_error(resp: httpx.Response, *, model_name: str) -> Emb
     try:
         body = resp.json()
         if isinstance(body, dict) and isinstance(body.get("error"), str):
-            err_detail = _scrub_secret_text(body["error"].strip())[:160]
+            err_detail = sanitize_embedding_text(body["error"].strip())[:160]
     except Exception:
         err_detail = ""
 
@@ -557,6 +558,14 @@ class LocalOllamaEmbeddingAdapter:
             texts=list(texts),
             expected_dimension=self._vector_size,
             timeout_seconds=timeout_seconds,
+        )
+        req = req.model_copy(
+            update={
+                "texts": [
+                    sanitize_embedding_text(t, preserve_multiline=True)
+                    for t in req.texts
+                ]
+            }
         )
         effective_timeout = (
             max(0.1, min(120.0, float(req.timeout_seconds)))
@@ -772,7 +781,7 @@ async def verify_embedding_lifecycle(
             qdrant_expected_dimension=qdrant_dim,
             documented_reference_dimension=doc_ref_dim,
             verified_via_live_probe=False,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
 
     if adapter is None:
@@ -900,7 +909,7 @@ async def verify_embedding_lifecycle(
             documented_reference_dimension=doc_ref_dim,
             model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
     except EmbeddingModelUnavailableError as exc:
         return EmbeddingCompatibilityReport(
@@ -915,7 +924,7 @@ async def verify_embedding_lifecycle(
             documented_reference_dimension=doc_ref_dim,
             model_available_in_runtime=False,
             verified_via_live_probe=True,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
     except EmbeddingTimeoutError as exc:
         return EmbeddingCompatibilityReport(
@@ -930,7 +939,7 @@ async def verify_embedding_lifecycle(
             documented_reference_dimension=doc_ref_dim,
             model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
     except EmbeddingUnavailableError as exc:
         return EmbeddingCompatibilityReport(
@@ -945,7 +954,7 @@ async def verify_embedding_lifecycle(
             documented_reference_dimension=doc_ref_dim,
             model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
-            message=_scrub_secret_text(str(exc))[:256],
+            message=sanitize_embedding_text(str(exc))[:256],
         )
 
     observed = len(resp.vectors[0]) if resp.vectors else 0

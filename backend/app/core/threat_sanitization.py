@@ -610,3 +610,223 @@ def validate_strict_optional_bool(value: Any, *, field_name: str) -> Optional[bo
     if not isinstance(value, bool):
         raise ValueError(f"{field_name} must be an explicit boolean or None")
     return value
+
+
+_EMBED_ZERO_WIDTH_BIDI_RE = re.compile(
+    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad]"
+)
+_EMBED_PEM_UNCLOSED_RE = re.compile(
+    r"(?is)-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END\s+[A-Z0-9 ]*PRIVATE KEY-----|$)"
+)
+_EMBED_JSON_QUOTED_SECRET_RE = re.compile(
+    r"(?P<kq>\\?[\"'])(?P<key>"
+    r"password|passwd|pwd|passphrase|secret|secret[_-]?key|client[_-]?secret|"
+    r"api[_-]?key|apikey|x-api-key|x-apikey|x-auth-token|x-amz-security-token|"
+    r"authorization|proxy-authorization|access[_-]?token|refresh[_-]?token|"
+    r"id[_-]?token|auth[_-]?token|session[_-]?token|private[_-]?key|token|"
+    r"aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|"
+    r"aws[_-]?session[_-]?token|db[_-]?password|database[_-]?password|"
+    r"credential|credentials|cookie|set-cookie"
+    r")(?P=kq)(?P<sep>\s*[:=]\s*)(?P<vq>\\?[\"'])(?:\\\\.|\\(?![\"'])|(?!(?P=vq)).)*(?P=vq)",
+    re.IGNORECASE,
+)
+_EMBED_JSON_UNQUOTED_SECRET_RE = re.compile(
+    r"(?P<kq>\\?[\"'])(?P<key>"
+    r"password|passwd|pwd|passphrase|secret|secret[_-]?key|client[_-]?secret|"
+    r"api[_-]?key|apikey|x-api-key|x-apikey|x-auth-token|x-amz-security-token|"
+    r"authorization|proxy-authorization|access[_-]?token|refresh[_-]?token|"
+    r"id[_-]?token|auth[_-]?token|session[_-]?token|private[_-]?key|token|"
+    r"aws[_-]?secret[_-]?access[_-]?key|aws[_-]?access[_-]?key[_-]?id|"
+    r"aws[_-]?session[_-]?token|db[_-]?password|database[_-]?password|"
+    r"credential|credentials|cookie|set-cookie"
+    r")(?P=kq)(?P<sep>\s*[:=]\s*)(?!\\?[\"'])([^\s,}\]]+)",
+    re.IGNORECASE,
+)
+_EMBED_URLENC_JSON_SECRET_RE = re.compile(
+    r"(?P<kq>%22|%27)(?P<key>"
+    r"password|passwd|pwd|passphrase|secret|secret[_-]?key|client[_-]?secret|"
+    r"api[_-]?key|apikey|x-api-key|x-apikey|x-auth-token|x-amz-security-token|"
+    r"authorization|proxy-authorization|access[_-]?token|refresh[_-]?token|"
+    r"id[_-]?token|auth[_-]?token|session[_-]?token|private[_-]?key|token|"
+    r"aws[_-]?secret[_-]?access[_-]?key|db[_-]?password|credential|credentials"
+    r")(?P=kq)(?P<sep>\s*(?:%3a|:|%3d|=)\s*)(?P<vq>%22|%27)(?:(?!(?P=vq)).)+(?P=vq)",
+    re.IGNORECASE,
+)
+_EMBED_URLENC_AUTH_RE = re.compile(
+    r"\b(authorization|proxy-authorization)(%3a|%3d)(?:%20|\+)*(?:bearer|basic|token)(?:%20|\+)+"
+    r"((?:(?!%26|%0[ad]|%3b|%7c)[^\s\"'`;,|&])+)",
+    re.IGNORECASE,
+)
+_EMBED_URLENC_KV_SECRET_RE = re.compile(
+    r"(?<![a-z0-9_-])("
+    r"password|passwd|pwd|passphrase|secret|secret[_-]?key|client[_-]?secret|"
+    r"api[_-]?key|apikey|x-api-key|x-apikey|x-auth-token|x-amz-security-token|"
+    r"access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|"
+    r"session[_-]?token|private[_-]?key|token|aws[_-]?secret[_-]?access[_-]?key|"
+    r"aws[_-]?access[_-]?key[_-]?id|aws[_-]?session[_-]?token|db[_-]?password|"
+    r"database[_-]?password|credential|credentials|cookie|set-cookie|sas[_-]?token|"
+    r"sharedaccesssignature"
+    r")(%3d|%3a)((?:(?!%26|%20|%0[ad]|%3b|%7c|%23)[^\s\"'`;,|&#])+)",
+    re.IGNORECASE,
+)
+_EMBED_URL_ENCODED_BEARER_RE = re.compile(
+    r"\b(bearer|basic)(?:%20|\+)+((?:(?!%26|%0[ad]|%3b|%7c)[^\s\"'`;,|&])+)",
+    re.IGNORECASE,
+)
+_EMBED_TOKEN_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"sk-[A-Za-z0-9_-]{8,}|"
+    r"gh[pous]_[A-Za-z0-9]{8,}|"
+    r"github_pat_[A-Za-z0-9_]{8,}|"
+    r"glpat-[A-Za-z0-9_-]{8,}|"
+    r"npm_[A-Za-z0-9]{8,}|"
+    r"A[KS]IA[0-9A-Z]{16}|"
+    r"xox[baprs]-[A-Za-z0-9-]{8,}|"
+    r"AIza[0-9A-Za-z_-]{12,}|"
+    r"eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}"
+    r")"
+)
+_EMBED_B64_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9_-]{16,}={0,2})(?![A-Za-z0-9+/=_-])"
+)
+_EMBED_BASIC_USERPASS_RE = re.compile(
+    r"^[A-Za-z0-9._@-]{2,32}:(?!//|\\)[^\s]{4,}$"
+)
+_EMBED_HEX_ONLY_RE = re.compile(r"^[0-9a-fA-F]+$")
+_EMBED_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _normalize_fullwidth_ascii_lookalikes(text: str) -> str:
+    """Strip zero-width/Bidi chars and fold fullwidth ASCII forms (preserving CJK/Cyrillic)."""
+    cleaned = _EMBED_ZERO_WIDTH_BIDI_RE.sub("", text)
+    if not any("\uff01" <= ch <= "\uff5e" or ch == "\u3000" for ch in cleaned):
+        return cleaned
+    out: List[str] = []
+    for ch in cleaned:
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            out.append(chr(code - 0xFEE0))
+        elif code == 0x3000:
+            out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _apply_inline_secret_patterns(line: str, redact_fn: Any) -> str:
+    """Apply layered KV, JSON, URL-encoded, header, URI, and token prefix redaction."""
+    scrubbed = redact_fn(line, include_short_p_flag=False)
+    scrubbed = _EMBED_JSON_QUOTED_SECRET_RE.sub(
+        lambda m: f"{m.group('kq')}{m.group('key')}{m.group('kq')}{m.group('sep')}{m.group('vq')}[REDACTED]{m.group('vq')}",
+        scrubbed,
+    )
+    scrubbed = _EMBED_JSON_UNQUOTED_SECRET_RE.sub(
+        lambda m: f"{m.group('kq')}{m.group('key')}{m.group('kq')}{m.group('sep')}[REDACTED]",
+        scrubbed,
+    )
+    scrubbed = _EMBED_URLENC_JSON_SECRET_RE.sub(
+        lambda m: f"{m.group('kq')}{m.group('key')}{m.group('kq')}{m.group('sep')}{m.group('vq')}[REDACTED]{m.group('vq')}",
+        scrubbed,
+    )
+    scrubbed = _EMBED_URLENC_AUTH_RE.sub(r"\1\2[REDACTED]", scrubbed)
+    scrubbed = _EMBED_URL_ENCODED_BEARER_RE.sub(r"\1%20[REDACTED]", scrubbed)
+    scrubbed = _EMBED_URLENC_KV_SECRET_RE.sub(r"\1\2[REDACTED]", scrubbed)
+    scrubbed = _EMBED_TOKEN_PREFIX_RE.sub("[REDACTED]", scrubbed)
+    return scrubbed
+
+
+def _decode_candidate_b64_secret(token: str, redact_fn: Any) -> bool:
+    """Return True if a base64-encoded token decodes to credential/secret material."""
+    import base64
+    import binascii
+
+    if len(token) < 16 or len(token) > 4096:
+        return False
+    if _EMBED_HEX_ONLY_RE.fullmatch(token) or _EMBED_UUID_RE.fullmatch(token):
+        return False
+    # Ignore plain lowercase_or_hyphenated words without base64 entropy signals
+    if "-" in token and not any(ch in token for ch in ("=", "_")) and token.lower() == token:
+        return False
+
+    padded = token + ("=" * ((4 - len(token) % 4) % 4))
+    raw_bytes: Optional[bytes] = None
+    for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+        try:
+            raw_bytes = decoder(padded.encode("ascii"))
+            break
+        except (binascii.Error, ValueError):
+            continue
+    if not raw_bytes or len(raw_bytes) < 6:
+        return False
+
+    decoded_candidates: List[str] = []
+    # Check UTF-16LE when null bytes follow PowerShell -EncodedCommand layout
+    if len(raw_bytes) % 2 == 0 and raw_bytes[1::2].count(0) > len(raw_bytes) // 4:
+        try:
+            u16 = raw_bytes.decode("utf-16-le")
+            decoded_candidates.append(u16)
+        except UnicodeDecodeError:
+            pass
+    try:
+        u8 = raw_bytes.decode("utf-8")
+        decoded_candidates.append(u8)
+    except UnicodeDecodeError:
+        pass
+
+    for candidate in decoded_candidates:
+        cleaned = _normalize_fullwidth_ascii_lookalikes(candidate.strip("\x00 \t\r\n"))
+        if not cleaned or len(cleaned) < 6:
+            continue
+        printable_ratio = sum(1 for c in cleaned if (" " <= c <= "~") or c in "\r\n\t") / len(cleaned)
+        if printable_ratio < 0.85:
+            continue
+        scrubbed = _apply_inline_secret_patterns(cleaned, redact_fn)
+        if scrubbed != cleaned and "[REDACTED" in scrubbed:
+            return True
+        if _EMBED_PEM_UNCLOSED_RE.search(cleaned):
+            return True
+        if _EMBED_BASIC_USERPASS_RE.fullmatch(cleaned) and "example." not in cleaned.lower():
+            return True
+    return False
+
+
+def sanitize_embedding_text(value: str, *, preserve_multiline: bool = True) -> str:
+    """
+    Fail-closed sanitizer applied directly to embedding inputs, adapter prompts,
+    knowledge document contents, and diagnostic messages.
+
+    Closes secret scrubbing bypasses across nested/escaped JSON, URL-encoded
+    `%3D`/`%3A` credentials, zero-width/Bidi/fullwidth Unicode obfuscations,
+    unclosed/multiline PEM blocks, short token prefixes, and base64 secret blobs,
+    while preserving benign security telemetry (MITRE IDs, IPs, hashes, benign
+    encoded commands, Cyrillic/CJK text, and chunk multiline structure).
+    """
+    if not isinstance(value, str) or not value:
+        return "" if not isinstance(value, str) else value
+
+    from app.events.normalizer import redact_sensitive_text
+
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _normalize_fullwidth_ascii_lookalikes(normalized)
+    normalized = _EMBED_PEM_UNCLOSED_RE.sub("[REDACTED PRIVATE KEY]", normalized)
+
+    scrubbed_lines: List[str] = []
+    for line in normalized.split("\n"):
+        if not line.strip():
+            scrubbed_lines.append("")
+            continue
+        line_scrubbed = _apply_inline_secret_patterns(line, redact_sensitive_text)
+        line_scrubbed = _EMBED_B64_CANDIDATE_RE.sub(
+            lambda m: "[REDACTED]"
+            if _decode_candidate_b64_secret(m.group(1), redact_sensitive_text)
+            else m.group(1),
+            line_scrubbed,
+        )
+        scrubbed_lines.append(line_scrubbed)
+
+    joined = "\n".join(scrubbed_lines)
+    if not preserve_multiline:
+        joined = re.sub(r"\s+", " ", joined).strip()
+    return joined.strip()

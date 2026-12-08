@@ -910,7 +910,16 @@ def test_day55_unmounted_api_default_disabled_rbac_and_readonly_methods() -> Non
     assert unauth_client.get("/api/v1/knowledge/status").status_code == 401
 
     # READ_ONLY role can query GET endpoints, but is forbidden on Analyst+ POST /knowledge/retrieve
-    ro_app = _build_isolated_day55_app(role=AuthRoleEnum.READ_ONLY)
+    disabled_cfg = Settings(_env_file=None)
+    ro_app = _build_isolated_day55_app(
+        role=AuthRoleEnum.READ_ONLY,
+        ti_service=ReadOnlyThreatIntelCatalogService(
+            ti_enabled=False, settings=disabled_cfg
+        ),
+        knowledge_service=ReadOnlyKnowledgeService(
+            rag_enabled=False, settings=disabled_cfg
+        ),
+    )
     ro_client = TestClient(ro_app)
     headers = {"Authorization": "Bearer valid-test-token"}
 

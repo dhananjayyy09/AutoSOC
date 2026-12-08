@@ -192,7 +192,9 @@ def _sanitize_single_line(value: Any, *, field_name: str, max_length: int) -> st
         raise ValueError(f"{field_name} must be a string")
     if _UNSAFE_SINGLELINE_CONTROL_RE.search(value):
         raise ValueError(f"{field_name} must not contain unsafe control characters")
-    cleaned = _scrub_secret_text(value)
+    from app.core.threat_sanitization import sanitize_embedding_text
+
+    cleaned = sanitize_embedding_text(value, preserve_multiline=False)
     if not cleaned:
         raise ValueError(f"{field_name} must not be blank")
     return cleaned[:max_length].rstrip()
@@ -374,10 +376,10 @@ class KnowledgeDocumentInput(BaseModel):
 
 
 def _scrub_secret_text_multiline(text: str) -> str:
-    """Apply secret redaction line-by-line while preserving normalized newlines."""
-    lines = text.split("\n")
-    scrubbed_lines = [_scrub_secret_text(line) if line.strip() else "" for line in lines]
-    return "\n".join(scrubbed_lines).strip()
+    """Apply comprehensive secret redaction line-by-line while preserving newlines."""
+    from app.core.threat_sanitization import sanitize_embedding_text
+
+    return sanitize_embedding_text(text, preserve_multiline=True)
 
 
 class KnowledgeChunkMetadata(BaseModel):
@@ -472,13 +474,18 @@ class EmbeddingRequest(BaseModel):
     @field_validator("texts")
     @classmethod
     def _validate_texts(cls, value: List[str]) -> List[str]:
+        from app.core.threat_sanitization import sanitize_embedding_text
+
         cleaned: List[str] = []
         for idx, item in enumerate(value):
             if not isinstance(item, str) or not item.strip():
                 raise ValueError(f"texts[{idx}] must be a non-empty string")
             if _UNSAFE_DOC_CONTROL_RE.search(item):
                 raise ValueError(f"texts[{idx}] contains unsafe control bytes")
-            cleaned.append(item)
+            sanitized = sanitize_embedding_text(item, preserve_multiline=True)
+            if not sanitized.strip():
+                raise ValueError(f"texts[{idx}] must be a non-empty string")
+            cleaned.append(sanitized)
         return cleaned
 
 
@@ -901,7 +908,9 @@ class RAGPerDomainDiagnostic(BaseModel):
     def _scrub_domain_diag_msg(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
-        return _scrub_secret_text(value)[:256]
+        from app.core.threat_sanitization import sanitize_embedding_text
+
+        return sanitize_embedding_text(value, preserve_multiline=False)[:256]
 
 
 class RAGRetrievalResult(BaseModel):
@@ -968,7 +977,42 @@ class KnowledgeCollectionDiagnostics(BaseModel):
     @field_validator("message")
     @classmethod
     def _scrub_diag_message(cls, value: str) -> str:
-        return _scrub_secret_text(value)[:256]
+        from app.core.threat_sanitization import sanitize_embedding_text
+
+        return sanitize_embedding_text(value, preserve_multiline=False)[:256]
+
+
+class OllamaRuntimeDiagnosticsSummary(BaseModel):
+    """Sanitized read-only Ollama runtime telemetry summary."""
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    status: str = Field(min_length=1, max_length=32)
+    reachable: Optional[bool] = None
+    configured_model: Optional[str] = Field(default=None, max_length=128)
+    available_models: List[str] = Field(default_factory=list, max_length=32)
+    model_present: Optional[bool] = None
+    checked_at: Optional[str] = None
+    error_code: Optional[str] = Field(default=None, max_length=64)
+    message: Optional[str] = Field(default=None, max_length=256)
+    verified_via_live_probe: bool = False
+
+
+class EmbeddingCompatibilityDiagnosticsSummary(BaseModel):
+    """Sanitized read-only embedding compatibility summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: str = Field(min_length=1, max_length=64)
+    provider: Optional[str] = Field(default=None, max_length=64)
+    model: Optional[str] = Field(default=None, max_length=128)
+    expected_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
+    actual_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
+    compatible: Optional[bool] = None
+    diagnostic_code: Optional[str] = Field(default=None, max_length=64)
+    message: Optional[str] = Field(default=None, max_length=256)
+    checked_at: Optional[str] = None
+    verified_via_live_probe: bool = False
 
 
 class KnowledgeCollectionsOverview(BaseModel):
@@ -989,8 +1033,13 @@ class KnowledgeCollectionsOverview(BaseModel):
     embedding_status: Optional[str] = Field(default=None, max_length=64)
     embedding_diagnostic_code: Optional[str] = Field(default=None, max_length=64)
     embedding_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
+    verified_via_live_probe: Optional[bool] = None
+    ollama_runtime: Optional[OllamaRuntimeDiagnosticsSummary] = None
+    embedding_compatibility: Optional[EmbeddingCompatibilityDiagnosticsSummary] = None
 
     @field_validator("message")
     @classmethod
     def _scrub_overview_message(cls, value: str) -> str:
-        return _scrub_secret_text(value)[:256]
+        from app.core.threat_sanitization import sanitize_embedding_text
+
+        return sanitize_embedding_text(value, preserve_multiline=False)[:256]

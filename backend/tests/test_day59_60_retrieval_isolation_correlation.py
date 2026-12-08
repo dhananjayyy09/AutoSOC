@@ -1771,7 +1771,7 @@ def test_day60_approval_gates_premount_rbac_and_phase_freeze_invariants(
         "/api/v1/knowledge/retrieve",
     }.issubset(openapi_paths)
 
-    default_cfg = Settings()
+    default_cfg = Settings(_env_file=None)
     assert default_cfg.KNOWLEDGE_RAG_ENABLED is False
     assert default_cfg.TI_PERSISTENCE_ENABLED is False
     assert default_cfg.TI_FEED_INGESTION_ENABLED is False
