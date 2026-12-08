@@ -295,7 +295,10 @@ export class ApiError extends Error {
     if (this.status === 504) return "Gateway timeout (HTTP 504): upstream service did not respond in time. Please try again.";
     if (this.status >= 500) return "The server encountered an unexpected error. Please try again later.";
     if (this.status === 429) {
-      return typeof this.retryAfterSeconds === "number"
+      if (this.retryAfterSeconds === 0) {
+        return "Rate limit exceeded (HTTP 429, Retry-After: 0s): please wait briefly before retrying.";
+      }
+      return typeof this.retryAfterSeconds === "number" && this.retryAfterSeconds > 0
         ? `Rate limit exceeded (HTTP 429): please retry after ${this.retryAfterSeconds}s.`
         : "Rate limit exceeded (HTTP 429): please wait briefly and try again.";
     }
@@ -7811,16 +7814,23 @@ function normalizeEmbeddingCompatibilityDiagnostics(
     raw.expected_dimension !== undefined && raw.expected_dimension !== null
       ? parseStrictNonNegativeIntField(raw.expected_dimension)
       : null;
+  const rawActual = raw.actual_dimension;
   const actualDim =
-    raw.actual_dimension !== undefined && raw.actual_dimension !== null
-      ? parseStrictNonNegativeIntField(raw.actual_dimension)
+    rawActual !== undefined && rawActual !== null
+      ? parseStrictNonNegativeIntField(rawActual)
       : null;
+  const rawObserved = raw.observed_dimension;
+  const observedDim =
+    rawObserved !== undefined && rawObserved !== null
+      ? parseStrictNonNegativeIntField(rawObserved)
+      : actualDim;
   return {
     status: sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase() ?? null,
     provider: sanitizeSafeIdentifierField(raw.provider, 64) ?? null,
     model: sanitizeSafeDisplayText(raw.model, 128),
     expected_dimension: expectedDim,
-    actual_dimension: actualDim,
+    actual_dimension: actualDim ?? observedDim,
+    observed_dimension: observedDim,
     compatible: compatibleCheck.value,
     diagnostic_code: sanitizeSafeIdentifierField(raw.diagnostic_code, 64) ?? null,
     message: sanitizeSafeDisplayText(raw.message, 256),
