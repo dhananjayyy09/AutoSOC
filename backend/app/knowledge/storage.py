@@ -39,6 +39,8 @@ from app.knowledge.contracts import (
     QdrantCollectionConfig,
     RAGMetadataFilter,
     RAGRetrievedChunk,
+    RetrievalChunkContextMetadata,
+    _validate_strict_int,
     find_forbidden_knowledge_key,
     validate_strict_tenant_id,
 )
@@ -961,12 +963,74 @@ class QdrantKnowledgeStore:
                 ):
                     raise ValueError("chunk_index and total_chunks must be strict integers")
                 chunk_tenant = _extract_valid_payload_tenant(payload)
+                chunk_id_val = str(payload.get("chunk_id") or getattr(point, "id", ""))
+                doc_id_val = str(payload["document_id"])
+                chunk_text_val = str(payload["text"])
+                source_id_val = str(payload["source_id"])
+                char_start_val = _validate_strict_int(
+                    payload.get("char_start"),
+                    field_name="char_start",
+                    min_value=0,
+                    max_value=10_000_000,
+                    allow_none=True,
+                )
+                char_end_val = _validate_strict_int(
+                    payload.get("char_end"),
+                    field_name="char_end",
+                    min_value=1,
+                    max_value=10_000_000,
+                    allow_none=True,
+                )
+                cfg_chunk_size_val = _validate_strict_int(
+                    payload.get("configured_chunk_size_chars"),
+                    field_name="configured_chunk_size_chars",
+                    min_value=100,
+                    max_value=4000,
+                    allow_none=True,
+                )
+                cfg_overlap_val = _validate_strict_int(
+                    payload.get("configured_chunk_overlap_chars"),
+                    field_name="configured_chunk_overlap_chars",
+                    min_value=0,
+                    max_value=1000,
+                    allow_none=True,
+                )
+                measured_tokens_val = _validate_strict_int(
+                    payload.get("measured_token_count"),
+                    field_name="measured_token_count",
+                    min_value=0,
+                    max_value=1_000_000,
+                    allow_none=True,
+                )
+                ctx_window_val = _validate_strict_int(
+                    payload.get("model_context_window_tokens"),
+                    field_name="model_context_window_tokens",
+                    min_value=1,
+                    max_value=1_000_000,
+                    allow_none=True,
+                )
+                ctx_meta = RetrievalChunkContextMetadata(
+                    source_id=source_id_val,
+                    document_id=doc_id_val,
+                    chunk_id=chunk_id_val,
+                    chunk_index=raw_chunk_index,
+                    total_chunks=raw_total_chunks,
+                    configured_chunk_size_chars=cfg_chunk_size_val,
+                    configured_chunk_overlap_chars=cfg_overlap_val,
+                    actual_chunk_chars=len(chunk_text_val),
+                    char_start=char_start_val,
+                    char_end=char_end_val,
+                    measured_token_count=measured_tokens_val,
+                    model_context_window_tokens=ctx_window_val,
+                    document_chunked=raw_total_chunks > 1,
+                    retrieval_result_truncated=False,
+                )
                 chunk = RAGRetrievedChunk(
-                    chunk_id=str(payload.get("chunk_id") or getattr(point, "id", "")),
-                    document_id=str(payload["document_id"]),
+                    chunk_id=chunk_id_val,
+                    document_id=doc_id_val,
                     score=getattr(point, "score", None),
-                    text=str(payload["text"]),
-                    source_id=str(payload["source_id"]),
+                    text=chunk_text_val,
+                    source_id=source_id_val,
                     external_id=payload.get("external_id"),
                     title=str(payload["title"]),
                     domain=domain_val,
@@ -988,6 +1052,7 @@ class QdrantKnowledgeStore:
                     collection_version=str(
                         payload.get("collection_version") or DEFAULT_COLLECTION_VERSION
                     ),
+                    context_metadata=ctx_meta,
                 )
             except Exception as exc:
                 raise KnowledgeValidationError(

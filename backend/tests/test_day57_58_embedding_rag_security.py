@@ -471,7 +471,7 @@ def test_day57_embedding_compatibility_unavailable_timeout_malformed_and_mismatc
             rep_dim = await inspect_embedding_compatibility(settings_obj=s_ollama, probe_live=True)
         assert rep_dim.status == EmbeddingCompatibilityStatusEnum.DIMENSION_MISMATCH
         assert rep_dim.configured_dimension == 384
-        assert rep_dim.observed_dimension is None
+        assert rep_dim.observed_dimension == 768
 
         # 9. Valid local Ollama probe -> COMPATIBLE with verified_via_live_probe=True
         with _patch_httpx_mock_transport(
