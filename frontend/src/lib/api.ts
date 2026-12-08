@@ -121,6 +121,7 @@ import type {
   RagRetrievalResultRecord,
   RagRetrievalStatus,
   RagRetrievedChunkRecord,
+  RetrievalChunkContextMetadataRecord,
   SafeExplanationSummary,
   SafeFeatureSnapshotEntry,
   SafeFeatureSnapshotGroup,
@@ -5905,6 +5906,208 @@ function parseStrictNonNegativeIntField(value: unknown): number | null {
   return value;
 }
 
+function parseStrictBoundedIntField(
+  value: unknown,
+  minValue: number,
+  maxValue: number
+): number | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    !Number.isFinite(value) ||
+    value < minValue ||
+    value > maxValue
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function normalizeRetrievalChunkContextMetadata(
+  raw: unknown,
+  parent: {
+    source_id: string | null;
+    document_id: string;
+    chunk_id: string;
+    chunk_index: number;
+    total_chunks: number;
+    hasValidChunkPos: boolean;
+  }
+): { metadata: RetrievalChunkContextMetadataRecord | null; rejected: boolean } {
+  if (raw === undefined || raw === null) {
+    return { metadata: null, rejected: false };
+  }
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw) || !parent.hasValidChunkPos) {
+    return { metadata: null, rejected: true };
+  }
+
+  const cmSourceId =
+    sanitizeSafeIdentifierField(raw.source_id, 64) ??
+    sanitizeSafeDisplayText(raw.source_id, 64);
+  const cmDocId = sanitizeSafeIdentifierField(raw.document_id, 128);
+  const cmChunkId = sanitizeSafeIdentifierField(raw.chunk_id, 128);
+  const cmChunkIndex = parseStrictBoundedIntField(raw.chunk_index, 0, 10_000);
+  const cmTotalChunks = parseStrictBoundedIntField(raw.total_chunks, 1, 10_000);
+  const actualChunkChars = parseStrictBoundedIntField(raw.actual_chunk_chars, 0, 64_000);
+
+  if (
+    !cmSourceId ||
+    !cmDocId ||
+    !cmChunkId ||
+    cmChunkIndex === null ||
+    cmTotalChunks === null ||
+    actualChunkChars === null ||
+    cmChunkIndex >= cmTotalChunks
+  ) {
+    return { metadata: null, rejected: true };
+  }
+
+  if (
+    (parent.source_id !== null && cmSourceId !== parent.source_id) ||
+    cmDocId !== parent.document_id ||
+    cmChunkId !== parent.chunk_id ||
+    cmChunkIndex !== parent.chunk_index ||
+    cmTotalChunks !== parent.total_chunks
+  ) {
+    return { metadata: null, rejected: true };
+  }
+
+  const parseOptionalBoundedInt = (
+    val: unknown,
+    minV: number,
+    maxV: number
+  ): { ok: true; value: number | null } | { ok: false } => {
+    if (val === undefined || val === null) return { ok: true, value: null };
+    const parsed = parseStrictBoundedIntField(val, minV, maxV);
+    return parsed === null ? { ok: false } : { ok: true, value: parsed };
+  };
+
+  const cfgSize = parseOptionalBoundedInt(raw.configured_chunk_size_chars, 100, 4000);
+  const cfgOverlap = parseOptionalBoundedInt(raw.configured_chunk_overlap_chars, 0, 1000);
+  const charStart = parseOptionalBoundedInt(raw.char_start, 0, 10_000_000);
+  const charEnd = parseOptionalBoundedInt(raw.char_end, 1, 10_000_000);
+  const measuredTokens = parseOptionalBoundedInt(raw.measured_token_count, 0, 1_000_000);
+  const declaredWindow = parseOptionalBoundedInt(raw.model_context_window_tokens, 1, 1_000_000);
+  const runtimeNumCtx = parseOptionalBoundedInt(raw.runtime_num_ctx_tokens, 1, 1_000_000);
+  const docChunkedCheck = parseOptionalStrictBooleanField(raw, "document_chunked");
+  const modelTruncCheck = parseOptionalStrictBooleanField(raw, "model_context_truncated");
+  const tailOverflowCheck = parseOptionalStrictBooleanField(raw, "tail_outside_embedding_context");
+  const retrievalTruncCheck = parseOptionalStrictBooleanField(raw, "retrieval_result_truncated");
+  const uiTruncCheck = parseOptionalStrictBooleanField(raw, "ui_display_truncated");
+
+  if (
+    !cfgSize.ok ||
+    !cfgOverlap.ok ||
+    !charStart.ok ||
+    !charEnd.ok ||
+    !measuredTokens.ok ||
+    !declaredWindow.ok ||
+    !runtimeNumCtx.ok ||
+    !docChunkedCheck.ok ||
+    !modelTruncCheck.ok ||
+    !tailOverflowCheck.ok ||
+    !retrievalTruncCheck.ok ||
+    !uiTruncCheck.ok
+  ) {
+    return { metadata: null, rejected: true };
+  }
+
+  if (
+    (charStart.value !== null && charEnd.value !== null && charEnd.value <= charStart.value) ||
+    (cfgOverlap.value !== null && cfgSize.value !== null && cfgOverlap.value >= cfgSize.value)
+  ) {
+    return { metadata: null, rejected: true };
+  }
+
+  const derivedTokenStatus = measuredTokens.value !== null ? "verified" : "unavailable";
+  const derivedWindowStatus = declaredWindow.value !== null ? "verified" : "unavailable";
+  if (
+    (raw.token_count_status !== undefined &&
+      raw.token_count_status !== null &&
+      raw.token_count_status !== derivedTokenStatus) ||
+    (raw.context_window_status !== undefined &&
+      raw.context_window_status !== null &&
+      raw.context_window_status !== derivedWindowStatus)
+  ) {
+    return { metadata: null, rejected: true };
+  }
+
+  let normalizedModelTrunc = modelTruncCheck.value;
+  let normalizedTailOverflow = tailOverflowCheck.value;
+
+  if (measuredTokens.value !== null && declaredWindow.value !== null) {
+    const effectiveWindow =
+      runtimeNumCtx.value !== null
+        ? Math.min(declaredWindow.value, runtimeNumCtx.value)
+        : declaredWindow.value;
+    if (normalizedModelTrunc === true || measuredTokens.value > effectiveWindow) {
+      normalizedModelTrunc = true;
+      normalizedTailOverflow = true;
+    } else if (measuredTokens.value === effectiveWindow) {
+      normalizedModelTrunc = null;
+      normalizedTailOverflow = normalizedTailOverflow === true ? true : null;
+    } else {
+      normalizedModelTrunc = false;
+      normalizedTailOverflow = normalizedTailOverflow === true ? true : false;
+    }
+  } else {
+    if (normalizedModelTrunc === true || normalizedTailOverflow === true) {
+      return { metadata: null, rejected: true };
+    }
+    normalizedModelTrunc = null;
+    normalizedTailOverflow = null;
+  }
+
+  const derivedMetaStatus: RetrievalChunkContextMetadataRecord["context_metadata_status"] =
+    derivedTokenStatus === "verified" && derivedWindowStatus === "verified"
+      ? "verified"
+      : cfgSize.value !== null ||
+          charStart.value !== null ||
+          charEnd.value !== null ||
+          measuredTokens.value !== null ||
+          declaredWindow.value !== null ||
+          runtimeNumCtx.value !== null
+        ? "partial"
+        : "unavailable";
+
+  if (
+    raw.context_metadata_status !== undefined &&
+    raw.context_metadata_status !== null &&
+    raw.context_metadata_status !== "verified" &&
+    raw.context_metadata_status !== "partial" &&
+    raw.context_metadata_status !== "unavailable"
+  ) {
+    return { metadata: null, rejected: true };
+  }
+
+  return {
+    metadata: {
+      source_id: cmSourceId,
+      document_id: cmDocId,
+      chunk_id: cmChunkId,
+      chunk_index: cmChunkIndex,
+      total_chunks: cmTotalChunks,
+      configured_chunk_size_chars: cfgSize.value,
+      configured_chunk_overlap_chars: cfgOverlap.value,
+      actual_chunk_chars: actualChunkChars,
+      char_start: charStart.value,
+      char_end: charEnd.value,
+      measured_token_count: measuredTokens.value,
+      token_count_status: derivedTokenStatus,
+      model_context_window_tokens: declaredWindow.value,
+      runtime_num_ctx_tokens: runtimeNumCtx.value,
+      context_window_status: derivedWindowStatus,
+      document_chunked: cmTotalChunks > 1,
+      model_context_truncated: normalizedModelTrunc,
+      tail_outside_embedding_context: normalizedTailOverflow,
+      retrieval_result_truncated: retrievalTruncCheck.value === true,
+      ui_display_truncated: uiTruncCheck.value,
+      context_metadata_status: derivedMetaStatus,
+    },
+    rejected: false,
+  };
+}
+
 function parseStrictOptionalIsoTimestampField(
   obj: Record<string, unknown>,
   key: string
@@ -7613,6 +7816,17 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
     isUntrustedData: safeIsUntrusted,
     referenceNowMs: Date.now(),
   });
+  const contextMetaResolution = normalizeRetrievalChunkContextMetadata(item.context_metadata, {
+    source_id: sourceId,
+    document_id: docId,
+    chunk_id: chunkId,
+    chunk_index: hasValidChunkPos ? chunkIndex : 0,
+    total_chunks: hasValidChunkPos ? totalChunks : 0,
+    hasValidChunkPos,
+  });
+  if (contextMetaResolution.rejected) {
+    provenanceGaps.push("context_metadata");
+  }
   return {
     chunk_id: chunkId,
     document_id: docId,
@@ -7627,8 +7841,8 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
     ...(unsafeUriBlocked ? { unsafe_url_blocked: true } : {}),
     tenant_id: tenantId,
     collection_version: collectionVersion,
-    chunk_index: chunkIndex ?? 0,
-    total_chunks: totalChunks && totalChunks >= 1 ? totalChunks : 0,
+    chunk_index: hasValidChunkPos ? chunkIndex : 0,
+    total_chunks: hasValidChunkPos ? totalChunks : 0,
     mitre_tactics: sanitizeBoundedDisplayStringList(item.mitre_tactics, 16, 64),
     mitre_techniques: sanitizeBoundedDisplayStringList(item.mitre_techniques, 32, 64),
     ioc_refs: sanitizeBoundedDisplayStringList(item.ioc_refs, 32, 256),
@@ -7643,6 +7857,9 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
     ioc_type: normalizeCanonicalIocType(item.ioc_type),
     verdict: sanitizeSafeIdentifierField(item.verdict, 32)?.toLowerCase() ?? null,
     ...(provenanceGaps.length > 0 ? { provenance_gaps: provenanceGaps } : {}),
+    ...(contextMetaResolution.metadata !== null
+      ? { context_metadata: contextMetaResolution.metadata }
+      : {}),
   };
 }
 
@@ -7812,17 +8029,17 @@ function normalizeEmbeddingCompatibilityDiagnostics(
   }
   const expectedDim =
     raw.expected_dimension !== undefined && raw.expected_dimension !== null
-      ? parseStrictNonNegativeIntField(raw.expected_dimension)
+      ? parseStrictBoundedIntField(raw.expected_dimension, 1, 4096)
       : null;
   const rawActual = raw.actual_dimension;
   const actualDim =
     rawActual !== undefined && rawActual !== null
-      ? parseStrictNonNegativeIntField(rawActual)
+      ? parseStrictBoundedIntField(rawActual, 1, 4096)
       : null;
   const rawObserved = raw.observed_dimension;
   const observedDim =
     rawObserved !== undefined && rawObserved !== null
-      ? parseStrictNonNegativeIntField(rawObserved)
+      ? parseStrictBoundedIntField(rawObserved, 1, 4096)
       : actualDim;
   return {
     status: sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase() ?? null,
@@ -7984,7 +8201,7 @@ export function normalizeKnowledgeStatusResponse(
     collectionNames.length;
   const embeddingDim =
     raw.embedding_dimension !== undefined && raw.embedding_dimension !== null
-      ? parseStrictNonNegativeIntField(raw.embedding_dimension)
+      ? parseStrictBoundedIntField(raw.embedding_dimension, 1, 4096)
       : null;
   const verifiedCheck = parseOptionalStrictBooleanField(raw, "verified_via_live_probe");
   if (!verifiedCheck.ok) return null;

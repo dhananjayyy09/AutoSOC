@@ -12,11 +12,12 @@ import asyncio
 from enum import Enum
 import hashlib
 import math
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.config import settings
 from app.knowledge.contracts import (
@@ -30,6 +31,7 @@ from app.knowledge.contracts import (
     EmbeddingTimeoutError,
     EmbeddingUnavailableError,
     QdrantCollectionConfig,
+    _validate_strict_int,
 )
 from app.core.threat_sanitization import sanitize_embedding_text
 from app.llm.schemas import sanitize_base_url
@@ -77,6 +79,35 @@ class EmbeddingCompatibilityReport(BaseModel):
     model_available_in_runtime: Optional[bool] = None
     verified_via_live_probe: bool = False
     message: str
+
+    @field_validator("configured_dimension", mode="before")
+    @classmethod
+    def _validate_configured_dim(cls, value: Any) -> int:
+        validated = _validate_strict_int(
+            value,
+            field_name="configured_dimension",
+            min_value=1,
+            max_value=4096,
+            allow_none=False,
+        )
+        assert validated is not None
+        return validated
+
+    @field_validator(
+        "qdrant_expected_dimension",
+        "observed_dimension",
+        "documented_reference_dimension",
+        mode="before",
+    )
+    @classmethod
+    def _validate_optional_report_dims(cls, value: Any, info: Any) -> Optional[int]:
+        return _validate_strict_int(
+            value,
+            field_name=info.field_name,
+            min_value=1,
+            max_value=4096,
+            allow_none=True,
+        )
 
 
 class OllamaRuntimeStatusEnum(str, Enum):
@@ -288,6 +319,23 @@ async def probe_ollama_runtime(
     )
 
 
+def _verified_mismatched_vector_dimension(vec: Sequence[Any]) -> Optional[int]:
+    """
+    Return the verifiable vector dimension only when every element is finite numeric
+    and length is within supported bounds [1, 4096]; otherwise return None.
+    """
+    dim = len(vec)
+    if dim < 1 or dim > 4096:
+        return None
+    for item in vec:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        fval = float(item)
+        if math.isnan(fval) or math.isinf(fval):
+            return None
+    return dim
+
+
 def validate_embedding_vectors(
     vectors: Sequence[Sequence[float]],
     *,
@@ -295,27 +343,43 @@ def validate_embedding_vectors(
     expected_dimension: int,
 ) -> List[List[float]]:
     """Validate batch count, exact vector dimensionality, and finite float values."""
+    safe_expected = _validate_strict_int(
+        expected_dimension,
+        field_name="expected_dimension",
+        min_value=1,
+        max_value=4096,
+        allow_none=True,
+    )
     if len(vectors) != expected_count:
         raise EmbeddingDimensionMismatchError(
-            f"Expected {expected_count} embedding vectors, received {len(vectors)}"
+            f"Expected {expected_count} embedding vectors, received {len(vectors)}",
+            observed_dimension=None,
+            expected_dimension=safe_expected,
         )
     validated: List[List[float]] = []
     for idx, vec in enumerate(vectors):
         if len(vec) != expected_dimension:
+            observed_dim = _verified_mismatched_vector_dimension(vec)
             raise EmbeddingDimensionMismatchError(
                 f"Embedding dimension mismatch at index {idx}: "
-                f"expected {expected_dimension}, got {len(vec)}"
+                f"expected {expected_dimension}, got {len(vec)}",
+                observed_dimension=observed_dim,
+                expected_dimension=safe_expected,
             )
         clean_vec: List[float] = []
         for j, raw_val in enumerate(vec):
             if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
                 raise EmbeddingDimensionMismatchError(
-                    f"Embedding component at [{idx}][{j}] must be numeric"
+                    f"Embedding component at [{idx}][{j}] must be numeric",
+                    observed_dimension=None,
+                    expected_dimension=safe_expected,
                 )
             fval = float(raw_val)
             if math.isnan(fval) or math.isinf(fval):
                 raise EmbeddingDimensionMismatchError(
-                    f"Embedding component at [{idx}][{j}] must be finite"
+                    f"Embedding component at [{idx}][{j}] must be finite",
+                    observed_dimension=None,
+                    expected_dimension=safe_expected,
                 )
             clean_vec.append(fval)
         validated.append(clean_vec)
@@ -444,6 +508,74 @@ def _classify_ollama_http_error(resp: httpx.Response, *, model_name: str) -> Emb
     )
 
 
+_OLLAMA_NUM_CTX_RE = re.compile(r"^\s*num_ctx\s+(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+async def probe_ollama_model_runtime_limits(
+    base_url: Optional[str],
+    model_name: str,
+    *,
+    timeout_seconds: float = 5.0,
+) -> Dict[str, Optional[int]]:
+    """
+    Read-only Ollama `/api/show` query returning both declared `context_window_tokens`
+    (`model_info['*.context_length']`) and Modelfile `runtime_num_ctx_tokens`
+    (`parameters` `num_ctx`, when present). Never infers limits from model name.
+    """
+    limits: Dict[str, Optional[int]] = {
+        "context_window_tokens": None,
+        "runtime_num_ctx_tokens": None,
+    }
+    clean_url = sanitize_base_url(base_url)
+    clean_model = str(model_name or "").strip()
+    if not clean_url or not clean_model or len(clean_model) > 128:
+        return limits
+    eff_timeout = max(0.1, min(30.0, float(timeout_seconds)))
+    try:
+        async with httpx.AsyncClient(timeout=eff_timeout) as client:
+            resp = await client.post(f"{clean_url}/api/show", json={"name": clean_model})
+            if resp.status_code != 200:
+                return limits
+            payload = resp.json()
+    except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError):
+        return limits
+    if not isinstance(payload, dict):
+        return limits
+    model_info = payload.get("model_info")
+    if isinstance(model_info, dict):
+        for key, val in model_info.items():
+            if isinstance(key, str) and key.endswith(".context_length"):
+                if not isinstance(val, bool) and isinstance(val, int) and 1 <= val <= 1_000_000:
+                    limits["context_window_tokens"] = val
+                    break
+    parameters_raw = payload.get("parameters")
+    if isinstance(parameters_raw, str):
+        match = _OLLAMA_NUM_CTX_RE.search(parameters_raw)
+        if match:
+            parsed_num_ctx = int(match.group(1))
+            if 1 <= parsed_num_ctx <= 1_000_000:
+                limits["runtime_num_ctx_tokens"] = parsed_num_ctx
+    return limits
+
+
+async def probe_ollama_model_context_window(
+    base_url: Optional[str],
+    model_name: str,
+    *,
+    timeout_seconds: float = 5.0,
+) -> Optional[int]:
+    """
+    Read-only Ollama `/api/show` query returning a verified declared `context_length`
+    integer if reported under `model_info`, or None if unavailable.
+    """
+    limits = await probe_ollama_model_runtime_limits(
+        base_url,
+        model_name,
+        timeout_seconds=timeout_seconds,
+    )
+    return limits["context_window_tokens"]
+
+
 class LocalOllamaEmbeddingAdapter:
     """
     Provider-neutral adapter for a local Ollama embedding runtime.
@@ -461,6 +593,8 @@ class LocalOllamaEmbeddingAdapter:
         timeout_seconds: float = 10.0,
         max_batch_size: int = 16,
         api_mode: str = "embed",
+        context_window_tokens: Optional[int] = None,
+        runtime_num_ctx_tokens: Optional[int] = None,
     ) -> None:
         clean_url = sanitize_base_url(base_url)
         clean_model = str(model_name or "").strip()
@@ -477,12 +611,31 @@ class LocalOllamaEmbeddingAdapter:
             raise EmbeddingConfigurationError("vector_size must be an integer between 1 and 4096")
         if isinstance(max_batch_size, bool) or not isinstance(max_batch_size, int) or max_batch_size < 1 or max_batch_size > 128:
             raise EmbeddingConfigurationError("max_batch_size must be an integer between 1 and 128")
+        try:
+            clean_ctx = _validate_strict_int(
+                context_window_tokens,
+                field_name="context_window_tokens",
+                min_value=1,
+                max_value=1_000_000,
+                allow_none=True,
+            )
+            clean_num_ctx = _validate_strict_int(
+                runtime_num_ctx_tokens,
+                field_name="runtime_num_ctx_tokens",
+                min_value=1,
+                max_value=1_000_000,
+                allow_none=True,
+            )
+        except ValueError as exc:
+            raise EmbeddingConfigurationError(str(exc)) from exc
         self._base_url = clean_url
         self._model_name = clean_model
         self._api_mode = clean_mode
         self._vector_size = vector_size
         self._timeout_seconds = max(0.1, min(120.0, float(timeout_seconds)))
         self._max_batch_size = max_batch_size
+        self._context_window_tokens = clean_ctx
+        self._runtime_num_ctx_tokens = clean_num_ctx
 
     @property
     def provider_id(self) -> str:
@@ -507,6 +660,14 @@ class LocalOllamaEmbeddingAdapter:
     @property
     def max_batch_size(self) -> int:
         return self._max_batch_size
+
+    @property
+    def context_window_tokens(self) -> Optional[int]:
+        return self._context_window_tokens
+
+    @property
+    def runtime_num_ctx_tokens(self) -> Optional[int]:
+        return self._runtime_num_ctx_tokens
 
     async def check_health(
         self,
@@ -573,6 +734,7 @@ class LocalOllamaEmbeddingAdapter:
             else self._timeout_seconds
         )
         vectors: List[List[float]] = []
+        token_counts: Optional[List[Optional[int]]] = None
         try:
             async with httpx.AsyncClient(timeout=effective_timeout) as client:
                 if self._api_mode == "embed":
@@ -591,6 +753,16 @@ class LocalOllamaEmbeddingAdapter:
                             "Malformed `/api/embed` payload: expected list under 'embeddings'"
                         )
                     vectors = raw_vectors
+                    # Record exact prompt_eval_count only on single-input calls where Ollama reports
+                    # one unambiguous token count (never distribute a batch sum across chunks).
+                    if isinstance(payload, dict) and len(req.texts) == 1 and len(vectors) == 1:
+                        raw_pec = payload.get("prompt_eval_count")
+                        if (
+                            not isinstance(raw_pec, bool)
+                            and isinstance(raw_pec, int)
+                            and 0 <= raw_pec <= 1_000_000
+                        ):
+                            token_counts = [raw_pec]
                 else:
                     for text in req.texts:
                         resp = await client.post(
@@ -634,6 +806,9 @@ class LocalOllamaEmbeddingAdapter:
             vectors=validated,
             is_deterministic_fixture=False,
             duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            token_counts=token_counts,
+            context_window_tokens=self._context_window_tokens,
+            runtime_num_ctx_tokens=self._runtime_num_ctx_tokens,
         )
 
 
@@ -906,6 +1081,7 @@ async def verify_embedding_lifecycle(
             api_mode=api_mode,
             configured_dimension=configured_dim,
             qdrant_expected_dimension=qdrant_dim,
+            observed_dimension=getattr(exc, "observed_dimension", None),
             documented_reference_dimension=doc_ref_dim,
             model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
@@ -957,7 +1133,9 @@ async def verify_embedding_lifecycle(
             message=sanitize_embedding_text(str(exc))[:256],
         )
 
-    observed = len(resp.vectors[0]) if resp.vectors else 0
+    observed = (
+        len(resp.vectors[0]) if (resp.vectors and len(resp.vectors[0]) >= 1) else None
+    )
     if qdrant_dim is not None and observed != qdrant_dim:
         return EmbeddingCompatibilityReport(
             status=EmbeddingCompatibilityStatusEnum.DIMENSION_MISMATCH,

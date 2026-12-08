@@ -1015,6 +1015,7 @@ class ReadOnlyThreatCorrelationService:
                     ioc_type=ch.ioc_type,
                     verdict=ch.verdict,
                     collection_version=ch.collection_version or detail.collection_version,
+                    context_metadata=ch.context_metadata,
                 )
             )
         return hydrated_chunks

@@ -149,6 +149,8 @@ def chunk_knowledge_document(
             ioc_type=meta_in.ioc_type,
             verdict=meta_in.verdict,
             collection_version=collection_version,
+            configured_chunk_size_chars=chunk_size,
+            configured_chunk_overlap_chars=chunk_overlap,
         )
         chunks.append(KnowledgeChunk(chunk_id=chunk_id, text=slice_text, metadata=chunk_meta))
     return chunks

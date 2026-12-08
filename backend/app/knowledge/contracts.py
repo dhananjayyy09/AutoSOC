@@ -16,7 +16,7 @@ from enum import Enum
 import hashlib
 import math
 import re
-from typing import Any, Dict, FrozenSet, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
+from typing import Any, Dict, FrozenSet, List, Literal, Optional, Protocol, Sequence, Tuple, runtime_checkable
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -86,8 +86,51 @@ class EmbeddingConfigurationError(EmbeddingError):
     """Raised when embedding adapter configuration is invalid or disabled."""
 
 
+def _validate_strict_int(
+    value: Any,
+    *,
+    field_name: str,
+    min_value: int,
+    max_value: int,
+    allow_none: bool = True,
+) -> Optional[int]:
+    """Validate strict bounded integer values, rejecting booleans, floats, NaN, and Inf."""
+    if value is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{field_name} is required and must be an integer")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field_name} must be a strict integer between {min_value} and {max_value}")
+    if value < min_value or value > max_value:
+        raise ValueError(f"{field_name} must be between {min_value} and {max_value}")
+    return value
+
+
 class EmbeddingDimensionMismatchError(EmbeddingError):
     """Raised when returned embeddings do not match the expected vector dimensionality."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        observed_dimension: Optional[int] = None,
+        expected_dimension: Optional[int] = None,
+    ) -> None:
+        super().__init__(message)
+        self.observed_dimension = _validate_strict_int(
+            observed_dimension,
+            field_name="observed_dimension",
+            min_value=1,
+            max_value=4096,
+            allow_none=True,
+        )
+        self.expected_dimension = _validate_strict_int(
+            expected_dimension,
+            field_name="expected_dimension",
+            min_value=1,
+            max_value=4096,
+            allow_none=True,
+        )
 
 
 class EmbeddingTimeoutError(EmbeddingError):
@@ -385,7 +428,7 @@ def _scrub_secret_text_multiline(text: str) -> str:
 class KnowledgeChunkMetadata(BaseModel):
     """Typed Qdrant-serializable chunk metadata preserving complete source provenance."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     document_id: str = Field(min_length=32, max_length=64)
     chunk_index: int = Field(ge=0)
@@ -413,11 +456,36 @@ class KnowledgeChunkMetadata(BaseModel):
     verdict: Optional[str] = Field(default=None, max_length=32)
     collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+    configured_chunk_size_chars: Optional[int] = Field(default=None, ge=100, le=4000)
+    configured_chunk_overlap_chars: Optional[int] = Field(default=None, ge=0, le=1000)
+    measured_token_count: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    model_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
 
     @field_validator("tenant_id", mode="before")
     @classmethod
     def _validate_chunk_tenant_id(cls, value: Any) -> Optional[str]:
         return validate_strict_tenant_id(value, allow_none=True)
+
+    @field_validator(
+        "configured_chunk_size_chars",
+        "configured_chunk_overlap_chars",
+        "measured_token_count",
+        "model_context_window_tokens",
+        "runtime_num_ctx_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _validate_chunk_context_ints(cls, value: Any, info: Any) -> Optional[int]:
+        bounds = {
+            "configured_chunk_size_chars": (100, 4000),
+            "configured_chunk_overlap_chars": (0, 1000),
+            "measured_token_count": (0, 1_000_000),
+            "model_context_window_tokens": (1, 1_000_000),
+            "runtime_num_ctx_tokens": (1, 1_000_000),
+        }
+        lo, hi = bounds[info.field_name]
+        return _validate_strict_int(value, field_name=info.field_name, min_value=lo, max_value=hi, allow_none=True)
 
     @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
     @classmethod
@@ -457,6 +525,15 @@ class KnowledgeChunk(BaseModel):
     def to_qdrant_payload(self) -> Dict[str, Any]:
         """Serialize strictly allowlisted provenance metadata + chunk text for Qdrant storage."""
         payload = self.metadata.model_dump(mode="json")
+        for opt_key in (
+            "configured_chunk_size_chars",
+            "configured_chunk_overlap_chars",
+            "measured_token_count",
+            "model_context_window_tokens",
+            "runtime_num_ctx_tokens",
+        ):
+            if payload.get(opt_key) is None:
+                payload.pop(opt_key, None)
         payload["chunk_id"] = self.chunk_id
         payload["text"] = self.text
         return payload
@@ -500,6 +577,20 @@ class EmbeddingResponse(BaseModel):
     vectors: List[List[float]] = Field(min_length=1, max_length=128)
     is_deterministic_fixture: bool = False
     duration_ms: float = Field(default=0.0, ge=0.0)
+    token_counts: Optional[List[Optional[int]]] = None
+    context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+
+    @field_validator("context_window_tokens", "runtime_num_ctx_tokens", mode="before")
+    @classmethod
+    def _validate_context_window(cls, value: Any, info: Any) -> Optional[int]:
+        return _validate_strict_int(
+            value,
+            field_name=info.field_name,
+            min_value=1,
+            max_value=1_000_000,
+            allow_none=True,
+        )
 
     @model_validator(mode="after")
     def _validate_vectors(self) -> "EmbeddingResponse":
@@ -513,6 +604,17 @@ class EmbeddingResponse(BaseModel):
                     raise ValueError(f"vectors[{idx}][{j}] must be a finite float")
                 if math.isnan(float(val)) or math.isinf(float(val)):
                     raise ValueError(f"vectors[{idx}][{j}] must be finite")
+        if self.token_counts is not None:
+            if len(self.token_counts) != len(self.vectors):
+                raise ValueError("token_counts length must match vectors length")
+            for idx, count in enumerate(self.token_counts):
+                _validate_strict_int(
+                    count,
+                    field_name=f"token_counts[{idx}]",
+                    min_value=0,
+                    max_value=1_000_000,
+                    allow_none=True,
+                )
         return self
 
 
@@ -819,6 +921,166 @@ class RAGQueryRequest(BaseModel):
         return _sanitize_single_line(value, field_name="query", max_length=MAX_RAG_QUERY_LENGTH)
 
 
+class RetrievalChunkContextMetadata(BaseModel):
+    """
+    Chunk-level context-window and truncation metadata paired with retrieved evidence.
+    Distinguishes document chunking, verified embedding context-window truncation,
+    retrieval-result truncation, and UI display clipping without estimating tokens
+    from character counts.
+    """
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    # Provenance continuity attached cleanly to parent RAGRetrievedChunk
+    source_id: str = Field(min_length=1, max_length=64)
+    document_id: str = Field(min_length=1, max_length=128)
+    chunk_id: str = Field(min_length=1, max_length=128)
+    chunk_index: int = Field(ge=0)
+    total_chunks: int = Field(ge=1)
+
+    # Document chunking geometry (characters — never converted into estimated tokens)
+    configured_chunk_size_chars: Optional[int] = Field(default=None, ge=100, le=4000)
+    configured_chunk_overlap_chars: Optional[int] = Field(default=None, ge=0, le=1000)
+    actual_chunk_chars: int = Field(ge=0, le=64_000)
+    char_start: Optional[int] = Field(default=None, ge=0)
+    char_end: Optional[int] = Field(default=None, gt=0)
+
+    # Verified embedding token & context-window telemetry (`None` when unverified)
+    measured_token_count: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    token_count_status: Literal["verified", "unavailable"] = "unavailable"
+    model_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    context_window_status: Literal["verified", "unavailable"] = "unavailable"
+
+    # Non-conflated splitting / truncation flags
+    document_chunked: bool = False
+    model_context_truncated: Optional[bool] = None
+    tail_outside_embedding_context: Optional[bool] = None
+    retrieval_result_truncated: bool = False
+    ui_display_truncated: Optional[bool] = None
+
+    # Distinguishes completely verified telemetry from partial or unavailable metadata
+    context_metadata_status: Literal["verified", "partial", "unavailable"] = "unavailable"
+
+    @field_validator(
+        "chunk_index",
+        "total_chunks",
+        "configured_chunk_size_chars",
+        "configured_chunk_overlap_chars",
+        "actual_chunk_chars",
+        "char_start",
+        "char_end",
+        "measured_token_count",
+        "model_context_window_tokens",
+        "runtime_num_ctx_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _validate_strict_context_ints(cls, value: Any, info: Any) -> Optional[int]:
+        bounds = {
+            "chunk_index": (0, 10_000, False),
+            "total_chunks": (1, 10_000, False),
+            "configured_chunk_size_chars": (100, 4000, True),
+            "configured_chunk_overlap_chars": (0, 1000, True),
+            "actual_chunk_chars": (0, 64_000, False),
+            "char_start": (0, 10_000_000, True),
+            "char_end": (1, 10_000_000, True),
+            "measured_token_count": (0, 1_000_000, True),
+            "model_context_window_tokens": (1, 1_000_000, True),
+            "runtime_num_ctx_tokens": (1, 1_000_000, True),
+        }
+        lo, hi, allow_none = bounds[info.field_name]
+        return _validate_strict_int(
+            value,
+            field_name=info.field_name,
+            min_value=lo,
+            max_value=hi,
+            allow_none=allow_none,
+        )
+
+    @field_validator("document_chunked", "retrieval_result_truncated", mode="before")
+    @classmethod
+    def _validate_required_bools(cls, value: Any) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("Splitting/truncation flag must be a strict boolean")
+        return value
+
+    @field_validator("model_context_truncated", "tail_outside_embedding_context", "ui_display_truncated", mode="before")
+    @classmethod
+    def _validate_optional_bools(cls, value: Any) -> Optional[bool]:
+        if value is None:
+            return None
+        if not isinstance(value, bool):
+            raise ValueError("Optional truncation flag must be an explicit boolean or None")
+        return value
+
+    @model_validator(mode="after")
+    def _normalize_verified_context_states(self) -> "RetrievalChunkContextMetadata":
+        if self.chunk_index >= self.total_chunks:
+            raise ValueError("chunk_index must be strictly less than total_chunks")
+        if self.char_start is not None and self.char_end is not None and self.char_end <= self.char_start:
+            raise ValueError("char_end must be strictly greater than char_start")
+        if (
+            self.configured_chunk_overlap_chars is not None
+            and self.configured_chunk_size_chars is not None
+            and self.configured_chunk_overlap_chars >= self.configured_chunk_size_chars
+        ):
+            raise ValueError("configured_chunk_overlap_chars must be less than configured_chunk_size_chars")
+
+        self.document_chunked = self.total_chunks > 1
+        self.token_count_status = "verified" if self.measured_token_count is not None else "unavailable"
+        self.context_window_status = (
+            "verified" if self.model_context_window_tokens is not None else "unavailable"
+        )
+
+        original_truncated = self.model_context_truncated
+        original_tail = self.tail_outside_embedding_context
+
+        if self.measured_token_count is not None and self.model_context_window_tokens is not None:
+            effective_window = (
+                min(self.model_context_window_tokens, self.runtime_num_ctx_tokens)
+                if self.runtime_num_ctx_tokens is not None
+                else self.model_context_window_tokens
+            )
+            if original_truncated is True or self.measured_token_count > effective_window:
+                self.model_context_truncated = True
+                self.tail_outside_embedding_context = True
+            elif self.measured_token_count == effective_window:
+                # Post-eval prompt_eval_count at the exact declared or runtime num_ctx ceiling
+                # cannot distinguish exact fit from silent tail truncation.
+                self.model_context_truncated = None
+                self.tail_outside_embedding_context = True if original_tail is True else None
+            else:
+                self.model_context_truncated = False
+                self.tail_outside_embedding_context = True if original_tail is True else False
+        else:
+            if original_truncated is True or original_tail is True:
+                raise ValueError(
+                    "Cannot claim model context truncation or tail overflow without verified "
+                    "measured_token_count and model_context_window_tokens"
+                )
+            self.model_context_truncated = None
+            self.tail_outside_embedding_context = None
+
+        if self.token_count_status == "verified" and self.context_window_status == "verified":
+            self.context_metadata_status = "verified"
+        elif any(
+            val is not None
+            for val in (
+                self.configured_chunk_size_chars,
+                self.char_start,
+                self.char_end,
+                self.measured_token_count,
+                self.model_context_window_tokens,
+                self.runtime_num_ctx_tokens,
+            )
+        ):
+            self.context_metadata_status = "partial"
+        else:
+            self.context_metadata_status = "unavailable"
+        return self
+
+
 class RAGRetrievedChunk(BaseModel):
     """Single retrieved knowledge chunk with strict source attribution and zero LLM synthesis."""
 
@@ -850,6 +1112,7 @@ class RAGRetrievedChunk(BaseModel):
     ioc_type: Optional[str] = None
     verdict: Optional[str] = None
     collection_version: str = DEFAULT_COLLECTION_VERSION
+    context_metadata: Optional[RetrievalChunkContextMetadata] = None
 
     @field_validator("tenant_id", mode="before")
     @classmethod
@@ -886,6 +1149,18 @@ class RAGRetrievedChunk(BaseModel):
         )
         self.is_operational_eligible = eligible
         self.operational_status_reason = reason
+        if self.context_metadata is not None:
+            cm = self.context_metadata
+            if (
+                cm.chunk_id != self.chunk_id
+                or cm.document_id != self.document_id
+                or cm.source_id.strip().lower() != self.source_id.strip().lower()
+                or cm.chunk_index != self.chunk_index
+                or cm.total_chunks != self.total_chunks
+            ):
+                raise ValueError(
+                    "context_metadata provenance does not match parent RAGRetrievedChunk"
+                )
         return self
 
 
@@ -1008,11 +1283,37 @@ class EmbeddingCompatibilityDiagnosticsSummary(BaseModel):
     model: Optional[str] = Field(default=None, max_length=128)
     expected_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
     actual_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
+    observed_dimension: Optional[int] = Field(default=None, ge=1, le=4096)
     compatible: Optional[bool] = None
     diagnostic_code: Optional[str] = Field(default=None, max_length=64)
     message: Optional[str] = Field(default=None, max_length=256)
     checked_at: Optional[str] = None
     verified_via_live_probe: bool = False
+
+    @field_validator("expected_dimension", "actual_dimension", "observed_dimension", mode="before")
+    @classmethod
+    def _validate_summary_dimensions(cls, value: Any, info: Any) -> Optional[int]:
+        return _validate_strict_int(
+            value,
+            field_name=info.field_name,
+            min_value=1,
+            max_value=4096,
+            allow_none=True,
+        )
+
+    @model_validator(mode="after")
+    def _sync_actual_and_observed_dimension(self) -> "EmbeddingCompatibilityDiagnosticsSummary":
+        if (
+            self.actual_dimension is not None
+            and self.observed_dimension is not None
+            and self.actual_dimension != self.observed_dimension
+        ):
+            raise ValueError("actual_dimension and observed_dimension conflict")
+        if self.observed_dimension is None and self.actual_dimension is not None:
+            self.observed_dimension = self.actual_dimension
+        elif self.actual_dimension is None and self.observed_dimension is not None:
+            self.actual_dimension = self.observed_dimension
+        return self
 
 
 class KnowledgeCollectionsOverview(BaseModel):

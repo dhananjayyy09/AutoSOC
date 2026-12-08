@@ -2160,6 +2160,31 @@ export interface KnowledgeCollectionStatusRecord {
   embedding_provider?: string | null;
 }
 
+/** Typed chunk-level context-window and truncation metadata aligned with backend `RetrievalChunkContextMetadata`. */
+export interface RetrievalChunkContextMetadataRecord {
+  source_id: string;
+  document_id: string;
+  chunk_id: string;
+  chunk_index: number;
+  total_chunks: number;
+  configured_chunk_size_chars?: number | null;
+  configured_chunk_overlap_chars?: number | null;
+  actual_chunk_chars: number;
+  char_start?: number | null;
+  char_end?: number | null;
+  measured_token_count?: number | null;
+  token_count_status: "verified" | "unavailable";
+  model_context_window_tokens?: number | null;
+  runtime_num_ctx_tokens?: number | null;
+  context_window_status: "verified" | "unavailable";
+  document_chunked: boolean;
+  model_context_truncated: boolean | null;
+  tail_outside_embedding_context: boolean | null;
+  retrieval_result_truncated: boolean;
+  ui_display_truncated?: boolean | null;
+  context_metadata_status: "verified" | "partial" | "unavailable";
+}
+
 /** @provisional Knowledge retrieved chunk DTO aligned with backend `RAGRetrievedChunk`. */
 export interface RagRetrievedChunkRecord {
   chunk_id: string;
@@ -2191,6 +2216,7 @@ export interface RagRetrievedChunkRecord {
   ioc_type?: string | null;
   verdict?: string | null;
   provenance_gaps?: string[];
+  context_metadata?: RetrievalChunkContextMetadataRecord | null;
 }
 
 /** Per-domain retrieval status/failure summary when returned by multi-domain backend retrieval. */

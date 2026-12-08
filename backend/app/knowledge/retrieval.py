@@ -29,11 +29,84 @@ from app.knowledge.contracts import (
     RAGRetrievalResult,
     RAGRetrievalStatusEnum,
     RAGRetrievedChunk,
+    RetrievalChunkContextMetadata,
     validate_strict_tenant_id,
 )
 from app.knowledge.embeddings import build_embedding_adapter
 from app.knowledge.storage import QdrantKnowledgeStore
 from app.threat_intelligence.provider_contract import _scrub_secret_text
+
+
+def _safe_optional_int(value: Any, *, min_value: int, max_value: int) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < min_value or value > max_value:
+        return None
+    return value
+
+
+def _attach_retrieval_chunk_context(
+    chunk: RAGRetrievedChunk,
+    *,
+    default_chunk_size_chars: Optional[int],
+    default_chunk_overlap_chars: Optional[int],
+    adapter_context_window_tokens: Optional[int],
+    adapter_runtime_num_ctx_tokens: Optional[int],
+    retrieval_result_truncated: bool,
+) -> RAGRetrievedChunk:
+    """Attach or enrich typed context metadata without guessing token counts."""
+    existing = chunk.context_metadata
+    cfg_size = (
+        existing.configured_chunk_size_chars
+        if (existing is not None and existing.configured_chunk_size_chars is not None)
+        else default_chunk_size_chars
+    )
+    cfg_overlap = (
+        existing.configured_chunk_overlap_chars
+        if (existing is not None and existing.configured_chunk_overlap_chars is not None)
+        else default_chunk_overlap_chars
+    )
+    if (
+        cfg_overlap is not None
+        and cfg_size is not None
+        and cfg_overlap >= cfg_size
+    ):
+        cfg_overlap = None
+    ctx_window = (
+        existing.model_context_window_tokens
+        if (existing is not None and existing.model_context_window_tokens is not None)
+        else adapter_context_window_tokens
+    )
+    runtime_num_ctx = (
+        existing.runtime_num_ctx_tokens
+        if (existing is not None and existing.runtime_num_ctx_tokens is not None)
+        else adapter_runtime_num_ctx_tokens
+    )
+    updated_meta = RetrievalChunkContextMetadata(
+        source_id=chunk.source_id,
+        document_id=chunk.document_id,
+        chunk_id=chunk.chunk_id,
+        chunk_index=chunk.chunk_index,
+        total_chunks=chunk.total_chunks,
+        configured_chunk_size_chars=cfg_size,
+        configured_chunk_overlap_chars=cfg_overlap,
+        actual_chunk_chars=(
+            existing.actual_chunk_chars if existing is not None else len(chunk.text)
+        ),
+        char_start=existing.char_start if existing is not None else None,
+        char_end=existing.char_end if existing is not None else None,
+        measured_token_count=(
+            existing.measured_token_count if existing is not None else None
+        ),
+        model_context_window_tokens=ctx_window,
+        runtime_num_ctx_tokens=runtime_num_ctx,
+        document_chunked=chunk.total_chunks > 1,
+        retrieval_result_truncated=retrieval_result_truncated,
+        ui_display_truncated=(
+            existing.ui_display_truncated if existing is not None else None
+        ),
+    )
+    return chunk.model_copy(update={"context_metadata": updated_meta})
 
 
 class RAGRetrievalService:
@@ -327,6 +400,30 @@ class RAGRetrievalService:
             )
             deduped_chunks: List[RAGRetrievedChunk] = []
             seen_chunk_ids: set[str] = set()
+            default_chunk_size = _safe_optional_int(
+                getattr(self._settings, "KNOWLEDGE_CHUNK_SIZE_CHARS", None),
+                min_value=100,
+                max_value=4000,
+            )
+            default_chunk_overlap = _safe_optional_int(
+                getattr(self._settings, "KNOWLEDGE_CHUNK_OVERLAP_CHARS", None),
+                min_value=0,
+                max_value=1000,
+            )
+            adapter_ctx_window = _safe_optional_int(
+                getattr(embed_resp, "context_window_tokens", None)
+                if getattr(embed_resp, "context_window_tokens", None) is not None
+                else getattr(adapter, "context_window_tokens", None),
+                min_value=1,
+                max_value=1_000_000,
+            )
+            adapter_runtime_num_ctx = _safe_optional_int(
+                getattr(embed_resp, "runtime_num_ctx_tokens", None)
+                if getattr(embed_resp, "runtime_num_ctx_tokens", None) is not None
+                else getattr(adapter, "runtime_num_ctx_tokens", None),
+                min_value=1,
+                max_value=1_000_000,
+            )
             for chunk in raw_chunks:
                 if resolved_tenant is not None and chunk.tenant_id != resolved_tenant:
                     raise KnowledgeValidationError(
@@ -335,7 +432,16 @@ class RAGRetrievalService:
                 if chunk.chunk_id in seen_chunk_ids:
                     continue
                 seen_chunk_ids.add(chunk.chunk_id)
-                deduped_chunks.append(chunk)
+                deduped_chunks.append(
+                    _attach_retrieval_chunk_context(
+                        chunk,
+                        default_chunk_size_chars=default_chunk_size,
+                        default_chunk_overlap_chars=default_chunk_overlap,
+                        adapter_context_window_tokens=adapter_ctx_window,
+                        adapter_runtime_num_ctx_tokens=adapter_runtime_num_ctx,
+                        retrieval_result_truncated=False,
+                    )
+                )
 
             domain_counts: Dict[str, int] = {}
             for chunk in deduped_chunks:

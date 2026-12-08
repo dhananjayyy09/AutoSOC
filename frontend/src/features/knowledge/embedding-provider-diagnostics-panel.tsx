@@ -151,7 +151,19 @@ export function resolveEmbeddingDiagnosticsView(
     overview.diagnostic_code ??
     null
 
+  const hasNumericDimensionMismatch =
+    (typeof expectedDimension === "number" &&
+      typeof actualDimension === "number" &&
+      expectedDimension !== actualDimension) ||
+    (typeof expectedDimension === "number" &&
+      typeof comp?.actual_dimension === "number" &&
+      expectedDimension !== comp.actual_dimension) ||
+    (typeof comp?.actual_dimension === "number" &&
+      typeof comp?.observed_dimension === "number" &&
+      comp.actual_dimension !== comp.observed_dimension)
+
   const hasDimensionMismatch =
+    hasNumericDimensionMismatch ||
     comp?.status === "dimension_mismatch" ||
     embeddingStatus === "dimension_mismatch" ||
     overview.state === "mismatch" ||
