@@ -18,10 +18,13 @@ import {
 import { DetectionLifecycleHistory } from "./detection-lifecycle-history"
 import {
   buildDetectionsHref,
+  buildKnowledgeHref,
   buildThreatIntelHref,
   extractSafeIocDeepLinkTarget,
+  validateSafeRouteResourceId,
   type SafeIocDeepLinkTarget,
 } from "@/navigation/phase3-navigation"
+import { CrossEntityProvenanceChain } from "@/features/threat-intelligence/cross-entity-provenance-chain"
 import { isValidRuleId } from "@/lib/api"
 import type {
   DetectionLifecycleHistoryEntry,
@@ -304,10 +307,98 @@ export function DetectionDetailPanel({
                         Open Sigma Catalog ({validRule})
                       </Link>
                     )}
+                    {iocTargets[0] && (
+                      <Link
+                        href={buildKnowledgeHref({
+                          iocRef: iocTargets[0].search,
+                          returnTo: returnHref,
+                        })}
+                        className="font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Related Knowledge Docs
+                      </Link>
+                    )}
                   </div>
                 )
               })()}
             </section>
+
+            {(() => {
+              const returnHref = `/detections?detectionId=${encodeURIComponent(detection.detection_id)}`
+              const validRule = isValidRuleId(detection.rule_id) ? detection.rule_id : null
+              const primaryEventId =
+                detection.evidence_event_ids[0] ?? detection.evidence_refs[0]?.event_id ?? null
+              const safeEventId = validateSafeRouteResourceId(primaryEventId)
+              const firstIoc =
+                [detection.source_ip, detection.destination_ip, detection.domain]
+                  .map((v) => extractSafeIocDeepLinkTarget(v))
+                  .find((v): v is SafeIocDeepLinkTarget => v !== null) ?? null
+              const gaps: string[] = []
+              if (!validRule) gaps.push("Invalid or missing rule_id")
+              if (!safeEventId) gaps.push("No linked evidence_event_ids recorded")
+              gaps.push(
+                "DetectionResponse carries rule & event IDs only; Phase 3 TI/MITRE/Knowledge routes remain unmounted (HTTP 404)"
+              )
+              return (
+                <CrossEntityProvenanceChain
+                  steps={[
+                    {
+                      key: "det-rule",
+                      entityType: "Sigma Rule",
+                      state: validRule ? "confirmed" : "incomplete_provenance",
+                      statusLabel: validRule ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: detection.rule_id || null,
+                      detail: detection.rule_name,
+                      href: validRule
+                        ? buildDetectionsHref({ tab: "sigma", ruleId: validRule, returnTo: returnHref })
+                        : null,
+                      linkLabel: "Inspect Rule in Sigma Catalog",
+                    },
+                    {
+                      key: "det-event",
+                      entityType: "Evidence Event",
+                      state: safeEventId ? "confirmed" : "incomplete_provenance",
+                      statusLabel: safeEventId ? "Confirmed Backend ID" : "Provenance Incomplete",
+                      identifier: safeEventId,
+                      detail: `${detection.evidence_event_ids.length} linked event ID(s)`,
+                      href: safeEventId ? `/events?search=${encodeURIComponent(safeEventId)}` : null,
+                      linkLabel: "Inspect Event in Explorer",
+                    },
+                    {
+                      key: "det-ioc",
+                      entityType: "Candidate Observable",
+                      state: firstIoc ? "candidate_pivot" : "absent",
+                      statusLabel: firstIoc ? "Candidate Field Value" : "Not Supplied",
+                      identifier: firstIoc?.search ?? null,
+                      detail: firstIoc
+                        ? `Extracted from detection ${firstIoc.iocType ?? "observable"} field (not a backend TI match)`
+                        : "No IP/domain indicator present on detection",
+                      href: firstIoc
+                        ? buildThreatIntelHref({
+                            search: firstIoc.search,
+                            iocType: firstIoc.iocType,
+                            returnTo: returnHref,
+                          })
+                        : null,
+                      linkLabel: "Lookup in TI (Pending 404)",
+                    },
+                    {
+                      key: "det-knowledge",
+                      entityType: "Knowledge / Correlation",
+                      state: "unmounted_phase3",
+                      statusLabel: "Phase 3 Route Unmounted (HTTP 404)",
+                      identifier: firstIoc?.search ?? null,
+                      detail: "Semantic retrieval & TI correlation endpoints are not mounted yet.",
+                      href: firstIoc
+                        ? buildKnowledgeHref({ iocRef: firstIoc.search, returnTo: returnHref })
+                        : null,
+                      linkLabel: "Query Knowledge Base (Pending 404)",
+                    },
+                  ]}
+                  provenanceGaps={gaps}
+                />
+              )
+            })()}
 
             {/* Lifecycle Triage Controls */}
             <DetectionLifecycleControls

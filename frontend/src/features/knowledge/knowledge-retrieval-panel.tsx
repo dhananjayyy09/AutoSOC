@@ -5,9 +5,11 @@ import Link from "next/link"
 import {
   AlertTriangle,
   BookOpen,
+  CheckCircle2,
   Clock,
   ExternalLink,
   FilterX,
+  Info,
   Search,
   Shield,
 } from "lucide-react"
@@ -17,7 +19,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { EmptyState } from "@/components/ui/empty-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { LoadingState } from "@/components/ui/loading-state"
-import { ProvenanceLifecycleBadges } from "@/features/threat-intelligence/provenance-badges"
+import {
+  ProvenanceLifecycleBadges,
+  resolveOperationalEligibilityPresentation,
+} from "@/features/threat-intelligence/provenance-badges"
 import {
   classifyContextualApiFailure,
   type ClassifiedApiError,
@@ -112,6 +117,84 @@ function getStatusBadgeClass(status: RagRetrievalStatus): string {
   }
 }
 
+type ChunkCorrelationClassification = {
+  kind:
+    | "grounded_evidence"
+    | "expired_or_revoked"
+    | "untrusted"
+    | "incomplete_provenance"
+    | "unapproved"
+  label: string
+  className: string
+}
+
+function classifyChunkCorrelationStatus(
+  chunk: RagRetrievalResponse["result"] extends infer R
+    ? R extends { results: Array<infer C> }
+      ? C
+      : never
+    : never,
+  eligibilityStatus: "eligible" | "not_eligible" | "unknown"
+): ChunkCorrelationClassification {
+  if (chunk.revoked === true || chunk.is_expired === true) {
+    return {
+      kind: "expired_or_revoked",
+      label: chunk.revoked === true ? "Related Knowledge Revoked (Historical Only)" : "Related Knowledge Expired (Historical Only)",
+      className: "border-red-500/40 bg-red-500/10 text-red-300",
+    }
+  }
+  if (chunk.is_untrusted_data === true) {
+    return {
+      kind: "untrusted",
+      label: "Related Knowledge Untrusted (Informational Only)",
+      className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+    }
+  }
+  if (chunk.provenance_gaps && chunk.provenance_gaps.length > 0) {
+    return {
+      kind: "incomplete_provenance",
+      label: `Provenance Incomplete (${chunk.provenance_gaps.join(", ")})`,
+      className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+    }
+  }
+  if (eligibilityStatus === "eligible") {
+    return {
+      kind: "grounded_evidence",
+      label: "Grounded Evidence (Confirmed Provenance)",
+      className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+    }
+  }
+  return {
+    kind: "unapproved",
+    label: "Provenance Unverified / Not Operationally Approved",
+    className: "border-slate-500/40 bg-slate-500/10 text-slate-300",
+  }
+}
+
+function describeSubmittedScope(payload: RagQueryRequestPayload): string[] {
+  const parts: string[] = []
+  const f = payload.filters
+  parts.push(
+    f?.domain
+      ? `Scope: Single domain (${f.domain}) — filtered solely to this domain`
+      : "Scope: Unfiltered across stored domains (single request; cross-domain comparison not supported)"
+  )
+  parts.push(`top_k=${payload.top_k ?? DEFAULT_RAG_TOP_K}`)
+  if (typeof payload.min_score === "number") parts.push(`min_score>=${payload.min_score}`)
+  if (f?.source_id) parts.push(`source_id=${f.source_id}`)
+  if (f?.mitre_technique) parts.push(`technique=${f.mitre_technique}`)
+  if (f?.mitre_tactic) parts.push(`tactic=${f.mitre_tactic}`)
+  if (f?.ioc_ref) parts.push(`ioc_ref=${f.ioc_ref}`)
+  if (f?.ioc_type) parts.push(`ioc_type=${f.ioc_type}`)
+  if (f?.verdict) parts.push(`verdict=${f.verdict}`)
+  parts.push(
+    `guards: exp=${f?.exclude_expired === false ? "allow" : "exclude"}, rev=${
+      f?.exclude_revoked === false ? "allow" : "exclude"
+    }, untrusted=${f?.exclude_untrusted === true ? "exclude" : "include"}`
+  )
+  return parts
+}
+
 export function KnowledgeRetrievalPanel({
   initialDomain = "",
   initialSourceId = "",
@@ -140,6 +223,7 @@ export function KnowledgeRetrievalPanel({
   const [excludeUntrusted, setExcludeUntrusted] = React.useState(initialExcludeUntrusted)
 
   const [validationError, setValidationError] = React.useState<string | null>(null)
+  const [staleNotice, setStaleNotice] = React.useState<string | null>(null)
   const [lastSubmittedPayload, setLastSubmittedPayload] =
     React.useState<RagQueryRequestPayload | null>(null)
   const [response, setResponse] = React.useState<RagRetrievalResponse | null>(null)
@@ -157,13 +241,29 @@ export function KnowledgeRetrievalPanel({
     }
   }, [])
 
+  const invalidateResultsForInputChange = React.useCallback(() => {
+    setValidationError(null)
+    if (response || apiFailure || lastSubmittedPayload) {
+      abortControllerRef.current?.abort()
+      setResponse(null)
+      setApiFailure(null)
+      setLastSubmittedPayload(null)
+      setIsLoading(false)
+      setStaleNotice(
+        "Retrieval filters modified — previous results cleared so stale evidence is not mistaken for the updated query scope. Click Search Evidence to query again."
+      )
+    }
+  }, [response, apiFailure, lastSubmittedPayload])
+
   const runRetrieval = React.useCallback(async (payload: RagQueryRequestPayload) => {
     abortControllerRef.current?.abort()
     const controller = new AbortController()
     abortControllerRef.current = controller
 
     setIsLoading(true)
+    setResponse(null)
     setApiFailure(null)
+    setStaleNotice(null)
     try {
       const res = await queryKnowledgeRetrieveProvisional(payload, { signal: controller.signal })
       if (controller.signal.aborted || !isMountedRef.current) return
@@ -247,6 +347,7 @@ export function KnowledgeRetrievalPanel({
     setExcludeRevoked(true)
     setExcludeUntrusted(false)
     setValidationError(null)
+    setStaleNotice(null)
     setLastSubmittedPayload(null)
     setResponse(null)
     setApiFailure(null)
@@ -258,6 +359,23 @@ export function KnowledgeRetrievalPanel({
     !apiFailure &&
       ((response && response.supported === false) ||
         (!response && statusEndpointSupported === false))
+  )
+  const suppliedTenants = React.useMemo(
+    () =>
+      result
+        ? Array.from(
+            new Set(
+              result.results
+                .map((c) => c.tenant_id)
+                .filter((t): t is string => Boolean(t && t.trim()))
+            )
+          )
+        : [],
+    [result]
+  )
+  const submittedScopeItems = React.useMemo(
+    () => (lastSubmittedPayload ? describeSubmittedScope(lastSubmittedPayload) : []),
+    [lastSubmittedPayload]
   )
 
   return (
@@ -298,7 +416,9 @@ export function KnowledgeRetrievalPanel({
           Metadata filters map strictly to backend <code>RAGMetadataFilter</code> (singular{" "}
           <code>domain</code>, <code>source_id</code>, <code>mitre_technique</code>,{" "}
           <code>mitre_tactic</code> <code>TAxxxx</code>, <code>ioc_ref</code>,{" "}
-          <code>ioc_type</code>, <code>verdict</code>, and lifecycle/trust exclusions).
+          <code>ioc_type</code>, <code>verdict</code>, and lifecycle/trust exclusions). Tenant
+          isolation and authorization are enforced exclusively server-side; client filters never
+          select or switch tenants.
         </p>
 
         <form
@@ -312,7 +432,10 @@ export function KnowledgeRetrievalPanel({
               <input
                 type="search"
                 value={queryInput}
-                onChange={(e) => setQueryInput(e.target.value.slice(0, MAX_RAG_QUERY_LENGTH))}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setQueryInput(e.target.value.slice(0, MAX_RAG_QUERY_LENGTH))
+                }}
                 maxLength={MAX_RAG_QUERY_LENGTH}
                 placeholder="e.g. PowerShell encoded command indicators T1059.001"
                 aria-label="Semantic knowledge query"
@@ -327,7 +450,10 @@ export function KnowledgeRetrievalPanel({
                 min={1}
                 max={MAX_RAG_TOP_K_CEILING}
                 value={topKInput}
-                onChange={(e) => setTopKInput(e.target.value)}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setTopKInput(e.target.value)
+                }}
                 aria-label="Retrieval top_k limit"
                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
@@ -341,7 +467,10 @@ export function KnowledgeRetrievalPanel({
                 max={1}
                 step={0.05}
                 value={minScoreInput}
-                onChange={(e) => setMinScoreInput(e.target.value)}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setMinScoreInput(e.target.value)
+                }}
                 placeholder="0.0 - 1.0"
                 aria-label="Minimum similarity score"
                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -351,12 +480,13 @@ export function KnowledgeRetrievalPanel({
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted-foreground">Domain</span>
+              <span className="font-medium text-muted-foreground">Domain (Singular Filter)</span>
               <select
                 aria-label="Retrieval domain filter"
                 value={domainInput}
                 onChange={(e) => {
                   const val = e.target.value
+                  invalidateResultsForInputChange()
                   setDomainInput(
                     VALID_KNOWLEDGE_DOMAINS.has(val as KnowledgeDomain)
                       ? (val as KnowledgeDomain)
@@ -365,7 +495,7 @@ export function KnowledgeRetrievalPanel({
                 }}
                 className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <option value="">All Domains</option>
+                <option value="">Any Stored Domain (Unfiltered — Single Request)</option>
                 {RETRIEVAL_DOMAIN_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
@@ -379,7 +509,10 @@ export function KnowledgeRetrievalPanel({
               <input
                 type="text"
                 value={mitreTechInput}
-                onChange={(e) => setMitreTechInput(e.target.value.slice(0, 16))}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setMitreTechInput(e.target.value.slice(0, 16))
+                }}
                 placeholder="e.g. T1059.001"
                 aria-label="Retrieval MITRE technique filter"
                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -391,7 +524,10 @@ export function KnowledgeRetrievalPanel({
               <input
                 type="text"
                 value={mitreTacticInput}
-                onChange={(e) => setMitreTacticInput(e.target.value.slice(0, 32))}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setMitreTacticInput(e.target.value.slice(0, 32))
+                }}
                 placeholder="e.g. TA0002 or execution"
                 aria-label="Retrieval MITRE tactic filter"
                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -403,7 +539,10 @@ export function KnowledgeRetrievalPanel({
               <input
                 type="text"
                 value={sourceIdInput}
-                onChange={(e) => setSourceIdInput(e.target.value.slice(0, 64))}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setSourceIdInput(e.target.value.slice(0, 64))
+                }}
                 placeholder="e.g. cisa-kev"
                 aria-label="Retrieval source ID filter"
                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -415,7 +554,10 @@ export function KnowledgeRetrievalPanel({
               <input
                 type="text"
                 value={iocRefInput}
-                onChange={(e) => setIocRefInput(e.target.value.slice(0, 256))}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setIocRefInput(e.target.value.slice(0, 256))
+                }}
                 placeholder="e.g. 198.51.100.1 or domain"
                 aria-label="Retrieval IOC reference filter"
                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -427,7 +569,10 @@ export function KnowledgeRetrievalPanel({
               <select
                 aria-label="Retrieval IOC type filter"
                 value={iocTypeInput}
-                onChange={(e) => setIocTypeInput(e.target.value)}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setIocTypeInput(e.target.value)
+                }}
                 className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {RETRIEVAL_IOC_TYPE_OPTIONS.map((opt) => (
@@ -443,7 +588,10 @@ export function KnowledgeRetrievalPanel({
               <select
                 aria-label="Retrieval verdict filter"
                 value={verdictInput}
-                onChange={(e) => setVerdictInput(e.target.value)}
+                onChange={(e) => {
+                  invalidateResultsForInputChange()
+                  setVerdictInput(e.target.value)
+                }}
                 className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {RETRIEVAL_VERDICT_OPTIONS.map((opt) => (
@@ -461,7 +609,10 @@ export function KnowledgeRetrievalPanel({
                 <input
                   type="checkbox"
                   checked={excludeExpired}
-                  onChange={(e) => setExcludeExpired(e.target.checked)}
+                  onChange={(e) => {
+                    invalidateResultsForInputChange()
+                    setExcludeExpired(e.target.checked)
+                  }}
                   aria-label="Retrieval exclude expired"
                   className="h-3.5 w-3.5"
                 />
@@ -471,7 +622,10 @@ export function KnowledgeRetrievalPanel({
                 <input
                   type="checkbox"
                   checked={excludeRevoked}
-                  onChange={(e) => setExcludeRevoked(e.target.checked)}
+                  onChange={(e) => {
+                    invalidateResultsForInputChange()
+                    setExcludeRevoked(e.target.checked)
+                  }}
                   aria-label="Retrieval exclude revoked"
                   className="h-3.5 w-3.5"
                 />
@@ -481,7 +635,10 @@ export function KnowledgeRetrievalPanel({
                 <input
                   type="checkbox"
                   checked={excludeUntrusted}
-                  onChange={(e) => setExcludeUntrusted(e.target.checked)}
+                  onChange={(e) => {
+                    invalidateResultsForInputChange()
+                    setExcludeUntrusted(e.target.checked)
+                  }}
                   aria-label="Retrieval exclude untrusted"
                   className="h-3.5 w-3.5"
                 />
@@ -519,6 +676,38 @@ export function KnowledgeRetrievalPanel({
             text="Querying /api/v1/knowledge/retrieve for evidence chunks..."
             className="h-[140px]"
           />
+        )}
+
+        {!isLoading && staleNotice && !response && !apiFailure && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-200"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
+            <span>{staleNotice}</span>
+          </div>
+        )}
+
+        {!isLoading && lastSubmittedPayload && (response || apiFailure) && (
+          <div
+            aria-label="Submitted retrieval query scope"
+            className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/15 px-3 py-2 text-[11px] text-muted-foreground"
+          >
+            <span className="font-medium text-foreground">Submitted Query Context:</span>
+            <Badge variant="outline" className="max-w-full whitespace-normal break-all font-mono text-[10px]">
+              query: &quot;{lastSubmittedPayload.query}&quot;
+            </Badge>
+            {submittedScopeItems.map((item) => (
+              <Badge
+                key={item}
+                variant="outline"
+                className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+              >
+                {item}
+              </Badge>
+            ))}
+          </div>
         )}
 
         {!isLoading && apiFailure && (
@@ -628,10 +817,14 @@ export function KnowledgeRetrievalPanel({
               (result.status === "success" && result.results.length === 0)) && (
               <EmptyState
                 title="No matching knowledge chunks returned"
-                description="Semantic search returned zero evidence chunks for the submitted query and filters."
+                description={
+                  lastSubmittedPayload?.filters?.domain
+                    ? `Valid query completed with 0 matching chunks inside domain '${lastSubmittedPayload.filters.domain}'. Other domains were not searched; service is active (not disabled or unavailable).`
+                    : "Valid query completed with 0 matching evidence chunks for the submitted filters. This reflects an empty match, not a disabled or unavailable retrieval service."
+                }
                 actionLabel="Clear Retrieval"
                 onAction={handleReset}
-                className="h-[140px]"
+                className="min-h-[140px]"
               />
             )}
 
@@ -649,10 +842,10 @@ export function KnowledgeRetrievalPanel({
                     evidence chunk{result.result_count === 1 ? "" : "s"}
                   </span>
                   {result.collection_name && (
-                    <span className="font-mono">collection: {result.collection_name}</span>
+                    <span className="break-all font-mono">collection: {result.collection_name}</span>
                   )}
                   {result.embedding_provider && (
-                    <span className="font-mono">
+                    <span className="break-all font-mono">
                       embedder: {result.embedding_provider}
                       {result.embedding_model ? `/${result.embedding_model}` : ""}
                     </span>
@@ -662,31 +855,113 @@ export function KnowledgeRetrievalPanel({
                   )}
                 </div>
 
+                {suppliedTenants.length > 1 && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                  >
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Multiple backend tenant labels returned ({suppliedTenants.join(", ")}). Results
+                      keep separate per-chunk Tenant badges; client presentation does not merge or
+                      override server-side tenant authorization boundaries.
+                    </span>
+                  </div>
+                )}
+
                 <ul aria-label="Retrieved knowledge evidence chunks" className="space-y-3">
                   {result.results.map((chunk) => {
                     const validDocId = validateSafeRouteResourceId(chunk.document_id)
                     const safeHttpUrl = validateSafeExternalHttpUrl(chunk.source_uri)
+                    const requestedDomain = lastSubmittedPayload?.filters?.domain ?? null
+                    const domainDiffersFromFilter = Boolean(
+                      requestedDomain && chunk.domain !== requestedDomain
+                    )
+                    const eligibilityPresentation = resolveOperationalEligibilityPresentation({
+                      isOperationalEligible: chunk.is_operational_eligible,
+                      operationalStatusReason: chunk.operational_status_reason,
+                      isExpired: chunk.is_expired,
+                      revoked: chunk.revoked,
+                      isUntrustedData: chunk.is_untrusted_data,
+                    })
+                    const correlationState = classifyChunkCorrelationStatus(
+                      chunk,
+                      eligibilityPresentation.status
+                    )
+                    const hasValidChunkPos =
+                      chunk.total_chunks > 0 && chunk.chunk_index < chunk.total_chunks
+
                     return (
                       <li
                         key={chunk.chunk_id}
-                        className="space-y-2.5 rounded-md border bg-background p-3.5 text-xs"
+                        className="max-w-full space-y-2.5 overflow-hidden rounded-md border bg-background p-3.5 text-xs"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-1">
+                          <div className="min-w-0 flex-1 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <h3 className="break-words text-sm font-semibold text-foreground">
                                 {chunk.title}
                               </h3>
-                              <Badge variant="outline" className="font-mono text-[10px]">
+                              <Badge
+                                variant="outline"
+                                className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+                              >
                                 {chunk.domain}
                               </Badge>
+                              {domainDiffersFromFilter && (
+                                <Badge
+                                  variant="outline"
+                                  className="max-w-full whitespace-normal break-words border-amber-500/40 bg-amber-500/10 font-mono text-[10px] text-amber-300"
+                                >
+                                  Stored domain differs from requested filter ({requestedDomain})
+                                </Badge>
+                              )}
                               <Badge variant="outline" className="font-mono text-[10px]">
                                 Similarity {chunk.score.toFixed(3)}
                               </Badge>
                               <Badge variant="outline" className="font-mono text-[10px]">
-                                Chunk {chunk.chunk_index + 1} / {chunk.total_chunks}
+                                {hasValidChunkPos
+                                  ? `Chunk ${chunk.chunk_index + 1} / ${chunk.total_chunks}`
+                                  : "Chunk position unavailable"}
                               </Badge>
+                              {chunk.tenant_id && (
+                                <Badge
+                                  variant="outline"
+                                  className="max-w-full whitespace-normal break-all border-sky-500/40 bg-sky-500/10 font-mono text-[10px] text-sky-300"
+                                >
+                                  Tenant: {chunk.tenant_id}
+                                </Badge>
+                              )}
                             </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="outline"
+                                className={`max-w-full whitespace-normal break-words font-mono text-[10px] ${correlationState.className}`}
+                              >
+                                {correlationState.kind === "grounded_evidence" ? (
+                                  <CheckCircle2 className="mr-1 h-3 w-3 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <AlertTriangle className="mr-1 h-3 w-3 shrink-0" aria-hidden="true" />
+                                )}
+                                {correlationState.label}
+                              </Badge>
+                              {chunk.ioc_type && (
+                                <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                                  ioc_type: {chunk.ioc_type}
+                                </Badge>
+                              )}
+                              {chunk.verdict && (
+                                <Badge variant="outline" className="font-mono text-[10px]">
+                                  verdict: {chunk.verdict}
+                                </Badge>
+                              )}
+                            </div>
+
                             <ProvenanceLifecycleBadges
                               isExpired={chunk.is_expired}
                               revoked={chunk.revoked}
@@ -697,6 +972,19 @@ export function KnowledgeRetrievalPanel({
                               showEligibility
                               compact
                             />
+
+                            {(eligibilityPresentation.reason ||
+                              eligibilityPresentation.status !== "eligible") && (
+                              <p className="break-words text-[11px] text-muted-foreground">
+                                <span className="font-medium text-foreground">
+                                  Eligibility Reason:
+                                </span>{" "}
+                                {eligibilityPresentation.reason ??
+                                  "Incomplete trust or lifecycle metadata excludes record from operational approval."}
+                                {eligibilityPresentation.status !== "eligible" &&
+                                  ` Similarity score (${chunk.score.toFixed(3)}) does not grant operational approval.`}
+                              </p>
+                            )}
                           </div>
 
                           {validDocId && onInspectDocumentId && (
@@ -726,23 +1014,45 @@ export function KnowledgeRetrievalPanel({
 
                         <dl className="grid gap-2 rounded border bg-muted/10 px-2.5 py-2 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
                           <div>
-                            <dt className="text-muted-foreground">Source Attribution</dt>
+                            <dt className="text-muted-foreground">Source &amp; Version</dt>
                             <dd className="break-all font-mono text-foreground">
-                              {chunk.source_id}
-                              {chunk.source_version ? ` (v${chunk.source_version})` : ""}
+                              {chunk.source_id ?? "Missing (source_id absent)"}
+                              {chunk.source_version
+                                ? ` (v${chunk.source_version})`
+                                : " (version not supplied)"}
                             </dd>
                           </div>
                           <div>
                             <dt className="text-muted-foreground">Document ID</dt>
                             <dd className="break-all font-mono text-foreground">
                               {chunk.document_id}
+                              {chunk.external_id ? ` · ext: ${chunk.external_id}` : ""}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">Chunk ID</dt>
+                            <dd className="break-all font-mono text-foreground">{chunk.chunk_id}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">Stored Domain &amp; Collection</dt>
+                            <dd className="break-all font-mono text-foreground">
+                              {chunk.domain}
+                              {chunk.collection_version ? ` · v${chunk.collection_version}` : ""}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">Tenant Metadata</dt>
+                            <dd className="break-all font-mono text-foreground">
+                              {chunk.tenant_id ?? "Not supplied by backend"}
                             </dd>
                           </div>
                           <div>
                             <dt className="text-muted-foreground">Collected At</dt>
-                            <dd className="font-mono text-foreground">{chunk.collected_at}</dd>
+                            <dd className="break-all font-mono text-foreground">
+                              {chunk.collected_at ?? "Not supplied (provenance incomplete)"}
+                            </dd>
                           </div>
-                          <div>
+                          <div className="sm:col-span-2">
                             <dt className="text-muted-foreground">Source Reference URI</dt>
                             <dd className="break-all font-mono text-foreground">
                               {safeHttpUrl ? (
@@ -765,6 +1075,17 @@ export function KnowledgeRetrievalPanel({
                             </dd>
                           </div>
                         </dl>
+
+                        <div className="flex flex-wrap items-center gap-1.5 rounded border border-dashed px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                          <span className="font-medium text-foreground">Provenance Chain:</span>
+                          <span className="break-all font-mono">Chunk {chunk.chunk_id}</span>
+                          <span aria-hidden="true">-&gt;</span>
+                          <span className="break-all font-mono">Doc {chunk.document_id}</span>
+                          <span aria-hidden="true">-&gt;</span>
+                          <span className="break-all font-mono">
+                            Source {chunk.source_id ?? "absent"}
+                          </span>
+                        </div>
 
                         {(chunk.mitre_techniques.length > 0 ||
                           chunk.mitre_tactics.length > 0 ||
@@ -829,7 +1150,7 @@ export function KnowledgeRetrievalPanel({
                                     iocType: target.iocType ?? null,
                                     returnTo: currentContextHref,
                                   })}
-                                  className="inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  className="inline-flex max-w-full items-center break-all rounded border px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
                                   TI: {target.search}
                                 </Link>
@@ -837,7 +1158,7 @@ export function KnowledgeRetrievalPanel({
                                 <Badge
                                   key={`${chunk.chunk_id}-ioc-${iocRef}`}
                                   variant="outline"
-                                  className="font-mono text-[10px]"
+                                  className="max-w-full whitespace-normal break-all font-mono text-[10px]"
                                 >
                                   {iocRef}
                                 </Badge>

@@ -1,6 +1,6 @@
 # AutoSOC — Week 9 Daily Implementation Plan (Pranjal: Threat Intelligence, MITRE ATT&CK, Corpus Security & RAG Evaluation)
 
-**Status:** `DAYS_57_58_COMPLETED | DAYS_59_63_PLANNED`
+**Status:** `DAYS_57_60_COMPLETED | DAYS_61_63_PLANNED`
 **Owner:** Pranjal *(Cybersecurity Pipeline, Threat Intelligence, IOC Processing, MITRE ATT&CK Validation, Curated Knowledge Security, Adversarial QA & Deterministic Security Evaluation)*
 **Phase / Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77)* | **Week 9 (Days 57–63)** *(Continuing immutable 36-week roadmap and 2+2+2+1 cadence)*
 **Verified Integrated Baseline:** `develop` @ `aff1879` (`merge: integrate AutoSOC Day 56` over `d21bc97` / `878bc90`, integrating `feature/pranjal/day56` `ae37da8` and `origin/feature/shreyash/day56` `e531bf0` over `0b94258`)
@@ -16,7 +16,7 @@ Building on Week 8's accepted/conditionally-ready TI/IOC, MITRE ATT&CK (`REQ-OUT
 
 1. **Embedding Compatibility & Corpus Trust Isolation (Day 57):** Verify local embedding readiness/failure semantics (`inspect_embedding_compatibility`, dimension parity, unavailable/timeout/malformed-payload fail-closed behavior) without fabricating live neural inference, and enforce independent `is_untrusted_data`, `is_expired`, `revoked`, provenance, conflict, 13-key forbidden payload blocking, JSON nesting limits (`32`/`64`), and retrieval filter invariants across MITRE ATT&CK, synthetic IOC, and curated playbook corpora.
 2. **Query-Time RAG Retrieval Security & Provenance Grounding (Day 58):** Stress-test the read-only `POST /api/v1/knowledge/retrieve` and `RAGRetrievalService.retrieve` contract against adversarial queries, control/Bidi chars, secret strings, invalid `top_k` / ATT&CK (`REQ-OUTPUT-004`) / filter inputs, missing attribution, infrastructure failures, and no-write/zero-LLM invariants.
-3. **Controlled Multi-Domain Corpus & Detection-to-RAG Grounding Audit (Days 59–60 — Planned):** Audit deduplicated multi-domain corpus ingestion parity and read-only detection/alert correlation grounding against retrieved chunks without LLM synthesis.
+3. **Controlled Multi-Domain Corpus & Detection-to-RAG Grounding Audit (Days 59–60 — Completed):** Audited all `6` knowledge domains across validation, chunking, SQL DTO parity, and live Qdrant retrieval; hardened `threat_sanitization.py` encoded smuggling detection and `correlation.py` multi-tenant isolation, provenance checks, case-insensitive `ioc_refs` matching, `rule_family`/`rule_id` attribution, and read-only RAG correlation failure classification (`12` controlled scenarios).
 4. **Gated Live Route/SQL Security Verification & Week 9 Closeout (Days 61–63 — Planned):** Contingent on Project-Owner authorization (`013` Decision `#6`, `014+` DDL, Phase 3 router mounting) and local Ollama readiness, verify live SQL+Qdrant+HTTP security gates and prepare Week 9 security evaluation handoff into Week 10.
 
 ---
@@ -51,23 +51,23 @@ Building on Week 8's accepted/conditionally-ready TI/IOC, MITRE ATT&CK (`REQ-OUT
 - **Acceptance Criteria:** Fail-closed query validation, honest `503`/`504`/`422`/`500`/`401`/`403` failure classification (never `EMPTY`), source-grounded chunks, zero raw secret leaks, zero LLM synthesis.
 - **Required Tests:** `test_day58_*` cases in `backend/tests/test_day57_58_embedding_rag_security.py`, `compileall`, Week 8 (`119`), Phase 2 regressions, and full backend suite where practical.
 
-### Day 59 — Multi-Domain Corpus Consistency & Retrieval Poisoning Resistance `[PLANNED — NOT STARTED]`
-- **Objective:** Audit deterministic cross-domain (`mitre_attack`, `ioc_context`, `threat_playbook`, `detection_guidance`) ingestion deduplication, chunk-to-SQL reconciliation parity, and resistance to indirect retrieval-context poisoning across mixed corpora.
-- **Planned Tasks:** Run deterministic multi-domain indexing calibration fixtures (mocked + isolated live Qdrant), test indirect prompt-injection & secret-stuffing resilience across mixed ranked top-k results, verify conflicting IOC evidence never aggregates into elevated operational evidence during RAG correlation, and coordinate `domains` / `ioc_ref` / `REQ-OUTPUT-004` catalog validation updates with DJ.
-- **Modules:** `app/knowledge/{ingestion,persistence,retrieval}.py`, `app/mitre/knowledge_adapter.py`, `app/threat_intelligence/{playbook_contracts,staged_ingestion,correlation}.py`.
-- **Dependencies:** DJ's Week 9 corpus indexing & `RAGMetadataFilter` alignment; local Ollama availability if live embeddings are tested.
-- **Deliverables:** Multi-domain poisoning resistance tests & deduplication/reconciliation security note.
-- **Acceptance Criteria:** Zero duplicate chunk drift, zero secret/raw-telemetry escape across multi-domain queries, `100%` conservative conflict isolation.
-- **Tests:** Focused Day 59 multi-domain security suite + Week 8 regression.
+### Day 59 — Multi-Domain Corpus Consistency & Retrieval Poisoning Resistance `[COMPLETED]`
+- **Objective:** Audit deterministic cross-domain (`mitre_attack`, `ioc_context`, `threat_playbook`, `detection_guidance`, `incident_postmortem`, `vendor_advisory`) ingestion deduplication, chunk-to-SQL reconciliation parity, multi-tenant isolation, ATT&CK catalog bounds, and resistance to indirect retrieval-context poisoning across mixed corpora.
+- **Completed Tasks:** Validated all `6` `KnowledgeDomainEnum` domains through contract validation, chunking, `assess_qdrant_payload_security`, SQL persistence DTOs (`ReadOnlyKnowledgeService` `total == 6`), and live isolated Qdrant `127.0.0.1:6333` ingestion/deduplication/filtering (`filters.domain`, case-insensitive `filters.ioc_ref`, `filters.tenant_id`); added encoded/obfuscated instruction smuggling rules in `app/core/threat_sanitization.py`; enforced multi-tenant isolation (`tenant_id`, blank/conflicting `extra_metadata["tenant_id"]`) and conservative `CONFLICTING` IOC non-elevation in `app/threat_intelligence/correlation.py`; verified complete `14` Enterprise tactics and `45+` local Sigma-aligned techniques without downloading unverified feeds.
+- **Modules:** `backend/app/core/threat_sanitization.py`, `backend/app/threat_intelligence/correlation.py`, `backend/tests/test_day59_60_multidomain_correlation_security.py`.
+- **Dependencies:** Integrated Day 57–58 baseline (`develop @ eea3595`); local Ollama remained unavailable on host.
+- **Deliverables:** Multi-domain poisoning/tenant isolation tests, ATT&CK catalog limitation note, and [day59-60_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day59-60_pranjal_implementation_report.md).
+- **Acceptance Criteria:** Met (`0` duplicate drift, `6/6` domains verified, strict tenant quarantine without foreign leaks, `100%` conservative conflict isolation).
+- **Tests:** `test_day59_*` cases in `backend/tests/test_day59_60_multidomain_correlation_security.py` + `13`-file Phase 3 Week 8–9 regression (`141 passed`).
 
-### Day 60 — Read-Only Detection & Alert Correlation RAG Grounding Evaluation `[PLANNED — NOT STARTED]`
+### Day 60 — Read-Only Detection & Alert Correlation RAG Grounding Evaluation `[COMPLETED]`
 - **Objective:** Verify end-to-end read-only correlation grounding between Phase 2 detections/alerts/Sigma rules and retrieved Phase 3 Qdrant evidence chunks without mutating Phase 2 contracts or invoking LLMs.
-- **Planned Tasks:** Evaluate Sigma-to-ATT&CK-to-Playbook/IOC retrieval correlation precision on curated deterministic fixtures, ensure `EXACT_IOC_MATCH` vs `WEAK_CONTEXTUAL_ASSOCIATION` separation holds with live/mocked RAG chunks, and confirm unverified/expired/revoked retrieved chunks stay quarantined from actionable correlation lists.
-- **Modules:** `app/threat_intelligence/correlation.py`, `app/mitre/knowledge.py`, `app/knowledge/retrieval.py`.
-- **Dependencies:** Pranjal/DJ Day 59 corpus indexing alignment.
-- **Deliverables:** Day 59–60 individual implementation report + deterministic correlation grounding matrix.
-- **Acceptance Criteria:** Zero Phase 2 mutation, zero hallucinated ATT&CK IDs, zero LLM triage output.
-- **Tests:** Day 59–60 evaluation suite, Phase 2 Sigma/detection/alert closure regression.
+- **Completed Tasks:** Added case-insensitive `ioc_refs` matching, `rule_id`/`rule_family`/`subject_mitre_tactics` attribution, strict `document_id`/`source_id`/`collected_at` provenance verification (`provenance_valid`/`provenance_issues`), and async `correlate_detection_with_rag` / `correlate_alert_with_rag` helpers cleanly distinguishing `empty` from `disabled`/`unconfigured`/`timeout`/`unavailable`/`invalid_query`/`error` (with secret scrubbing); verified all `12` controlled correlation scenarios against live isolated Qdrant and mocked failure modes with strict zero-mutation and zero-LLM guarantees.
+- **Modules:** `backend/app/threat_intelligence/correlation.py`, `backend/tests/test_day59_60_multidomain_correlation_security.py`.
+- **Dependencies:** Pranjal Day 59 multi-domain corpus & tenant boundary hardening.
+- **Deliverables:** [day59-60_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day59-60_pranjal_implementation_report.md) + `12`-scenario deterministic correlation grounding evaluation.
+- **Acceptance Criteria:** Met (`0` Phase 2 mutation, `0` Qdrant/PG writes, `0` hallucinated ATT&CK/IOC links, `0` LLM calls).
+- **Tests:** `test_day60_*` cases in `backend/tests/test_day59_60_multidomain_correlation_security.py`, `13`-file Phase 3 regression (`141 passed`), and `28`-file Phase 2 + TI reliability regression (`272 passed`).
 
 ### Day 61 — Live-Vector Embedding & Retrieval Relevance Calibration `[PLANNED — NOT STARTED]`
 - **Objective:** Contingent on host Ollama runtime readiness (`nomic-embed-text` / `all-minilm`), calibrate live vector retrieval quality, chunk size sensitivity, and live timeout/malformed fallback paths.
@@ -125,3 +125,21 @@ Building on Week 8's accepted/conditionally-ready TI/IOC, MITRE ATT&CK (`REQ-OUT
 - **Observed Deviations / Cross-Team Findings Logged (Zero Edits to DJ/Shreyash Files):**
   - `build_knowledge_persistence_records` (`app/knowledge/persistence.py:393`) passes multiline `document.content[:512]` to `sanitize_and_validate_text` (`app/threat_intelligence/persistence.py:184`), which enforces single-line `has_unsafe_control_chars` and raises `ValueError: summary contains disallowed control characters` on real multiline MITRE/Playbook/IOC docs; characterized in tests and coordinated with DJ.
   - Coordinated `RAGMetadataFilter` contract gaps (`domains` plural & `ioc_ref` unsupported `extra="forbid"`, unknown syntax-valid ATT&CK IDs like `T9999` passing regex vs catalog check, HTML tags left as passive plaintext on `query`), documented in [day57-58_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day57-58_pranjal_implementation_report.md).
+
+---
+
+## 5. Actual Completion Evidence & Deviations *(Days 59–60)*
+
+- **Baseline Verified:** `develop @ eea3595` (`merge: integrate AutoSOC Day 57-58`, clean starting tree).
+- **Completed Post-Edit Verification Runs:**
+  - `.\.venv\Scripts\python.exe verify.py`: Pre (`Postgres 185.18ms`, `Redis 1.64ms`, `Qdrant 16.16ms`, `Kafka 3.42ms`) and Post (`Postgres 114.75ms`, `Redis 1.29ms`, `Qdrant 10.67ms`, `Kafka 3.51ms`), `verify_exit=0`; Qdrant `/collections` verified `collections: []` pre & post; Ollama host check & `winget install Ollama.Ollama 0.40.21` confirmed CLI/daemon absent and outbound installer HTTPS downloads timed out (`github.com` & `ollama.com` `HEAD` timed out; `probe_ollama_runtime` `runtime_status='timeout'`, `KNOWLEDGE_EMBEDDING_MODEL=""`, `KNOWLEDGE_EMBEDDING_DIMENSION=384` aligned with `all-minilm` `384d` vs `nomic-embed-text` `768d`), while `384d` fixture + live Qdrant parity & mocked `LocalOllamaEmbeddingAdapter` smoke checks passed (`NOT_MEASURED` live neural inference).
+  - `.\.venv\Scripts\python.exe -m compileall -q app tests`: `compile_exit=0`.
+  - Focused Day 59–60 suite (`tests/test_day59_60_multidomain_correlation_security.py`): **`7 passed, 52 warnings in 41.49s`** (`0` failed, `0` skipped, Exit `0`).
+  - Phase 3 Week 8–9 regression (`13` files, `test_day50_51_*` through `test_day59_60_*`): **`141 passed, 178 warnings in 101.28s (0:01:41)`** (`0` failed, `0` skipped, Exit `0`).
+  - Targeted Phase 2 & TI reliability (`28` files: `test_day13*..15*`, `test_day36*..41*`, `test_day43*..48_49*`): **`272 passed in 420.47s (0:07:00)`** (`0` failed, `0` skipped, Exit `0`).
+  - Governance probe: `12` SQL migrations (`001..012`), `12` ORM tables, `30` OpenAPI paths/ops, all default flags `False`.
+- **Cross-Team & Catalog Notes Documented (Zero Edits to Non-Owned Files):**
+  - DJ's integrated `eea3595` baseline resolved the Day 57 multiline `summary` issue in `build_knowledge_persistence_records` and added `filters.ioc_ref` (all `6` domains converted cleanly in Day 59 SQL DTO & Qdrant round-trips).
+  - Coordinated notes retained for DJ/Central Integration: `_SAFE_ID_RE` (`app/knowledge/contracts.py:43`) omits `_` (`tenant-alpha` valid, `tenant_alpha` rejected); omitted `tenant_id` in DJ storage defaults to `"default"`; `ReadOnlyKnowledgeService.list_documents` lacks `tenant_id` filter; no local complete Enterprise ATT&CK STIX JSON bundle exists alongside AutoSOC's `45+` Sigma-aligned techniques & `14` complete tactics.
+  - Full details recorded in [day59-60_pranjal_implementation_report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/day59-60_pranjal_implementation_report.md).
+- **Central Integration Reconciliation (`Days 59–60` on `integration/day59-60 @ 145c453`):** Centrally accepted as **`ACCEPTED_WITH_DOCUMENTED_LIMITATIONS`** in [`Day59-60_Central_Integration_Report.md`](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/Day59-60_Central_Integration_Report.md). Verified `_SAFE_ID_RE` already supports underscores (`tenant_alpha`) (`INT-59-06`) and `ReadOnlyKnowledgeService.list_documents` already enforces `tenant_id` (`INT-59-02`); unified `correlation.py` subject/tenant/query preparation (`INT-59-01`), added fail-closed `extra_metadata["tenant_id"]` rejection at ingestion/persistence (`INT-59-03`), and executed full unfiltered backend (`1,163/1,163`) + 15-file Phase 3 (`151/151`) suites cleanly while host Ollama on `ASUS Vivobook` remains absent (`NOT_FOUND`).

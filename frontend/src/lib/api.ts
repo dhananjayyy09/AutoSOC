@@ -3473,6 +3473,23 @@ function sanitizeSafeDisplayText(value: unknown, maxLength = 240): string | null
   return sanitizeOperationalText(cleaned, maxLength);
 }
 
+/**
+ * Sanitizes multi-line untrusted retrieved evidence text without truncating lines at `\n`,
+ * stripping Bidi overrides, zero-width characters, and C0/C1 control bytes while redacting inline secrets.
+ */
+function sanitizeSafeMultilineEvidenceText(value: unknown, maxLength = 8192): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(STRIP_SAFE_CONTROL_AND_BIDI_RE, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .trim();
+  if (!cleaned) return null;
+  const redacted = redactSensitiveText(cleaned).trim();
+  if (!redacted) return null;
+  return redacted.length > maxLength ? `${redacted.slice(0, maxLength - 3)}...` : redacted;
+}
+
 function sanitizeSafeIdentifierField(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== "string") return undefined;
   if (hasUnsafeControlChars(value)) return undefined;
@@ -7491,6 +7508,7 @@ export const VALID_KNOWLEDGE_DOC_SORT_FIELDS: ReadonlySet<string> = new Set([
 const VALID_KNOWLEDGE_DOCUMENT_QUERY_KEYS: ReadonlySet<string> = new Set([
   "domain",
   "source_id",
+  "tenant_id",
   "mitre_technique",
   "mitre_tactic",
   "ioc_ref",
@@ -7525,30 +7543,43 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
   if (!isPlainJsonObject(item) || hasForbiddenPayloadKeysDeep(item)) return null;
   const chunkId = sanitizeSafeIdentifierField(item.chunk_id, 128);
   const docId = sanitizeSafeIdentifierField(item.document_id, 128);
-  const sourceId = sanitizeSafeIdentifierField(item.source_id, 64);
-  const title = sanitizeSafeDisplayText(item.title, 256);
-  const text = sanitizeSafeDisplayText(item.text, 8192);
-  const domain = sanitizeSafeIdentifierField(item.domain, 64);
-  const collectedCheck = parseStrictOptionalIsoTimestampField(item, "collected_at");
-  const chunkIndex = parseStrictNonNegativeIntField(item.chunk_index);
-  const totalChunks = parseStrictNonNegativeIntField(item.total_chunks);
+  const text = sanitizeSafeMultilineEvidenceText(item.text, 8192);
   if (
     !chunkId ||
     !docId ||
-    !sourceId ||
-    !title ||
     !text ||
-    !domain ||
-    !collectedCheck.ok ||
-    !collectedCheck.value ||
-    chunkIndex === null ||
-    totalChunks === null ||
-    totalChunks < 1 ||
     typeof item.score !== "number" ||
     !Number.isFinite(item.score)
   ) {
     return null;
   }
+
+  const provenanceGaps: string[] = [];
+  const sourceId =
+    sanitizeSafeIdentifierField(item.source_id, 64) ??
+    sanitizeSafeDisplayText(item.source_id, 64) ??
+    null;
+  if (!sourceId) provenanceGaps.push("source_id");
+
+  const title = sanitizeSafeDisplayText(item.title, 256);
+  if (!title) provenanceGaps.push("title");
+
+  const domain = sanitizeSafeDisplayText(item.domain, 64);
+  if (!domain) provenanceGaps.push("domain");
+
+  const tenantId = sanitizeSafeDisplayText(item.tenant_id, 64);
+  const collectionVersion = sanitizeSafeDisplayText(item.collection_version, 32);
+
+  const collectedCheck = parseStrictOptionalIsoTimestampField(item, "collected_at");
+  const collectedAt = collectedCheck.ok ? collectedCheck.value : null;
+  if (!collectedAt) provenanceGaps.push("collected_at");
+
+  const chunkIndex = parseStrictNonNegativeIntField(item.chunk_index);
+  const totalChunks = parseStrictNonNegativeIntField(item.total_chunks);
+  const hasValidChunkPos =
+    chunkIndex !== null && totalChunks !== null && totalChunks >= 1 && chunkIndex < totalChunks;
+  if (!hasValidChunkPos) provenanceGaps.push("chunk_position");
+
   const uriResolution = resolveSafeAndCuratedSourceUri(
     item.source_uri,
     item.curated_source_uri
@@ -7560,19 +7591,19 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
   const revokedCheck = parseOptionalStrictBooleanField(item, "revoked");
   const isUntrustedCheck = parseOptionalStrictBooleanField(item, "is_untrusted_data");
   const eligibleCheck = parseOptionalStrictBooleanField(item, "is_operational_eligible");
-  if (
-    !isExpiredCheck.ok ||
-    !revokedCheck.ok ||
-    !isUntrustedCheck.ok ||
-    !eligibleCheck.ok
-  ) {
+  if (!isExpiredCheck.ok || !revokedCheck.ok || !isUntrustedCheck.ok || !eligibleCheck.ok) {
     return null;
   }
+  const safeIsExpired = isExpiredCheck.value;
+  const safeRevoked = revokedCheck.value;
+  const safeIsUntrusted = isUntrustedCheck.value;
+  const safeExplicitEligible = eligibleCheck.value;
+
   const computedEligible = resolveConservativeOperationalEligibility({
-    explicitEligible: eligibleCheck.value,
-    isExpired: isExpiredCheck.value,
-    revoked: revokedCheck.value,
-    isUntrustedData: isUntrustedCheck.value,
+    explicitEligible: safeExplicitEligible,
+    isExpired: safeIsExpired,
+    revoked: safeRevoked,
+    isUntrustedData: safeIsUntrusted,
     referenceNowMs: Date.now(),
   });
   return {
@@ -7582,26 +7613,29 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
     text,
     source_id: sourceId,
     external_id: sanitizeSafeIdentifierField(item.external_id, 128) ?? null,
-    title,
-    domain,
+    title: title ?? "Untitled Knowledge Chunk",
+    domain: domain ?? "unknown",
     source_uri: safeUri,
     ...(curatedUri ? { curated_source_uri: curatedUri } : {}),
     ...(unsafeUriBlocked ? { unsafe_url_blocked: true } : {}),
-    chunk_index: chunkIndex,
-    total_chunks: totalChunks,
+    tenant_id: tenantId,
+    collection_version: collectionVersion,
+    chunk_index: chunkIndex ?? 0,
+    total_chunks: totalChunks && totalChunks >= 1 ? totalChunks : 0,
     mitre_tactics: sanitizeBoundedDisplayStringList(item.mitre_tactics, 16, 64),
     mitre_techniques: sanitizeBoundedDisplayStringList(item.mitre_techniques, 32, 64),
     ioc_refs: sanitizeBoundedDisplayStringList(item.ioc_refs, 32, 256),
     tags: sanitizeBoundedDisplayStringList(item.tags, 32, 64),
-    collected_at: collectedCheck.value,
+    collected_at: collectedAt,
     source_version: sanitizeSafeDisplayText(item.source_version, 32),
-    is_expired: isExpiredCheck.value,
-    revoked: revokedCheck.value,
-    is_untrusted_data: isUntrustedCheck.value,
+    is_expired: safeIsExpired,
+    revoked: safeRevoked,
+    is_untrusted_data: safeIsUntrusted,
     is_operational_eligible: computedEligible,
     operational_status_reason: sanitizeSafeDisplayText(item.operational_status_reason, 256),
     ioc_type: normalizeCanonicalIocType(item.ioc_type),
     verdict: sanitizeSafeIdentifierField(item.verdict, 32)?.toLowerCase() ?? null,
+    ...(provenanceGaps.length > 0 ? { provenance_gaps: provenanceGaps } : {}),
   };
 }
 
@@ -7999,6 +8033,7 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
     offset: number;
     domain?: KnowledgeDomain;
     source_id?: string;
+    tenant_id?: string;
     mitre_technique?: string;
     mitre_tactic?: string;
     ioc_ref?: string;
@@ -8049,6 +8084,20 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
       errors.push("source_id must be a valid safe identifier");
     } else {
       safeSourceId = params.source_id.trim().toLowerCase();
+    }
+  }
+
+  let safeTenantId: string | undefined;
+  if (params.tenant_id !== undefined && params.tenant_id !== "") {
+    if (typeof params.tenant_id !== "string" || hasUnsafeControlChars(params.tenant_id)) {
+      errors.push("tenant_id must be a safe identifier matching ^[a-z0-9][a-z0-9._:-]{1,63}$");
+    } else {
+      const cleanedTenant = params.tenant_id.trim().toLowerCase();
+      if (!RAG_SAFE_ID_RE.test(cleanedTenant)) {
+        errors.push("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$");
+      } else {
+        safeTenantId = cleanedTenant;
+      }
     }
   }
 
@@ -8147,6 +8196,7 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
       offset: offsetCheck.ok ? offsetCheck.value : 0,
       ...(safeDomain ? { domain: safeDomain } : {}),
       ...(safeSourceId ? { source_id: safeSourceId } : {}),
+      ...(safeTenantId ? { tenant_id: safeTenantId } : {}),
       ...(safeTechnique ? { mitre_technique: safeTechnique } : {}),
       ...(safeTactic ? { mitre_tactic: safeTactic } : {}),
       ...(safeIocRef ? { ioc_ref: safeIocRef } : {}),
@@ -8175,6 +8225,7 @@ export function buildKnowledgeDocumentsQueryString(
   if (s.offset > 0) sp.set("offset", String(s.offset));
   if (s.domain) sp.set("domain", s.domain);
   if (s.source_id) sp.set("source_id", s.source_id);
+  if (s.tenant_id) sp.set("tenant_id", s.tenant_id);
   if (s.mitre_technique) sp.set("mitre_technique", s.mitre_technique);
   if (s.mitre_tactic) sp.set("mitre_tactic", s.mitre_tactic);
   if (s.ioc_ref) sp.set("ioc_ref", s.ioc_ref);
@@ -8216,10 +8267,16 @@ export const queryKnowledgeDocumentsProvisional = async (
     if (items.length !== rawSlice.length) {
       throw new Error("Malformed response from knowledge documents endpoint");
     }
+    const truncated = res.truncated === true;
+    const diagnosticCode = sanitizeSafeIdentifierField(res.diagnostic_code, 64) ?? null;
+    const diagnosticMessage = sanitizeSafeDisplayText(res.diagnostic_message, 256);
     return {
       supported: true,
       items,
       ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
+      truncated,
+      diagnostic_code: diagnosticCode,
+      diagnostic_message: diagnosticMessage,
     };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -8231,6 +8288,9 @@ export const queryKnowledgeDocumentsProvisional = async (
         limit: safeLimit,
         offset: safeOffset,
         has_more: false,
+        truncated: false,
+        diagnostic_code: null,
+        diagnostic_message: null,
       };
     }
     throw error;
@@ -8244,18 +8304,29 @@ export const queryKnowledgeDocumentsProvisional = async (
  */
 export const fetchKnowledgeDocumentByIdProvisional = async (
   documentId: string,
-  options: ProvisionalRequestOptions = {}
+  options: ProvisionalRequestOptions & { tenantId?: string } = {}
 ): Promise<KnowledgeDocumentDetailResult> => {
   const trimmedId = validateResourceIdentifier(
     documentId,
     "Knowledge document ID is required",
     "Invalid Knowledge document ID"
   );
+  let detailPath = `${KNOWLEDGE_DOCUMENTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`;
+  if (options.tenantId !== undefined && options.tenantId !== "") {
+    if (hasUnsafeControlChars(options.tenantId)) {
+      throw new Error("Invalid tenant_id parameter");
+    }
+    const safeTenant = options.tenantId.trim().toLowerCase();
+    if (!RAG_SAFE_ID_RE.test(safeTenant)) {
+      throw new Error("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$");
+    }
+    detailPath += `?tenant_id=${encodeURIComponent(safeTenant)}`;
+  }
   try {
-    const res = await ApiClient.get<Record<string, unknown>>(
-      `${KNOWLEDGE_DOCUMENTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
-      { cache: "no-store", signal: options.signal }
-    );
+    const res = await ApiClient.get<Record<string, unknown>>(detailPath, {
+      cache: "no-store",
+      signal: options.signal,
+    });
     const doc = normalizeKnowledgeDocumentRecord(res);
     if (!doc) {
       throw new Error("Malformed response from knowledge document detail endpoint");

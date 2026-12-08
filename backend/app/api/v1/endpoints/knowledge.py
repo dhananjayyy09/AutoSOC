@@ -12,7 +12,7 @@ Route-Mounting Gate:
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -43,6 +43,7 @@ from app.knowledge.contracts import (
     RAGQueryRequest,
     RAGRetrievalResult,
     RAGRetrievalStatusEnum,
+    validate_strict_tenant_id,
 )
 from app.knowledge.persistence import (
     ALLOWED_KNOWLEDGE_DOC_SORT_FIELDS,
@@ -62,6 +63,7 @@ _ALLOWED_DOCUMENTS_QUERY_KEYS = frozenset(
     {
         "domain",
         "source_id",
+        "tenant_id",
         "mitre_technique",
         "mitre_tactic",
         "ioc_ref",
@@ -75,6 +77,43 @@ _ALLOWED_DOCUMENTS_QUERY_KEYS = frozenset(
         "offset",
     }
 )
+_ALLOWED_DETAIL_QUERY_KEYS = frozenset({"tenant_id"})
+
+
+def _parse_optional_query_tenant(
+    request: Request,
+    principal: AuthenticatedPrincipal,
+) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
+    qp = request.query_params
+    query_tenant: Optional[str] = None
+    if "tenant_id" in qp:
+        raw_t = qp.get("tenant_id")
+        try:
+            query_tenant = validate_strict_tenant_id(raw_t, allow_none=False)
+        except Exception as exc:
+            return None, {
+                "field": "query -> tenant_id",
+                "message": sanitize_log_text(str(exc), max_length=200),
+                "type": "value_error",
+            }
+    raw_principal_tenant = getattr(principal, "tenant_id", None)
+    principal_tenant: Optional[str] = None
+    if raw_principal_tenant is not None:
+        try:
+            principal_tenant = validate_strict_tenant_id(raw_principal_tenant, allow_none=False)
+        except Exception as exc:
+            return None, {
+                "field": "auth -> tenant_id",
+                "message": sanitize_log_text(str(exc), max_length=200),
+                "type": "value_error",
+            }
+    if principal_tenant is not None and query_tenant is not None and principal_tenant != query_tenant:
+        return None, {
+            "field": "query -> tenant_id",
+            "message": "Query tenant_id conflicts with authenticated principal tenant boundary",
+            "type": "value_error",
+        }
+    return principal_tenant if principal_tenant is not None else query_tenant, None
 
 
 def _normalize_collection_name(raw: str) -> str:
@@ -191,6 +230,10 @@ def build_unmounted_knowledge_router(
         if err:
             errors.append(err)
 
+        tenant_val, err = _parse_optional_query_tenant(request, _principal)
+        if err:
+            errors.append(err)
+
         tech_val, err = parse_bounded_query_str(
             qp.get("mitre_technique"),
             field="mitre_technique",
@@ -271,6 +314,7 @@ def build_unmounted_knowledge_router(
             return await service.list_documents(
                 domain=domain_enum,
                 source_id=source_val,
+                tenant_id=tenant_val,
                 mitre_technique=tech_val,
                 mitre_tactic=tactic_val,
                 ioc_ref=ioc_ref_val,
@@ -298,9 +342,13 @@ def build_unmounted_knowledge_router(
         _principal: AuthenticatedPrincipal = Depends(require_read_principal),
         service: ReadOnlyKnowledgeService = Depends(_get_service),
     ) -> Any:
-        rejected = reject_unknown_query_params(request, frozenset())
+        rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_QUERY_KEYS)
         if rejected is not None:
             return rejected
+
+        tenant_val, tenant_err = _parse_optional_query_tenant(request, _principal)
+        if tenant_err is not None:
+            return validation_errors_json_response(request, [tenant_err])
 
         if not document_id or has_unsafe_control_chars(document_id):
             return single_validation_error_response(
@@ -320,7 +368,7 @@ def build_unmounted_knowledge_router(
             )
 
         try:
-            detail = await service.get_document_detail(canonical_doc_id)
+            detail = await service.get_document_detail(canonical_doc_id, tenant_id=tenant_val)
         except Exception as exc:
             return map_service_exception_response(
                 request, exc, context="knowledge.documents.detail"
@@ -349,8 +397,20 @@ def build_unmounted_knowledge_router(
         if rejected is not None:
             return rejected
 
+        raw_principal_tenant = getattr(_principal, "tenant_id", None)
+        principal_tenant: Optional[str] = None
+        if raw_principal_tenant is not None:
+            try:
+                principal_tenant = validate_strict_tenant_id(raw_principal_tenant, allow_none=False)
+            except Exception as exc:
+                return single_validation_error_response(
+                    request,
+                    field="auth -> tenant_id",
+                    message=str(exc),
+                )
+
         try:
-            result = await service.retrieve_chunks(payload)
+            result = await service.retrieve_chunks(payload, tenant_id=principal_tenant)
         except Exception as exc:
             return map_service_exception_response(request, exc, context="knowledge.retrieve")
 

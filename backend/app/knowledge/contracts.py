@@ -231,6 +231,11 @@ class KnowledgeDocumentMetadata(BaseModel):
     verdict: Optional[str] = Field(default=None, max_length=32)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
 
+    @field_validator("tenant_id", mode="before")
+    @classmethod
+    def _validate_chunk_tenant_id(cls, value: Any) -> Optional[str]:
+        return validate_strict_tenant_id(value, allow_none=True)
+
     @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
     @classmethod
     def _validate_optional_strict_bool(cls, value: Any) -> Optional[bool]:
@@ -402,6 +407,11 @@ class KnowledgeChunkMetadata(BaseModel):
     verdict: Optional[str] = Field(default=None, max_length=32)
     collection_version: str = Field(default=DEFAULT_COLLECTION_VERSION, max_length=32)
     schema_version: str = Field(default=KNOWLEDGE_CONTRACT_SCHEMA_VERSION, max_length=16)
+
+    @field_validator("tenant_id", mode="before")
+    @classmethod
+    def _validate_chunk_tenant_id(cls, value: Any) -> Optional[str]:
+        return validate_strict_tenant_id(value, allow_none=True)
 
     @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
     @classmethod
@@ -592,6 +602,24 @@ class KnowledgeIngestResult(BaseModel):
     duration_ms: float = Field(default=0.0, ge=0.0)
 
 
+def validate_strict_tenant_id(value: Any, *, allow_none: bool = True) -> Optional[str]:
+    """Validate and normalize a strict tenant_id identifier without silent 'default' coercion."""
+    if value is None:
+        if allow_none:
+            return None
+        raise KnowledgeValidationError("tenant_id is required and cannot be None")
+    if not isinstance(value, str):
+        raise KnowledgeValidationError("tenant_id must be a string")
+    if _UNSAFE_SINGLELINE_CONTROL_RE.search(value):
+        raise KnowledgeValidationError("tenant_id contains unsafe control characters")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        raise KnowledgeValidationError("tenant_id cannot be empty or whitespace")
+    if not _SAFE_ID_RE.fullmatch(cleaned):
+        raise KnowledgeValidationError("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$")
+    return cleaned
+
+
 class RAGMetadataFilter(BaseModel):
     """Typed equality metadata filters passed safely into Qdrant retrieval queries."""
 
@@ -743,7 +771,7 @@ class RAGRetrievedChunk(BaseModel):
     title: str
     domain: KnowledgeDomainEnum
     source_uri: Optional[str] = None
-    tenant_id: str = DEFAULT_TENANT_ID
+    tenant_id: Optional[str] = None
     chunk_index: int = Field(ge=0)
     total_chunks: int = Field(ge=1)
     mitre_tactics: List[str] = Field(default_factory=list)
@@ -760,6 +788,11 @@ class RAGRetrievedChunk(BaseModel):
     ioc_type: Optional[str] = None
     verdict: Optional[str] = None
     collection_version: str = DEFAULT_COLLECTION_VERSION
+
+    @field_validator("tenant_id", mode="before")
+    @classmethod
+    def _validate_chunk_tenant_id(cls, value: Any) -> Optional[str]:
+        return validate_strict_tenant_id(value, allow_none=True)
 
     @field_validator("is_expired", "revoked", "is_untrusted_data", mode="before")
     @classmethod

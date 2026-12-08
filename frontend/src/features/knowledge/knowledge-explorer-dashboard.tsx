@@ -3,6 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import {
+  AlertTriangle,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -177,6 +178,11 @@ export function KnowledgeExplorerDashboard({
   const isMountedRef = React.useRef(true)
   const resolvedDetailKeyRef = React.useRef<string | null>(null)
   const detailReqSeqRef = React.useRef(0)
+  const latestRequestedDocIdRef = React.useRef<string | null>(requestedDocumentId)
+
+  React.useEffect(() => {
+    latestRequestedDocIdRef.current = requestedDocumentId
+  }, [requestedDocumentId])
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -284,7 +290,7 @@ export function KnowledgeExplorerDashboard({
       setMitreTechInput(parsed.mitre_technique)
       setIocRefInput(parsed.ioc_ref)
       setSearchInput(parsed.search)
-      if (!parsed.documentId) {
+      if (parsed.documentId !== latestRequestedDocIdRef.current) {
         resolvedDetailKeyRef.current = null
         detailReqSeqRef.current += 1
         setSelectedDocument(null)
@@ -679,7 +685,7 @@ export function KnowledgeExplorerDashboard({
                     }}
                     className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <option value="">All Domains</option>
+                    <option value="">Any Stored Domain (Unfiltered)</option>
                     {DOMAIN_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
@@ -920,6 +926,26 @@ export function KnowledgeExplorerDashboard({
                     className="h-[140px]"
                   />
                 )}
+
+              {!documentsError && documentsResult?.supported && documentsResult.truncated && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-foreground">
+                      Bounded Diagnostic Window Reached
+                      {documentsResult.diagnostic_code ? ` (${documentsResult.diagnostic_code})` : ""}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {documentsResult.diagnostic_message ??
+                        "Backend Qdrant metadata fallback truncated at its diagnostic safety cap; refine filters to inspect narrower slices."}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {!documentsError && documentsResult?.supported && documents.length > 0 && (
                 <>
