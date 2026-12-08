@@ -390,4 +390,239 @@ describe("Days 65-66 Chunk-Context, Boundary Distinction, Compatibility & Proven
     expect(screen.getByText("Source Disagreement (malicious)")).toBeInTheDocument()
     expect(screen.getByText("Untrusted External Source")).toBeInTheDocument()
   })
+
+  it("consumes backend RetrievalChunkContextMetadata across verified, cap-saturated, truncated, and poisoned payloads while enforcing strict dim conflict guards", async () => {
+    const user = userEvent.setup()
+
+    const integratedPayload = {
+      status: "success",
+      collection_name: "autosoc_knowledge_v1",
+      query_length: 19,
+      top_k_requested: 5,
+      result_count: 4,
+      truncated: false,
+      embedding_provider: "local_ollama",
+      embedding_model: "all-minilm",
+      results: [
+        {
+          chunk_id: "chk-ctx-ok",
+          document_id: "doc-ctx-ok",
+          score: 0.96,
+          text: "Short verified guidance under runtime num_ctx.",
+          source_id: "src-mitre",
+          title: "Verified Short Chunk",
+          domain: "mitre_attack",
+          chunk_index: 0,
+          total_chunks: 1,
+          collected_at: "2026-04-12T00:00:00Z",
+          is_expired: false,
+          revoked: false,
+          is_untrusted_data: false,
+          context_metadata: {
+            source_id: "src-mitre",
+            document_id: "doc-ctx-ok",
+            chunk_id: "chk-ctx-ok",
+            chunk_index: 0,
+            total_chunks: 1,
+            configured_chunk_size_chars: 800,
+            configured_chunk_overlap_chars: 100,
+            actual_chunk_chars: 47,
+            measured_token_count: 14,
+            token_count_status: "verified",
+            model_context_window_tokens: 512,
+            runtime_num_ctx_tokens: 256,
+            context_window_status: "verified",
+            document_chunked: false,
+            model_context_truncated: false,
+            tail_outside_embedding_context: false,
+            retrieval_result_truncated: false,
+            context_metadata_status: "verified",
+          },
+        },
+        {
+          chunk_id: "chk-ctx-sat",
+          document_id: "doc-ctx-sat",
+          score: 0.91,
+          text: "Chunk hitting 256 runtime num_ctx ceiling under 512 declared window.",
+          source_id: "src-playbook",
+          title: "Saturated Runtime Cap Chunk",
+          domain: "threat_playbook",
+          chunk_index: 0,
+          total_chunks: 2,
+          collected_at: "2026-04-12T00:00:00Z",
+          is_expired: false,
+          revoked: false,
+          is_untrusted_data: false,
+          context_metadata: {
+            source_id: "src-playbook",
+            document_id: "doc-ctx-sat",
+            chunk_id: "chk-ctx-sat",
+            chunk_index: 0,
+            total_chunks: 2,
+            actual_chunk_chars: 66,
+            measured_token_count: 256,
+            token_count_status: "verified",
+            model_context_window_tokens: 512,
+            runtime_num_ctx_tokens: 256,
+            context_window_status: "verified",
+            document_chunked: true,
+            model_context_truncated: false,
+            tail_outside_embedding_context: false,
+            retrieval_result_truncated: false,
+            context_metadata_status: "verified",
+          },
+        },
+        {
+          chunk_id: "chk-ctx-trunc",
+          document_id: "doc-ctx-trunc",
+          score: 0.87,
+          text: "Overflow chunk exceeding declared model context window.",
+          source_id: "src-advisory",
+          title: "Truncated Overflow Chunk",
+          domain: "vendor_advisory",
+          chunk_index: 0,
+          total_chunks: 1,
+          collected_at: "2026-04-12T00:00:00Z",
+          is_expired: false,
+          revoked: false,
+          is_untrusted_data: true,
+          context_metadata: {
+            source_id: "src-advisory",
+            document_id: "doc-ctx-trunc",
+            chunk_id: "chk-ctx-trunc",
+            chunk_index: 0,
+            total_chunks: 1,
+            actual_chunk_chars: 55,
+            measured_token_count: 640,
+            token_count_status: "verified",
+            model_context_window_tokens: 512,
+            context_window_status: "verified",
+            document_chunked: false,
+            model_context_truncated: true,
+            tail_outside_embedding_context: true,
+            retrieval_result_truncated: false,
+            context_metadata_status: "verified",
+          },
+        },
+        {
+          chunk_id: "chk-ctx-poison",
+          document_id: "doc-ctx-poison",
+          score: 0.75,
+          text: "Chunk with tampered provenance inside context_metadata.",
+          source_id: "src-expected",
+          title: "Poisoned Context Metadata Chunk",
+          domain: "detection_guidance",
+          chunk_index: 0,
+          total_chunks: 1,
+          collected_at: "2026-04-12T00:00:00Z",
+          is_expired: false,
+          revoked: false,
+          is_untrusted_data: false,
+          context_metadata: {
+            source_id: "src-tampered",
+            document_id: "doc-ctx-poison",
+            chunk_id: "chk-ctx-poison",
+            chunk_index: 0,
+            total_chunks: 1,
+            actual_chunk_chars: 55,
+            measured_token_count: 20,
+            token_count_status: "verified",
+            model_context_window_tokens: 512,
+            context_window_status: "verified",
+            document_chunked: false,
+            model_context_truncated: false,
+            tail_outside_embedding_context: false,
+            retrieval_result_truncated: false,
+            context_metadata_status: "verified",
+          },
+        },
+      ],
+    }
+
+    const normalized = normalizeRagRetrievalResult(integratedPayload)
+    expect(normalized).not.toBeNull()
+    expect(normalized?.results).toHaveLength(4)
+    expect(normalized?.results[0]?.context_metadata?.measured_token_count).toBe(14)
+    expect(normalized?.results[0]?.context_metadata?.runtime_num_ctx_tokens).toBe(256)
+    // Cap saturation (256 == runtime_num_ctx 256) MUST normalize model_context_truncated to null even if server passed false
+    expect(normalized?.results[1]?.context_metadata?.model_context_truncated).toBeNull()
+    expect(normalized?.results[2]?.context_metadata?.model_context_truncated).toBe(true)
+    // Tampered source_id inside context_metadata fails closed
+    expect(normalized?.results[3]?.context_metadata).toBeUndefined()
+    expect(normalized?.results[3]?.provenance_gaps).toContain("context_metadata")
+
+    jest.spyOn(ApiClient, "post").mockResolvedValueOnce(integratedPayload)
+    render(<KnowledgeRetrievalPanel statusEndpointSupported={true} />)
+    await user.type(screen.getByLabelText("Semantic knowledge query"), "context window test")
+    await user.click(screen.getByRole("button", { name: /Search Evidence/i }))
+
+    const summaryBanner = await screen.findByLabelText("Retrieval and chunk context boundary summary")
+    expect(summaryBanner).toHaveTextContent(
+      /1 within limit, 1 truncated, 1 partial\/saturated, 1 invalid/i
+    )
+    expect(summaryBanner).toHaveTextContent(/never estimated from character length/i)
+
+    const boundaryPanels = screen.getAllByLabelText("Chunk context and boundary diagnostics")
+    expect(within(boundaryPanels[0]).getByText("Within effective cap (14 / 256 tokens)")).toBeInTheDocument()
+    expect(within(boundaryPanels[1]).getByText("Truncation unknown (cap saturated at 256 tokens)")).toBeInTheDocument()
+    expect(within(boundaryPanels[2]).getByText("Context truncated (640 > 512 tokens)")).toBeInTheDocument()
+    expect(
+      within(boundaryPanels[3]).getByText("Unavailable (invalid backend context metadata)")
+    ).toBeInTheDocument()
+
+    // Conflicting actual_dimension (768) vs observed_dimension (384) and 0-dimension rejection
+    const conflictingOverview = normalizeKnowledgeStatusResponse({
+      state: "healthy",
+      diagnostic_code: "OK",
+      rag_enabled: true,
+      collection_names: ["autosoc_knowledge_v1"],
+      collection_count: 1,
+      collections: [],
+      message: "Backend status summary.",
+      embedding_provider: "local_ollama",
+      embedding_model: "nomic-embed-text",
+      embedding_dimension: 384,
+      verified_via_live_probe: true,
+      embedding_compatibility: {
+        status: "compatible",
+        provider: "local_ollama",
+        model: "nomic-embed-text",
+        expected_dimension: 384,
+        actual_dimension: 768,
+        observed_dimension: 384,
+        compatible: true,
+        verified_via_live_probe: true,
+      },
+    })
+    const zeroDimRejected = normalizeKnowledgeStatusResponse({
+      state: "disabled",
+      diagnostic_code: "DISABLED",
+      rag_enabled: false,
+      collection_names: [],
+      collection_count: 0,
+      collections: [],
+      message: "Disabled.",
+      embedding_dimension: 0,
+      embedding_compatibility: {
+        status: "unconfigured",
+        expected_dimension: 0,
+        observed_dimension: 0,
+      },
+    })
+    expect(zeroDimRejected).not.toBeNull()
+    expect(zeroDimRejected?.embedding_dimension).toBeUndefined()
+    expect(zeroDimRejected?.embedding_compatibility?.expected_dimension).toBeNull()
+    expect(zeroDimRejected?.embedding_compatibility?.observed_dimension).toBeNull()
+
+    render(
+      <EmbeddingProviderDiagnosticsPanel
+        statusResult={{ supported: true, overview: conflictingOverview }}
+        isLoading={false}
+        error={null}
+        onRetry={jest.fn()}
+      />
+    )
+    expect(screen.getByText("DIMENSION_MISMATCH")).toBeInTheDocument()
+    expect(screen.queryByText("AVAILABLE")).not.toBeInTheDocument()
+  })
 })

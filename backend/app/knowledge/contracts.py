@@ -460,6 +460,7 @@ class KnowledgeChunkMetadata(BaseModel):
     configured_chunk_overlap_chars: Optional[int] = Field(default=None, ge=0, le=1000)
     measured_token_count: Optional[int] = Field(default=None, ge=0, le=1_000_000)
     model_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
 
     @field_validator("tenant_id", mode="before")
     @classmethod
@@ -471,6 +472,7 @@ class KnowledgeChunkMetadata(BaseModel):
         "configured_chunk_overlap_chars",
         "measured_token_count",
         "model_context_window_tokens",
+        "runtime_num_ctx_tokens",
         mode="before",
     )
     @classmethod
@@ -480,6 +482,7 @@ class KnowledgeChunkMetadata(BaseModel):
             "configured_chunk_overlap_chars": (0, 1000),
             "measured_token_count": (0, 1_000_000),
             "model_context_window_tokens": (1, 1_000_000),
+            "runtime_num_ctx_tokens": (1, 1_000_000),
         }
         lo, hi = bounds[info.field_name]
         return _validate_strict_int(value, field_name=info.field_name, min_value=lo, max_value=hi, allow_none=True)
@@ -527,6 +530,7 @@ class KnowledgeChunk(BaseModel):
             "configured_chunk_overlap_chars",
             "measured_token_count",
             "model_context_window_tokens",
+            "runtime_num_ctx_tokens",
         ):
             if payload.get(opt_key) is None:
                 payload.pop(opt_key, None)
@@ -575,13 +579,14 @@ class EmbeddingResponse(BaseModel):
     duration_ms: float = Field(default=0.0, ge=0.0)
     token_counts: Optional[List[Optional[int]]] = None
     context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
 
-    @field_validator("context_window_tokens", mode="before")
+    @field_validator("context_window_tokens", "runtime_num_ctx_tokens", mode="before")
     @classmethod
-    def _validate_context_window(cls, value: Any) -> Optional[int]:
+    def _validate_context_window(cls, value: Any, info: Any) -> Optional[int]:
         return _validate_strict_int(
             value,
-            field_name="context_window_tokens",
+            field_name=info.field_name,
             min_value=1,
             max_value=1_000_000,
             allow_none=True,
@@ -944,6 +949,7 @@ class RetrievalChunkContextMetadata(BaseModel):
     measured_token_count: Optional[int] = Field(default=None, ge=0, le=1_000_000)
     token_count_status: Literal["verified", "unavailable"] = "unavailable"
     model_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     context_window_status: Literal["verified", "unavailable"] = "unavailable"
 
     # Non-conflated splitting / truncation flags
@@ -966,6 +972,7 @@ class RetrievalChunkContextMetadata(BaseModel):
         "char_end",
         "measured_token_count",
         "model_context_window_tokens",
+        "runtime_num_ctx_tokens",
         mode="before",
     )
     @classmethod
@@ -980,6 +987,7 @@ class RetrievalChunkContextMetadata(BaseModel):
             "char_end": (1, 10_000_000, True),
             "measured_token_count": (0, 1_000_000, True),
             "model_context_window_tokens": (1, 1_000_000, True),
+            "runtime_num_ctx_tokens": (1, 1_000_000, True),
         }
         lo, hi, allow_none = bounds[info.field_name]
         return _validate_strict_int(
@@ -1025,15 +1033,28 @@ class RetrievalChunkContextMetadata(BaseModel):
             "verified" if self.model_context_window_tokens is not None else "unavailable"
         )
 
+        original_truncated = self.model_context_truncated
+        original_tail = self.tail_outside_embedding_context
+
         if self.measured_token_count is not None and self.model_context_window_tokens is not None:
-            exceeded = self.measured_token_count > self.model_context_window_tokens
-            truncated_flag = bool(self.model_context_truncated is True or exceeded)
-            self.model_context_truncated = truncated_flag
-            self.tail_outside_embedding_context = (
-                bool(self.tail_outside_embedding_context is True or truncated_flag)
+            effective_window = (
+                min(self.model_context_window_tokens, self.runtime_num_ctx_tokens)
+                if self.runtime_num_ctx_tokens is not None
+                else self.model_context_window_tokens
             )
+            if original_truncated is True or self.measured_token_count > effective_window:
+                self.model_context_truncated = True
+                self.tail_outside_embedding_context = True
+            elif self.measured_token_count == effective_window:
+                # Post-eval prompt_eval_count at the exact declared or runtime num_ctx ceiling
+                # cannot distinguish exact fit from silent tail truncation.
+                self.model_context_truncated = None
+                self.tail_outside_embedding_context = True if original_tail is True else None
+            else:
+                self.model_context_truncated = False
+                self.tail_outside_embedding_context = True if original_tail is True else False
         else:
-            if self.model_context_truncated is True or self.tail_outside_embedding_context is True:
+            if original_truncated is True or original_tail is True:
                 raise ValueError(
                     "Cannot claim model context truncation or tail overflow without verified "
                     "measured_token_count and model_context_window_tokens"
@@ -1051,6 +1072,7 @@ class RetrievalChunkContextMetadata(BaseModel):
                 self.char_end,
                 self.measured_token_count,
                 self.model_context_window_tokens,
+                self.runtime_num_ctx_tokens,
             )
         ):
             self.context_metadata_status = "partial"

@@ -248,7 +248,7 @@ export interface ChunkContextBoundaryClassification {
     detail: string
   }
   contextWindow: {
-    state: "not_measured"
+    state: "not_measured" | "within_declared_limit" | "truncated" | "partial" | "invalid"
     label: string
     detail: string
   }
@@ -289,6 +289,16 @@ export function classifyChunkContextAndBoundaryDiagnostics(
     chunk.chunk_index >= 0 &&
     chunk.chunk_index < chunk.total_chunks
 
+  const cm = chunk.context_metadata ?? null
+  const chunkConfigSuffix =
+    cm?.configured_chunk_size_chars != null
+      ? ` Configured chunk_size=${cm.configured_chunk_size_chars} chars${
+          cm.configured_chunk_overlap_chars != null
+            ? `, overlap=${cm.configured_chunk_overlap_chars} chars`
+            : ""
+        }.`
+      : ""
+
   const documentChunking: ChunkContextBoundaryClassification["documentChunking"] = !hasValidChunkPos
     ? {
         state: "unavailable",
@@ -299,29 +309,105 @@ export function classifyChunkContextAndBoundaryDiagnostics(
       ? {
           state: "multi_chunk",
           label: `Multi-chunk (${chunk.chunk_index + 1} of ${chunk.total_chunks})`,
-          detail: `Document split by backend chunker into ${chunk.total_chunks} indexed chunks; unreturned neighbor chunks are omitted.`,
+          detail: `Document split by backend chunker into ${chunk.total_chunks} indexed chunks; unreturned neighbor chunks are omitted.${chunkConfigSuffix}`,
         }
       : {
           state: "single_chunk",
           label: "Single chunk (1 of 1)",
-          detail: "Document contains 1 reported chunk from backend indexing.",
+          detail: `Document contains 1 reported chunk from backend indexing.${chunkConfigSuffix}`,
         }
 
   const embedderParts = [result.embedding_provider, result.embedding_model].filter(
     (part): part is string => typeof part === "string" && part.trim().length > 0
   )
   const embedderSuffix = embedderParts.length > 0 ? ` (${embedderParts.join("/")})` : ""
-  const contextWindow: ChunkContextBoundaryClassification["contextWindow"] = {
-    state: "not_measured",
-    label: "Not measured by backend",
-    detail: `Backend retrieval contract${embedderSuffix} does not expose chunk token counts or embedding context-window truncation; character length is never estimated as tokens.`,
+  const embedderName = embedderParts.length > 0 ? embedderParts.join("/") : "embedding runtime"
+
+  let contextWindow: ChunkContextBoundaryClassification["contextWindow"]
+  if (chunk.provenance_gaps?.includes("context_metadata")) {
+    contextWindow = {
+      state: "invalid",
+      label: "Unavailable (invalid backend context metadata)",
+      detail: `Backend chunk context metadata${embedderSuffix} failed strict provenance or bounds validation (fail-closed; character length is never estimated as tokens).`,
+    }
+  } else if (cm && (cm.model_context_truncated === true || cm.tail_outside_embedding_context === true)) {
+    const capDesc =
+      cm.runtime_num_ctx_tokens != null &&
+      cm.model_context_window_tokens != null &&
+      cm.runtime_num_ctx_tokens < cm.model_context_window_tokens
+        ? `${cm.runtime_num_ctx_tokens} runtime num_ctx / ${cm.model_context_window_tokens} declared`
+        : `${cm.model_context_window_tokens ?? cm.runtime_num_ctx_tokens ?? "?"} tokens`
+    contextWindow = {
+      state: "truncated",
+      label: `Context truncated (${cm.measured_token_count ?? "?"} > ${capDesc})`,
+      detail: `Backend verified ${cm.measured_token_count ?? "overflow"} tokens exceeded ${embedderName} context capacity (${capDesc}); tail text fell outside the embedded vector (character length is never estimated as tokens).`,
+    }
+  } else if (
+    cm &&
+    cm.token_count_status === "verified" &&
+    cm.context_window_status === "verified" &&
+    cm.measured_token_count != null &&
+    cm.model_context_window_tokens != null &&
+    cm.model_context_truncated === false
+  ) {
+    if (cm.runtime_num_ctx_tokens != null) {
+      const effectiveCap = Math.min(cm.model_context_window_tokens, cm.runtime_num_ctx_tokens)
+      contextWindow = {
+        state: "within_declared_limit",
+        label: `Within effective cap (${cm.measured_token_count} / ${effectiveCap} tokens)`,
+        detail: `Backend verified ${cm.measured_token_count} tokens within runtime num_ctx=${cm.runtime_num_ctx_tokens} and declared window=${cm.model_context_window_tokens} (${cm.actual_chunk_chars} chars); character length is never estimated as tokens.`,
+      }
+    } else {
+      contextWindow = {
+        state: "within_declared_limit",
+        label: `Within declared window (${cm.measured_token_count} / ${cm.model_context_window_tokens} tokens; runtime num_ctx unverified)`,
+        detail: `Backend verified ${cm.measured_token_count} tokens against declared ${cm.model_context_window_tokens}-token window for ${embedderName}; runtime num_ctx cap was not separately attested (character length is never estimated as tokens).`,
+      }
+    }
+  } else if (
+    cm &&
+    cm.measured_token_count != null &&
+    (cm.model_context_window_tokens != null || cm.runtime_num_ctx_tokens != null)
+  ) {
+    const capVal =
+      cm.runtime_num_ctx_tokens != null && cm.model_context_window_tokens != null
+        ? Math.min(cm.model_context_window_tokens, cm.runtime_num_ctx_tokens)
+        : (cm.runtime_num_ctx_tokens ?? cm.model_context_window_tokens)
+    contextWindow = {
+      state: "partial",
+      label: `Truncation unknown (cap saturated at ${cm.measured_token_count} tokens)`,
+      detail: `Backend reported ${cm.measured_token_count} evaluated tokens reaching the ${capVal}-token cap${cm.model_context_window_tokens && cm.runtime_num_ctx_tokens && cm.runtime_num_ctx_tokens < cm.model_context_window_tokens ? ` (runtime num_ctx=${cm.runtime_num_ctx_tokens} vs declared ${cm.model_context_window_tokens})` : ""}; silent tail truncation cannot be disproven (never estimated from character length).`,
+    }
+  } else if (
+    cm &&
+    (cm.measured_token_count != null ||
+      cm.model_context_window_tokens != null ||
+      cm.runtime_num_ctx_tokens != null ||
+      cm.configured_chunk_size_chars != null)
+  ) {
+    contextWindow = {
+      state: "partial",
+      label:
+        cm.measured_token_count != null
+          ? `Token count ${cm.measured_token_count} (window unverified)`
+          : cm.model_context_window_tokens != null
+            ? `Token count not measured (declared window ${cm.model_context_window_tokens})`
+            : "Partial context telemetry (tokens not measured)",
+      detail: `Backend supplied partial chunk context geometry${embedderSuffix} without complete token-vs-window proof; character length is never estimated as tokens.`,
+    }
+  } else {
+    contextWindow = {
+      state: "not_measured",
+      label: "Not measured by backend",
+      detail: `Backend retrieval contract${embedderSuffix} does not expose chunk token counts or embedding context-window truncation; character length is never estimated as tokens.`,
+    }
   }
 
   const matchingDomainDiag = result.per_domain_diagnostics?.find(
     (d) => d.domain.toLowerCase() === chunk.domain.toLowerCase()
   )
   const domainTruncated = matchingDomainDiag?.truncated === true
-  const resultTruncated = result.truncated === true
+  const resultTruncated = result.truncated === true || cm?.retrieval_result_truncated === true
   const isTruncated = resultTruncated || domainTruncated
   const topKValue = Number.isFinite(result.top_k_requested) ? result.top_k_requested : 0
   const returnedCount = result.results.length
@@ -1438,25 +1524,62 @@ export function KnowledgeRetrievalPanel({
                   </div>
                 )}
 
-                <div
-                  aria-label="Retrieval and chunk context boundary summary"
-                  className="flex items-start gap-2 rounded-md border bg-muted/15 px-3 py-2 text-xs text-muted-foreground"
-                >
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
-                  <p className="break-words">
-                    <span className="font-medium text-foreground">
-                      Chunk Context &amp; Boundary Status:
-                    </span>{" "}
-                    Backend result window{" "}
-                    {result.truncated === true
-                      ? `was truncated at top_k=${result.top_k_requested}`
-                      : `returned ${result.results.length} of ${result.result_count} reported match(es) within top_k=${result.top_k_requested}`}
-                    . Per-chunk token count and embedding model context-window truncation are{" "}
-                    <span className="font-mono text-foreground">not supplied by backend</span>{" "}
-                    (never estimated from character length), and long chunk text scrolls verbatim in
-                    its container.
-                  </p>
-                </div>
+                {(() => {
+                  const ctxDiagnostics = result.results.map((c) =>
+                    classifyChunkContextAndBoundaryDiagnostics(c, result)
+                  )
+                  const anySuppliedContext = result.results.some(
+                    (c) =>
+                      c.context_metadata != null || c.provenance_gaps?.includes("context_metadata")
+                  )
+                  const ctxTruncCount = ctxDiagnostics.filter(
+                    (d) => d.contextWindow.state === "truncated"
+                  ).length
+                  const ctxVerifiedCount = ctxDiagnostics.filter(
+                    (d) => d.contextWindow.state === "within_declared_limit"
+                  ).length
+                  const ctxPartialCount = ctxDiagnostics.filter(
+                    (d) => d.contextWindow.state === "partial"
+                  ).length
+                  const ctxInvalidCount = ctxDiagnostics.filter(
+                    (d) => d.contextWindow.state === "invalid"
+                  ).length
+                  return (
+                    <div
+                      aria-label="Retrieval and chunk context boundary summary"
+                      className="flex items-start gap-2 rounded-md border bg-muted/15 px-3 py-2 text-xs text-muted-foreground"
+                    >
+                      <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
+                      <p className="break-words">
+                        <span className="font-medium text-foreground">
+                          Chunk Context &amp; Boundary Status:
+                        </span>{" "}
+                        Backend result window{" "}
+                        {result.truncated === true
+                          ? `was truncated at top_k=${result.top_k_requested}`
+                          : `returned ${result.results.length} of ${result.result_count} reported match(es) within top_k=${result.top_k_requested}`}
+                        .{" "}
+                        {!anySuppliedContext ? (
+                          <>
+                            Per-chunk token count and embedding model context-window truncation are{" "}
+                            <span className="font-mono text-foreground">not supplied by backend</span>{" "}
+                            (never estimated from character length), and long chunk text scrolls verbatim in
+                            its container.
+                          </>
+                        ) : (
+                          <>
+                            Backend context telemetry across {result.results.length} chunk(s):{" "}
+                            <span className="font-mono text-foreground">
+                              {ctxVerifiedCount} within limit, {ctxTruncCount} truncated, {ctxPartialCount} partial/saturated, {ctxInvalidCount} invalid
+                            </span>{" "}
+                            (never estimated from character length), and long chunk text scrolls verbatim in
+                            its container.
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  )
+                })()}
 
                 {suppliedTenants.length > 1 && (
                   <div
@@ -1649,7 +1772,18 @@ export function KnowledgeRetrievalPanel({
                             <div className="font-medium text-foreground">
                               Embedding Context Window
                             </div>
-                            <div className="break-words font-mono text-foreground">
+                            <div
+                              className={`break-words font-mono ${
+                                boundaryDiag.contextWindow.state === "truncated" ||
+                                boundaryDiag.contextWindow.state === "invalid"
+                                  ? "text-amber-300"
+                                  : boundaryDiag.contextWindow.state === "within_declared_limit"
+                                    ? "text-emerald-300"
+                                    : boundaryDiag.contextWindow.state === "partial"
+                                      ? "text-sky-300"
+                                      : "text-foreground"
+                              }`}
+                            >
                               {boundaryDiag.contextWindow.label}
                             </div>
                             <p className="break-words text-muted-foreground">

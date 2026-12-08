@@ -51,6 +51,7 @@ def _attach_retrieval_chunk_context(
     default_chunk_size_chars: Optional[int],
     default_chunk_overlap_chars: Optional[int],
     adapter_context_window_tokens: Optional[int],
+    adapter_runtime_num_ctx_tokens: Optional[int],
     retrieval_result_truncated: bool,
 ) -> RAGRetrievedChunk:
     """Attach or enrich typed context metadata without guessing token counts."""
@@ -76,6 +77,11 @@ def _attach_retrieval_chunk_context(
         if (existing is not None and existing.model_context_window_tokens is not None)
         else adapter_context_window_tokens
     )
+    runtime_num_ctx = (
+        existing.runtime_num_ctx_tokens
+        if (existing is not None and existing.runtime_num_ctx_tokens is not None)
+        else adapter_runtime_num_ctx_tokens
+    )
     updated_meta = RetrievalChunkContextMetadata(
         source_id=chunk.source_id,
         document_id=chunk.document_id,
@@ -93,6 +99,7 @@ def _attach_retrieval_chunk_context(
             existing.measured_token_count if existing is not None else None
         ),
         model_context_window_tokens=ctx_window,
+        runtime_num_ctx_tokens=runtime_num_ctx,
         document_chunked=chunk.total_chunks > 1,
         retrieval_result_truncated=retrieval_result_truncated,
         ui_display_truncated=(
@@ -410,6 +417,13 @@ class RAGRetrievalService:
                 min_value=1,
                 max_value=1_000_000,
             )
+            adapter_runtime_num_ctx = _safe_optional_int(
+                getattr(embed_resp, "runtime_num_ctx_tokens", None)
+                if getattr(embed_resp, "runtime_num_ctx_tokens", None) is not None
+                else getattr(adapter, "runtime_num_ctx_tokens", None),
+                min_value=1,
+                max_value=1_000_000,
+            )
             for chunk in raw_chunks:
                 if resolved_tenant is not None and chunk.tenant_id != resolved_tenant:
                     raise KnowledgeValidationError(
@@ -424,6 +438,7 @@ class RAGRetrievalService:
                         default_chunk_size_chars=default_chunk_size,
                         default_chunk_overlap_chars=default_chunk_overlap,
                         adapter_context_window_tokens=adapter_ctx_window,
+                        adapter_runtime_num_ctx_tokens=adapter_runtime_num_ctx,
                         retrieval_result_truncated=False,
                     )
                 )

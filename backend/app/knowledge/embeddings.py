@@ -12,6 +12,7 @@ import asyncio
 from enum import Enum
 import hashlib
 import math
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -507,6 +508,56 @@ def _classify_ollama_http_error(resp: httpx.Response, *, model_name: str) -> Emb
     )
 
 
+_OLLAMA_NUM_CTX_RE = re.compile(r"^\s*num_ctx\s+(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+async def probe_ollama_model_runtime_limits(
+    base_url: Optional[str],
+    model_name: str,
+    *,
+    timeout_seconds: float = 5.0,
+) -> Dict[str, Optional[int]]:
+    """
+    Read-only Ollama `/api/show` query returning both declared `context_window_tokens`
+    (`model_info['*.context_length']`) and Modelfile `runtime_num_ctx_tokens`
+    (`parameters` `num_ctx`, when present). Never infers limits from model name.
+    """
+    limits: Dict[str, Optional[int]] = {
+        "context_window_tokens": None,
+        "runtime_num_ctx_tokens": None,
+    }
+    clean_url = sanitize_base_url(base_url)
+    clean_model = str(model_name or "").strip()
+    if not clean_url or not clean_model or len(clean_model) > 128:
+        return limits
+    eff_timeout = max(0.1, min(30.0, float(timeout_seconds)))
+    try:
+        async with httpx.AsyncClient(timeout=eff_timeout) as client:
+            resp = await client.post(f"{clean_url}/api/show", json={"name": clean_model})
+            if resp.status_code != 200:
+                return limits
+            payload = resp.json()
+    except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError):
+        return limits
+    if not isinstance(payload, dict):
+        return limits
+    model_info = payload.get("model_info")
+    if isinstance(model_info, dict):
+        for key, val in model_info.items():
+            if isinstance(key, str) and key.endswith(".context_length"):
+                if not isinstance(val, bool) and isinstance(val, int) and 1 <= val <= 1_000_000:
+                    limits["context_window_tokens"] = val
+                    break
+    parameters_raw = payload.get("parameters")
+    if isinstance(parameters_raw, str):
+        match = _OLLAMA_NUM_CTX_RE.search(parameters_raw)
+        if match:
+            parsed_num_ctx = int(match.group(1))
+            if 1 <= parsed_num_ctx <= 1_000_000:
+                limits["runtime_num_ctx_tokens"] = parsed_num_ctx
+    return limits
+
+
 async def probe_ollama_model_context_window(
     base_url: Optional[str],
     model_name: str,
@@ -514,32 +565,15 @@ async def probe_ollama_model_context_window(
     timeout_seconds: float = 5.0,
 ) -> Optional[int]:
     """
-    Read-only Ollama `/api/show` query returning a verified context_length integer if reported
-    under `model_info`, or None if unavailable. Never infers context size from model name.
+    Read-only Ollama `/api/show` query returning a verified declared `context_length`
+    integer if reported under `model_info`, or None if unavailable.
     """
-    clean_url = sanitize_base_url(base_url)
-    clean_model = str(model_name or "").strip()
-    if not clean_url or not clean_model or len(clean_model) > 128:
-        return None
-    eff_timeout = max(0.1, min(30.0, float(timeout_seconds)))
-    try:
-        async with httpx.AsyncClient(timeout=eff_timeout) as client:
-            resp = await client.post(f"{clean_url}/api/show", json={"name": clean_model})
-            if resp.status_code != 200:
-                return None
-            payload = resp.json()
-    except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    model_info = payload.get("model_info")
-    if not isinstance(model_info, dict):
-        return None
-    for key, val in model_info.items():
-        if isinstance(key, str) and key.endswith(".context_length"):
-            if not isinstance(val, bool) and isinstance(val, int) and 1 <= val <= 1_000_000:
-                return val
-    return None
+    limits = await probe_ollama_model_runtime_limits(
+        base_url,
+        model_name,
+        timeout_seconds=timeout_seconds,
+    )
+    return limits["context_window_tokens"]
 
 
 class LocalOllamaEmbeddingAdapter:
@@ -560,6 +594,7 @@ class LocalOllamaEmbeddingAdapter:
         max_batch_size: int = 16,
         api_mode: str = "embed",
         context_window_tokens: Optional[int] = None,
+        runtime_num_ctx_tokens: Optional[int] = None,
     ) -> None:
         clean_url = sanitize_base_url(base_url)
         clean_model = str(model_name or "").strip()
@@ -584,6 +619,13 @@ class LocalOllamaEmbeddingAdapter:
                 max_value=1_000_000,
                 allow_none=True,
             )
+            clean_num_ctx = _validate_strict_int(
+                runtime_num_ctx_tokens,
+                field_name="runtime_num_ctx_tokens",
+                min_value=1,
+                max_value=1_000_000,
+                allow_none=True,
+            )
         except ValueError as exc:
             raise EmbeddingConfigurationError(str(exc)) from exc
         self._base_url = clean_url
@@ -593,6 +635,7 @@ class LocalOllamaEmbeddingAdapter:
         self._timeout_seconds = max(0.1, min(120.0, float(timeout_seconds)))
         self._max_batch_size = max_batch_size
         self._context_window_tokens = clean_ctx
+        self._runtime_num_ctx_tokens = clean_num_ctx
 
     @property
     def provider_id(self) -> str:
@@ -621,6 +664,10 @@ class LocalOllamaEmbeddingAdapter:
     @property
     def context_window_tokens(self) -> Optional[int]:
         return self._context_window_tokens
+
+    @property
+    def runtime_num_ctx_tokens(self) -> Optional[int]:
+        return self._runtime_num_ctx_tokens
 
     async def check_health(
         self,
@@ -761,6 +808,7 @@ class LocalOllamaEmbeddingAdapter:
             duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             token_counts=token_counts,
             context_window_tokens=self._context_window_tokens,
+            runtime_num_ctx_tokens=self._runtime_num_ctx_tokens,
         )
 
 

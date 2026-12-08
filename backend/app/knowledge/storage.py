@@ -1009,6 +1009,13 @@ class QdrantKnowledgeStore:
                     max_value=1_000_000,
                     allow_none=True,
                 )
+                runtime_num_ctx_val = _validate_strict_int(
+                    payload.get("runtime_num_ctx_tokens"),
+                    field_name="runtime_num_ctx_tokens",
+                    min_value=1,
+                    max_value=1_000_000,
+                    allow_none=True,
+                )
                 ctx_meta = RetrievalChunkContextMetadata(
                     source_id=source_id_val,
                     document_id=doc_id_val,
@@ -1022,6 +1029,7 @@ class QdrantKnowledgeStore:
                     char_end=char_end_val,
                     measured_token_count=measured_tokens_val,
                     model_context_window_tokens=ctx_window_val,
+                    runtime_num_ctx_tokens=runtime_num_ctx_val,
                     document_chunked=raw_total_chunks > 1,
                     retrieval_result_truncated=False,
                 )

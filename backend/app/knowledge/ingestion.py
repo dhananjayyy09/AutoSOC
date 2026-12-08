@@ -183,6 +183,7 @@ class KnowledgeIngestionService:
                 embed_resp = await adapter.embed_texts(batch_texts)
                 all_vectors.extend(embed_resp.vectors)
                 ctx_window = getattr(embed_resp, "context_window_tokens", None)
+                runtime_num_ctx = getattr(embed_resp, "runtime_num_ctx_tokens", None)
                 token_counts = getattr(embed_resp, "token_counts", None)
                 for b_idx, ch in enumerate(batch_chunks):
                     meta_updates: dict[str, Any] = {}
@@ -194,6 +195,8 @@ class KnowledgeIngestionService:
                         meta_updates["measured_token_count"] = token_counts[b_idx]
                     if ctx_window is not None:
                         meta_updates["model_context_window_tokens"] = ctx_window
+                    if runtime_num_ctx is not None:
+                        meta_updates["runtime_num_ctx_tokens"] = runtime_num_ctx
                     if meta_updates:
                         ch = ch.model_copy(
                             update={"metadata": ch.metadata.model_copy(update=meta_updates)}
