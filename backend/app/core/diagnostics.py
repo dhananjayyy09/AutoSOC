@@ -48,12 +48,45 @@ class ErrorCategory(str, Enum):
     UNEXPECTED_INTERNAL_ERROR = "unexpected_internal_error"
 
 
+def iter_exception_chain(exc: Optional[BaseException]):
+    """Yield an exception and its wrapped cause/context/source exceptions without cycles."""
+    if exc is None:
+        return
+    stack = [exc]
+    seen: set[int] = set()
+    while stack:
+        curr = stack.pop()
+        obj_id = id(curr)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        yield curr
+        for attr in ("source", "__cause__", "__context__"):
+            nested = getattr(curr, attr, None)
+            if isinstance(nested, BaseException) and id(nested) not in seen:
+                stack.append(nested)
+        group_excs = getattr(curr, "exceptions", None)
+        if isinstance(group_excs, (tuple, list)):
+            for nested in group_excs:
+                if isinstance(nested, BaseException) and id(nested) not in seen:
+                    stack.append(nested)
+
+
+def is_timeout_exception(exc: Optional[BaseException]) -> bool:
+    """Return True if exc or any wrapped cause/source represents a timeout."""
+    for item in iter_exception_chain(exc):
+        type_name = type(item).__name__.lower()
+        if isinstance(item, (TimeoutError, asyncio.TimeoutError)) or "timeout" in type_name:
+            return True
+    return False
+
+
 def classify_exception(exc: BaseException) -> ErrorCategory:
     """Classify an exception into a standardized internal ErrorCategory."""
     type_name = type(exc).__name__.lower()
     module_name = (getattr(type(exc), "__module__", "") or "").lower()
 
-    if "timeout" in type_name or isinstance(exc, TimeoutError):
+    if is_timeout_exception(exc):
         return ErrorCategory.DEPENDENCY_TIMEOUT
     if "duplicateingestion" in type_name:
         return ErrorCategory.CONFLICT_ERROR
