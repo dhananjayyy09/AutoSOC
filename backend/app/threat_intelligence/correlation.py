@@ -628,6 +628,7 @@ class ReadOnlyThreatCorrelationService:
         top_k: int = 10,
         min_score: Optional[float] = None,
         domain: Optional[KnowledgeDomainEnum] = None,
+        domains: Optional[Sequence[KnowledgeDomainEnum]] = None,
         include_historical: bool = True,
         exclude_expired: bool = False,
         exclude_revoked: bool = False,
@@ -651,6 +652,7 @@ class ReadOnlyThreatCorrelationService:
             top_k=top_k,
             min_score=min_score,
             domain=domain,
+            domains=domains,
             include_historical=include_historical,
             exclude_expired=exclude_expired,
             exclude_revoked=exclude_revoked,
@@ -670,6 +672,7 @@ class ReadOnlyThreatCorrelationService:
         top_k: int = 10,
         min_score: Optional[float] = None,
         domain: Optional[KnowledgeDomainEnum] = None,
+        domains: Optional[Sequence[KnowledgeDomainEnum]] = None,
         include_historical: bool = True,
         exclude_expired: bool = False,
         exclude_revoked: bool = False,
@@ -693,6 +696,7 @@ class ReadOnlyThreatCorrelationService:
             top_k=top_k,
             min_score=min_score,
             domain=domain,
+            domains=domains,
             include_historical=include_historical,
             exclude_expired=exclude_expired,
             exclude_revoked=exclude_revoked,
@@ -713,6 +717,7 @@ class ReadOnlyThreatCorrelationService:
         top_k: int,
         min_score: Optional[float],
         domain: Optional[KnowledgeDomainEnum],
+        domains: Optional[Sequence[KnowledgeDomainEnum]],
         include_historical: bool,
         exclude_expired: bool,
         exclude_revoked: bool,
@@ -780,13 +785,24 @@ class ReadOnlyThreatCorrelationService:
             query_text = f"{subject_type.value} {subject_id}"
         query_text = query_text[: min(512, MAX_RAG_QUERY_LENGTH)]
 
-        rag_filter = RAGMetadataFilter(
-            domain=domain,
-            tenant_id=scoped_tenant,
-            exclude_expired=exclude_expired,
-            exclude_revoked=exclude_revoked,
-            exclude_untrusted=exclude_untrusted,
-        )
+        filter_kwargs: Dict[str, Any] = {}
+        if domain is not None and domains is not None:
+            raise KnowledgeValidationError("Specify either 'domain' or 'domains', not both")
+        if domains is not None:
+            filter_kwargs["domains"] = list(domains)
+        elif domain is not None:
+            filter_kwargs["domain"] = domain
+
+        try:
+            rag_filter = RAGMetadataFilter(
+                **filter_kwargs,
+                tenant_id=scoped_tenant,
+                exclude_expired=exclude_expired,
+                exclude_revoked=exclude_revoked,
+                exclude_untrusted=exclude_untrusted,
+            )
+        except Exception as exc:
+            raise KnowledgeValidationError(str(exc)) from exc
         rag_req = RAGQueryRequest(
             query=query_text,
             top_k=top_k,

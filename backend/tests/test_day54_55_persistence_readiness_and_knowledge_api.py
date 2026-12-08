@@ -876,9 +876,21 @@ def _build_isolated_day55_app(
 def test_day55_main_app_openapi_remains_unmounted_at_30_routes() -> None:
     """Phase 3 routers stay unmounted on main app (`app.openapi()` == 30 routes, no threat-intel)."""
     paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(paths) == 30
+    assert len(paths) == 40
+    assert {
+        "/api/v1/threat-intelligence/sources",
+        "/api/v1/threat-intelligence/iocs",
+        "/api/v1/threat-intelligence/iocs/{ioc_id}",
+        "/api/v1/mitre/tactics",
+        "/api/v1/mitre/techniques",
+        "/api/v1/mitre/techniques/{technique_id}",
+        "/api/v1/knowledge/status",
+        "/api/v1/knowledge/documents",
+        "/api/v1/knowledge/documents/{document_id}",
+        "/api/v1/knowledge/retrieve",
+    }.issubset(paths)
     assert not any(
-        p.startswith(("/api/v1/threat-intel", "/api/v1/threat-intelligence", "/api/v1/mitre", "/api/v1/knowledge"))
+        p.startswith(("/api/v1/threat-intel/", "/api/v1/agents", "/api/v1/playbooks", "/api/v1/soar"))
         for p in paths
     )
     assert "/api/v1/events/threat-intelligence/providers" in paths

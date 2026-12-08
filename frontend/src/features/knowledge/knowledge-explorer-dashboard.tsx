@@ -3,6 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import {
+  AlertTriangle,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -60,6 +61,7 @@ import type {
   KnowledgeDomain,
   KnowledgeStatusResult,
 } from "@/types"
+import { EmbeddingProviderDiagnosticsPanel } from "./embedding-provider-diagnostics-panel"
 import { KnowledgeDocumentDetailPanel } from "./knowledge-document-detail-panel"
 import { KnowledgeRetrievalPanel } from "./knowledge-retrieval-panel"
 import { KnowledgeStatusPanel } from "./knowledge-status-panel"
@@ -591,6 +593,17 @@ export function KnowledgeExplorerDashboard({
           }}
         />
 
+        <EmbeddingProviderDiagnosticsPanel
+          statusResult={statusResult}
+          isLoading={isLoadingStatus}
+          error={statusError}
+          onRetry={() => {
+            setIsLoadingStatus(true)
+            setStatusError(null)
+            setStatusTick((n) => n + 1)
+          }}
+        />
+
         {effectiveSelectedDocument || requestedDocumentId ? (
           <KnowledgeDocumentDetailPanel
             document={effectiveSelectedDocument}
@@ -868,22 +881,46 @@ export function KnowledgeExplorerDashboard({
               </form>
 
               {documentsError && (
-                <ErrorState
-                  title={
-                    documentsError.httpStatus === 401
-                      ? "Authentication required for knowledge documents"
-                      : documentsError.httpStatus === 403
-                        ? "Access denied viewing knowledge documents"
-                        : "Unable to load knowledge documents"
-                  }
-                  description={documentsError.classified.userMessage}
-                  correlationId={documentsError.classified.correlationId}
-                  onRetry={() => {
-                    setIsLoadingDocuments(true)
-                    setDocumentsError(null)
-                    setDocumentsTick((n) => n + 1)
-                  }}
-                />
+                <div className="space-y-2">
+                  <ErrorState
+                    title="Unable to load knowledge documents"
+                    description={documentsError.classified.userMessage}
+                    correlationId={documentsError.classified.correlationId}
+                    onRetry={
+                      documentsError.httpStatus === 401 ||
+                      documentsError.httpStatus === 403 ||
+                      documentsError.httpStatus === 429
+                        ? undefined
+                        : () => {
+                            setIsLoadingDocuments(true)
+                            setDocumentsError(null)
+                            setDocumentsTick((n) => n + 1)
+                          }
+                    }
+                  />
+                  {(documentsError.httpStatus === 401 ||
+                    documentsError.httpStatus === 403 ||
+                    documentsError.httpStatus === 429) && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {documentsError.httpStatus === 401 && (
+                        <Link
+                          href="/login"
+                          className="inline-flex h-8 items-center rounded-md border border-input bg-background px-3 font-medium text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          Sign In
+                        </Link>
+                      )}
+                      {typeof documentsError.classified.retryAfterSeconds === "number" && (
+                        <Badge variant="outline" className="font-mono text-[10px] text-amber-300">
+                          Retry-After: {documentsError.classified.retryAfterSeconds}s
+                        </Badge>
+                      )}
+                      <span>
+                        Automatic retries disabled for HTTP {documentsError.httpStatus}.
+                      </span>
+                    </div>
+                  )}
+                </div>
               )}
 
               {isLoadingDocuments && !documentsResult && !documentsError && (
@@ -925,6 +962,26 @@ export function KnowledgeExplorerDashboard({
                     className="h-[140px]"
                   />
                 )}
+
+              {!documentsError && documentsResult?.supported && documentsResult.truncated && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p className="font-medium text-foreground">
+                      Bounded Diagnostic Window Reached
+                      {documentsResult.diagnostic_code ? ` (${documentsResult.diagnostic_code})` : ""}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {documentsResult.diagnostic_message ??
+                        "The backend returned a bounded subset of matching documents without scanning the entire collection."}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {!documentsError && documentsResult?.supported && documents.length > 0 && (
                 <>

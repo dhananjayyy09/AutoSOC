@@ -561,14 +561,27 @@ def test_central_unmounted_routes_feature_flags_and_migration_governance() -> No
     """
     schema_paths = set(app.openapi().get("paths", {}).keys())
     for forbidden_prefix in (
-        "/api/v1/threat-intel",
-        "/api/v1/threat-intelligence",
-        "/api/v1/mitre",
-        "/api/v1/knowledge",
+        "/api/v1/threat-intel/",
+        "/api/v1/agents",
+        "/api/v1/playbooks",
+        "/api/v1/soar",
     ):
         assert not any(p.startswith(forbidden_prefix) for p in schema_paths), (
-            f"Unexpected unapproved Phase 3 route mounted: {forbidden_prefix}"
+            f"Unexpected unapproved Phase 3/4 route mounted: {forbidden_prefix}"
         )
+    assert len(schema_paths) == 40
+    assert {
+        "/api/v1/threat-intelligence/sources",
+        "/api/v1/threat-intelligence/iocs",
+        "/api/v1/threat-intelligence/iocs/{ioc_id}",
+        "/api/v1/mitre/tactics",
+        "/api/v1/mitre/techniques",
+        "/api/v1/mitre/techniques/{technique_id}",
+        "/api/v1/knowledge/status",
+        "/api/v1/knowledge/documents",
+        "/api/v1/knowledge/documents/{document_id}",
+        "/api/v1/knowledge/retrieve",
+    }.issubset(schema_paths)
     # Mounted Phase 2 TI provider route uses hyphenated `/api/v1/events/threat-intelligence/providers`
     assert "/api/v1/events/threat-intelligence/providers" in schema_paths
 

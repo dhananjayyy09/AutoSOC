@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import { Clock, Database, RefreshCw } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -112,18 +113,44 @@ export function KnowledgeStatusPanel({
         )}
 
         {error && (
-          <ErrorState
-            title={
-              error.httpStatus === 401
-                ? "Authentication required for knowledge store diagnostics"
-                : error.httpStatus === 403
-                  ? "Access denied viewing knowledge store diagnostics"
-                  : "Unable to load knowledge store diagnostics"
-            }
-            description={error.classified.userMessage}
-            correlationId={error.classified.correlationId}
-            onRetry={onRetry}
-          />
+          <div className="space-y-2">
+            <ErrorState
+              title={
+                error.httpStatus === 401
+                  ? "Authentication required for knowledge store diagnostics"
+                  : error.httpStatus === 403
+                    ? "Access denied viewing knowledge store diagnostics"
+                    : "Unable to load knowledge store diagnostics"
+              }
+              description={error.classified.userMessage}
+              correlationId={error.classified.correlationId}
+              onRetry={
+                error.httpStatus === 401 || error.httpStatus === 403 || error.httpStatus === 429
+                  ? undefined
+                  : onRetry
+              }
+            />
+            {(error.httpStatus === 401 ||
+              error.httpStatus === 403 ||
+              error.httpStatus === 429) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {error.httpStatus === 401 && (
+                  <Link
+                    href="/login"
+                    className="inline-flex h-8 items-center rounded-md border border-input bg-background px-3 font-medium text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Sign In
+                  </Link>
+                )}
+                {typeof error.classified.retryAfterSeconds === "number" && (
+                  <Badge variant="outline" className="font-mono text-[10px] text-amber-300">
+                    Retry-After: {error.classified.retryAfterSeconds}s
+                  </Badge>
+                )}
+                <span>Automatic retries disabled for HTTP {error.httpStatus}.</span>
+              </div>
+            )}
+          </div>
         )}
 
         {isPending && (

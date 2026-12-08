@@ -49,6 +49,7 @@ import type {
   DetectionEvidenceItem,
   DetectorType,
   DnsFeatures,
+  EmbeddingCompatibilityDiagnosticsRecord,
   EventEnrichmentContext,
   EventEnrichmentContextSections,
   EventEnrichmentProvenance,
@@ -72,6 +73,7 @@ import type {
   LoginResponse,
   NetworkEnrichmentContext,
   NetworkFeatures,
+  OllamaRuntimeDiagnosticsRecord,
   NormalizedEventListResult,
   NormalizedEventMetadata,
   NormalizedEventResponse,
@@ -113,6 +115,7 @@ import type {
   MitreTechniqueQueryParams,
   MitreTechniquesListResult,
   RagMetadataFilterPayload,
+  RagPerDomainDiagnosticRecord,
   RagQueryRequestPayload,
   RagRetrievalResponse,
   RagRetrievalResultRecord,
@@ -5787,6 +5790,7 @@ const BACKEND_SOURCE_STATUS_MAP: Readonly<Record<string, KnowledgeSourceIngestio
 
 const VALID_RAG_STATUSES: ReadonlySet<RagRetrievalStatus> = new Set([
   "success",
+  "partial",
   "empty",
   "disabled",
   "unconfigured",
@@ -7508,6 +7512,7 @@ export const VALID_KNOWLEDGE_DOC_SORT_FIELDS: ReadonlySet<string> = new Set([
 const VALID_KNOWLEDGE_DOCUMENT_QUERY_KEYS: ReadonlySet<string> = new Set([
   "domain",
   "source_id",
+  "tenant_id",
   "mitre_technique",
   "mitre_tactic",
   "ioc_ref",
@@ -7642,6 +7647,34 @@ export function normalizeRagRetrievedChunk(item: unknown): RagRetrievedChunkReco
  * Normalizes backend `RAGRetrievalResult` strictly rejecting poisoned payloads or non-finite scores.
  * @provisional Pending DJ Week 8 Day 55 knowledge retrieval endpoint mount.
  */
+function normalizeRagPerDomainDiagnostics(
+  rawList: unknown
+): RagPerDomainDiagnosticRecord[] {
+  if (!Array.isArray(rawList)) return [];
+  const normalized: RagPerDomainDiagnosticRecord[] = [];
+  for (const entry of rawList.slice(0, 12)) {
+    if (!isPlainJsonObject(entry) || hasForbiddenPayloadKeysDeep(entry)) continue;
+    const domain = sanitizeSafeDisplayText(entry.domain, 64);
+    const statusRaw = sanitizeSafeIdentifierField(entry.status, 32)?.toLowerCase();
+    if (!domain || !statusRaw) continue;
+    const countCheck =
+      entry.result_count !== undefined && entry.result_count !== null
+        ? parseStrictNonNegativeIntField(entry.result_count)
+        : null;
+    normalized.push({
+      domain,
+      status: statusRaw,
+      ...(countCheck !== null ? { result_count: countCheck } : {}),
+      diagnostic_code: sanitizeSafeIdentifierField(entry.diagnostic_code, 64) ?? null,
+      message: sanitizeSafeDisplayText(entry.message, 256),
+      truncated: typeof entry.truncated === "boolean" ? entry.truncated : null,
+      collection_name: sanitizeSafeIdentifierField(entry.collection_name, 64) ?? null,
+      collection_version: sanitizeSafeDisplayText(entry.collection_version, 32),
+    });
+  }
+  return normalized;
+}
+
 export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const statusRaw = sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase();
@@ -7671,6 +7704,41 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     }
   }
 
+  const rejectedCount =
+    raw.rejected_count !== undefined && raw.rejected_count !== null
+      ? parseStrictNonNegativeIntField(raw.rejected_count)
+      : null;
+  const countVal =
+    raw.count !== undefined && raw.count !== null
+      ? parseStrictNonNegativeIntField(raw.count)
+      : null;
+  const totalVal =
+    raw.total !== undefined && raw.total !== null
+      ? parseStrictNonNegativeIntField(raw.total)
+      : null;
+  const limitVal =
+    raw.limit !== undefined && raw.limit !== null
+      ? parseStrictNonNegativeIntField(raw.limit)
+      : null;
+  const offsetVal =
+    raw.offset !== undefined && raw.offset !== null
+      ? parseStrictNonNegativeIntField(raw.offset)
+      : null;
+  const requestedDomains = Array.isArray(raw.requested_domains)
+    ? sanitizeBoundedDisplayStringList(raw.requested_domains, 12, 64)
+    : null;
+  const domainCounts: Record<string, number> = {};
+  if (isPlainJsonObject(raw.domain_counts)) {
+    for (const [dKey, dVal] of Object.entries(raw.domain_counts)) {
+      const cleanDomain = sanitizeSafeIdentifierField(dKey, 64);
+      const parsedCount = parseStrictNonNegativeIntField(dVal);
+      if (cleanDomain && parsedCount !== null) {
+        domainCounts[cleanDomain] = parsedCount;
+      }
+    }
+  }
+  const perDomainDiagnostics = normalizeRagPerDomainDiagnostics(raw.per_domain_diagnostics);
+
   return {
     status: statusRaw as RagRetrievalStatus,
     collection_name: sanitizeSafeIdentifierField(raw.collection_name, 64) ?? null,
@@ -7681,8 +7749,83 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     embedding_provider: sanitizeSafeIdentifierField(raw.embedding_provider, 64) ?? null,
     embedding_model: sanitizeSafeDisplayText(raw.embedding_model, 128),
     error_message: sanitizeSafeDisplayText(raw.error_message, 256),
+    diagnostic_code: sanitizeSafeIdentifierField(raw.diagnostic_code ?? raw.error_code, 64) ?? null,
+    diagnostic_message: sanitizeSafeDisplayText(raw.diagnostic_message, 256),
+    truncated: typeof raw.truncated === "boolean" ? raw.truncated : null,
+    ...(rejectedCount !== null ? { rejected_count: rejectedCount } : {}),
+    ...(requestedDomains && requestedDomains.length > 0
+      ? { requested_domains: requestedDomains }
+      : {}),
+    ...(Object.keys(domainCounts).length > 0 ? { domain_counts: domainCounts } : {}),
+    ...(perDomainDiagnostics.length > 0 ? { per_domain_diagnostics: perDomainDiagnostics } : {}),
+    ...(countVal !== null ? { count: countVal } : {}),
+    ...(totalVal !== null ? { total: totalVal } : {}),
+    ...(limitVal !== null ? { limit: limitVal } : {}),
+    ...(offsetVal !== null ? { offset: offsetVal } : {}),
+    ...(typeof raw.has_more === "boolean" ? { has_more: raw.has_more } : {}),
     duration_ms: typeof raw.duration_ms === "number" ? raw.duration_ms : null,
     schema_version: sanitizeSafeDisplayText(raw.schema_version, 32),
+  };
+}
+
+function normalizeOllamaRuntimeDiagnostics(
+  raw: unknown
+): OllamaRuntimeDiagnosticsRecord | null {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
+  const checkedTs = parseStrictOptionalIsoTimestampField(raw, "checked_at");
+  const reachableCheck = parseOptionalStrictBooleanField(raw, "reachable");
+  const presentCheck = parseOptionalStrictBooleanField(raw, "model_present");
+  const verifiedCheck = parseOptionalStrictBooleanField(raw, "verified_via_live_probe");
+  if (!checkedTs.ok || !reachableCheck.ok || !presentCheck.ok || !verifiedCheck.ok) {
+    return null;
+  }
+  const availableModels = Array.isArray(raw.available_models)
+    ? sanitizeBoundedDisplayStringList(raw.available_models, 32, 128)
+    : Array.isArray(raw.available_model_tags)
+      ? sanitizeBoundedDisplayStringList(raw.available_model_tags, 32, 128)
+      : [];
+  return {
+    status: sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase() ?? null,
+    reachable: reachableCheck.value,
+    configured_model: sanitizeSafeDisplayText(raw.configured_model ?? raw.model_name, 128),
+    available_models: availableModels,
+    model_present: presentCheck.value,
+    checked_at: checkedTs.value,
+    error_code: sanitizeSafeIdentifierField(raw.error_code ?? raw.diagnostic_code, 64) ?? null,
+    message: sanitizeSafeDisplayText(raw.message ?? raw.error_message, 256),
+    verified_via_live_probe: verifiedCheck.value,
+  };
+}
+
+function normalizeEmbeddingCompatibilityDiagnostics(
+  raw: unknown
+): EmbeddingCompatibilityDiagnosticsRecord | null {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
+  const checkedTs = parseStrictOptionalIsoTimestampField(raw, "checked_at");
+  const compatibleCheck = parseOptionalStrictBooleanField(raw, "compatible");
+  const verifiedCheck = parseOptionalStrictBooleanField(raw, "verified_via_live_probe");
+  if (!checkedTs.ok || !compatibleCheck.ok || !verifiedCheck.ok) {
+    return null;
+  }
+  const expectedDim =
+    raw.expected_dimension !== undefined && raw.expected_dimension !== null
+      ? parseStrictNonNegativeIntField(raw.expected_dimension)
+      : null;
+  const actualDim =
+    raw.actual_dimension !== undefined && raw.actual_dimension !== null
+      ? parseStrictNonNegativeIntField(raw.actual_dimension)
+      : null;
+  return {
+    status: sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase() ?? null,
+    provider: sanitizeSafeIdentifierField(raw.provider, 64) ?? null,
+    model: sanitizeSafeDisplayText(raw.model, 128),
+    expected_dimension: expectedDim,
+    actual_dimension: actualDim,
+    compatible: compatibleCheck.value,
+    diagnostic_code: sanitizeSafeIdentifierField(raw.diagnostic_code, 64) ?? null,
+    message: sanitizeSafeDisplayText(raw.message, 256),
+    checked_at: checkedTs.value,
+    verified_via_live_probe: verifiedCheck.value,
   };
 }
 
@@ -7829,6 +7972,12 @@ export function normalizeKnowledgeStatusResponse(
   const collCount =
     parseStrictNonNegativeIntField(raw.collection_count ?? collectionNames.length) ??
     collectionNames.length;
+  const embeddingDim =
+    raw.embedding_dimension !== undefined && raw.embedding_dimension !== null
+      ? parseStrictNonNegativeIntField(raw.embedding_dimension)
+      : null;
+  const verifiedCheck = parseOptionalStrictBooleanField(raw, "verified_via_live_probe");
+  if (!verifiedCheck.ok) return null;
 
   return {
     state: stateRaw as KnowledgeDiagnosticsState,
@@ -7840,6 +7989,22 @@ export function normalizeKnowledgeStatusResponse(
     message,
     checked_at: checkedTs.value,
     embedding_provider: sanitizeSafeIdentifierField(raw.embedding_provider, 64) ?? null,
+    embedding_model: sanitizeSafeDisplayText(raw.embedding_model, 128),
+    embedding_status: sanitizeSafeIdentifierField(raw.embedding_status, 64)?.toLowerCase() ?? null,
+    embedding_diagnostic_code:
+      sanitizeSafeIdentifierField(raw.embedding_diagnostic_code, 64) ?? null,
+    ...(embeddingDim !== null ? { embedding_dimension: embeddingDim } : {}),
+    ...(verifiedCheck.value !== null ? { verified_via_live_probe: verifiedCheck.value } : {}),
+    ...(raw.ollama_runtime !== undefined
+      ? { ollama_runtime: normalizeOllamaRuntimeDiagnostics(raw.ollama_runtime) }
+      : {}),
+    ...(raw.embedding_compatibility !== undefined
+      ? {
+          embedding_compatibility: normalizeEmbeddingCompatibilityDiagnostics(
+            raw.embedding_compatibility
+          ),
+        }
+      : {}),
   };
 }
 
@@ -8032,6 +8197,7 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
     offset: number;
     domain?: KnowledgeDomain;
     source_id?: string;
+    tenant_id?: string;
     mitre_technique?: string;
     mitre_tactic?: string;
     ioc_ref?: string;
@@ -8082,6 +8248,20 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
       errors.push("source_id must be a valid safe identifier");
     } else {
       safeSourceId = params.source_id.trim().toLowerCase();
+    }
+  }
+
+  let safeTenantId: string | undefined;
+  if (params.tenant_id !== undefined && params.tenant_id !== "") {
+    if (typeof params.tenant_id !== "string" || hasUnsafeControlChars(params.tenant_id)) {
+      errors.push("tenant_id must be a safe identifier matching ^[a-z0-9][a-z0-9._:-]{1,63}$");
+    } else {
+      const cleanedTenant = params.tenant_id.trim().toLowerCase();
+      if (!RAG_SAFE_ID_RE.test(cleanedTenant)) {
+        errors.push("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$");
+      } else {
+        safeTenantId = cleanedTenant;
+      }
     }
   }
 
@@ -8180,6 +8360,7 @@ export function validateKnowledgeDocumentQueryParams(params: Record<string, unkn
       offset: offsetCheck.ok ? offsetCheck.value : 0,
       ...(safeDomain ? { domain: safeDomain } : {}),
       ...(safeSourceId ? { source_id: safeSourceId } : {}),
+      ...(safeTenantId ? { tenant_id: safeTenantId } : {}),
       ...(safeTechnique ? { mitre_technique: safeTechnique } : {}),
       ...(safeTactic ? { mitre_tactic: safeTactic } : {}),
       ...(safeIocRef ? { ioc_ref: safeIocRef } : {}),
@@ -8208,6 +8389,7 @@ export function buildKnowledgeDocumentsQueryString(
   if (s.offset > 0) sp.set("offset", String(s.offset));
   if (s.domain) sp.set("domain", s.domain);
   if (s.source_id) sp.set("source_id", s.source_id);
+  if (s.tenant_id) sp.set("tenant_id", s.tenant_id);
   if (s.mitre_technique) sp.set("mitre_technique", s.mitre_technique);
   if (s.mitre_tactic) sp.set("mitre_tactic", s.mitre_tactic);
   if (s.ioc_ref) sp.set("ioc_ref", s.ioc_ref);
@@ -8249,10 +8431,16 @@ export const queryKnowledgeDocumentsProvisional = async (
     if (items.length !== rawSlice.length) {
       throw new Error("Malformed response from knowledge documents endpoint");
     }
+    const truncated = res.truncated === true;
+    const diagnosticCode = sanitizeSafeIdentifierField(res.diagnostic_code, 64) ?? null;
+    const diagnosticMessage = sanitizeSafeDisplayText(res.diagnostic_message, 256);
     return {
       supported: true,
       items,
       ...normalizePaginatedMeta(res, safeLimit, safeOffset, items.length),
+      truncated,
+      diagnostic_code: diagnosticCode,
+      diagnostic_message: diagnosticMessage,
     };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 501)) {
@@ -8264,6 +8452,9 @@ export const queryKnowledgeDocumentsProvisional = async (
         limit: safeLimit,
         offset: safeOffset,
         has_more: false,
+        truncated: false,
+        diagnostic_code: null,
+        diagnostic_message: null,
       };
     }
     throw error;
@@ -8277,18 +8468,29 @@ export const queryKnowledgeDocumentsProvisional = async (
  */
 export const fetchKnowledgeDocumentByIdProvisional = async (
   documentId: string,
-  options: ProvisionalRequestOptions = {}
+  options: ProvisionalRequestOptions & { tenantId?: string } = {}
 ): Promise<KnowledgeDocumentDetailResult> => {
   const trimmedId = validateResourceIdentifier(
     documentId,
     "Knowledge document ID is required",
     "Invalid Knowledge document ID"
   );
+  let detailPath = `${KNOWLEDGE_DOCUMENTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`;
+  if (options.tenantId !== undefined && options.tenantId !== "") {
+    if (hasUnsafeControlChars(options.tenantId)) {
+      throw new Error("Invalid tenant_id parameter");
+    }
+    const safeTenant = options.tenantId.trim().toLowerCase();
+    if (!RAG_SAFE_ID_RE.test(safeTenant)) {
+      throw new Error("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$");
+    }
+    detailPath += `?tenant_id=${encodeURIComponent(safeTenant)}`;
+  }
   try {
-    const res = await ApiClient.get<Record<string, unknown>>(
-      `${KNOWLEDGE_DOCUMENTS_ENDPOINT}/${encodeURIComponent(trimmedId)}`,
-      { cache: "no-store", signal: options.signal }
-    );
+    const res = await ApiClient.get<Record<string, unknown>>(detailPath, {
+      cache: "no-store",
+      signal: options.signal,
+    });
     const doc = normalizeKnowledgeDocumentRecord(res);
     if (!doc) {
       throw new Error("Malformed response from knowledge document detail endpoint");
@@ -8306,6 +8508,7 @@ export const MAX_RAG_QUERY_LENGTH = 1000;
 export const DEFAULT_RAG_TOP_K = 5;
 export const MAX_RAG_TOP_K_CEILING = 50;
 export const MAX_RAG_TIMEOUT_SECONDS = 60;
+export const MAX_RAG_DOMAINS = VALID_KNOWLEDGE_DOMAINS.size;
 
 const VALID_RAG_REQUEST_KEYS: ReadonlySet<string> = new Set([
   "query",
@@ -8317,6 +8520,7 @@ const VALID_RAG_REQUEST_KEYS: ReadonlySet<string> = new Set([
 
 const VALID_RAG_FILTER_KEYS: ReadonlySet<string> = new Set([
   "domain",
+  "domains",
   "source_id",
   "tenant_id",
   "document_id",
@@ -8448,11 +8652,7 @@ export function validateRagQueryRequest(rawRequest: unknown): {
     } else {
       for (const fKey of Object.keys(rawRequest.filters)) {
         if (!VALID_RAG_FILTER_KEYS.has(fKey)) {
-          if (fKey === "domains") {
-            errors.push("Unsupported filter 'domains'; use filters.domain (singular)");
-          } else {
-            errors.push(`Unsupported retrieval metadata filter: ${fKey}`);
-          }
+          errors.push(`Unsupported retrieval metadata filter: ${fKey}`);
         }
       }
 
@@ -8465,6 +8665,44 @@ export function validateRagQueryRequest(rawRequest: unknown): {
           errors.push("filters.domain must be a supported KnowledgeDomain value");
         } else {
           cleanFilters.domain = d as KnowledgeDomain;
+        }
+      }
+
+      if (f.domains !== undefined && f.domains !== null) {
+        if (!Array.isArray(f.domains)) {
+          errors.push("filters.domains must be an array of KnowledgeDomain values");
+        } else if (f.domains.length === 0) {
+          errors.push("filters.domains must not be empty when supplied");
+        } else if (f.domains.length > MAX_RAG_DOMAINS) {
+          errors.push(`filters.domains must contain at most ${MAX_RAG_DOMAINS} domains`);
+        } else {
+          const dedupedDomains: KnowledgeDomain[] = [];
+          const seenDomains = new Set<KnowledgeDomain>();
+          let hasDomainItemError = false;
+          for (const rawDomain of f.domains) {
+            const normDomain =
+              typeof rawDomain === "string" ? rawDomain.trim().toLowerCase() : "";
+            if (!VALID_KNOWLEDGE_DOMAINS.has(normDomain as KnowledgeDomain)) {
+              errors.push("filters.domains entries must be supported KnowledgeDomain values");
+              hasDomainItemError = true;
+              break;
+            }
+            const castDomain = normDomain as KnowledgeDomain;
+            if (!seenDomains.has(castDomain)) {
+              seenDomains.add(castDomain);
+              dedupedDomains.push(castDomain);
+            }
+          }
+          if (!hasDomainItemError) {
+            if (
+              cleanFilters.domain &&
+              (dedupedDomains.length > 1 || dedupedDomains[0] !== cleanFilters.domain)
+            ) {
+              errors.push("Specify either filters.domain or filters.domains, not conflicting values");
+            } else {
+              cleanFilters.domains = dedupedDomains;
+            }
+          }
         }
       }
 
@@ -8653,6 +8891,7 @@ export const queryKnowledgeRetrieveProvisional = async (
           result: {
             ...baseMeta,
             status: "invalid_query",
+            diagnostic_code: safeErrorCode ?? "validation_error",
             error_message: safeDetail ?? "Invalid retrieval query",
           },
         };
@@ -8666,6 +8905,7 @@ export const queryKnowledgeRetrieveProvisional = async (
           result: {
             ...baseMeta,
             status: "timeout",
+            diagnostic_code: safeErrorCode ?? "dependency_timeout",
             error_message: safeDetail ?? "Knowledge retrieval timed out",
           },
         };
@@ -8679,6 +8919,7 @@ export const queryKnowledgeRetrieveProvisional = async (
           result: {
             ...baseMeta,
             status: classifyUnavailableDetailStatus(safeDetail),
+            diagnostic_code: safeErrorCode ?? "service_unavailable",
             error_message: safeDetail ?? "Knowledge retrieval unavailable",
           },
         };
@@ -8692,6 +8933,7 @@ export const queryKnowledgeRetrieveProvisional = async (
           result: {
             ...baseMeta,
             status: "error",
+            diagnostic_code: safeErrorCode ?? "malformed_stored_data",
             error_message: safeDetail ?? "Knowledge retrieval failed",
           },
         };

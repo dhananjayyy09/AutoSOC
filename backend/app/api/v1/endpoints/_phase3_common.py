@@ -256,12 +256,32 @@ def map_service_exception_response(
             "Phase 3 dependency unavailable or disabled",
             extra={"context": context, "error_type": type(exc).__name__},
         )
+        if isinstance(exc, KnowledgeStorageUnavailableError):
+            diag_code = "qdrant_unavailable"
+        elif isinstance(exc, PersistenceUnavailableError):
+            lowered_msg = str(exc).lower()
+            if "postgres" in lowered_msg or "database" in lowered_msg:
+                diag_code = "postgres_unavailable"
+            elif "qdrant" in lowered_msg:
+                diag_code = "qdrant_unavailable"
+            elif "disabled" in lowered_msg:
+                diag_code = "feature_disabled"
+            else:
+                diag_code = "service_unavailable"
+        safe_detail = (
+            "PostgreSQL persistence dependency temporarily unavailable"
+            if diag_code == "postgres_unavailable"
+            else sanitize_log_text(
+                re.sub(r"://([^:\s/@]+):([^@\s]+)@", r"://\1:[REDACTED]@", str(exc)),
+                max_length=200,
+            )
+            or "Service temporarily unavailable"
+        )
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
-                "detail": sanitize_log_text(str(exc), max_length=200)
-                or "Service temporarily unavailable",
-                "error_code": "service_unavailable",
+                "detail": safe_detail,
+                "error_code": diag_code,
             },
             headers=headers,
         )

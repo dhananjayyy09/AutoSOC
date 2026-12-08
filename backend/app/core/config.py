@@ -14,6 +14,7 @@ logger = logging.getLogger("autosoc")
 _TI_PROVIDER_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,64}$")
 _SUPPORTED_LLM_PROVIDERS = frozenset({"ollama", "fixture"})
 _SUPPORTED_EMBEDDING_PROVIDERS = frozenset({"unconfigured", "fixture", "local_ollama"})
+_SUPPORTED_OLLAMA_API_MODES = frozenset({"embed", "embeddings"})
 _KNOWLEDGE_COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
 _VALID_APP_ENVS = frozenset({"development", "testing", "staging", "production"})
 _FORBIDDEN_ENDPOINT_CHARS = frozenset("@/?#\\;,'\"")
@@ -508,6 +509,8 @@ class Settings(BaseSettings):
     KNOWLEDGE_EMBEDDING_MODEL: str = ""
     KNOWLEDGE_EMBEDDING_DIMENSION: int = Field(default=384, ge=1, le=4096)
     KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=120.0)
+    KNOWLEDGE_EMBEDDING_BASE_URL: Optional[str] = None
+    KNOWLEDGE_OLLAMA_API_MODE: str = "embed"
     KNOWLEDGE_QDRANT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=60.0)
     KNOWLEDGE_MAX_DOCUMENT_BYTES: int = Field(default=262_144, ge=1024, le=1_048_576)
     KNOWLEDGE_CHUNK_SIZE_CHARS: int = Field(default=800, ge=100, le=4000)
@@ -589,6 +592,25 @@ class Settings(BaseSettings):
         if len(cleaned) > 128:
             raise ValueError("KNOWLEDGE_EMBEDDING_MODEL must not exceed 128 characters")
         return cleaned
+
+    @field_validator("KNOWLEDGE_EMBEDDING_BASE_URL")
+    @classmethod
+    def _validate_knowledge_embedding_base_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return ""
+        return _validate_http_base_url(value, "KNOWLEDGE_EMBEDDING_BASE_URL")
+
+    @field_validator("KNOWLEDGE_OLLAMA_API_MODE")
+    @classmethod
+    def _validate_knowledge_ollama_api_mode(cls, value: str) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized not in _SUPPORTED_OLLAMA_API_MODES:
+            raise ValueError(
+                f"Unsupported KNOWLEDGE_OLLAMA_API_MODE {value!r}; allowed: {sorted(_SUPPORTED_OLLAMA_API_MODES)}"
+            )
+        return normalized
 
     @field_validator(
         "ALERT_DEDUP_WINDOW_SECONDS",

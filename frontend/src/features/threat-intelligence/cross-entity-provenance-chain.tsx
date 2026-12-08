@@ -10,6 +10,7 @@ import {
   Info,
   Link2,
   MinusCircle,
+  ShieldAlert,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { hasUnsafeControlChars, redactSensitiveText } from "@/lib/api"
@@ -19,6 +20,8 @@ export type ProvenanceChainStepState =
   | "incomplete_provenance"
   | "candidate_pivot"
   | "unmounted_phase3"
+  | "untrusted"
+  | "conflicting"
   | "absent"
 
 export interface ProvenanceChainStep {
@@ -27,6 +30,9 @@ export interface ProvenanceChainStep {
   state: ProvenanceChainStepState
   statusLabel: string
   identifier?: string | null
+  domain?: string | null
+  trustLabel?: string | null
+  conflictGroup?: string | null
   detail?: string | null
   href?: string | null
   linkLabel?: string | null
@@ -37,6 +43,7 @@ interface CrossEntityProvenanceChainProps {
   description?: string
   steps: ProvenanceChainStep[]
   provenanceGaps?: string[]
+  conflictSummary?: string | null
   nonProofNotice?: string
 }
 
@@ -93,6 +100,18 @@ function getStepStyle(state: ProvenanceChainStepState): {
         cardClass: "border-sky-500/30 bg-background/80",
         Icon: Link2,
       }
+    case "untrusted":
+      return {
+        badgeClass: "border-red-500/40 bg-red-500/10 text-red-300",
+        cardClass: "border-red-500/35 bg-red-500/5",
+        Icon: ShieldAlert,
+      }
+    case "conflicting":
+      return {
+        badgeClass: "border-amber-500/50 bg-amber-500/15 text-amber-200",
+        cardClass: "border-amber-500/40 bg-amber-500/10",
+        Icon: AlertTriangle,
+      }
     case "unmounted_phase3":
       return {
         badgeClass: "border-amber-500/40 bg-amber-500/10 text-amber-300",
@@ -120,6 +139,7 @@ export function CrossEntityProvenanceChain({
   description = "Tracks backend-recorded identifiers across detections, alerts/incidents, events, and Phase 3 knowledge/TI references without inventing correlation claims.",
   steps,
   provenanceGaps = [],
+  conflictSummary = null,
   nonProofNotice = "Provenance links reflect recorded backend identifiers only. Retrieved knowledge documents or TI lookups do not confirm malicious intent or authorize operational response.",
 }: CrossEntityProvenanceChainProps) {
   return (
@@ -166,6 +186,27 @@ export function CrossEntityProvenanceChain({
                 </Badge>
               </div>
 
+              {step.domain && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    domain: {redactSensitiveText(step.domain)}
+                  </Badge>
+                  {step.trustLabel && (
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {redactSensitiveText(step.trustLabel)}
+                    </Badge>
+                  )}
+                </div>
+              )}
+
+              {!step.domain && step.trustLabel && (
+                <div>
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {redactSensitiveText(step.trustLabel)}
+                  </Badge>
+                </div>
+              )}
+
               {step.identifier ? (
                 <p className="break-all font-mono text-[11px] text-foreground">
                   {redactSensitiveText(step.identifier)}
@@ -196,6 +237,24 @@ export function CrossEntityProvenanceChain({
           )
         })}
       </ol>
+
+      {conflictSummary && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <span className="font-medium text-foreground">
+              Cross-Domain / Multi-Source Disagreement Preserved:{" "}
+            </span>
+            <span className="break-words text-muted-foreground">
+              {redactSensitiveText(conflictSummary)}
+            </span>
+          </div>
+        </div>
+      )}
 
       {provenanceGaps.length > 0 && (
         <div

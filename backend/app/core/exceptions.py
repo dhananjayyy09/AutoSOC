@@ -1,4 +1,4 @@
-from typing import AbstractSet
+from typing import AbstractSet, Any, Dict
 import logging
 import time
 from fastapi import Request, status
@@ -205,10 +205,21 @@ async def not_found_handler(request: Request, exc: Exception) -> JSONResponse:
     """
     from starlette.exceptions import HTTPException as StarletteHTTPException
     if isinstance(exc, StarletteHTTPException) and exc.status_code != 404:
-        # Let FastAPI/Starlette handle non-404 HTTP exceptions normally
+        # Let FastAPI/Starlette handle non-404 HTTP exceptions cleanly
+        content: Dict[str, Any] = {"detail": exc.detail}
+        if request.url.path.startswith(
+            ("/api/v1/threat-intelligence", "/api/v1/mitre", "/api/v1/knowledge")
+        ):
+            if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS and isinstance(exc.detail, str):
+                content["error_code"] = "rate_limit_exceeded"
+            elif (
+                exc.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+                and isinstance(exc.detail, str)
+            ):
+                content["error_code"] = "authorization_failure"
         return JSONResponse(
             status_code=exc.status_code,
-            content={"detail": exc.detail},
+            content=content,
             headers=_correlation_headers(request, getattr(exc, "headers", None)),
         )
     return JSONResponse(

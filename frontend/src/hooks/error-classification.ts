@@ -11,6 +11,7 @@ export interface ClassifiedApiError {
   userMessage: string;
   correlationId?: string;
   retryAfterSeconds?: number | null;
+  httpStatus?: number | null;
   isConflict?: boolean;
 }
 
@@ -171,12 +172,15 @@ export function classifyApiFailure(
         typeof httpErr.retryAfterSeconds === "number"
           ? ` Retry in ${httpErr.retryAfterSeconds}s.`
           : "";
+      const baseMsg =
+        httpErr.userMessage ??
+        "Too many requests (HTTP 429). Please wait briefly and try again.";
+      const hasRetryInterval = /retry\s*(after|in)\s*\d+/i.test(baseMsg);
       return {
         category: "http",
         label: "Rate Limit Exceeded",
-        userMessage:
-          httpErr.userMessage ??
-          `Too many requests (HTTP 429). Please wait briefly and try again.${retryHint}`,
+        httpStatus: 429,
+        userMessage: retryHint && !hasRetryInterval ? `${baseMsg}${retryHint}` : baseMsg,
         correlationId: httpErr.correlationId,
         retryAfterSeconds: httpErr.retryAfterSeconds ?? null,
       };
@@ -185,6 +189,7 @@ export function classifyApiFailure(
       return {
         category: "http",
         label: "Authorization Required",
+        httpStatus: httpErr.status,
         userMessage:
           httpErr.userMessage ?? "You do not have permission to perform this action.",
         correlationId: httpErr.correlationId,

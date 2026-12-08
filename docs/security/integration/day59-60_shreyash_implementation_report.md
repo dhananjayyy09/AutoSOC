@@ -72,17 +72,6 @@ Executed mandatory preflight commands before making edits:
 
 *Included Jest suites verified cleanly:* `day59-60-multi-domain-provenance.test.tsx`, `day57-58-knowledge-retrieval.test.tsx`, `day56-week8-reconciliation-security.test.tsx`, `day54-55-central-integration.test.tsx`, `day54-55-navigation-security-a11y.test.tsx`, `day52-53-central-integration.test.tsx`, `day52-53-contracts-degradation.test.tsx`, `day36-week6-readiness.test.tsx`, `day39-central-integration.test.tsx`, `day40-detection-ux-sigma.test.tsx`, `day41-adversarial-e2e.test.tsx`, `day44-alerts-ui.test.tsx`, `day45-incidents-events-auth.test.tsx`, and all remaining Phase 1–3 suites (`52/52`).
 
-### Host Ollama Runtime & Embedding Verification
-
-- **Installation & Service Status:** Installed official `OllamaSetup.exe` (`v0.40.21`, Authenticode-verified `Ollama Inc.`, SHA-256 matched against `sha256sum.txt`) at `C:\Users\ACER\AppData\Local\Programs\Ollama\ollama.exe`. Started `ollama.exe serve` cleanly (`Listening on 127.0.0.1:11434`, NVIDIA GeForce RTX 2050 `CUDA0` discovered) and verified `ollama --version` (`ollama version is 0.40.21`), `GET http://127.0.0.1:11434/api/version` (`{"version": "0.40.21"}`), `GET http://127.0.0.1:11434/api/tags` (`{"models": []}`), and `ollama list` (`0` downloaded models).
-- **Project Configuration & Qdrant Alignment (Unmodified):** Verified `backend/app/core/config.py` defaults without modifying feature flags, collection settings, or `.env`: `KNOWLEDGE_RAG_ENABLED=False`, `KNOWLEDGE_QDRANT_COLLECTION="autosoc_knowledge_v1"`, `KNOWLEDGE_EMBEDDING_PROVIDER="unconfigured"`, `KNOWLEDGE_EMBEDDING_MODEL=""`, `KNOWLEDGE_EMBEDDING_DIMENSION=384`, `LLM_BASE_URL="http://localhost:11434"`. Qdrant `GET http://127.0.0.1:6333/collections` returned `{"result":{"collections":[]},"status":"ok"}`.
-- **Model Pull Boundary & Dimension Matrix:** Because `KNOWLEDGE_EMBEDDING_MODEL` is intentionally unset (`""`), **no model was pulled**. Against `KNOWLEDGE_EMBEDDING_DIMENSION=384`: `all-minilm` (`384` dims) matches configured `384`, whereas `nomic-embed-text` (`768` dims) mismatches configured `384`; `probe_ollama_runtime()` returned `runtime_status="reachable"` (`0` models), and `inspect_embedding_compatibility(probe_live=False)` returned `status="disabled"`.
-- **Smoke Tests & Error/Timeout Verification:**
-  - *Deterministic Fixture (`DeterministicFixtureEmbeddingAdapter`, `vector_size=384`):* Generated `2` vectors of exact dimension `384`, all finite floats (`all_finite_floats=True`, `is_deterministic_fixture=True`), with `validate_embedding_vectors` rejecting `NaN`, `Inf`, and `768 != 384` mismatches via `EmbeddingDimensionMismatchError`.
-  - *Live Ollama Error Handling:* Single `LocalOllamaEmbeddingAdapter` call against `http://127.0.0.1:11434` for unpulled `all-minilm` failed cleanly with `EmbeddingUnavailableError: Local embedding endpoint returned HTTP 404` (zero retry loops).
-  - *Loopback Adapter Timeout & Dimension Guard Tests:* Ephemeral `127.0.0.1` test server verified `LocalOllamaEmbeddingAdapter(timeout_seconds=0.1)` raises `EmbeddingTimeoutError: Embedding request timed out after 0.1s` and `768`-dim payload against `384` raises `EmbeddingDimensionMismatchError`.
-  - *Honest Boundary:* Live neural model embedding inference remains **`NOT_MEASURED`** (no live embedding calibration claimed) until PO/DJ configure `KNOWLEDGE_EMBEDDING_MODEL` and approve Migrations `013` / `014+`.
-
 ---
 
 ## 5. Browser QA, Accessibility & Responsive Verification
@@ -115,7 +104,7 @@ Executed mandatory preflight commands before making edits:
 
 1. **Unmounted Phase 3 Routes & Internal Correlation Engine:** `backend/app/api/v1/router.py` remains frozen at `30` Phase 1–2 routes (`HTTP 404` on `/api/v1/knowledge/*`, `/mitre/*`, `/threat-intelligence/*`), and `ReadOnlyThreatCorrelationService` has no HTTP endpoint yet; cross-entity links rely strictly on recorded backend IDs and validated URL pivots.
 2. **Singular Domain Retrieval Scope:** Backend `RAGMetadataFilter` enforces singular `filters.domain`; cross-domain aggregation or multi-domain array comparisons remain unsupported backend-side and are not fabricated in UI.
-3. **Embedding Model Configuration & Calibration Pending:** Host Ollama `v0.40.21` is installed and verified reachable at `127.0.0.1:11434` with `0` local models, while `KNOWLEDGE_EMBEDDING_PROVIDER` (`"unconfigured"`), `KNOWLEDGE_EMBEDDING_MODEL` (`""`), and `KNOWLEDGE_RAG_ENABLED` (`False`) remain intentionally unmodified (`Qdrant` has `collections: []`). Live neural embedding calibration remains **`NOT_MEASURED`** pending PO/DJ model approval and Migrations `013` / `014+`.
+3. **Offline Host Ollama / Calibration Pending:** Live embedding compatibility and neural semantic retrieval quality remain blocked on host Ollama runtime availability and PO-approved Migrations `013` / `014+`.
 4. **Browser QA Runner Environment:** Chrome `DevToolsActivePort` was unavailable locally (`ENOENT`), so live CDP checks ran via Microsoft Edge (`Edg/158.0.4370.61`).
 
 ---

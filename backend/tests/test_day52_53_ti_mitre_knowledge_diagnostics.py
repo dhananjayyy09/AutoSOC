@@ -479,10 +479,10 @@ def test_day53_ollama_compatibility_and_dimension_verification_boundaries() -> N
         assert rep_unprobed.documented_reference_dimension == 768
         assert rep_unprobed.verified_via_live_probe is False
 
-        # 4. Mocked HTTP /api/embeddings matching 768 dims -> COMPATIBLE
+        # 4. Mocked HTTP /api/embed matching 768 dims -> COMPATIBLE
         ok_resp = MagicMock()
         ok_resp.status_code = 200
-        ok_resp.json.return_value = {"embedding": [0.01] * 768}
+        ok_resp.json.return_value = {"embeddings": [[0.01] * 768]}
         mock_http = MagicMock()
         mock_http.__aenter__ = AsyncMock(return_value=mock_http)
         mock_http.__aexit__ = AsyncMock(return_value=None)
