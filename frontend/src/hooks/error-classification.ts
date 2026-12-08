@@ -168,21 +168,29 @@ export function classifyApiFailure(
       };
     }
     if (httpErr.status === 429) {
+      const retrySeconds =
+        typeof httpErr.retryAfterSeconds === "number" &&
+        Number.isFinite(httpErr.retryAfterSeconds) &&
+        httpErr.retryAfterSeconds >= 0
+          ? httpErr.retryAfterSeconds
+          : null;
       const retryHint =
-        typeof httpErr.retryAfterSeconds === "number"
-          ? ` Retry in ${httpErr.retryAfterSeconds}s.`
-          : "";
+        retrySeconds === 0
+          ? " Retry-After: 0s (retry allowed after brief pause)."
+          : retrySeconds !== null
+            ? ` Retry in ${retrySeconds}s.`
+            : "";
       const baseMsg =
         httpErr.userMessage ??
         "Too many requests (HTTP 429). Please wait briefly and try again.";
-      const hasRetryInterval = /retry\s*(after|in)\s*\d+/i.test(baseMsg);
+      const hasRetryInterval = /retry\s*(after|in)\s*:?\s*\d+/i.test(baseMsg);
       return {
         category: "http",
         label: "Rate Limit Exceeded",
         httpStatus: 429,
         userMessage: retryHint && !hasRetryInterval ? `${baseMsg}${retryHint}` : baseMsg,
         correlationId: httpErr.correlationId,
-        retryAfterSeconds: httpErr.retryAfterSeconds ?? null,
+        retryAfterSeconds: retrySeconds,
       };
     }
     if (httpErr.status === 401 || httpErr.status === 403) {

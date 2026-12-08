@@ -235,6 +235,7 @@ class Settings(BaseSettings):
     # Qdrant
     QDRANT_HOST: str = Field(default="localhost", min_length=1)
     QDRANT_PORT: int = Field(default=6333, ge=1, le=65535)
+    QDRANT_OPERATION_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=120.0)
 
     # Kafka & Runtime Ingestion Bridge (Day 34)
     KAFKA_BROKERS: str = Field(
@@ -281,7 +282,13 @@ class Settings(BaseSettings):
             raise ValueError("Port must be an integer between 1 and 65535, not boolean")
         return value
 
-    @field_validator("INFRA_CONNECT_TIMEOUT_SECONDS", "INFRA_HEALTH_TIMEOUT_SECONDS", mode="before")
+    @field_validator(
+        "INFRA_CONNECT_TIMEOUT_SECONDS",
+        "INFRA_HEALTH_TIMEOUT_SECONDS",
+        "QDRANT_OPERATION_TIMEOUT_SECONDS",
+        "KNOWLEDGE_QDRANT_TIMEOUT_SECONDS",
+        mode="before",
+    )
     @classmethod
     def validate_timeout_not_bool(cls, value):
         if isinstance(value, bool):

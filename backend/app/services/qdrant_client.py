@@ -38,14 +38,21 @@ class QdrantService:
                 await self._close_unlocked()
             client = None
             connect_timeout = float(settings.INFRA_CONNECT_TIMEOUT_SECONDS)
+            operation_timeout = max(
+                connect_timeout,
+                float(getattr(settings, "QDRANT_OPERATION_TIMEOUT_SECONDS", 15.0)),
+                float(getattr(settings, "KNOWLEDGE_QDRANT_TIMEOUT_SECONDS", 5.0)),
+            )
             start = time.perf_counter()
             try:
+                # Separate client HTTP operational timeout from startup readiness timeout
+                # so long collection/vector ops are not prematurely cut off at connect_timeout.
                 client = AsyncQdrantClient(
                     host=settings.QDRANT_HOST,
                     port=settings.QDRANT_PORT,
-                    timeout=connect_timeout,
+                    timeout=operation_timeout,
                 )
-                # Check connection with explicit bounded timeout
+                # Check initial readiness with explicit bounded connection timeout
                 await asyncio.wait_for(client.get_collections(), timeout=connect_timeout)
                 self.client = client
                 self._generation += 1

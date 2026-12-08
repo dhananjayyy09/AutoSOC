@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, NoReturn, Optional, Sequence, Set, Tuple
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,6 +20,7 @@ from qdrant_client.http import models as qm
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from app.core.config import settings
+from app.core.diagnostics import is_timeout_exception, iter_exception_chain
 from app.events.validation import has_unsafe_control_chars
 from app.knowledge.contracts import (
     DEFAULT_COLLECTION_VERSION,
@@ -266,6 +267,26 @@ def _build_qdrant_filter(filters: Optional[RAGMetadataFilter]) -> Optional[qm.Fi
     return qm.Filter(must=must) if must else None
 
 
+def _is_qdrant_timeout(exc: BaseException) -> bool:
+    """Detect direct or SDK-wrapped HTTP/asyncio timeout exceptions without retrying."""
+    return is_timeout_exception(exc) or any(
+        isinstance(item, httpx.TimeoutException) for item in iter_exception_chain(exc)
+    )
+
+
+def _raise_qdrant_operation_error(
+    operation: str, timeout: float, exc: BaseException
+) -> NoReturn:
+    """Map Qdrant operation errors cleanly to timeout or unavailable storage exceptions."""
+    if _is_qdrant_timeout(exc):
+        raise KnowledgeStorageTimeoutError(
+            f"Qdrant {operation} timed out after {timeout:.1f}s"
+        ) from exc
+    raise KnowledgeStorageUnavailableError(
+        f"Qdrant {operation} failed ({type(exc).__name__})"
+    ) from exc
+
+
 class QdrantKnowledgeStore:
     """Bounded vector collection manager and RAG storage adapter backed by QdrantService."""
 
@@ -306,7 +327,9 @@ class QdrantKnowledgeStore:
                 timeout=timeout,
             )
             return _extract_vector_params(info)
-        except ResponseHandlingException:
+        except ResponseHandlingException as exc:
+            if _is_qdrant_timeout(exc):
+                raise
             rest_uri = getattr(getattr(client, "_client", None), "rest_uri", None)
             base_url = (
                 str(rest_uri).rstrip("/")
@@ -528,7 +551,7 @@ class QdrantKnowledgeStore:
                 collection_version=target.collection_version,
                 message="Collection healthy and vector parameters match configuration",
             )
-        except (asyncio.TimeoutError, httpx.TimeoutException):
+        except (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException, KnowledgeStorageTimeoutError):
             return KnowledgeCollectionDiagnostics(
                 state=KnowledgeDiagnosticsStateEnum.TIMEOUT,
                 diagnostic_code="qdrant_timeout",
@@ -553,6 +576,18 @@ class QdrantKnowledgeStore:
                 message=_scrub_secret_text(str(exc))[:256],
             )
         except (ResponseHandlingException, UnexpectedResponse, httpx.HTTPError, OSError, ConnectionError) as exc:
+            if _is_qdrant_timeout(exc):
+                return KnowledgeCollectionDiagnostics(
+                    state=KnowledgeDiagnosticsStateEnum.TIMEOUT,
+                    diagnostic_code="qdrant_timeout",
+                    rag_enabled=True,
+                    collection_name=target.collection_name,
+                    exists=None,
+                    expected_vector_size=target.vector_size,
+                    expected_distance=target.distance,
+                    collection_version=target.collection_version,
+                    message=f"Qdrant collection diagnostics timed out after {timeout:.1f}s",
+                )
             return KnowledgeCollectionDiagnostics(
                 state=KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
                 diagnostic_code="qdrant_unavailable",
@@ -620,7 +655,7 @@ class QdrantKnowledgeStore:
                     and not has_unsafe_control_chars(str(getattr(c, "name", "")))
                 }
             )
-        except (asyncio.TimeoutError, httpx.TimeoutException):
+        except (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException, KnowledgeStorageTimeoutError):
             return KnowledgeCollectionsOverview(
                 state=KnowledgeDiagnosticsStateEnum.TIMEOUT,
                 diagnostic_code="qdrant_timeout",
@@ -631,6 +666,16 @@ class QdrantKnowledgeStore:
                 message=f"Qdrant list collections timed out after {timeout:.1f}s",
             )
         except (ResponseHandlingException, UnexpectedResponse, httpx.HTTPError, OSError, ConnectionError) as exc:
+            if _is_qdrant_timeout(exc):
+                return KnowledgeCollectionsOverview(
+                    state=KnowledgeDiagnosticsStateEnum.TIMEOUT,
+                    diagnostic_code="qdrant_timeout",
+                    rag_enabled=True,
+                    collection_names=[],
+                    collection_count=0,
+                    collections=[],
+                    message=f"Qdrant list collections timed out after {timeout:.1f}s",
+                )
             return KnowledgeCollectionsOverview(
                 state=KnowledgeDiagnosticsStateEnum.UNAVAILABLE,
                 diagnostic_code="qdrant_unavailable",
@@ -737,16 +782,15 @@ class QdrantKnowledgeStore:
                 points_count=points_cnt,
                 collection_version=config.collection_version,
             )
-        except (KnowledgeCollectionMismatchError, KnowledgeStorageUnavailableError):
+        except (
+            KnowledgeCollectionMismatchError,
+            KnowledgeStorageUnavailableError,
+            KnowledgeStorageTimeoutError,
+            KnowledgeValidationError,
+        ):
             raise
-        except asyncio.TimeoutError as exc:
-            raise KnowledgeStorageTimeoutError(
-                f"Qdrant collection operation timed out after {timeout:.1f}s"
-            ) from exc
         except Exception as exc:
-            raise KnowledgeStorageUnavailableError(
-                f"Qdrant collection error ({type(exc).__name__})"
-            ) from exc
+            _raise_qdrant_operation_error("collection operation", timeout, exc)
 
     async def has_document_with_sha(
         self,
@@ -786,14 +830,8 @@ class QdrantKnowledgeStore:
                 timeout=timeout,
             )
             return bool(records)
-        except asyncio.TimeoutError as exc:
-            raise KnowledgeStorageTimeoutError(
-                f"Qdrant duplicate check timed out after {timeout:.1f}s"
-            ) from exc
         except Exception as exc:
-            raise KnowledgeStorageUnavailableError(
-                f"Qdrant duplicate check failed ({type(exc).__name__})"
-            ) from exc
+            _raise_qdrant_operation_error("duplicate check", timeout, exc)
 
     async def upsert_chunks(
         self,
@@ -846,14 +884,8 @@ class QdrantKnowledgeStore:
                 )
                 upserted += len(batch)
             return upserted
-        except asyncio.TimeoutError as exc:
-            raise KnowledgeStorageTimeoutError(
-                f"Qdrant upsert timed out after {timeout:.1f}s"
-            ) from exc
         except Exception as exc:
-            raise KnowledgeStorageUnavailableError(
-                f"Qdrant upsert failed ({type(exc).__name__})"
-            ) from exc
+            _raise_qdrant_operation_error("upsert", timeout, exc)
 
     async def search_chunks(
         self,
@@ -902,14 +934,8 @@ class QdrantKnowledgeStore:
                 ),
                 timeout=timeout,
             )
-        except asyncio.TimeoutError as exc:
-            raise KnowledgeStorageTimeoutError(
-                f"Qdrant search timed out after {timeout:.1f}s"
-            ) from exc
         except Exception as exc:
-            raise KnowledgeStorageUnavailableError(
-                f"Qdrant search failed ({type(exc).__name__})"
-            ) from exc
+            _raise_qdrant_operation_error("search", timeout, exc)
 
         results: List[RAGRetrievedChunk] = []
         doc_seen_tenants: Dict[str, Optional[str]] = {}
@@ -1265,16 +1291,10 @@ class QdrantKnowledgeStore:
                 doc_tenants=doc_tenants,
                 diagnostics=diagnostics,
             )
-        except (KnowledgeValidationError, KnowledgeStorageUnavailableError):
+        except (KnowledgeValidationError, KnowledgeStorageUnavailableError, KnowledgeStorageTimeoutError):
             raise
-        except asyncio.TimeoutError as exc:
-            raise KnowledgeStorageTimeoutError(
-                f"Qdrant metadata lookup timed out after {timeout:.1f}s"
-            ) from exc
         except Exception as exc:
-            raise KnowledgeStorageUnavailableError(
-                f"Qdrant metadata lookup failed ({type(exc).__name__})"
-            ) from exc
+            _raise_qdrant_operation_error("metadata lookup", timeout, exc)
 
     async def query_document_metadata_by_filters(
         self,

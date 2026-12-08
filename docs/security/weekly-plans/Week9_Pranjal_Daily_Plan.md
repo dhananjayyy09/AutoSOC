@@ -1,6 +1,6 @@
 # AutoSOC — Week 9 Daily Implementation Plan (Pranjal: Threat Intelligence, MITRE ATT&CK, Corpus Security & RAG Evaluation)
 
-**Status:** `DAYS_57_62_COMPLETED | DAY_63_PLANNED`
+**Status:** `DAYS_57_63_COMPLETED | WEEK_9_CLOSED`
 **Owner:** Pranjal *(Cybersecurity Pipeline, Threat Intelligence, IOC Processing, MITRE ATT&CK Validation, Curated Knowledge Security, Adversarial QA & Deterministic Security Evaluation)*
 **Phase / Roadmap Position:** Phase 3 — Threat Intelligence and Knowledge Layer *(Weeks 8–11, Days 50–77)* | **Week 9 (Days 57–63)** *(Continuing immutable 36-week roadmap and 2+2+2+1 cadence)*
 **Verified Integrated Baseline:** `develop` @ `aff1879` (`merge: integrate AutoSOC Day 56` over `d21bc97` / `878bc90`, integrating `feature/pranjal/day56` `ae37da8` and `origin/feature/shreyash/day56` `e531bf0` over `0b94258`)
@@ -87,14 +87,14 @@ Building on Week 8's accepted/conditionally-ready TI/IOC, MITRE ATT&CK (`REQ-OUT
 - **Acceptance Criteria:** Met cleanly across all executable security, RBAC, rate-limit, provenance, and full regression checks.
 - **Tests:** `test_day62_*` in `backend/tests/test_day61_62_multidomain_ollama_security.py`, Phase 2 closure (`29 passed`), Phase 3 (`157 passed`), full backend suite (`1169 passed`).
 
-### Day 63 — Week 9 Security Calibration Closeout & Week 10 Readiness Audit `[PLANNED — NOT STARTED]`
-- **Objective:** Complete Week 9 end-to-end security calibration across embedding compatibility, multi-domain RAG retrieval, provenance grounding, and Phase 2 conservation for central Week 9 closeout.
-- **Planned Tasks:** Re-run full Day 57–63, Week 8 (`Days 50–56`), Day 9–15, and Phase 2 / full backend suites; compile measured Week 9 deterministic evaluation telemetry; record unresolved blockers & Day 64–65 advisory handoff into Week 10.
-- **Modules:** Full Phase 3 backend security & knowledge suites.
-- **Dependencies:** DJ & Shreyash Day 57–62 outputs.
-- **Deliverables:** Day 63 Week 9 Pranjal closeout report and Week 10 security readiness checklist.
-- **Acceptance Criteria:** All executable Week 8–9 security checks green (`0` relaxed assertions), honest live-vs-mocked separation, immutable Phase 2 & 36-week roadmap intact.
-- **Tests:** Full backend pytest suite + targeted Week 8–9 security matrix + `compileall` + `verify.py`.
+### Day 63 — Week 9 Security Calibration Closeout & Week 10 Readiness Audit `[COMPLETED]`
+- **Objective:** Complete Week 9 end-to-end security calibration across embedding compatibility, multi-domain RAG retrieval, provenance grounding, mounted `40`-route RBAC, and Phase 2 conservation for Week 9 closeout atop integrated `develop @ 61489fe`.
+- **Completed Tasks:** Re-verified mounted `main:app` (`40` routes, `401` across all `10` read-only Phase 3 routes, `READ_ONLY` `200`/`403` asymmetry, `405` write blocking, cross-tenant `422`), direct `EmbeddingRequest` & adapter pre-dispatch secret scrubbing (`MOCK_PROVIDER_CONTRACT_TEST`), zero Phase 4+ / `/api/generate` / `/api/chat` in Phase 3, `12` immutable SQL migrations `001..012`, host Ollama `0.40.21` (`all-minilm:latest` `384d`), and full regression (`186/186` Phase 3, `41/41` Phase 2 closure, `1184/1184` full unfiltered backend suite).
+- **Modules:** `backend/tests/test_day63_64_security_closeout_and_neural_eval.py`.
+- **Dependencies:** Integrated `develop @ 61489fe` (`Day61-62_Central_Integration_Report.md`).
+- **Deliverables:** [Day63_Pranjal_Implementation_Report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/Day63_Pranjal_Implementation_Report.md) and Week 10 kickoff plan ([Week10_Pranjal_Daily_Plan.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/weekly-plans/Week10_Pranjal_Daily_Plan.md)).
+- **Acceptance Criteria:** Met (`0` failed, `0` skipped across `1,184` backend tests; honest live vs deterministic separation; signed STIX kept deferred).
+- **Tests:** `test_day63_*` in `backend/tests/test_day63_64_security_closeout_and_neural_eval.py`, `20`-file Phase 3 (`186 passed`), `8`-file Phase 2 (`41 passed`), full unfiltered backend (`1184 passed`), `compileall`, and `verify.py` (`4/4 OK`).
 
 ---
 
