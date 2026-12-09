@@ -494,7 +494,7 @@ def test_central_correlation_persistence_and_api_dto_reconciliation() -> None:
     """
     # OpenAPI remains completely unmounted on main FastAPI app
     paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(paths) == 40
+    assert len(paths) == 44
     assert {
         "/api/v1/threat-intelligence/sources",
         "/api/v1/threat-intelligence/iocs",

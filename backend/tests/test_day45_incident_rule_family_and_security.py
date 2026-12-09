@@ -551,7 +551,7 @@ def test_security_behavior_injection_pagination_leakage_and_rbac_posture() -> No
 
     # 4. Unauthorized mutation / RBAC posture check: auth & ws routes remain unmounted while mounted Week 7 routes fail closed with 401
     mounted_paths = {getattr(route, "path", "") for route in autosoc_main.app.routes}
-    for unmounted_prefix in ("/api/v1/auth", "/ws"):
+    for unmounted_prefix in ("/ws",):
         assert not any(path.startswith(unmounted_prefix) for path in mounted_paths)
     assert not any(
         getattr(route, "path", "").startswith("/api/v1/incidents")

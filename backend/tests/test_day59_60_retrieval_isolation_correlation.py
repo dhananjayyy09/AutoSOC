@@ -1763,7 +1763,7 @@ def test_day60_approval_gates_premount_rbac_and_phase_freeze_invariants(
     assert not any(f.startswith(("013_", "014_", "015_")) for f in sql_files)
     assert len(Base.metadata.tables) == 12
     openapi_paths = set((app_main.app.openapi().get("paths") or {}).keys())
-    assert len(openapi_paths) == 40
+    assert len(openapi_paths) == 44
     assert {
         "/api/v1/knowledge/status",
         "/api/v1/knowledge/documents",

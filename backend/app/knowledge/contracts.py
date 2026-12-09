@@ -578,6 +578,8 @@ class EmbeddingResponse(BaseModel):
     is_deterministic_fixture: bool = False
     duration_ms: float = Field(default=0.0, ge=0.0)
     token_counts: Optional[List[Optional[int]]] = None
+    aggregate_token_count: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    token_telemetry_scope: Literal["per_chunk", "aggregate_batch", "unavailable"] = "unavailable"
     context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
 
@@ -588,6 +590,17 @@ class EmbeddingResponse(BaseModel):
             value,
             field_name=info.field_name,
             min_value=1,
+            max_value=1_000_000,
+            allow_none=True,
+        )
+
+    @field_validator("aggregate_token_count", mode="before")
+    @classmethod
+    def _validate_aggregate_token_count(cls, value: Any) -> Optional[int]:
+        return _validate_strict_int(
+            value,
+            field_name="aggregate_token_count",
+            min_value=0,
             max_value=1_000_000,
             allow_none=True,
         )
@@ -710,6 +723,9 @@ class KnowledgeIngestResult(BaseModel):
     deduplicated: bool = False
     embedding_provider: Optional[str] = None
     embedding_model: Optional[str] = None
+    token_telemetry_scope: Literal["per_chunk", "aggregate_batch", "mixed", "unavailable"] = "unavailable"
+    measured_single_chunk_tokens: Optional[int] = Field(default=None, ge=0, le=1_000_000)
+    aggregate_batch_tokens: Optional[int] = Field(default=None, ge=0, le=1_000_000)
     warnings: List[str] = Field(default_factory=list)
     error_message: Optional[str] = Field(default=None, max_length=256)
     duration_ms: float = Field(default=0.0, ge=0.0)
@@ -1289,15 +1305,27 @@ class EmbeddingCompatibilityDiagnosticsSummary(BaseModel):
     message: Optional[str] = Field(default=None, max_length=256)
     checked_at: Optional[str] = None
     verified_via_live_probe: bool = False
+    declared_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    configured_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
 
-    @field_validator("expected_dimension", "actual_dimension", "observed_dimension", mode="before")
+    @field_validator(
+        "expected_dimension",
+        "actual_dimension",
+        "observed_dimension",
+        "declared_context_window_tokens",
+        "runtime_num_ctx_tokens",
+        "configured_num_ctx_tokens",
+        mode="before",
+    )
     @classmethod
     def _validate_summary_dimensions(cls, value: Any, info: Any) -> Optional[int]:
+        max_v = 4096 if "dimension" in info.field_name else 1_000_000
         return _validate_strict_int(
             value,
             field_name=info.field_name,
             min_value=1,
-            max_value=4096,
+            max_value=max_v,
             allow_none=True,
         )
 

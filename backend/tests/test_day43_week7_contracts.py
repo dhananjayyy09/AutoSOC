@@ -1006,8 +1006,5 @@ def test_week6_contracts_and_runtime_surfaces_remain_untouched() -> None:
     assert default_settings.SIGMA_DETECTION_ENABLED is False
 
     mounted_paths = {getattr(route, "path", "") for route in autosoc_main.app.routes}
-    for forbidden_prefix in (
-        "/api/v1/auth",
-        "/ws/alerts",
-    ):
+    for forbidden_prefix in ("/ws/alerts",):
         assert not any(path.startswith(forbidden_prefix) for path in mounted_paths)

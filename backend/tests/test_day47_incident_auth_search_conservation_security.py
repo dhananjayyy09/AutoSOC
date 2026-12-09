@@ -1000,7 +1000,7 @@ def test_day47_frontend_backend_security_contract_alignment() -> None:
     assert "/api/v1/incidents/{incident_id}/status" not in paths
     assert "/api/v1/events" in paths and "/api/v1/events/normalized" in paths
     assert "/api/v1/stats/pipeline" in paths
-    assert not any(p.startswith("/api/v1/auth") or p.startswith("/ws") for p in paths)
+    assert not any(p.startswith("/ws") for p in paths)
 
     # Alerts GET OpenAPI does NOT include unsupported source_ip/destination_ip
     alerts_get_params = {p["name"] for p in paths["/api/v1/alerts"]["get"].get("parameters", [])}

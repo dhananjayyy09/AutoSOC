@@ -78,6 +78,9 @@ class EmbeddingCompatibilityReport(BaseModel):
     documented_reference_dimension: Optional[int] = None
     model_available_in_runtime: Optional[bool] = None
     verified_via_live_probe: bool = False
+    declared_context_window_tokens: Optional[int] = None
+    runtime_num_ctx_tokens: Optional[int] = None
+    configured_num_ctx_tokens: Optional[int] = None
     message: str
 
     @field_validator("configured_dimension", mode="before")
@@ -97,15 +100,19 @@ class EmbeddingCompatibilityReport(BaseModel):
         "qdrant_expected_dimension",
         "observed_dimension",
         "documented_reference_dimension",
+        "declared_context_window_tokens",
+        "runtime_num_ctx_tokens",
+        "configured_num_ctx_tokens",
         mode="before",
     )
     @classmethod
     def _validate_optional_report_dims(cls, value: Any, info: Any) -> Optional[int]:
+        max_v = 1_000_000 if "ctx" in info.field_name or "context" in info.field_name else 4096
         return _validate_strict_int(
             value,
             field_name=info.field_name,
             min_value=1,
-            max_value=4096,
+            max_value=max_v,
             allow_none=True,
         )
 
@@ -595,6 +602,7 @@ class LocalOllamaEmbeddingAdapter:
         api_mode: str = "embed",
         context_window_tokens: Optional[int] = None,
         runtime_num_ctx_tokens: Optional[int] = None,
+        configured_num_ctx_tokens: Optional[int] = None,
     ) -> None:
         clean_url = sanitize_base_url(base_url)
         clean_model = str(model_name or "").strip()
@@ -626,6 +634,13 @@ class LocalOllamaEmbeddingAdapter:
                 max_value=1_000_000,
                 allow_none=True,
             )
+            clean_cfg_num_ctx = _validate_strict_int(
+                configured_num_ctx_tokens,
+                field_name="configured_num_ctx_tokens",
+                min_value=1,
+                max_value=1_000_000,
+                allow_none=True,
+            )
         except ValueError as exc:
             raise EmbeddingConfigurationError(str(exc)) from exc
         self._base_url = clean_url
@@ -636,6 +651,7 @@ class LocalOllamaEmbeddingAdapter:
         self._max_batch_size = max_batch_size
         self._context_window_tokens = clean_ctx
         self._runtime_num_ctx_tokens = clean_num_ctx
+        self._configured_num_ctx_tokens = clean_cfg_num_ctx
 
     @property
     def provider_id(self) -> str:
@@ -735,12 +751,20 @@ class LocalOllamaEmbeddingAdapter:
         )
         vectors: List[List[float]] = []
         token_counts: Optional[List[Optional[int]]] = None
+        aggregate_token_count: Optional[int] = None
+        token_telemetry_scope = "unavailable"
         try:
             async with httpx.AsyncClient(timeout=effective_timeout) as client:
                 if self._api_mode == "embed":
+                    embed_body: Dict[str, Any] = {
+                        "model": self._model_name,
+                        "input": list(req.texts),
+                    }
+                    if self._configured_num_ctx_tokens is not None:
+                        embed_body["options"] = {"num_ctx": self._configured_num_ctx_tokens}
                     resp = await client.post(
                         f"{self._base_url}/api/embed",
-                        json={"model": self._model_name, "input": list(req.texts)},
+                        json=embed_body,
                     )
                     if resp.status_code >= 400:
                         raise _classify_ollama_http_error(resp, model_name=self._model_name)
@@ -754,20 +778,28 @@ class LocalOllamaEmbeddingAdapter:
                         )
                     vectors = raw_vectors
                     # Record exact prompt_eval_count only on single-input calls where Ollama reports
-                    # one unambiguous token count (never distribute a batch sum across chunks).
-                    if isinstance(payload, dict) and len(req.texts) == 1 and len(vectors) == 1:
+                    # one unambiguous token count; keep aggregate batch count strictly separate.
+                    if isinstance(payload, dict):
                         raw_pec = payload.get("prompt_eval_count")
                         if (
                             not isinstance(raw_pec, bool)
                             and isinstance(raw_pec, int)
                             and 0 <= raw_pec <= 1_000_000
                         ):
-                            token_counts = [raw_pec]
+                            aggregate_token_count = raw_pec
+                            if len(req.texts) == 1 and len(vectors) == 1:
+                                token_counts = [raw_pec]
+                                token_telemetry_scope = "per_chunk"
+                            else:
+                                token_telemetry_scope = "aggregate_batch"
                 else:
                     for text in req.texts:
+                        legacy_body: Dict[str, Any] = {"model": self._model_name, "prompt": text}
+                        if self._configured_num_ctx_tokens is not None:
+                            legacy_body["options"] = {"num_ctx": self._configured_num_ctx_tokens}
                         resp = await client.post(
                             f"{self._base_url}/api/embeddings",
-                            json={"model": self._model_name, "prompt": text},
+                            json=legacy_body,
                         )
                         if resp.status_code >= 400:
                             raise _classify_ollama_http_error(resp, model_name=self._model_name)
@@ -799,6 +831,11 @@ class LocalOllamaEmbeddingAdapter:
             expected_count=len(req.texts),
             expected_dimension=self._vector_size,
         )
+        effective_runtime_ctx = (
+            self._configured_num_ctx_tokens
+            if self._configured_num_ctx_tokens is not None
+            else self._runtime_num_ctx_tokens
+        )
         return EmbeddingResponse(
             provider_id=self.provider_id,
             model_name=self.model_name,
@@ -807,8 +844,10 @@ class LocalOllamaEmbeddingAdapter:
             is_deterministic_fixture=False,
             duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             token_counts=token_counts,
+            aggregate_token_count=aggregate_token_count,
+            token_telemetry_scope=token_telemetry_scope,  # type: ignore[arg-type]
             context_window_tokens=self._context_window_tokens,
-            runtime_num_ctx_tokens=self._runtime_num_ctx_tokens,
+            runtime_num_ctx_tokens=effective_runtime_ctx,
         )
 
 
@@ -847,6 +886,12 @@ def build_embedding_adapter(
             else getattr(cfg, "LLM_BASE_URL", None)
         )
         api_mode = str(getattr(cfg, "KNOWLEDGE_OLLAMA_API_MODE", "embed") or "embed").strip().lower()
+        raw_cfg_num_ctx = getattr(cfg, "KNOWLEDGE_OLLAMA_NUM_CTX", None)
+        cfg_num_ctx = (
+            raw_cfg_num_ctx
+            if (not isinstance(raw_cfg_num_ctx, bool) and isinstance(raw_cfg_num_ctx, int))
+            else None
+        )
         return LocalOllamaEmbeddingAdapter(
             base_url=ollama_base,
             model_name=model,
@@ -854,6 +899,7 @@ def build_embedding_adapter(
             timeout_seconds=timeout,
             max_batch_size=max_batch,
             api_mode=api_mode,
+            configured_num_ctx_tokens=cfg_num_ctx,
         )
     raise EmbeddingConfigurationError(f"Unsupported embedding provider: {provider!r}")
 
@@ -1048,6 +1094,23 @@ async def verify_embedding_lifecycle(
                 ),
             )
 
+    configured_num_ctx = (
+        getattr(adapter, "_configured_num_ctx_tokens", None)
+        if provider == "local_ollama"
+        else None
+    )
+    declared_ctx: Optional[int] = None
+    runtime_num_ctx: Optional[int] = None
+    if provider == "local_ollama" and (check_runtime_tags or probe_inference) and model_in_runtime is not False:
+        raw_url = getattr(adapter, "_base_url", None)
+        limits = await probe_ollama_model_runtime_limits(
+            raw_url,
+            adapter.model_name,
+            timeout_seconds=float(timeout_seconds or getattr(cfg, "KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS", 5.0)),
+        )
+        declared_ctx = limits.get("context_window_tokens")
+        runtime_num_ctx = limits.get("runtime_num_ctx_tokens")
+
     if not probe_inference:
         note = (
             f"Documented reference for '{model}': {doc_ref_dim}d; live probe not run (dimension never assumed from name alone)"
@@ -1066,6 +1129,9 @@ async def verify_embedding_lifecycle(
             documented_reference_dimension=doc_ref_dim,
             model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=False,
+            declared_context_window_tokens=declared_ctx,
+            runtime_num_ctx_tokens=runtime_num_ctx,
+            configured_num_ctx_tokens=configured_num_ctx,
             message=note,
         )
 
@@ -1165,5 +1231,8 @@ async def verify_embedding_lifecycle(
         documented_reference_dimension=doc_ref_dim,
         model_available_in_runtime=model_in_runtime,
         verified_via_live_probe=not resp.is_deterministic_fixture,
+        declared_context_window_tokens=declared_ctx,
+        runtime_num_ctx_tokens=runtime_num_ctx,
+        configured_num_ctx_tokens=configured_num_ctx,
         message=f"Verified embedding dimension {observed} matches configured dimension {configured_dim}",
     )

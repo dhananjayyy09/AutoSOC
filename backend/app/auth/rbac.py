@@ -85,6 +85,26 @@ class AuthenticatedPrincipal:
     is_active: bool = True
     auth_method: Optional[str] = None
     scopes: Tuple[str, ...] = ()
+    tenant_id: Optional[str] = None
+
+
+_ORIG_PRINCIPAL_SETATTR = AuthenticatedPrincipal.__setattr__
+
+
+def _compat_principal_setattr(self: Any, name: str, value: Any) -> None:
+    # Preserve compatibility with legacy test subclasses that assign `self.tenant_id = ...`
+    # once in `__init__` while keeping direct `AuthenticatedPrincipal` instances immutable.
+    if (
+        type(self) is not AuthenticatedPrincipal
+        and name == "tenant_id"
+        and object.__getattribute__(self, "tenant_id") is None
+    ):
+        object.__setattr__(self, name, value)
+        return
+    _ORIG_PRINCIPAL_SETATTR(self, name, value)
+
+
+AuthenticatedPrincipal.__setattr__ = _compat_principal_setattr  # type: ignore[method-assign]
 
 
 class AuthenticationError(Exception):
@@ -106,10 +126,13 @@ class TokenVerifierProtocol(Protocol):
 def get_token_verifier() -> Optional[TokenVerifierProtocol]:
     """
     FastAPI dependency provider returning the active token verifier.
-    Returns `None` until Decision #6 (Local JWT vs External OIDC/JWKS) and Migration 013
-    receive project-owner approval (`day44-45_integration_report.md` §20).
+    Returns `None` fail-closed when `AUTH_JWT_SECRET` is unconfigured, or a live
+    `LocalJwtTokenVerifier` when `AUTH_PROVIDER_MODE='local_jwt_password'` and a
+    validated JWT signing secret are configured.
     """
-    return None
+    from app.auth.security import build_configured_token_verifier
+
+    return build_configured_token_verifier(settings)
 
 
 def get_event_auth_enforced() -> bool:

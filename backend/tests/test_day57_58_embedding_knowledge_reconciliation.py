@@ -1091,7 +1091,7 @@ def test_day58_phase3_routers_rbac_openapi_and_governance_readiness_audit() -> N
     assert len(Base.metadata.tables) == 12
 
     main_paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(main_paths) == 40
+    assert len(main_paths) == 44
     assert {
         f"{TI_READ_ONLY_ROUTER_PREFIX}/sources",
         f"{TI_READ_ONLY_ROUTER_PREFIX}/iocs",

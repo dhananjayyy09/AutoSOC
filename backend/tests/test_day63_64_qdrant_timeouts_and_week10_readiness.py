@@ -631,9 +631,9 @@ def test_day64_week10_governance_migrations_routes_and_plan_boundaries() -> None
     assert mig.phase3_sql_migration_approved is False
 
     openapi_paths = set(app_main.app.openapi()["paths"].keys())
-    assert len(openapi_paths) == 40
+    assert len(openapi_paths) == 44
     assert not any(
-        p.startswith(("/api/v1/agents", "/api/v1/playbooks", "/api/v1/soar", "/api/v1/auth/login"))
+        p.startswith(("/api/v1/agents", "/api/v1/playbooks", "/api/v1/soar"))
         for p in openapi_paths
     )
 

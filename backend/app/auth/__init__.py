@@ -4,6 +4,7 @@ from app.auth.contracts import (
     MIGRATION_013_SPEC,
     AuthLoginRequest,
     AuthLoginResponse,
+    AuthLogoutRequest,
     AuthLogoutResponse,
     AuthProviderModeEnum,
     AuthRefreshRequest,
@@ -24,6 +25,19 @@ from app.auth.rbac import (
     get_token_verifier,
     require_roles,
 )
+from app.auth.security import (
+    BootstrapUserAccount,
+    ConfiguredUserAccountStore,
+    HybridTokenRevocationStore,
+    LocalJwtTokenVerifier,
+    hash_password,
+    verify_password,
+)
+from app.auth.service import (
+    LocalJwtAuthService,
+    build_auth_router,
+    get_default_auth_service,
+)
 
 __all__ = [
     "ANALYST_OR_HIGHER_ROLES",
@@ -31,19 +45,29 @@ __all__ = [
     "AuthenticationError",
     "AuthLoginRequest",
     "AuthLoginResponse",
+    "AuthLogoutRequest",
     "AuthLogoutResponse",
     "AuthProviderModeEnum",
     "AuthRefreshRequest",
     "AuthRoleEnum",
     "AuthUserDTO",
+    "BootstrapUserAccount",
+    "ConfiguredUserAccountStore",
     "ENRICHMENT_WRITE_ROLES",
+    "HybridTokenRevocationStore",
     "INGESTION_ROLES",
+    "LocalJwtAuthService",
+    "LocalJwtTokenVerifier",
     "MIGRATION_013_SPEC",
     "READ_ACCESS_ROLES",
     "TokenVerifierProtocol",
+    "build_auth_router",
     "enforce_role_membership",
     "get_current_principal",
+    "get_default_auth_service",
     "get_event_auth_enforced",
     "get_token_verifier",
+    "hash_password",
     "require_roles",
+    "verify_password",
 ]

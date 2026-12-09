@@ -569,7 +569,7 @@ def test_central_unmounted_routes_feature_flags_and_migration_governance() -> No
         assert not any(p.startswith(forbidden_prefix) for p in schema_paths), (
             f"Unexpected unapproved Phase 3/4 route mounted: {forbidden_prefix}"
         )
-    assert len(schema_paths) == 40
+    assert len(schema_paths) == 44
     assert {
         "/api/v1/threat-intelligence/sources",
         "/api/v1/threat-intelligence/iocs",
