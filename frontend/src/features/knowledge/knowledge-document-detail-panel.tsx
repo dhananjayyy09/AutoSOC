@@ -468,51 +468,140 @@ export function KnowledgeDocumentDetailPanel({
                 No indexed chunk excerpts were returned with this document detail record.
               </p>
             ) : (
-              <div className="space-y-2">
-                {document.chunks.map((chunk) => (
-                  <div
-                    key={chunk.chunk_id}
-                    className="space-y-2 rounded-md border bg-muted/15 p-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        Chunk {chunk.chunk_index + 1}
-                        {typeof chunk.total_chunks === "number" ? ` / ${chunk.total_chunks}` : ""}
-                        {typeof chunk.score === "number" ? ` · Score: ${chunk.score.toFixed(2)}` : ""}
-                        {chunk.qdrant_sync_status ? ` · Sync: ${chunk.qdrant_sync_status}` : ""}
-                      </span>
-                      <ProvenanceLifecycleBadges
-                        isExpired={chunk.is_expired}
-                        revoked={chunk.revoked}
-                        isUntrustedData={chunk.is_untrusted_data}
-                        isOperationalEligible={chunk.is_operational_eligible}
-                        operationalStatusReason={chunk.operational_status_reason}
-                        mode="knowledge"
-                        showEligibility
-                        compact
-                      />
+              <div className="space-y-2.5">
+                {document.chunks.map((chunk) => {
+                  const totalChunksCount =
+                    typeof chunk.total_chunks === "number" && chunk.total_chunks > 0
+                      ? chunk.total_chunks
+                      : typeof document.total_chunks === "number" && document.total_chunks > 0
+                        ? document.total_chunks
+                        : null
+                  const hasValidDocChunkPos =
+                    !chunk.provenance_gaps?.includes("chunk_position") &&
+                    Number.isInteger(chunk.chunk_index) &&
+                    chunk.chunk_index >= 0 &&
+                    (totalChunksCount === null || chunk.chunk_index < totalChunksCount)
+                  const isLastIndexedChunk =
+                    hasValidDocChunkPos &&
+                    totalChunksCount !== null &&
+                    totalChunksCount > 1 &&
+                    chunk.chunk_index === totalChunksCount - 1
+
+                  const cm = chunk.context_metadata ?? null
+                  const charStart = cm?.char_start ?? chunk.char_start ?? null
+                  const charEnd = cm?.char_end ?? chunk.char_end ?? null
+                  const boundaryLabel =
+                    typeof charStart === "number" &&
+                    typeof charEnd === "number" &&
+                    charEnd > charStart
+                      ? `Span ${charStart}..${charEnd}`
+                      : "Unavailable"
+                  const tokenCountLabel =
+                    cm && typeof cm.measured_token_count === "number"
+                      ? `${cm.measured_token_count} tokens (verified)`
+                      : "Unavailable (not measured)"
+                  const effectiveCap =
+                    cm?.model_context_window_tokens != null && cm?.runtime_num_ctx_tokens != null
+                      ? Math.min(cm.model_context_window_tokens, cm.runtime_num_ctx_tokens)
+                      : (cm?.runtime_num_ctx_tokens ?? cm?.model_context_window_tokens ?? null)
+                  const contextStatusLabel = chunk.provenance_gaps?.includes("context_metadata")
+                    ? "Unavailable (invalid context metadata)"
+                    : cm?.model_context_truncated === true ||
+                        cm?.tail_outside_embedding_context === true
+                      ? `Context truncated (${cm.measured_token_count ?? "?"} > ${effectiveCap ?? "?"})`
+                      : cm?.token_count_status === "verified" &&
+                          cm?.context_window_status === "verified" &&
+                          cm?.model_context_truncated === false
+                        ? `Within effective cap (${cm.measured_token_count ?? "?"} / ${effectiveCap ?? "?"} tokens)`
+                        : cm && cm.measured_token_count != null && effectiveCap != null
+                          ? `Truncation unknown (cap saturated at ${cm.measured_token_count} tokens)`
+                          : "Not supplied by backend"
+
+                  return (
+                    <div
+                      key={chunk.chunk_id}
+                      aria-label={`Document chunk ${hasValidDocChunkPos ? chunk.chunk_index + 1 : chunk.chunk_id}`}
+                      className="space-y-2 rounded-md border bg-muted/15 p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {hasValidDocChunkPos
+                              ? `Chunk ${chunk.chunk_index + 1}${totalChunksCount !== null ? ` / ${totalChunksCount}` : ""}`
+                              : "Chunk position unavailable"}
+                            {typeof chunk.score === "number" ? ` · Score: ${chunk.score.toFixed(2)}` : ""}
+                            {chunk.qdrant_sync_status ? ` · Sync: ${chunk.qdrant_sync_status}` : ""}
+                          </span>
+                          {isLastIndexedChunk && (
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              Last indexed chunk
+                            </Badge>
+                          )}
+                          {(cm?.model_context_truncated === true ||
+                            cm?.tail_outside_embedding_context === true) && (
+                            <Badge
+                              variant="outline"
+                              className="border-amber-500/40 bg-amber-500/10 font-mono text-[10px] text-amber-300"
+                            >
+                              Tail outside embedding context
+                            </Badge>
+                          )}
+                        </div>
+                        <ProvenanceLifecycleBadges
+                          isExpired={chunk.is_expired}
+                          revoked={chunk.revoked}
+                          isUntrustedData={chunk.is_untrusted_data}
+                          isOperationalEligible={chunk.is_operational_eligible}
+                          operationalStatusReason={chunk.operational_status_reason}
+                          mode="knowledge"
+                          showEligibility
+                          compact
+                        />
+                      </div>
+
+                      {chunk.text ? (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                            Indexed Chunk Excerpt (Untrusted Verbatim Text — Scrollable Container)
+                          </div>
+                          <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded border bg-background/80 p-2.5 font-sans text-xs text-foreground">
+                            {chunk.text}
+                          </pre>
+                        </div>
+                      ) : null}
+
+                      <dl className="grid gap-2 rounded border bg-background/60 px-2.5 py-2 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                          <dt className="text-muted-foreground">Chunk Boundaries</dt>
+                          <dd className="break-all font-mono text-foreground">{boundaryLabel}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted-foreground">Measured Tokens</dt>
+                          <dd className="break-words font-mono text-foreground">{tokenCountLabel}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted-foreground">Context Window Status</dt>
+                          <dd className="break-words font-mono text-foreground">
+                            {contextStatusLabel}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted-foreground">Store &amp; Digest</dt>
+                          <dd className="break-all font-mono text-foreground">
+                            {[
+                              chunk.qdrant_collection ?? document.collection_name ?? null,
+                              chunk.embedding_model ?? null,
+                              typeof chunk.vector_size === "number" ? `${chunk.vector_size}d` : null,
+                              chunk.chunk_sha256 ? `sha256:${chunk.chunk_sha256.slice(0, 12)}…` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || chunk.chunk_id}
+                          </dd>
+                        </div>
+                      </dl>
                     </div>
-                    {chunk.text ? (
-                      <p className="break-words whitespace-pre-wrap font-mono text-[11px] text-foreground">
-                        {chunk.text}
-                      </p>
-                    ) : (
-                      <p className="break-all font-mono text-[11px] text-muted-foreground">
-                        {[
-                          chunk.qdrant_collection ? `Collection: ${chunk.qdrant_collection}` : null,
-                          chunk.embedding_model ? `Model: ${chunk.embedding_model}` : null,
-                          typeof chunk.vector_size === "number" ? `${chunk.vector_size}d` : null,
-                          typeof chunk.char_start === "number" && typeof chunk.char_end === "number"
-                            ? `Span ${chunk.char_start}..${chunk.char_end}`
-                            : null,
-                          chunk.chunk_sha256 ? `SHA256: ${chunk.chunk_sha256}` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || `Chunk ID: ${chunk.chunk_id}`}
-                      </p>
-                    )}
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>

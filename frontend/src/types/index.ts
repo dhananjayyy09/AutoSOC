@@ -2147,6 +2147,12 @@ export interface EmbeddingCompatibilityDiagnosticsRecord {
   message?: string | null;
   checked_at?: string | null;
   verified_via_live_probe?: boolean | null;
+  declared_context_window_tokens?: number | null;
+  model_context_window_tokens?: number | null;
+  runtime_num_ctx_tokens?: number | null;
+  configured_num_ctx_tokens?: number | null;
+  effective_context_window_tokens?: number | null;
+  malformed_context_telemetry?: boolean;
 }
 
 export interface KnowledgeCollectionStatusRecord {
@@ -2442,6 +2448,8 @@ export interface KnowledgeDocumentChunkItem {
   operational_status_reason?: string | null;
   ioc_type?: string | null;
   verdict?: string | null;
+  provenance_gaps?: string[];
+  context_metadata?: RetrievalChunkContextMetadataRecord | null;
 }
 
 /**

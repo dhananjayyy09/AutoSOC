@@ -614,6 +614,10 @@ class LocalJwtTokenVerifier:
             acct = self._user_store.find_by_user_id(claims.user_id)
             if acct is None or acct.is_active is not True:
                 raise AuthenticationError("Account disabled or unavailable", reason_code="account_inactive")
+            if acct.role != claims.role:
+                raise AuthenticationError("Account role assignment changed", reason_code="invalid_role")
+            if acct.tenant_id != claims.tenant_id:
+                raise AuthenticationError("Account tenant boundary changed", reason_code="invalid_tenant")
             is_active = acct.is_active
 
         return AuthenticatedPrincipal(
