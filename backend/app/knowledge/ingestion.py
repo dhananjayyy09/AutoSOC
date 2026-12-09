@@ -177,6 +177,11 @@ class KnowledgeIngestionService:
             )
             all_vectors: List[List[float]] = []
             enriched_chunks: List[Any] = []
+            batch_scopes: set[str] = set()
+            single_chunk_tokens_total = 0
+            single_chunk_measured = 0
+            aggregate_batch_tokens_total = 0
+            aggregate_batches_measured = 0
             for offset in range(0, len(chunks), batch_size):
                 batch_chunks = chunks[offset : offset + batch_size]
                 batch_texts = [c.text for c in batch_chunks]
@@ -185,6 +190,16 @@ class KnowledgeIngestionService:
                 ctx_window = getattr(embed_resp, "context_window_tokens", None)
                 runtime_num_ctx = getattr(embed_resp, "runtime_num_ctx_tokens", None)
                 token_counts = getattr(embed_resp, "token_counts", None)
+                agg_count = getattr(embed_resp, "aggregate_token_count", None)
+                resp_scope = getattr(embed_resp, "token_telemetry_scope", "unavailable")
+                if isinstance(resp_scope, str):
+                    batch_scopes.add(resp_scope)
+                if resp_scope == "per_chunk" and isinstance(token_counts, list) and len(token_counts) == 1 and token_counts[0] is not None:
+                    single_chunk_tokens_total += int(token_counts[0])
+                    single_chunk_measured += 1
+                elif resp_scope == "aggregate_batch" and isinstance(agg_count, int):
+                    aggregate_batch_tokens_total += agg_count
+                    aggregate_batches_measured += 1
                 for b_idx, ch in enumerate(batch_chunks):
                     meta_updates: dict[str, Any] = {}
                     if (
@@ -212,6 +227,14 @@ class KnowledgeIngestionService:
             )
             self._seen_doc_hashes.add(doc_key)
 
+            effective_scopes = {s for s in batch_scopes if s != "unavailable"}
+            if not effective_scopes:
+                ingest_scope = "unavailable"
+            elif len(effective_scopes) > 1 or (single_chunk_measured > 0 and aggregate_batches_measured > 0):
+                ingest_scope = "mixed"
+            else:
+                ingest_scope = next(iter(effective_scopes))
+
             return KnowledgeIngestResult(
                 status=KnowledgeIngestStatusEnum.INGESTED,
                 document_id=doc_id,
@@ -222,6 +245,15 @@ class KnowledgeIngestionService:
                 deduplicated=False,
                 embedding_provider=adapter.provider_id,
                 embedding_model=adapter.model_name,
+                token_telemetry_scope=ingest_scope,  # type: ignore[arg-type]
+                measured_single_chunk_tokens=(
+                    single_chunk_tokens_total
+                    if len(chunks) == 1 and single_chunk_measured == 1
+                    else None
+                ),
+                aggregate_batch_tokens=(
+                    aggregate_batch_tokens_total if aggregate_batches_measured > 0 else None
+                ),
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
             )
         except (KnowledgeCollectionMismatchError, KnowledgeError) as exc:

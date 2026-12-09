@@ -550,7 +550,7 @@ def test_day61_62_mounted_routers_openapi_negative_rbac_and_tenant_rate_limits(
     """
     openapi = app_main.app.openapi()
     paths = openapi.get("paths", {})
-    assert len(paths) == 40
+    assert len(paths) == 44
     approved_phase3_methods = {
         "/api/v1/threat-intelligence/sources": {"get"},
         "/api/v1/threat-intelligence/iocs": {"get"},

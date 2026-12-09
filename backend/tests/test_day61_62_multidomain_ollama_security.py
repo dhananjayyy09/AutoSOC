@@ -1315,7 +1315,7 @@ def test_day62_phase3_rbac_ratelimit_and_diagnostic_classification() -> None:
     """
     # Mounted read-only Phase 3 router surface invariant (30 existing + 10 read-only Phase 3 routes)
     prod_paths = set(app_main.app.openapi()["paths"].keys())
-    assert len(prod_paths) == 40
+    assert len(prod_paths) == 44
     prod_client = TestClient(app_main.app)
     assert prod_client.post("/api/v1/knowledge/retrieve", json={"query": "ps"}).status_code == 401
     assert prod_client.get("/api/v1/threat-intelligence/sources").status_code == 401

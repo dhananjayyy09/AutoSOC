@@ -40,9 +40,10 @@ class AuthUserDTO(BaseModel):
     username: Optional[str] = Field(default=None, max_length=128)
     email: Optional[str] = Field(default=None, max_length=255)
     role: AuthRoleEnum
+    tenant_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     is_active: bool = True
 
-    @field_validator("user_id", "username", "email")
+    @field_validator("user_id", "username", "email", "tenant_id")
     @classmethod
     def _reject_control_chars(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
@@ -117,13 +118,17 @@ class AuthLoginResponse(BaseModel):
     access_token: str = Field(..., min_length=1, max_length=_MAX_TOKEN_LEN)
     token_type: str = Field(default="bearer", min_length=1, max_length=32)
     expires_in: int = Field(..., ge=60, le=86_400)
+    refresh_token: Optional[str] = Field(default=None, min_length=1, max_length=_MAX_TOKEN_LEN)
+    refresh_expires_in: Optional[int] = Field(default=None, ge=60, le=604_800)
     user: AuthUserDTO
 
-    @field_validator("access_token")
+    @field_validator("access_token", "refresh_token")
     @classmethod
-    def _validate_access_token(cls, value: str) -> str:
+    def _validate_access_token(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
         if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
-            raise ValueError("access_token must not contain whitespace or control characters")
+            raise ValueError("token must not contain whitespace or control characters")
         return value
 
 
@@ -137,6 +142,23 @@ class AuthRefreshRequest(BaseModel):
     @field_validator("refresh_token")
     @classmethod
     def _validate_refresh_token(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("refresh_token must not contain whitespace or control characters")
+        return value
+
+
+class AuthLogoutRequest(BaseModel):
+    """Optional logout body allowing callers to revoke a paired refresh token cleanly."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: Optional[str] = Field(default=None, min_length=1, max_length=_MAX_TOKEN_LEN)
+
+    @field_validator("refresh_token")
+    @classmethod
+    def _validate_logout_refresh_token(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
         if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
