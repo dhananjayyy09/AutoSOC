@@ -63,7 +63,7 @@ function LoginFormContent() {
       setPassword("")
       setSignedInMessage(
         loggedIn
-          ? `Signed in as ${loggedIn.username || loggedIn.email || loggedIn.user_id} (${loggedIn.role}).`
+          ? `Signed in as ${loggedIn.username || loggedIn.email || loggedIn.user_id} (${loggedIn.role}${loggedIn.tenant_id ? ` · ${loggedIn.tenant_id}` : ""}).`
           : "Authentication succeeded."
       )
       router.push(nextTarget)
@@ -82,6 +82,12 @@ function LoginFormContent() {
         setSubmitError({
           message:
             "Authentication endpoint (/api/v1/auth/login) is not mounted on the backend yet (HTTP 404).",
+          correlationId: err.correlationId,
+        })
+      } else if (err instanceof ApiError && err.status === 503) {
+        setSubmitError({
+          message:
+            "Authentication service is mounted but not configured on the backend yet (HTTP 503).",
           correlationId: err.correlationId,
         })
       } else if (err instanceof ApiError && err.status === 422) {
@@ -211,7 +217,7 @@ function LoginFormContent() {
                   <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
                     {signedInMessage ||
-                      `Active session: ${user?.username || user?.email} (${user?.role}).`}
+                      `Active session: ${user?.username || user?.email} (${user?.role}${user?.tenant_id ? ` · ${user.tenant_id}` : ""}).`}
                   </span>
                 </div>
                 {user && (

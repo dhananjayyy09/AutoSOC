@@ -6,6 +6,7 @@ import {
   ApiError,
   canUserPerformAlertOrIncidentMutation,
   clearAuthAccessToken,
+  consumeAuthAccessTokenForLogout,
   fetchCurrentUserProvisional,
   loginOperatorProvisional,
   logoutOperatorProvisional,
@@ -268,13 +269,13 @@ function AuthProviderInner({
   const logout = React.useCallback(async () => {
     const seq = ++requestSeqRef.current
     setIsLoading(true)
-    clearAuthAccessToken()
+    const tokenToRevoke = consumeAuthAccessTokenForLogout()
     setTokenExpiresAtMs(null)
     setUser(null)
     setStatus("unauthenticated")
     let logoutErrorMessage: string | null = null
     try {
-      await logoutOperatorProvisional()
+      await logoutOperatorProvisional({ accessTokenOverride: tokenToRevoke })
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 404)) {
         const classified = classifyApiFailure(

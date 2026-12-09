@@ -421,4 +421,114 @@ describe("Days 67-68 Authentication Lifecycle, Login UX, Protected Routes & Phas
     expect(hasAuthAccessToken()).toBe(true)
     expect(seenAuthHeaders).toContain("Bearer authenticated-knowledge-jwt")
   })
+
+  it("normalizes backend tenant_id on AuthUserDTO and handles HTTP 503 unconfigured auth cleanly", async () => {
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith(AUTH_LOGIN_ENDPOINT)) {
+        return makeResponse(200, {
+          access_token: "tenant-scoped-jwt",
+          token_type: "bearer",
+          expires_in: 900,
+          refresh_expires_in: 28800,
+          user: {
+            ...ANALYST_USER,
+            tenant_id: "tenant-alpha",
+          },
+        })
+      }
+      return makeResponse(401, { detail: "Unauthorized" })
+    }) as unknown as typeof fetch
+
+    const res = await loginOperatorProvisional({
+      username: "analyst.day67",
+      password: "ValidPassword1!",
+    })
+    expect(res.user?.tenant_id).toBe("tenant-alpha")
+    expect(res.refresh_expires_in).toBe(28800)
+
+    clearAuthAccessToken()
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith(AUTH_ME_ENDPOINT)) {
+        return makeResponse(401, { detail: "Authentication service is not configured" })
+      }
+      if (url.endsWith(AUTH_LOGIN_ENDPOINT)) {
+        return makeResponse(503, { detail: "Authentication service is not configured" })
+      }
+      return makeResponse(404, { detail: "Not Found" })
+    }) as unknown as typeof fetch
+
+    const user = userEvent.setup()
+    render(
+      <AuthProvider>
+        <LoginPage />
+      </AuthProvider>
+    )
+    await user.type(screen.getByLabelText(/Username or Email/i), "analyst.day67")
+    await user.type(screen.getByLabelText(/Password/i), "ValidPassword1!")
+    await user.click(screen.getByRole("button", { name: /^Sign In$/i }))
+    expect(
+      await screen.findByText(/not configured on the backend yet \(HTTP 503\)/i)
+    ).toBeInTheDocument()
+  })
+
+  it("attaches the active Bearer token to POST /api/v1/auth/logout for server revocation while clearing memory immediately", async () => {
+    let logoutAuthHeader: string | null = null
+    let logoutCalled = false
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url.endsWith(AUTH_LOGIN_ENDPOINT)) {
+        return makeResponse(200, {
+          access_token: "live-logout-jti-jwt",
+          token_type: "bearer",
+          expires_in: 900,
+          user: ANALYST_USER,
+        })
+      }
+      if (url.endsWith(AUTH_LOGOUT_ENDPOINT)) {
+        logoutCalled = true
+        logoutAuthHeader = headers.Authorization ?? null
+        expect(hasAuthAccessToken()).toBe(false)
+        return makeResponse(200, { logged_out: true, revoked_at: "2026-12-09T16:15:00Z" })
+      }
+      return makeResponse(200, ANALYST_USER)
+    }) as unknown as typeof fetch
+
+    function LogoutHarness() {
+      const { user, login, logout } = useAuth()
+      return (
+        <div>
+          <span data-testid="auth-user-state">{user ? user.username : "none"}</span>
+          <button
+            type="button"
+            onClick={() => void login({ username: "analyst.day67", password: "ValidPassword1!" })}
+          >
+            Do Login
+          </button>
+          <button type="button" onClick={() => void logout()}>
+            Do Logout
+          </button>
+        </div>
+      )
+    }
+
+    const user = userEvent.setup()
+    render(
+      <AuthProvider skipInitialCheck>
+        <LogoutHarness />
+      </AuthProvider>
+    )
+
+    await user.click(screen.getByRole("button", { name: "Do Login" }))
+    await waitFor(() => expect(screen.getByTestId("auth-user-state")).toHaveTextContent("analyst.day67"))
+    expect(hasAuthAccessToken()).toBe(true)
+
+    await user.click(screen.getByRole("button", { name: "Do Logout" }))
+    await waitFor(() => expect(logoutCalled).toBe(true))
+    expect(logoutAuthHeader).toBe("Bearer live-logout-jti-jwt")
+    expect(screen.getByTestId("auth-user-state")).toHaveTextContent("none")
+    expect(hasAuthAccessToken()).toBe(false)
+  })
 })

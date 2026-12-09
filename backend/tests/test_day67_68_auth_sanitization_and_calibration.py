@@ -100,21 +100,23 @@ def test_day67_68_auth_contract_and_security_matrix() -> None:
     audit secret scrubbing, IP rate limits, and all 13 §3.3 auth threat-model
     scenarios against `AuthServiceProtocol` / `TokenVerifierProtocol`.
     """
-    # A. Mounted `main:app` pre-auth state (`MOUNTED_PRE_AUTH_FAIL_CLOSED`)
-    assert get_token_verifier() is None, "Expected fail-closed unconfigured verifier on develop baseline"
+    # A. Mounted `main:app` fail-closed default auth posture (`MOUNTED_PRE_AUTH_FAIL_CLOSED`)
+    assert get_token_verifier() is None, "Expected fail-closed verifier when AUTH_JWT_SECRET is unset"
     mounted_client = TestClient(app_main.app)
 
-    for auth_method, auth_path, body in (
-        ("POST", "/api/v1/auth/login", {"username": "analyst", "password": "pw"}),
-        ("POST", "/api/v1/auth/refresh", {"refresh_token": "tok"}),
-        ("POST", "/api/v1/auth/logout", None),
-        ("GET", "/api/v1/auth/me", None),
+    for auth_method, auth_path, body, expected_status in (
+        ("POST", "/api/v1/auth/login", {"username": "analyst", "password": "pw"}, 503),
+        ("POST", "/api/v1/auth/refresh", {"refresh_token": "tok"}, 503),
+        ("POST", "/api/v1/auth/logout", None, 401),
+        ("GET", "/api/v1/auth/me", None, 401),
     ):
         r = mounted_client.request(auth_method, auth_path, json=body)
-        assert r.status_code == 404, f"Expected unmounted auth route {auth_path} -> 404, got {r.status_code}"
+        assert r.status_code == expected_status, (
+            f"Expected unconfigured mounted auth route {auth_path} -> {expected_status}, got {r.status_code}"
+        )
 
-    # Verify tenant_id gap discovery on current AuthUserDTO & MIGRATION_013_SPEC
-    assert "tenant_id" not in AuthUserDTO.model_fields
+    # Verify DJ added tenant_id on AuthUserDTO (while MIGRATION_013_SPEC SQL DDL spec remains pre-tenant baseline)
+    assert "tenant_id" in AuthUserDTO.model_fields
     assert not any("tenant_id" in col for col in MIGRATION_013_SPEC["users"])
 
     # Protected Phase 3 routes reject missing/malformed/spoofed auth headers with 401

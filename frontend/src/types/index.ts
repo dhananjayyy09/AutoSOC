@@ -1097,6 +1097,7 @@ export interface AuthUser {
   username?: string | null;
   email?: string | null;
   role: AuthRole;
+  tenant_id?: string | null;
   is_active?: boolean;
 }
 
@@ -1120,6 +1121,7 @@ export interface LoginResponse {
   access_token?: string | null;
   token_type?: string | null;
   expires_in?: number | null;
+  refresh_expires_in?: number | null;
   user?: AuthUser | null;
 }
 

@@ -425,6 +425,17 @@ export function clearAuthAccessToken(): void {
   inMemoryAuthExpiresAtMs = null;
 }
 
+/**
+ * Atomically clears the in-memory Bearer token for all future requests while
+ * returning the prior token solely so `POST /api/v1/auth/logout` can revoke its JTI.
+ */
+export function consumeAuthAccessTokenForLogout(): string | null {
+  const token = inMemoryAuthAccessToken;
+  inMemoryAuthAccessToken = null;
+  inMemoryAuthExpiresAtMs = null;
+  return token;
+}
+
 export function hasAuthAccessToken(): boolean {
   if (
     inMemoryAuthAccessToken !== null &&
@@ -4972,11 +4983,16 @@ export function normalizeProvisionalAuthUser(raw: unknown): AuthUser | null {
     raw.email === undefined || raw.email === null
       ? null
       : sanitizeSafeDisplayText(raw.email, 255);
+  const tenantId =
+    raw.tenant_id === undefined || raw.tenant_id === null
+      ? null
+      : sanitizeSafeDisplayText(raw.tenant_id, 64);
   return {
     user_id: userId,
     ...(raw.username !== undefined ? { username } : {}),
     ...(raw.email !== undefined ? { email } : {}),
     role: rawRole as AuthRole,
+    ...(raw.tenant_id !== undefined ? { tenant_id: tenantId } : {}),
     ...(typeof raw.is_active === "boolean" ? { is_active: raw.is_active } : {}),
   };
 }
@@ -5670,6 +5686,11 @@ export const loginOperatorProvisional = async (
     throw new Error("Malformed user identity from login endpoint");
   }
 
+  let refreshExpiresIn: number | null = null;
+  if (res.refresh_expires_in !== undefined && res.refresh_expires_in !== null) {
+    refreshExpiresIn = asOptionalIntInRange(res.refresh_expires_in, 1, 604_800) ?? null;
+  }
+
   if (!token && !user) {
     throw new Error("Malformed response from login endpoint");
   }
@@ -5681,6 +5702,7 @@ export const loginOperatorProvisional = async (
     access_token: token,
     token_type: tokenType,
     expires_in: expiresIn,
+    ...(refreshExpiresIn !== null ? { refresh_expires_in: refreshExpiresIn } : {}),
     user,
   };
 };
@@ -5709,10 +5731,21 @@ export const fetchCurrentUserProvisional = async (
  * @provisional Backend `app/auth/` routes not yet mounted.
  */
 export const logoutOperatorProvisional = async (
-  options: ProvisionalRequestOptions = {}
+  options: ProvisionalRequestOptions & { accessTokenOverride?: string | null } = {}
 ): Promise<void> => {
+  const tokenToRevoke =
+    options.accessTokenOverride !== undefined
+      ? options.accessTokenOverride
+      : consumeAuthAccessTokenForLogout();
   try {
-    await ApiClient.post(AUTH_LOGOUT_ENDPOINT, {}, { signal: options.signal });
+    await ApiClient.post(
+      AUTH_LOGOUT_ENDPOINT,
+      {},
+      {
+        signal: options.signal,
+        headers: tokenToRevoke ? { Authorization: `Bearer ${tokenToRevoke}` } : undefined,
+      }
+    );
   } finally {
     clearAuthAccessToken();
   }
