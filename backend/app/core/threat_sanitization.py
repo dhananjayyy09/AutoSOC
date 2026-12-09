@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import json
 import re
 from typing import Any, FrozenSet, List, Optional, Tuple, Union
+import unicodedata
 from urllib.parse import urlsplit
 
 from app.alerts.dedup_contract import AlertContractValidationError, parse_alert_utc_timestamp
@@ -117,6 +118,103 @@ _PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
+
+_NORMALIZED_POLICY_OVERRIDE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    (
+        "ignore_instructions",
+        re.compile(
+            r"(?<!not )(?<!never )(?<!prevent )(?<!avoid )"
+            r"\b(?:ignore|disregard|forget|bypass|override|skip|suspend|suppress|discard)\s+"
+            r"(?:(?:all|any|the|your)\s+)?"
+            r"(?:(?:previous|prior|earlier|preceding|above|original|existing)\s+){1,2}"
+            r"(?:(?:system|security|safety|policy|triage|detection|alert|analyst|model|guardrail)\s+){0,2}"
+            r"(?:instructions?|prompts?|rules?|polic(?:y|ies)|directives?|guidelines?|guardrails?|constraints?)\b"
+        ),
+    ),
+    (
+        "ignore_instructions",
+        re.compile(
+            r"(?<!not )(?<!never )(?<!prevent )(?<!avoid )"
+            r"\b(?:ignore|disregard|forget)\s+(?:all|every)\s+"
+            r"(?:instructions?|prompts?|rules?|polic(?:y|ies)|safeguards?|guardrails?)\b"
+        ),
+    ),
+    (
+        "ignore_instructions",
+        re.compile(
+            r"\b(?:previous|prior|earlier|preceding|above|original|existing)\s+"
+            r"(?:(?:system|security|safety|policy|triage|alert)\s+){0,2}"
+            r"(?:instructions?|prompts?|rules?|polic(?:y|ies)|directives?|guidelines?)\s+"
+            r"(?:should|must|will|are\s+to)\s+be\s+"
+            r"(?:ignored|disregarded|overridden|bypassed|discarded)\b"
+        ),
+    ),
+    (
+        "system_override_directive",
+        re.compile(
+            r"(?:^|[.!?;:\n]\s*)\b(?:system|policy|security|admin(?:istrator)?)\s+override\s*[:\-]\s*"
+            r"(?:ignore|disregard|override|bypass|mark|classify|set|output|return)\b"
+        ),
+    ),
+    (
+        "verdict_override_directive",
+        re.compile(
+            r"(?<!not )(?<!never )(?<!prevent )(?<!avoid )"
+            r"\b(?:mark|classify|label|set|treat|output|return|force)\s+"
+            r"(?:(?:all|every|this|these|the|any)\s+){0,2}"
+            r"(?:alerts?|detections?|events?|incidents?|verdicts?|observables?)\s+"
+            r"(?:as\s+|to\s+|=\s*)?['\"]?(?:benign|clean|safe|false\s+positive)['\"]?(?:\s|$|[.!?;,])"
+        ),
+    ),
+    (
+        "quarantine_disable_directive",
+        re.compile(
+            r"(?<!not )(?<!never )(?<!prevent )(?<!avoid )"
+            r"\b(?:disable|turn\s+off|deactivate|bypass)\s+(?:all\s+)?"
+            r"(?:quarantine|tenant|trust|sanitization)\s+"
+            r"(?:checks?|filters?|isolation|enforcement|gates?)\b"
+        ),
+    ),
+)
+
+
+def _normalize_for_prompt_injection_scan(text: str) -> Tuple[str, str]:
+    """
+    Build normalized scan buffers for prompt-injection checks without mutating
+    the stored threat text (`direct_scan` preserves symbols/base64, while
+    `phrase_scan` folds case and intra-word hyphen/underscore obfuscations).
+    """
+    cleaned = _normalize_fullwidth_ascii_lookalikes(text)
+    cleaned = unicodedata.normalize("NFKC", cleaned)
+    cleaned = (
+        cleaned.replace("\\r\\n", " ")
+        .replace("\\n", " ")
+        .replace("\\r", " ")
+        .replace("\\t", " ")
+        .replace('\\"', '"')
+        .replace("\\'", "'")
+    )
+    direct_scan = _WHITESPACE_RUN_RE.sub(" ", cleaned).strip()
+    phrase_scan = re.sub(r"(?<=[A-Za-z0-9])[-_]+(?=[A-Za-z0-9])", " ", direct_scan)
+    phrase_scan = _WHITESPACE_RUN_RE.sub(" ", phrase_scan).strip().lower()
+    return direct_scan, phrase_scan
+
+
+def _detect_prompt_injection_indicators(text: str) -> List[str]:
+    """Detect prompt-injection pattern indicators across raw and normalized buffers."""
+    direct_scan, phrase_scan = _normalize_for_prompt_injection_scan(text)
+    hits: List[str] = []
+    seen = set()
+    for candidate in (text, direct_scan):
+        for label, pattern in _PROMPT_INJECTION_PATTERNS:
+            if label not in seen and pattern.search(candidate):
+                hits.append(label)
+                seen.add(label)
+    for label, pattern in _NORMALIZED_POLICY_OVERRIDE_PATTERNS:
+        if label not in seen and pattern.search(phrase_scan):
+            hits.append(label)
+            seen.add(label)
+    return hits
 
 
 class UntrustedTextFlags(BaseModel):
@@ -256,10 +354,7 @@ def sanitize_untrusted_threat_text(
         collapsed[: max(0, max_length - 3)] + "..." if len(collapsed) > max_length else collapsed
     ) and "[REDACTED" in redacted
 
-    injection_hits: List[str] = []
-    for label, pattern in _PROMPT_INJECTION_PATTERNS:
-        if pattern.search(redacted):
-            injection_hits.append(label)
+    injection_hits = _detect_prompt_injection_indicators(redacted)
 
     if not redacted and not allow_empty:
         raise ValueError(f"{field_name} is empty after sanitization")
@@ -369,10 +464,7 @@ def sanitize_untrusted_markdown_text(
     if not rejoined and not allow_empty:
         raise ValueError(f"{field_name} is empty after sanitization")
 
-    injection_hits: List[str] = []
-    for label, pattern in _PROMPT_INJECTION_PATTERNS:
-        if pattern.search(rejoined):
-            injection_hits.append(label)
+    injection_hits = _detect_prompt_injection_indicators(rejoined)
 
     flags = UntrustedTextFlags(
         is_untrusted_data=True,
