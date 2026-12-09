@@ -17,7 +17,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.config import settings
 from app.knowledge.contracts import (
@@ -32,6 +32,7 @@ from app.knowledge.contracts import (
     EmbeddingUnavailableError,
     QdrantCollectionConfig,
     _validate_strict_int,
+    reconcile_context_window_bounds,
 )
 from app.core.threat_sanitization import sanitize_embedding_text
 from app.llm.schemas import sanitize_base_url
@@ -79,8 +80,10 @@ class EmbeddingCompatibilityReport(BaseModel):
     model_available_in_runtime: Optional[bool] = None
     verified_via_live_probe: bool = False
     declared_context_window_tokens: Optional[int] = None
+    model_context_window_tokens: Optional[int] = None
     runtime_num_ctx_tokens: Optional[int] = None
     configured_num_ctx_tokens: Optional[int] = None
+    effective_context_window_tokens: Optional[int] = None
     message: str
 
     @field_validator("configured_dimension", mode="before")
@@ -101,8 +104,10 @@ class EmbeddingCompatibilityReport(BaseModel):
         "observed_dimension",
         "documented_reference_dimension",
         "declared_context_window_tokens",
+        "model_context_window_tokens",
         "runtime_num_ctx_tokens",
         "configured_num_ctx_tokens",
+        "effective_context_window_tokens",
         mode="before",
     )
     @classmethod
@@ -115,6 +120,20 @@ class EmbeddingCompatibilityReport(BaseModel):
             max_value=max_v,
             allow_none=True,
         )
+
+    @model_validator(mode="after")
+    def _reconcile_context_bounds(self) -> "EmbeddingCompatibilityReport":
+        declared_ctx, model_ctx, effective_ctx = reconcile_context_window_bounds(
+            declared_context_window_tokens=self.declared_context_window_tokens,
+            model_context_window_tokens=self.model_context_window_tokens,
+            runtime_num_ctx_tokens=self.runtime_num_ctx_tokens,
+            configured_num_ctx_tokens=self.configured_num_ctx_tokens,
+            effective_context_window_tokens=self.effective_context_window_tokens,
+        )
+        self.declared_context_window_tokens = declared_ctx
+        self.model_context_window_tokens = model_ctx
+        self.effective_context_window_tokens = effective_ctx
+        return self
 
 
 class OllamaRuntimeStatusEnum(str, Enum):
@@ -557,11 +576,22 @@ async def probe_ollama_model_runtime_limits(
                     break
     parameters_raw = payload.get("parameters")
     if isinstance(parameters_raw, str):
-        match = _OLLAMA_NUM_CTX_RE.search(parameters_raw)
-        if match:
-            parsed_num_ctx = int(match.group(1))
-            if 1 <= parsed_num_ctx <= 1_000_000:
-                limits["runtime_num_ctx_tokens"] = parsed_num_ctx
+        parsed_num_ctx_values: List[int] = []
+        malformed_num_ctx = False
+        for line in parameters_raw.splitlines():
+            tokens = line.strip().split()
+            if not tokens or tokens[0].lower() != "num_ctx":
+                continue
+            if len(tokens) != 2 or not tokens[1].isdigit():
+                malformed_num_ctx = True
+                break
+            parsed_num_ctx = int(tokens[1])
+            if not (1 <= parsed_num_ctx <= 1_000_000):
+                malformed_num_ctx = True
+                break
+            parsed_num_ctx_values.append(parsed_num_ctx)
+        if not malformed_num_ctx and parsed_num_ctx_values and len(set(parsed_num_ctx_values)) == 1:
+            limits["runtime_num_ctx_tokens"] = parsed_num_ctx_values[0]
     return limits
 
 
@@ -709,6 +739,7 @@ class LocalOllamaEmbeddingAdapter:
                 "LLM_BASE_URL": self._base_url,
                 "KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS": eff_timeout,
                 "KNOWLEDGE_OLLAMA_API_MODE": self._api_mode,
+                "KNOWLEDGE_OLLAMA_NUM_CTX": self._configured_num_ctx_tokens,
             },
         )()
         return await verify_embedding_lifecycle(
@@ -939,6 +970,7 @@ async def verify_embedding_lifecycle(
     probe_inference: bool = False,
     probe_text: str = "autosoc embedding dimension verification",
     timeout_seconds: Optional[float] = None,
+    pre_checked_runtime: Optional[OllamaRuntimeReport] = None,
 ) -> EmbeddingCompatibilityReport:
     """
     Validate embedding provider readiness, runtime model presence (`/api/tags`),
@@ -1039,10 +1071,14 @@ async def verify_embedding_lifecycle(
         )
 
     model_in_runtime: Optional[bool] = None
-    if provider == "local_ollama" and check_runtime_tags:
-        runtime = await probe_ollama_runtime(
-            settings_obj=cfg,
-            timeout_seconds=timeout_seconds,
+    if provider == "local_ollama" and (check_runtime_tags or pre_checked_runtime is not None):
+        runtime = (
+            pre_checked_runtime
+            if pre_checked_runtime is not None
+            else await probe_ollama_runtime(
+                settings_obj=cfg,
+                timeout_seconds=timeout_seconds,
+            )
         )
         if runtime.runtime_status == OllamaRuntimeStatusEnum.TIMEOUT:
             return EmbeddingCompatibilityReport(
@@ -1151,6 +1187,9 @@ async def verify_embedding_lifecycle(
             documented_reference_dimension=doc_ref_dim,
             model_available_in_runtime=model_in_runtime,
             verified_via_live_probe=True,
+            declared_context_window_tokens=declared_ctx,
+            runtime_num_ctx_tokens=runtime_num_ctx,
+            configured_num_ctx_tokens=configured_num_ctx,
             message=sanitize_embedding_text(str(exc))[:256],
         )
     except EmbeddingModelUnavailableError as exc:

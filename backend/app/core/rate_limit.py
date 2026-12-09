@@ -9,8 +9,9 @@ Also houses the staged `AUTH_ENFORCE_EVENT_ROUTES` dependencies for `/api/v1/eve
 
 from __future__ import annotations
 
+import ipaddress
 import re
-from typing import Any, Callable, Optional
+from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 
 from fastapi import Depends, Header, HTTPException, Request, status
 
@@ -29,6 +30,7 @@ from app.auth.rbac import (
     require_roles,
 )
 from app.core.config import settings
+from app.events.validation import has_unsafe_control_chars
 from app.services.redis_client import redis_service
 
 
@@ -37,11 +39,178 @@ def get_rate_limit_redis_service() -> Any:
     return redis_service
 
 
+_ZONE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+_MAX_FORWARDED_HEADER_LEN = 2048
+_MAX_FORWARDED_HOPS = 16
+
+
+def _normalize_client_ip(raw_value: Optional[str]) -> Optional[str]:
+    """
+    Canonicalize an IPv4/IPv6 peer or forwarded address (handling optional ports,
+    brackets, zone suffixes, uncompressed IPv6, and ::ffff: IPv4-mapped forms)
+    so alternate IP representations collapse to one identical rate-limit key.
+    """
+    if not isinstance(raw_value, str):
+        return None
+    cleaned = raw_value.strip()
+    if not cleaned or len(cleaned) > 128 or has_unsafe_control_chars(cleaned):
+        return None
+    if any(ch.isspace() for ch in cleaned):
+        return None
+
+    candidate = cleaned
+    if candidate.startswith("["):
+        end_idx = candidate.find("]")
+        if end_idx <= 1:
+            return None
+        addr_part = candidate[1:end_idx]
+        remainder = candidate[end_idx + 1 :]
+        if remainder:
+            if not remainder.startswith(":") or not remainder[1:].isdigit():
+                return None
+            port_num = int(remainder[1:])
+            if port_num < 1 or port_num > 65535:
+                return None
+        candidate = addr_part
+    elif candidate.count(":") == 1 and "." in candidate:
+        host_part, port_part = candidate.rsplit(":", 1)
+        if not port_part.isdigit():
+            return None
+        port_num = int(port_part)
+        if port_num < 1 or port_num > 65535:
+            return None
+        candidate = host_part
+
+    if "%" in candidate:
+        addr_part, zone_part = candidate.split("%", 1)
+        if not zone_part or not _ZONE_ID_RE.fullmatch(zone_part):
+            return None
+        candidate = addr_part
+
+    try:
+        ip_obj = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return str(ip_obj)
+
+
+def _parse_trusted_proxy_networks(
+    raw_cidrs: Optional[str],
+) -> Tuple[Union[ipaddress.IPv4Network, ipaddress.IPv6Network], ...]:
+    if not isinstance(raw_cidrs, str) or not raw_cidrs.strip():
+        return ()
+    if has_unsafe_control_chars(raw_cidrs):
+        return ()
+    nets: List[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]] = []
+    for raw_entry in raw_cidrs.split(","):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            continue
+        if (
+            isinstance(net, ipaddress.IPv6Network)
+            and net.prefixlen == 128
+            and net.network_address.ipv4_mapped is not None
+        ):
+            net = ipaddress.IPv4Network((net.network_address.ipv4_mapped, 32))
+        nets.append(net)
+    return tuple(nets)
+
+
+def _is_trusted_proxy_ip(
+    norm_ip: Optional[str],
+    trusted_nets: Sequence[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]],
+) -> bool:
+    if not norm_ip or not trusted_nets:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(norm_ip)
+    except ValueError:
+        return False
+    return any(ip_obj.version == net.version and ip_obj in net for net in trusted_nets)
+
+
+def _extract_trusted_forwarded_client_ip(
+    request: Request,
+    trusted_nets: Sequence[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]],
+) -> Optional[str]:
+    """
+    Walk right-to-left across X-Forwarded-For (or validated X-Real-IP / Forwarded)
+    ONLY when direct peer belongs to `trusted_nets`. Fails closed on malformed hops.
+    """
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return None
+
+    xff = headers.get("x-forwarded-for")
+    if isinstance(xff, str) and xff.strip():
+        if len(xff) > _MAX_FORWARDED_HEADER_LEN or has_unsafe_control_chars(xff):
+            return None
+        parts = [seg.strip() for seg in xff.split(",")]
+        if len(parts) > _MAX_FORWARDED_HOPS:
+            return None
+        for raw_hop in reversed(parts):
+            norm_hop = _normalize_client_ip(raw_hop)
+            if norm_hop is None:
+                return None
+            if _is_trusted_proxy_ip(norm_hop, trusted_nets):
+                continue
+            return norm_hop
+        return None
+
+    x_real = headers.get("x-real-ip")
+    if isinstance(x_real, str) and x_real.strip():
+        if len(x_real) > 128 or has_unsafe_control_chars(x_real):
+            return None
+        return _normalize_client_ip(x_real)
+
+    fwd = headers.get("forwarded")
+    if isinstance(fwd, str) and fwd.strip():
+        if len(fwd) > _MAX_FORWARDED_HEADER_LEN or has_unsafe_control_chars(fwd):
+            return None
+        for_hops: List[str] = []
+        for entry in fwd.split(","):
+            for param in entry.split(";"):
+                kv = param.strip().split("=", 1)
+                if len(kv) == 2 and kv[0].strip().lower() == "for":
+                    val = kv[1].strip().strip('"')
+                    for_hops.append(val)
+        if not for_hops or len(for_hops) > _MAX_FORWARDED_HOPS:
+            return None
+        for raw_hop in reversed(for_hops):
+            norm_hop = _normalize_client_ip(raw_hop)
+            if norm_hop is None:
+                return None
+            if _is_trusted_proxy_ip(norm_hop, trusted_nets):
+                continue
+            return norm_hop
+    return None
+
+
 def _extract_client_scope_ip(request: Request) -> str:
     client = getattr(request, "client", None)
     host = getattr(client, "host", None) if client is not None else None
-    if isinstance(host, str) and host.strip():
-        return host.strip()[:64]
+    norm_peer = _normalize_client_ip(host)
+
+    if bool(getattr(settings, "RATE_LIMIT_TRUST_PROXY_HEADERS", False)) and norm_peer is not None:
+        trusted_nets = _parse_trusted_proxy_networks(
+            getattr(settings, "RATE_LIMIT_TRUSTED_PROXY_CIDRS", "")
+        )
+        if trusted_nets and _is_trusted_proxy_ip(norm_peer, trusted_nets):
+            forwarded_ip = _extract_trusted_forwarded_client_ip(request, trusted_nets)
+            if forwarded_ip is not None:
+                return forwarded_ip
+
+    if norm_peer is not None:
+        return norm_peer
+    if isinstance(host, str) and host.strip() and not has_unsafe_control_chars(host):
+        return host.strip().lower()[:64]
     return "unknown"
 
 

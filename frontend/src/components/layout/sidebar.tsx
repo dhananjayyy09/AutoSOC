@@ -102,6 +102,11 @@ export function Sidebar({ className, onNavigate }: SidebarProps) {
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-medium text-foreground">{displayName}</span>
               <span className="text-xs capitalize">{roleLabel}</span>
+              {user?.tenant_id && (
+                <span className="truncate font-mono text-[10px] text-muted-foreground">
+                  tenant: {user.tenant_id}
+                </span>
+              )}
             </div>
             {user?.role === "read_only" && (
               <Badge variant="outline" className="text-[10px]">

@@ -503,6 +503,8 @@ class Settings(BaseSettings):
     WEEK7_RATE_LIMIT_ENABLED: bool = True
     WEEK7_RATE_LIMIT_PER_MINUTE: int = Field(default=1000, ge=1, le=100_000)
     WEEK7_AUTH_RATE_LIMIT_PER_MINUTE: int = Field(default=10, ge=1, le=1000)
+    RATE_LIMIT_TRUST_PROXY_HEADERS: bool = False
+    RATE_LIMIT_TRUSTED_PROXY_CIDRS: str = ""
     AUTH_ENFORCE_EVENT_ROUTES: bool = False
     WEEK7_ALERT_ORCHESTRATION_ENABLED: bool = False
 
@@ -697,6 +699,7 @@ class Settings(BaseSettings):
     @field_validator(
         "ALERT_ALLOW_UNKNOWN_HOST_SENTINEL",
         "WEEK7_RATE_LIMIT_ENABLED",
+        "RATE_LIMIT_TRUST_PROXY_HEADERS",
         "AUTH_ENFORCE_EVENT_ROUTES",
         "WEEK7_ALERT_ORCHESTRATION_ENABLED",
         mode="before",
@@ -712,6 +715,34 @@ class Settings(BaseSettings):
             if lowered == "false":
                 return False
         raise ValueError("Week 7 boolean setting must be true or false")
+
+    @field_validator("RATE_LIMIT_TRUSTED_PROXY_CIDRS", mode="before")
+    @classmethod
+    def _validate_trusted_proxy_cidrs(cls, value: object) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("RATE_LIMIT_TRUSTED_PROXY_CIDRS must be a comma-separated string")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("RATE_LIMIT_TRUSTED_PROXY_CIDRS must not contain control characters")
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        canonical: List[str] = []
+        for raw_entry in cleaned.split(","):
+            entry = raw_entry.strip()
+            if not entry:
+                raise ValueError("RATE_LIMIT_TRUSTED_PROXY_CIDRS must not contain empty CIDR entries")
+            try:
+                net = ipaddress.ip_network(entry, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"Invalid trusted proxy IP/CIDR entry: {entry!r}") from exc
+            if isinstance(net, ipaddress.IPv6Network) and net.prefixlen == 128 and net.network_address.ipv4_mapped is not None:
+                net = ipaddress.IPv4Network((net.network_address.ipv4_mapped, 32))
+            norm_str = str(net)
+            if norm_str not in canonical:
+                canonical.append(norm_str)
+        return ",".join(canonical)
 
     @field_validator("INCIDENT_GROUPING_ANCHOR_POLICY")
     @classmethod

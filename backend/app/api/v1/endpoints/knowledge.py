@@ -11,6 +11,7 @@ Route-Mounting Gate:
 
 from __future__ import annotations
 
+import inspect
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import UUID
@@ -59,7 +60,7 @@ KNOWLEDGE_READ_ONLY_ROUTER_PREFIX = "/api/v1/knowledge"
 _COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
 _SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
 
-_ALLOWED_STATUS_QUERY_KEYS = frozenset({"collection_name"})
+_ALLOWED_STATUS_QUERY_KEYS = frozenset({"collection_name", "probe_live"})
 _ALLOWED_DOCUMENTS_QUERY_KEYS = frozenset(
     {
         "domain",
@@ -175,6 +176,7 @@ def build_unmounted_knowledge_router(
         if rejected is not None:
             return rejected
 
+        errors: List[Dict[str, str]] = []
         collection_val, err = parse_bounded_query_str(
             request.query_params.get("collection_name"),
             field="collection_name",
@@ -182,9 +184,24 @@ def build_unmounted_knowledge_router(
             normalizer=_normalize_collection_name,
         )
         if err:
-            return validation_errors_json_response(request, [err])
+            errors.append(err)
+        probe_live_val, probe_err = parse_strict_query_bool(
+            request.query_params.get("probe_live"),
+            field="probe_live",
+            default=False,
+        )
+        if probe_err:
+            errors.append(probe_err)
+        if errors:
+            return validation_errors_json_response(request, errors)
 
         try:
+            sig = inspect.signature(service.get_status_overview)
+            if probe_live_val and "probe_live" in sig.parameters:
+                return await service.get_status_overview(
+                    collection_name=collection_val,
+                    probe_live=True,
+                )
             return await service.get_status_overview(collection_name=collection_val)
         except Exception as exc:
             return map_service_exception_response(request, exc, context="knowledge.status")

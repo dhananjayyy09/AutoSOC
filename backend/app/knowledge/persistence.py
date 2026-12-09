@@ -63,6 +63,7 @@ from app.knowledge.contracts import (
     KnowledgeStorageTimeoutError,
     KnowledgeStorageUnavailableError,
     KnowledgeValidationError,
+    OllamaRuntimeDiagnosticsSummary,
     QdrantCollectionConfig,
     RAGMetadataFilter,
     RAGQueryRequest,
@@ -70,7 +71,13 @@ from app.knowledge.contracts import (
     RAGRetrievedChunk,
     validate_strict_tenant_id,
 )
-from app.knowledge.embeddings import inspect_embedding_compatibility
+from app.knowledge.embeddings import (
+    OllamaRuntimeReport,
+    OllamaRuntimeStatusEnum,
+    inspect_embedding_compatibility,
+    probe_ollama_runtime,
+    verify_embedding_lifecycle,
+)
 from app.knowledge.ingestion import KnowledgeIngestionService
 from app.knowledge.retrieval import RAGRetrievalService
 from app.knowledge.storage import QdrantKnowledgeStore
@@ -1546,6 +1553,7 @@ class ReadOnlyKnowledgeService:
         rag_enabled: Optional[bool] = None,
         settings: Optional[Settings] = None,
         tenant_id: Optional[str] = None,
+        probe_embedding_status: bool = False,
     ) -> None:
         self._settings = settings or Settings()
         try:
@@ -1573,6 +1581,7 @@ class ReadOnlyKnowledgeService:
             )
         self._repository = repository
         self._rag_enabled_override = rag_enabled
+        self._probe_embedding_status = bool(probe_embedding_status)
         self._in_memory_docs: Dict[str, KnowledgeDocumentReadDTO] = {}
 
     @property
@@ -1655,8 +1664,32 @@ class ReadOnlyKnowledgeService:
             chunks=chunks or [],
         )
 
+    @staticmethod
+    def _build_ollama_runtime_summary(
+        runtime: OllamaRuntimeReport, *, checked_at: Optional[str] = None
+    ) -> OllamaRuntimeDiagnosticsSummary:
+        error_code: Optional[str] = None
+        if runtime.runtime_status != OllamaRuntimeStatusEnum.REACHABLE:
+            error_code = runtime.runtime_status.value
+        elif runtime.configured_model_available is False and runtime.configured_model:
+            error_code = "embedding_model_unavailable"
+        return OllamaRuntimeDiagnosticsSummary(
+            status=runtime.runtime_status.value,
+            reachable=runtime.reachable,
+            configured_model=runtime.configured_model or None,
+            available_models=list(runtime.available_models)[:32],
+            model_present=runtime.configured_model_available,
+            checked_at=checked_at,
+            error_code=error_code,
+            message=runtime.message[:256] if runtime.message else None,
+            verified_via_live_probe=bool(runtime.reachable),
+        )
+
     async def get_status_overview(
-        self, *, collection_name: Optional[str] = None
+        self,
+        *,
+        collection_name: Optional[str] = None,
+        probe_live: Optional[bool] = None,
     ) -> KnowledgeCollectionsOverview:
         target_collection = collection_name or self._settings.KNOWLEDGE_QDRANT_COLLECTION
         if not _COLLECTION_NAME_RE.fullmatch(target_collection.strip().lower()):
@@ -1667,16 +1700,50 @@ class ReadOnlyKnowledgeService:
             vector_size=self._settings.KNOWLEDGE_EMBEDDING_DIMENSION,
             collection_version=self._settings.KNOWLEDGE_COLLECTION_VERSION,
         )
-        compat = await inspect_embedding_compatibility(
-            settings_obj=self._settings, probe_live=False
+        should_probe = self._probe_embedding_status if probe_live is None else bool(probe_live)
+        provider_cfg = str(
+            getattr(self._settings, "KNOWLEDGE_EMBEDDING_PROVIDER", "unconfigured") or "unconfigured"
+        ).strip().lower()
+        effective_settings = (
+            self._settings
+            if self._rag_enabled_override is None
+            or bool(getattr(self._settings, "KNOWLEDGE_RAG_ENABLED", False)) == self.rag_enabled
+            else self._settings.model_copy(update={"KNOWLEDGE_RAG_ENABLED": self.rag_enabled})
         )
+        runtime_report: Optional[OllamaRuntimeReport] = None
+        if should_probe and self.rag_enabled and provider_cfg != "unconfigured":
+            if provider_cfg == "local_ollama":
+                runtime_report = await probe_ollama_runtime(settings_obj=effective_settings)
+                compat = await verify_embedding_lifecycle(
+                    settings_obj=effective_settings,
+                    collection_config=config,
+                    check_runtime_tags=True,
+                    probe_inference=True,
+                    pre_checked_runtime=runtime_report,
+                )
+            else:
+                compat = await verify_embedding_lifecycle(
+                    settings_obj=effective_settings,
+                    collection_config=config,
+                    check_runtime_tags=False,
+                    probe_inference=True,
+                )
+        else:
+            compat = await inspect_embedding_compatibility(
+                settings_obj=effective_settings, probe_live=False
+            )
         overview = await self._qdrant_store.list_knowledge_collections(
             expected_configs=(config,),
-            settings_obj=self._settings,
+            settings_obj=effective_settings,
             enabled=self.rag_enabled,
         )
         from app.knowledge.contracts import EmbeddingCompatibilityDiagnosticsSummary
 
+        declared_ctx = getattr(compat, "declared_context_window_tokens", None)
+        model_ctx = getattr(compat, "model_context_window_tokens", None)
+        runtime_ctx = getattr(compat, "runtime_num_ctx_tokens", None)
+        configured_ctx = getattr(compat, "configured_num_ctx_tokens", None)
+        effective_ctx = getattr(compat, "effective_context_window_tokens", None)
         compat_summary = EmbeddingCompatibilityDiagnosticsSummary(
             status=compat.status.value,
             provider=compat.provider_id or overview.embedding_provider,
@@ -1696,9 +1763,11 @@ class ReadOnlyKnowledgeService:
             message=compat.message[:256] if compat.message else None,
             checked_at=getattr(compat, "checked_at", None) or overview.checked_at,
             verified_via_live_probe=compat.verified_via_live_probe,
-            declared_context_window_tokens=getattr(compat, "declared_context_window_tokens", None),
-            runtime_num_ctx_tokens=getattr(compat, "runtime_num_ctx_tokens", None),
-            configured_num_ctx_tokens=getattr(compat, "configured_num_ctx_tokens", None),
+            declared_context_window_tokens=declared_ctx,
+            model_context_window_tokens=model_ctx if model_ctx is not None else declared_ctx,
+            runtime_num_ctx_tokens=runtime_ctx,
+            configured_num_ctx_tokens=configured_ctx,
+            effective_context_window_tokens=effective_ctx,
         )
         overview_updates: Dict[str, Any] = {
             "embedding_model": compat.model_name or None,
@@ -1708,6 +1777,10 @@ class ReadOnlyKnowledgeService:
             "verified_via_live_probe": compat.verified_via_live_probe,
             "embedding_compatibility": compat_summary,
         }
+        if runtime_report is not None:
+            overview_updates["ollama_runtime"] = self._build_ollama_runtime_summary(
+                runtime_report, checked_at=overview.checked_at
+            )
         if compat.provider_id and not overview.embedding_provider:
             overview_updates["embedding_provider"] = compat.provider_id
         return overview.model_copy(update=overview_updates)

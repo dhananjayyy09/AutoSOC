@@ -8145,6 +8145,20 @@ function normalizeOllamaRuntimeDiagnostics(
   };
 }
 
+function parseOptionalContextTokenLimit(
+  raw: Record<string, unknown>,
+  field: string
+): { value: number | null; invalid: boolean } {
+  if (!(field in raw) || raw[field] === undefined || raw[field] === null) {
+    return { value: null, invalid: false };
+  }
+  const parsed = parseStrictBoundedIntField(raw[field], 1, 1_000_000);
+  if (parsed === null) {
+    return { value: null, invalid: true };
+  }
+  return { value: parsed, invalid: false };
+}
+
 function normalizeEmbeddingCompatibilityDiagnostics(
   raw: unknown
 ): EmbeddingCompatibilityDiagnosticsRecord | null {
@@ -8169,6 +8183,47 @@ function normalizeEmbeddingCompatibilityDiagnostics(
     rawObserved !== undefined && rawObserved !== null
       ? parseStrictBoundedIntField(rawObserved, 1, 4096)
       : actualDim;
+
+  const declaredCtx = parseOptionalContextTokenLimit(raw, "declared_context_window_tokens");
+  const modelCtx = parseOptionalContextTokenLimit(raw, "model_context_window_tokens");
+  const runtimeCtx = parseOptionalContextTokenLimit(raw, "runtime_num_ctx_tokens");
+  const configuredCtx = parseOptionalContextTokenLimit(raw, "configured_num_ctx_tokens");
+  const explicitEffectiveCtx = parseOptionalContextTokenLimit(raw, "effective_context_window_tokens");
+
+  const declaredModelConflict =
+    declaredCtx.value !== null &&
+    modelCtx.value !== null &&
+    declaredCtx.value !== modelCtx.value;
+  const resolvedDeclaredCtx = declaredModelConflict ? null : (declaredCtx.value ?? modelCtx.value);
+  const activeRuntimeCtx = configuredCtx.value ?? runtimeCtx.value;
+  const effectiveWithoutBothBounds =
+    explicitEffectiveCtx.value !== null &&
+    (resolvedDeclaredCtx === null || activeRuntimeCtx === null);
+  const effectiveExceedsBounds =
+    explicitEffectiveCtx.value !== null &&
+    resolvedDeclaredCtx !== null &&
+    activeRuntimeCtx !== null &&
+    explicitEffectiveCtx.value > Math.min(resolvedDeclaredCtx, activeRuntimeCtx);
+
+  let resolvedEffectiveCtx: number | null = null;
+  if (!declaredModelConflict && !effectiveWithoutBothBounds && !effectiveExceedsBounds) {
+    if (explicitEffectiveCtx.value !== null) {
+      resolvedEffectiveCtx = explicitEffectiveCtx.value;
+    } else if (resolvedDeclaredCtx !== null && activeRuntimeCtx !== null) {
+      resolvedEffectiveCtx = Math.min(resolvedDeclaredCtx, activeRuntimeCtx);
+    }
+  }
+
+  const malformedContextTelemetry =
+    declaredCtx.invalid ||
+    modelCtx.invalid ||
+    runtimeCtx.invalid ||
+    configuredCtx.invalid ||
+    explicitEffectiveCtx.invalid ||
+    declaredModelConflict ||
+    effectiveWithoutBothBounds ||
+    effectiveExceedsBounds;
+
   return {
     status: sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase() ?? null,
     provider: sanitizeSafeIdentifierField(raw.provider, 64) ?? null,
@@ -8181,6 +8236,12 @@ function normalizeEmbeddingCompatibilityDiagnostics(
     message: sanitizeSafeDisplayText(raw.message, 256),
     checked_at: checkedTs.value,
     verified_via_live_probe: verifiedCheck.value,
+    declared_context_window_tokens: resolvedDeclaredCtx,
+    model_context_window_tokens: modelCtx.value,
+    runtime_num_ctx_tokens: runtimeCtx.value,
+    configured_num_ctx_tokens: configuredCtx.value,
+    effective_context_window_tokens: resolvedEffectiveCtx,
+    ...(malformedContextTelemetry ? { malformed_context_telemetry: true } : {}),
   };
 }
 
