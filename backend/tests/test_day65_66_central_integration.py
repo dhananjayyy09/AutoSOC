@@ -389,8 +389,15 @@ def test_day65_66_central_live_ollama_qdrant_and_http_retrieve_round_trip() -> N
                 # GET /retrieve rejected with 405 Method Not Allowed
                 assert client.get("/api/v1/knowledge/retrieve").status_code == 405
 
-                # Unmounted Phase 3/4 endpoints remain strictly 404
-                assert client.post("/api/v1/auth/login", json={}).status_code == 404
+                # Unconfigured /api/v1/auth/login fails closed with 503; unmounted correlation remains 404
+                assert client.post("/api/v1/auth/login", json={}).status_code == 422
+                assert (
+                    client.post(
+                        "/api/v1/auth/login",
+                        json={"username": "op", "password": "pw"},
+                    ).status_code
+                    == 503
+                )
                 assert (
                     client.post("/api/v1/threat-intelligence/correlation", json={}).status_code == 404
                 )
@@ -416,8 +423,8 @@ def test_day65_66_central_governance_and_phase3_boundary_invariants() -> None:
     assert sql_files[-1].name.startswith("012_")
 
     paths = set(app_main.app.openapi()["paths"].keys())
-    assert len(paths) == 40
-    assert "/api/v1/auth/login" not in paths
+    assert len(paths) == 44
+    assert "/api/v1/auth/login" in paths
     assert "/api/v1/threat-intelligence/correlation" not in paths
 
     mitre_kb = MitreAttackKnowledgeBase()

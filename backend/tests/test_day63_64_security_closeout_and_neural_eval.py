@@ -268,8 +268,9 @@ def test_day63_mounted_security_audit_and_governance_freeze() -> None:
             assert llm_ep not in p3_text, f"Prohibited LLM endpoint {llm_ep!r} in {p3_file}"
 
     paths = set(app_main.app.openapi()["paths"].keys())
-    assert len(paths) == 40
-    assert "/api/v1/auth/login" not in paths
+    assert len(paths) == 44
+    assert "/api/v1/auth/login" in paths
+    assert "/api/v1/threat-intelligence/correlation" not in paths
 
     client = TestClient(app_main.app)
     expected_unauth = [

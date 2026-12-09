@@ -1696,6 +1696,9 @@ class ReadOnlyKnowledgeService:
             message=compat.message[:256] if compat.message else None,
             checked_at=getattr(compat, "checked_at", None) or overview.checked_at,
             verified_via_live_probe=compat.verified_via_live_probe,
+            declared_context_window_tokens=getattr(compat, "declared_context_window_tokens", None),
+            runtime_num_ctx_tokens=getattr(compat, "runtime_num_ctx_tokens", None),
+            configured_num_ctx_tokens=getattr(compat, "configured_num_ctx_tokens", None),
         )
         overview_updates: Dict[str, Any] = {
             "embedding_model": compat.model_name or None,

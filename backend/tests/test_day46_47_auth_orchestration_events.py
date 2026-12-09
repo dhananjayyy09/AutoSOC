@@ -226,7 +226,12 @@ def test_day46_config_defaults_and_unmounted_production_routes() -> None:
             Settings(_env_file=None, **bad)
 
     mounted = {getattr(r, "path", "") for r in autosoc_main.app.routes}
-    assert not any(p.startswith("/api/v1/auth") for p in mounted)
+    assert {
+        "/api/v1/auth/login",
+        "/api/v1/auth/refresh",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/me",
+    }.issubset(mounted)
     assert not any(p == "/api/v1/incidents/{incident_id}/status" for p in mounted)
 
     # Check Migration 013 schema design contract remains non-executed and complete

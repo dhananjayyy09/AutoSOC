@@ -354,6 +354,7 @@ export class ApiError extends Error {
 // In-memory Auth Token Carrier (Never persisted in localStorage / logs / URLs)
 // ---------------------------------------------------------------------------
 let inMemoryAuthAccessToken: string | null = null;
+let inMemoryAuthExpiresAtMs: number | null = null;
 
 export interface UnauthorizedResponseEvent {
   hadAccessToken: boolean;
@@ -389,9 +390,13 @@ function notifyUnauthorizedSessionListeners(
   }
 }
 
-export function setAuthAccessToken(token: string | null | undefined): void {
+export function setAuthAccessToken(
+  token: string | null | undefined,
+  expiresInSeconds?: number | null
+): void {
   if (token === null || token === undefined) {
     inMemoryAuthAccessToken = null;
+    inMemoryAuthExpiresAtMs = null;
     return;
   }
   if (typeof token !== "string") {
@@ -402,14 +407,57 @@ export function setAuthAccessToken(token: string | null | undefined): void {
     throw new Error("Invalid access token format");
   }
   inMemoryAuthAccessToken = trimmed;
+  if (
+    typeof expiresInSeconds === "number" &&
+    Number.isFinite(expiresInSeconds) &&
+    Number.isInteger(expiresInSeconds) &&
+    expiresInSeconds >= 1 &&
+    expiresInSeconds <= 86_400
+  ) {
+    inMemoryAuthExpiresAtMs = Date.now() + expiresInSeconds * 1000;
+  } else {
+    inMemoryAuthExpiresAtMs = null;
+  }
 }
 
 export function clearAuthAccessToken(): void {
   inMemoryAuthAccessToken = null;
+  inMemoryAuthExpiresAtMs = null;
+}
+
+/**
+ * Atomically clears the in-memory Bearer token for all future requests while
+ * returning the prior token solely so `POST /api/v1/auth/logout` can revoke its JTI.
+ */
+export function consumeAuthAccessTokenForLogout(): string | null {
+  const token = inMemoryAuthAccessToken;
+  inMemoryAuthAccessToken = null;
+  inMemoryAuthExpiresAtMs = null;
+  return token;
 }
 
 export function hasAuthAccessToken(): boolean {
+  if (
+    inMemoryAuthAccessToken !== null &&
+    inMemoryAuthExpiresAtMs !== null &&
+    Date.now() >= inMemoryAuthExpiresAtMs
+  ) {
+    clearAuthAccessToken();
+    return false;
+  }
   return inMemoryAuthAccessToken !== null;
+}
+
+export function getAuthAccessTokenExpiresAtMs(): number | null {
+  return inMemoryAuthExpiresAtMs;
+}
+
+export function isAuthAccessTokenExpired(): boolean {
+  return (
+    inMemoryAuthAccessToken !== null &&
+    inMemoryAuthExpiresAtMs !== null &&
+    Date.now() >= inMemoryAuthExpiresAtMs
+  );
 }
 
 /**
@@ -463,6 +511,24 @@ export class ApiClient {
     const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
     if (typeof timeoutId === "object" && typeof (timeoutId as unknown as { unref?: () => void }).unref === "function") {
       (timeoutId as unknown as { unref: () => void }).unref();
+    }
+
+    if (
+      !normalizedEndpoint.startsWith("/api/v1/auth/login") &&
+      inMemoryAuthAccessToken !== null &&
+      inMemoryAuthExpiresAtMs !== null &&
+      Date.now() >= inMemoryAuthExpiresAtMs
+    ) {
+      clearTimeout(timeoutId);
+      clearAuthAccessToken();
+      notifyUnauthorizedSessionListeners(true, normalizedEndpoint);
+      throw new ApiError(
+        401,
+        "Unauthorized",
+        { detail: "Session token expired locally before dispatch." },
+        undefined,
+        inferApiErrorContext(normalizedEndpoint, options.method)
+      );
     }
 
     const mergedHeaders: Record<string, string> = {
@@ -4917,11 +4983,16 @@ export function normalizeProvisionalAuthUser(raw: unknown): AuthUser | null {
     raw.email === undefined || raw.email === null
       ? null
       : sanitizeSafeDisplayText(raw.email, 255);
+  const tenantId =
+    raw.tenant_id === undefined || raw.tenant_id === null
+      ? null
+      : sanitizeSafeDisplayText(raw.tenant_id, 64);
   return {
     user_id: userId,
     ...(raw.username !== undefined ? { username } : {}),
     ...(raw.email !== undefined ? { email } : {}),
     role: rawRole as AuthRole,
+    ...(raw.tenant_id !== undefined ? { tenant_id: tenantId } : {}),
     ...(typeof raw.is_active === "boolean" ? { is_active: raw.is_active } : {}),
   };
 }
@@ -5571,21 +5642,67 @@ export const loginOperatorProvisional = async (
   if (!isPlainJsonObject(res)) {
     throw new Error("Malformed response from login endpoint");
   }
-  const token =
-    typeof res.access_token === "string" && res.access_token.trim()
-      ? res.access_token.trim()
-      : null;
-  if (token) {
-    setAuthAccessToken(token);
+
+  let token: string | null = null;
+  if (res.access_token !== undefined && res.access_token !== null) {
+    if (typeof res.access_token !== "string") {
+      throw new Error("Malformed access token from login endpoint");
+    }
+    const trimmedToken = res.access_token.trim();
+    if (
+      !trimmedToken ||
+      UNSAFE_CONTROL_CHAR_RE.test(trimmedToken) ||
+      /\s/.test(trimmedToken) ||
+      trimmedToken.length > 4096
+    ) {
+      throw new Error("Malformed access token from login endpoint");
+    }
+    token = trimmedToken;
   }
-  const user = res.user !== undefined && res.user !== null ? normalizeProvisionalAuthUser(res.user) : null;
+
+  let tokenType: string | null = null;
+  if (res.token_type !== undefined && res.token_type !== null) {
+    if (
+      typeof res.token_type !== "string" ||
+      !res.token_type.trim() ||
+      UNSAFE_CONTROL_CHAR_RE.test(res.token_type)
+    ) {
+      throw new Error("Malformed token type from login endpoint");
+    }
+    tokenType = sanitizeSafeDisplayText(res.token_type, 32);
+  }
+
+  let expiresIn: number | null = null;
+  if (res.expires_in !== undefined && res.expires_in !== null) {
+    expiresIn = asOptionalIntInRange(res.expires_in, 1, 86_400) ?? null;
+    if (expiresIn === null) {
+      throw new Error("Malformed token expiration from login endpoint");
+    }
+  }
+
+  const user =
+    res.user !== undefined && res.user !== null ? normalizeProvisionalAuthUser(res.user) : null;
   if (res.user !== undefined && res.user !== null && !user) {
     throw new Error("Malformed user identity from login endpoint");
   }
+
+  let refreshExpiresIn: number | null = null;
+  if (res.refresh_expires_in !== undefined && res.refresh_expires_in !== null) {
+    refreshExpiresIn = asOptionalIntInRange(res.refresh_expires_in, 1, 604_800) ?? null;
+  }
+
+  if (!token && !user) {
+    throw new Error("Malformed response from login endpoint");
+  }
+
+  if (token) {
+    setAuthAccessToken(token, expiresIn);
+  }
   return {
     access_token: token,
-    token_type: typeof res.token_type === "string" ? sanitizeSafeDisplayText(res.token_type, 32) : null,
-    expires_in: asOptionalIntInRange(res.expires_in, 1, 86_400) ?? null,
+    token_type: tokenType,
+    expires_in: expiresIn,
+    ...(refreshExpiresIn !== null ? { refresh_expires_in: refreshExpiresIn } : {}),
     user,
   };
 };
@@ -5614,10 +5731,21 @@ export const fetchCurrentUserProvisional = async (
  * @provisional Backend `app/auth/` routes not yet mounted.
  */
 export const logoutOperatorProvisional = async (
-  options: ProvisionalRequestOptions = {}
+  options: ProvisionalRequestOptions & { accessTokenOverride?: string | null } = {}
 ): Promise<void> => {
+  const tokenToRevoke =
+    options.accessTokenOverride !== undefined
+      ? options.accessTokenOverride
+      : consumeAuthAccessTokenForLogout();
   try {
-    await ApiClient.post(AUTH_LOGOUT_ENDPOINT, {}, { signal: options.signal });
+    await ApiClient.post(
+      AUTH_LOGOUT_ENDPOINT,
+      {},
+      {
+        signal: options.signal,
+        headers: tokenToRevoke ? { Authorization: `Bearer ${tokenToRevoke}` } : undefined,
+      }
+    );
   } finally {
     clearAuthAccessToken();
   }

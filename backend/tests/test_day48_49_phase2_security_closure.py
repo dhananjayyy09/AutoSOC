@@ -1049,9 +1049,9 @@ def test_day49_cross_dev_compatibility_rbac_audit_redaction_and_unmounted_routes
     app.dependency_overrides[get_rate_limit_redis_service] = lambda: redis_svc
 
     try:
-        # Unconfigured production fail-closed 401 check (ignores spoofed X-Role)
+        # Unconfigured production fail-closed check: /auth/login returns 503 and protected routes 401 (ignores spoofed X-Role)
         anon_client = TestClient(app)
-        assert anon_client.post("/api/v1/auth/login", json={"username": "x", "password": "y"}).status_code == 404
+        assert anon_client.post("/api/v1/auth/login", json={"username": "operator_x", "password": "secret_password"}).status_code == 503
         for ep in ("/api/v1/alerts", f"/api/v1/alerts/{alert_id}", "/api/v1/incidents", "/api/v1/stats/pipeline"):
             assert anon_client.get(ep, headers={"X-Role": "admin"}).status_code == 401
 

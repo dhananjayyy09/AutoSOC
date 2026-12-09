@@ -779,7 +779,7 @@ def test_day56_lifecycle_trust_qdrant_contracts_and_phase2_conservation() -> Non
     assert len(APPROVED_TI_SOURCE_INVENTORY) == 5
 
     paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(paths) == 40
+    assert len(paths) == 44
     approved_phase3_paths = {
         "/api/v1/threat-intelligence/sources",
         "/api/v1/threat-intelligence/iocs",
@@ -1187,7 +1187,7 @@ def test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze(
     migrations_dir = Path(__file__).resolve().parents[1] / "app" / "db" / "migrations"
     assert len(list(migrations_dir.glob("*.sql"))) == 12
     assert len(Base.metadata.tables) == 12
-    assert len(app_main.app.openapi().get("paths", {})) == 40
+    assert len(app_main.app.openapi().get("paths", {})) == 44
     s = Settings(_env_file=None)
     assert s.TI_ENABLED is False
     assert s.TI_FEED_INGESTION_ENABLED is False

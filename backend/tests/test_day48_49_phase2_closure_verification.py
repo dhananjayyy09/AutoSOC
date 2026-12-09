@@ -1072,10 +1072,10 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
 
     unconfigured_app = create_app()
     schema_paths = unconfigured_app.openapi().get("paths", {})
-    assert "/api/v1/auth/login" not in schema_paths
-    assert "/api/v1/auth/refresh" not in schema_paths
-    assert "/api/v1/auth/logout" not in schema_paths
-    assert "/api/v1/auth/me" not in schema_paths
+    assert "/api/v1/auth/login" in schema_paths
+    assert "/api/v1/auth/refresh" in schema_paths
+    assert "/api/v1/auth/logout" in schema_paths
+    assert "/api/v1/auth/me" in schema_paths
     incident_status_methods = schema_paths.get(
         "/api/v1/incidents/{incident_id}/status", {}
     )

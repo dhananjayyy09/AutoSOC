@@ -506,6 +506,17 @@ class Settings(BaseSettings):
     AUTH_ENFORCE_EVENT_ROUTES: bool = False
     WEEK7_ALERT_ORCHESTRATION_ENABLED: bool = False
 
+    # Phase 3 Approved Functional Login & JWT Authentication (Day 67-68 - fail-closed until configured)
+    AUTH_PROVIDER_MODE: str = "local_jwt_password"
+    AUTH_JWT_SECRET: Optional[SecretStr] = None
+    AUTH_JWT_ISSUER: str = Field(default="autosoc-api", min_length=1, max_length=128)
+    AUTH_JWT_AUDIENCE: str = Field(default="autosoc-operators", min_length=1, max_length=128)
+    AUTH_ACCESS_TOKEN_EXPIRE_SECONDS: int = Field(default=900, ge=60, le=86_400)
+    AUTH_REFRESH_TOKEN_EXPIRE_SECONDS: int = Field(default=28_800, ge=300, le=604_800)
+    AUTH_MAX_FAILED_LOGIN_ATTEMPTS: int = Field(default=5, ge=1, le=50)
+    AUTH_LOCKOUT_SECONDS: int = Field(default=300, ge=30, le=86_400)
+    AUTH_BOOTSTRAP_USERS_JSON: Optional[SecretStr] = None
+
     # Phase 3 Threat Intelligence Feeds & Knowledge / Qdrant RAG Foundation (Week 8 Day 50-51 - disabled by default)
     TI_FEED_INGESTION_ENABLED: bool = False
     TI_PERSISTENCE_ENABLED: bool = False
@@ -518,6 +529,7 @@ class Settings(BaseSettings):
     KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=120.0)
     KNOWLEDGE_EMBEDDING_BASE_URL: Optional[str] = None
     KNOWLEDGE_OLLAMA_API_MODE: str = "embed"
+    KNOWLEDGE_OLLAMA_NUM_CTX: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     KNOWLEDGE_QDRANT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0, le=60.0)
     KNOWLEDGE_MAX_DOCUMENT_BYTES: int = Field(default=262_144, ge=1024, le=1_048_576)
     KNOWLEDGE_CHUNK_SIZE_CHARS: int = Field(default=800, ge=100, le=4000)
@@ -633,6 +645,54 @@ class Settings(BaseSettings):
         if isinstance(value, (bool, float)):
             raise ValueError("Week 7 numeric setting must be an integer")
         return value
+
+    @field_validator("AUTH_PROVIDER_MODE")
+    @classmethod
+    def _validate_auth_provider_mode(cls, value: str) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized not in ("local_jwt_password", "external_oidc_jwks"):
+            raise ValueError(
+                "AUTH_PROVIDER_MODE must be 'local_jwt_password' or 'external_oidc_jwks'"
+            )
+        return normalized
+
+    @field_validator("AUTH_JWT_SECRET")
+    @classmethod
+    def _validate_auth_jwt_secret(cls, value: Optional[SecretStr]) -> Optional[SecretStr]:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        if not raw:
+            return None
+        if len(raw) < 32:
+            raise ValueError("AUTH_JWT_SECRET must be at least 32 characters when configured")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            raise ValueError("AUTH_JWT_SECRET must not contain control characters")
+        return SecretStr(raw)
+
+    @field_validator(
+        "AUTH_ACCESS_TOKEN_EXPIRE_SECONDS",
+        "AUTH_REFRESH_TOKEN_EXPIRE_SECONDS",
+        "AUTH_MAX_FAILED_LOGIN_ATTEMPTS",
+        "AUTH_LOCKOUT_SECONDS",
+        "KNOWLEDGE_OLLAMA_NUM_CTX",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_float_auth_and_ctx_ints(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, (bool, float)):
+            raise ValueError("Auth / context numeric setting must be an integer")
+        return value
+
+    @field_validator("AUTH_JWT_ISSUER", "AUTH_JWT_AUDIENCE")
+    @classmethod
+    def _validate_auth_claims_text(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("JWT issuer/audience must be non-blank without control characters")
+        return cleaned
 
     @field_validator(
         "ALERT_ALLOW_UNKNOWN_HOST_SENTINEL",

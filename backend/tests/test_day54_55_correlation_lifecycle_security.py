@@ -1225,7 +1225,7 @@ def test_day54_55_boundaries_flags_routes_and_migrations_unchanged() -> None:
     assert s.AUTH_ENFORCE_EVENT_ROUTES is False
 
     paths = set(app.openapi().get("paths", {}).keys())
-    assert len(paths) == 40
+    assert len(paths) == 44
     assert {
         "/api/v1/threat-intelligence/sources",
         "/api/v1/threat-intelligence/iocs",

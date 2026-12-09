@@ -876,7 +876,7 @@ def _build_isolated_day55_app(
 def test_day55_main_app_openapi_remains_unmounted_at_30_routes() -> None:
     """Phase 3 routers stay unmounted on main app (`app.openapi()` == 30 routes, no threat-intel)."""
     paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(paths) == 40
+    assert len(paths) == 44
     assert {
         "/api/v1/threat-intelligence/sources",
         "/api/v1/threat-intelligence/iocs",

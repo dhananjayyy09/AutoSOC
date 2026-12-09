@@ -851,4 +851,4 @@ def test_day65_66_chunk_context_dto_contract_and_live_ollama_metadata() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     sql_files = sorted((repo_root / "backend" / "app" / "db" / "migrations").glob("*.sql"))
     assert len(sql_files) == 12
-    assert len(app_main.app.openapi()["paths"]) == 40
+    assert len(app_main.app.openapi()["paths"]) == 44

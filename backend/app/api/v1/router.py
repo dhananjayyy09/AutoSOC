@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 from app.api.v1.endpoints import (
     alerts,
+    auth,
     detections,
     events,
     incidents,
@@ -14,6 +15,7 @@ from app.api.v1.endpoints import (
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(system.router, prefix="/system", tags=["System"])
+api_v1_router.include_router(auth.router, prefix="/auth", tags=["Authentication"])
 api_v1_router.include_router(events.router, prefix="/events", tags=["Events"])
 api_v1_router.include_router(detections.router, prefix="/detections", tags=["Detections"])
 api_v1_router.include_router(alerts.router, prefix="/alerts", tags=["Alerts"])

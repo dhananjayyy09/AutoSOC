@@ -465,7 +465,7 @@ def test_l05_l17_l18_mounted_adversarial_isolation_pagination_and_live_redis_rl(
     and real Redis rate-limiting when localhost Redis is running.
     """
     openapi_paths = set(app_main.app.openapi().get("paths", {}).keys())
-    assert len(openapi_paths) == 40
+    assert len(openapi_paths) == 44
 
     repo = InMemoryKnowledgePersistenceRepository()
     alpha_ids: List[str] = []

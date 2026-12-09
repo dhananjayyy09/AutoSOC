@@ -14,23 +14,15 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { HealthCheck } from "@/components/health-check"
-import { AuthProvider, useAuth } from "@/features/auth"
+import { AuthProvider, sanitizeSafeAuthRedirectPath, useAuth } from "@/features/auth"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import { ApiError, hasUnsafeControlChars } from "@/lib/api"
-
-function sanitizeSafeNextPath(raw: string | null | undefined): string {
-  const trimmed = typeof raw === "string" ? raw.trim() : ""
-  if (!trimmed || !trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
-    return "/dashboard"
-  }
-  return trimmed
-}
 
 function LoginFormContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const nextTarget = sanitizeSafeNextPath(searchParams?.get("next"))
-  const { user, status: authStatus, error: authError, login } = useAuth()
+  const nextTarget = sanitizeSafeAuthRedirectPath(searchParams?.get("next"))
+  const { user, status: authStatus, error: authError, login, logout } = useAuth()
 
   const [identifier, setIdentifier] = React.useState("")
   const [password, setPassword] = React.useState("")
@@ -41,10 +33,11 @@ function LoginFormContent() {
   } | null>(null)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   const [signedInMessage, setSignedInMessage] = React.useState<string | null>(null)
+  const submitLockRef = React.useRef(false)
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
-    if (isSubmitting) return
+    if (isSubmitting || submitLockRef.current) return
 
     setValidationError(null)
     setSubmitError(null)
@@ -60,6 +53,7 @@ function LoginFormContent() {
       return
     }
 
+    submitLockRef.current = true
     setIsSubmitting(true)
     try {
       const payload = trimmedIdentifier.includes("@")
@@ -69,7 +63,7 @@ function LoginFormContent() {
       setPassword("")
       setSignedInMessage(
         loggedIn
-          ? `Signed in as ${loggedIn.username || loggedIn.email || loggedIn.user_id} (${loggedIn.role}).`
+          ? `Signed in as ${loggedIn.username || loggedIn.email || loggedIn.user_id} (${loggedIn.role}${loggedIn.tenant_id ? ` · ${loggedIn.tenant_id}` : ""}).`
           : "Authentication succeeded."
       )
       router.push(nextTarget)
@@ -79,10 +73,29 @@ function LoginFormContent() {
           message: "Invalid username/email or password (HTTP 401).",
           correlationId: err.correlationId,
         })
+      } else if (err instanceof ApiError && err.status === 403) {
+        setSubmitError({
+          message: "Access denied (HTTP 403): account is disabled or lacks operator permission.",
+          correlationId: err.correlationId,
+        })
       } else if (err instanceof ApiError && err.status === 404) {
         setSubmitError({
           message:
             "Authentication endpoint (/api/v1/auth/login) is not mounted on the backend yet (HTTP 404).",
+          correlationId: err.correlationId,
+        })
+      } else if (err instanceof ApiError && err.status === 503) {
+        setSubmitError({
+          message:
+            "Authentication service is mounted but not configured on the backend yet (HTTP 503).",
+          correlationId: err.correlationId,
+        })
+      } else if (err instanceof ApiError && err.status === 422) {
+        const firstFieldErr = err.validationErrors[0]
+        setSubmitError({
+          message: firstFieldErr
+            ? `Invalid login payload (${firstFieldErr.field ? `${firstFieldErr.field}: ` : ""}${firstFieldErr.message}).`
+            : "Submitted credentials failed backend validation (HTTP 422).",
           correlationId: err.correlationId,
         })
       } else {
@@ -93,6 +106,7 @@ function LoginFormContent() {
         })
       }
     } finally {
+      submitLockRef.current = false
       setIsSubmitting(false)
     }
   }
@@ -125,6 +139,8 @@ function LoginFormContent() {
                 id="login-identifier"
                 type="text"
                 autoComplete="username"
+                aria-invalid={Boolean(validationError)}
+                aria-describedby={validationError ? "login-validation-error" : undefined}
                 disabled={isSubmitting}
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
@@ -143,6 +159,8 @@ function LoginFormContent() {
                 id="login-password"
                 type="password"
                 autoComplete="current-password"
+                aria-invalid={Boolean(validationError)}
+                aria-describedby={validationError ? "login-validation-error" : undefined}
                 disabled={isSubmitting}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -169,7 +187,7 @@ function LoginFormContent() {
             )}
 
             {validationError && (
-              <p role="alert" className="text-xs text-destructive">
+              <p id="login-validation-error" role="alert" className="text-xs text-destructive">
                 {validationError}
               </p>
             )}
@@ -193,13 +211,37 @@ function LoginFormContent() {
               <div
                 role="status"
                 aria-live="polite"
-                className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300"
               >
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {signedInMessage ||
-                    `Active session: ${user?.username || user?.email} (${user?.role}).`}
-                </span>
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {signedInMessage ||
+                      `Active session: ${user?.username || user?.email} (${user?.role}${user?.tenant_id ? ` · ${user.tenant_id}` : ""}).`}
+                  </span>
+                </div>
+                {user && (
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href={nextTarget}
+                      className="font-medium text-emerald-100 underline underline-offset-2 hover:text-white"
+                    >
+                      Continue
+                    </Link>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-xs text-emerald-100 hover:bg-emerald-500/20"
+                      onClick={() => {
+                        setSignedInMessage(null)
+                        void logout()
+                      }}
+                    >
+                      Sign Out
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </CardContent>
