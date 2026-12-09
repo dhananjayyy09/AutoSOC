@@ -67,6 +67,7 @@ function AuthProviderInner({
   const [isLoading, setIsLoading] = React.useState<boolean>(
     !initialUser && !skipInitialCheck && initialStatus === undefined
   )
+  const [tokenExpiresAtMs, setTokenExpiresAtMs] = React.useState<number | null>(null)
   const isMountedRef = React.useRef(true)
   const requestSeqRef = React.useRef(0)
   const userRef = React.useRef<AuthUser | null>(user)
@@ -83,11 +84,35 @@ function AuthProviderInner({
   }, [])
 
   React.useEffect(() => {
+    if (tokenExpiresAtMs === null) return
+    const delayMs = tokenExpiresAtMs - Date.now()
+    const invalidateForTimeout = () => {
+      clearAuthAccessToken()
+      if (!isMountedRef.current) return
+      setTokenExpiresAtMs(null)
+      setUser(null)
+      setStatus("unauthenticated")
+      setError("Your session has expired. Please sign in again.")
+    }
+    if (delayMs <= 0) {
+      invalidateForTimeout()
+      return
+    }
+    const boundedDelay = Math.min(delayMs, 2_147_483_000)
+    const timerId = setTimeout(invalidateForTimeout, boundedDelay)
+    if (typeof timerId === "object" && typeof (timerId as unknown as { unref?: () => void }).unref === "function") {
+      (timerId as unknown as { unref: () => void }).unref()
+    }
+    return () => clearTimeout(timerId)
+  }, [tokenExpiresAtMs])
+
+  React.useEffect(() => {
     return subscribeToUnauthorizedResponses(({ hadAccessToken, endpoint }) => {
       if (!isMountedRef.current) return
       // HTTP 401 from login endpoint represents invalid credentials, not an active session expiry
       if (endpoint.startsWith("/api/v1/auth/login")) return
       if (hadAccessToken || userRef.current !== null) {
+        setTokenExpiresAtMs(null)
         setUser(null)
         setStatus("unauthenticated")
         setError("Your session has expired or was rejected (HTTP 401). Please sign in again.")
@@ -187,22 +212,43 @@ function AuthProviderInner({
   }, [skipInitialCheck, initialUser, resolveAuthFailure])
 
   const login = React.useCallback(async (payload: LoginRequest): Promise<AuthUser | null> => {
+    const seq = ++requestSeqRef.current
     setIsLoading(true)
     setError(null)
     try {
       const response = await loginOperatorProvisional(payload)
-      const resolvedUser = response.user ?? (await fetchCurrentUserProvisional())
-      if (!isMountedRef.current) return resolvedUser
+      let resolvedUser = response.user ?? null
+      if (!resolvedUser) {
+        try {
+          resolvedUser = await fetchCurrentUserProvisional()
+        } catch (profileErr) {
+          clearAuthAccessToken()
+          throw profileErr
+        }
+      }
+      if (!isMountedRef.current || requestSeqRef.current !== seq) return resolvedUser
+      setTokenExpiresAtMs(
+        typeof response.expires_in === "number" ? Date.now() + response.expires_in * 1000 : null
+      )
       setUser(resolvedUser)
       setStatus("authenticated")
       setError(null)
       return resolvedUser
     } catch (err) {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && requestSeqRef.current === seq) {
+        setTokenExpiresAtMs(null)
         if (err instanceof ApiError && err.status === 401) {
+          clearAuthAccessToken()
+          setUser(null)
           setError("Invalid username/email or password (HTTP 401).")
           setStatus("unauthenticated")
+        } else if (err instanceof ApiError && err.status === 403) {
+          clearAuthAccessToken()
+          setUser(null)
+          setError("Access denied (HTTP 403): operator account is disabled or lacks permission.")
+          setStatus("unauthenticated")
         } else if (err instanceof ApiError && err.status === 404) {
+          clearAuthAccessToken()
           setError("Authentication endpoint (/api/v1/auth/login) is not mounted on the backend yet (HTTP 404).")
           setStatus("unmounted")
         } else {
@@ -213,24 +259,37 @@ function AuthProviderInner({
       }
       throw err
     } finally {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && requestSeqRef.current === seq) {
         setIsLoading(false)
       }
     }
   }, [])
 
   const logout = React.useCallback(async () => {
+    const seq = ++requestSeqRef.current
     setIsLoading(true)
+    clearAuthAccessToken()
+    setTokenExpiresAtMs(null)
+    setUser(null)
+    setStatus("unauthenticated")
+    let logoutErrorMessage: string | null = null
     try {
       await logoutOperatorProvisional()
-    } catch {
-      // Token cleared in finally inside logoutOperatorProvisional; fail gracefully
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404)) {
+        const classified = classifyApiFailure(
+          err,
+          "Local session cleared, but server logout verification failed."
+        )
+        logoutErrorMessage = classified.userMessage
+      }
     } finally {
       clearAuthAccessToken()
-      if (isMountedRef.current) {
+      if (isMountedRef.current && requestSeqRef.current === seq) {
+        setTokenExpiresAtMs(null)
         setUser(null)
         setStatus("unauthenticated")
-        setError(null)
+        setError(logoutErrorMessage)
         setIsLoading(false)
       }
     }
