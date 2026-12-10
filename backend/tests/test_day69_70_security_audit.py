@@ -193,6 +193,30 @@ def _audit_bootstrap_users_json() -> str:
                 "password_hash": pw_hash,
                 "is_active": True,
             },
+            {
+                "user_id": "usr-d69-ro-notenant",
+                "username": "d69_ro_notenant",
+                "email": "d69.ronotenant@autosoc.local",
+                "role": "read_only",
+                "password_hash": pw_hash,
+                "is_active": True,
+            },
+            {
+                "user_id": "usr-d69-global-admin",
+                "username": "d69_global_admin",
+                "email": "d69.globaladmin@autosoc.local",
+                "role": "admin",
+                "password_hash": pw_hash,
+                "is_active": True,
+            },
+            {
+                "user_id": "usr-d69-global-service",
+                "username": "d69_global_service",
+                "email": "d69.globalservice@autosoc.local",
+                "role": "service",
+                "password_hash": pw_hash,
+                "is_active": True,
+            },
         ]
     )
 
@@ -526,11 +550,12 @@ def test_day69_70_rbac_and_tenant_isolation_live_qdrant_ollama_and_missing_tenan
                 rag_enabled=True,
                 settings=cfg,
             )
-            _configure_mounted_auth_overrides(kn_service_override=isolated_kn_svc)
+            _rev_store, mem_redis_iso = _configure_mounted_auth_overrides(kn_service_override=isolated_kn_svc)
 
             transport = httpx.ASGITransport(app=app_main.app)
             async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
                 async def _login(username: str) -> str:
+                    mem_redis_iso.counts.clear()
                     r = await client.post("/api/v1/auth/login", json={"username": username, "password": _AUDIT_PASSWORD})
                     assert r.status_code == 200
                     return r.json()["access_token"]
@@ -659,22 +684,89 @@ def test_day69_70_rbac_and_tenant_isolation_live_qdrant_ollama_and_missing_tenan
                     )
                 ).status_code == 200
 
-                # 3. Document Concrete Finding DEF-69-01:
-                # When `principal.tenant_id` is None (`d69_legacy_notenant`), knowledge endpoints
-                # currently do NOT fail closed (returning 200 across tenant-beta filters instead of 401/403).
-                r_notenant_ret = await client.post(
+                # 3. Verify DEF-69-01 Central Fix:
+                # Non-global principals missing `tenant_id` (`ANALYST`, `READ_ONLY`) fail closed (403)
+                # across /retrieve, /documents, and /documents/{id} (including with caller filters).
+                tok_ro_notenant = await _login("d69_ro_notenant")
+                tok_global_admin = await _login("d69_global_admin")
+                tok_global_service = await _login("d69_global_service")
+
+                assert (
+                    await client.post(
+                        "/api/v1/knowledge/retrieve",
+                        headers={"Authorization": f"Bearer {tok_notenant}"},
+                        json={"query": "LSASS credential dumping playbook", "filters": {"tenant_id": "tenant-beta"}},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.post(
+                        "/api/v1/knowledge/retrieve",
+                        headers={"Authorization": f"Bearer {tok_notenant}"},
+                        json={"query": "LSASS credential dumping playbook"},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.get(
+                        "/api/v1/knowledge/documents?tenant_id=tenant-beta",
+                        headers={"Authorization": f"Bearer {tok_notenant}"},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.get(
+                        "/api/v1/knowledge/documents",
+                        headers={"Authorization": f"Bearer {tok_ro_notenant}"},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.get(
+                        f"/api/v1/knowledge/documents/{alpha_doc_id}",
+                        headers={"Authorization": f"Bearer {tok_notenant}"},
+                    )
+                ).status_code == 403
+                # Malformed SQLi tenant query syntax still rejected fail-closed with 422
+                assert (
+                    await client.get(
+                        "/api/v1/knowledge/documents",
+                        params={"tenant_id": "tenant-beta' OR '1'='1"},
+                        headers={"Authorization": f"Bearer {tok_notenant}"},
+                    )
+                ).status_code == 422
+
+                # Preserved authorized global/system principals (`ADMIN` and `SERVICE` with tenant_id=None)
+                r_gadmin_docs = await client.get(
+                    "/api/v1/knowledge/documents?tenant_id=tenant-beta",
+                    headers={"Authorization": f"Bearer {tok_global_admin}"},
+                )
+                assert r_gadmin_docs.status_code == 200
+                assert any(d["tenant_id"] == "tenant-beta" for d in r_gadmin_docs.json()["items"])
+                r_gadmin_ret = await client.post(
                     "/api/v1/knowledge/retrieve",
-                    headers={"Authorization": f"Bearer {tok_notenant}"},
+                    headers={"Authorization": f"Bearer {tok_global_admin}"},
                     json={"query": "LSASS credential dumping playbook", "filters": {"tenant_id": "tenant-beta"}},
                 )
-                assert r_notenant_ret.status_code == 200
-                assert any(c["tenant_id"] == "tenant-beta" for c in r_notenant_ret.json()["results"])
-                r_notenant_docs = await client.get(
-                    "/api/v1/knowledge/documents?tenant_id=tenant-beta",
-                    headers={"Authorization": f"Bearer {tok_notenant}"},
-                )
-                assert r_notenant_docs.status_code == 200
-                assert any(d["tenant_id"] == "tenant-beta" for d in r_notenant_docs.json()["items"])
+                assert r_gadmin_ret.status_code == 200
+                assert any(c["tenant_id"] == "tenant-beta" for c in r_gadmin_ret.json()["results"])
+                assert (
+                    await client.get(
+                        "/api/v1/knowledge/documents?tenant_id=tenant-alpha",
+                        headers={"Authorization": f"Bearer {tok_global_service}"},
+                    )
+                ).status_code == 200
+                assert (
+                    await client.post(
+                        "/api/v1/knowledge/retrieve",
+                        headers={"Authorization": f"Bearer {tok_global_service}"},
+                        json={"query": "LSASS"},
+                    )
+                ).status_code == 403
+                # Tenant-pinned admin remains strictly confined to assigned tenant
+                assert (
+                    await client.post(
+                        "/api/v1/knowledge/retrieve",
+                        headers={"Authorization": f"Bearer {tok_admin}"},
+                        json={"query": "LSASS", "filters": {"tenant_id": "tenant-beta"}},
+                    )
+                ).status_code == 422
         finally:
             app_main.app.dependency_overrides.clear()
             try:
@@ -733,40 +825,133 @@ def test_day69_70_rate_limit_proxy_headers_and_audit_trail_integrity(
     finally:
         app_main.app.dependency_overrides.clear()
 
-    # Audit attribution, redaction, and fault isolation checks
+    # Audit attribution, redaction, DEF-69-02, DEF-69-03, and fault isolation checks
     emitted.clear()
-    client2, _rev2, _redis2 = _wire_mounted_auth_app(max_failed_attempts=5, redis_allow_limit=50)
+    monkeypatch.setattr(settings, "WEEK7_AUTH_RATE_LIMIT_PER_MINUTE", 100)
+    client2, _rev2, mem_redis2 = _wire_mounted_auth_app(max_failed_attempts=5, redis_allow_limit=50)
     try:
         # Missing user failure -> actor must stay None (no attacker username echo)
         client2.post(
             "/api/v1/auth/login",
             json={"username": "attacker_forged_name", "password": "SecretPassword!77"},
-            headers={"X-User": "admin_spoof", "X-Role": "admin"},
+            headers={"X-User": "admin_spoof", "X-Role": "admin", "X-Tenant-ID": "tenant-beta"},
         )
-        # Valid login + RBAC denial + logout
+        # Wrong password for tenant-alpha operator -> emits server tenant_id without echoing X-Tenant-ID
+        client2.post(
+            "/api/v1/auth/login",
+            json={"username": "d69_alpha_ro", "password": "WrongPassword!77"},
+            headers={"X-Tenant-ID": "tenant-beta"},
+        )
+        # Valid login + RBAC denial + refresh + logout (verifying DEF-69-03 tenant attribution)
         r_ok = client2.post(
             "/api/v1/auth/login",
             json={"username": "d69_alpha_ro", "password": _AUDIT_PASSWORD},
-            headers={"X-User": "spoofed_actor"},
+            headers={"X-User": "spoofed_actor", "X-Tenant-ID": "tenant-beta"},
         )
         ro_tok = r_ok.json()["access_token"]
+        ro_ref = r_ok.json()["refresh_token"]
         client2.post(
             "/api/v1/knowledge/retrieve",
             headers={"Authorization": f"Bearer {ro_tok}", "X-User": "spoofed_actor", "X-Role": "admin"},
             json={"query": "credential dumping"},
         )
-        client2.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {ro_tok}"})
+        r_ref_ok = client2.post("/api/v1/auth/refresh", json={"refresh_token": ro_ref})
+        assert r_ref_ok.status_code == 200
+        rot_tok = r_ref_ok.json()["access_token"]
+        # Replayed old refresh token -> emits auth.refresh_denied with server tenant_id
+        assert client2.post("/api/v1/auth/refresh", json={"refresh_token": ro_ref}).status_code == 401
+        client2.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {rot_tok}"})
 
         dump = json.dumps(emitted)
         assert "attacker_forged_name" not in dump
         assert "admin_spoof" not in dump
         assert "spoofed_actor" not in dump
         assert "SecretPassword!77" not in dump
+        assert "WrongPassword!77" not in dump
         assert _AUDIT_PASSWORD not in dump
-        assert any(e["event_type"] == "auth.login_denied" and e["actor"] is None for e in emitted)
-        assert any(e["event_type"] == "auth.login_succeeded" and e["actor"] == "d69_alpha_ro" for e in emitted)
-        assert any(e["event_type"] == "authz.deny" and e["actor"] == "d69_alpha_ro" for e in emitted)
-        assert any(e["event_type"] == "auth.logout" and e["actor"] == "d69_alpha_ro" for e in emitted)
+        assert any(
+            e["event_type"] == "auth.login_denied"
+            and e["actor"] is None
+            and "tenant_id" not in e["details"]
+            for e in emitted
+        )
+        assert any(
+            e["event_type"] == "auth.login_denied"
+            and e["details"].get("reason") == "invalid_credentials"
+            and e["details"].get("tenant_id") == "tenant-alpha"
+            for e in emitted
+        )
+        assert any(
+            e["event_type"] == "auth.login_succeeded"
+            and e["actor"] == "d69_alpha_ro"
+            and e["details"].get("tenant_id") == "tenant-alpha"
+            for e in emitted
+        )
+        assert any(
+            e["event_type"] == "authz.deny"
+            and e["actor"] == "d69_alpha_ro"
+            and e["details"].get("tenant_id") == "tenant-alpha"
+            for e in emitted
+        )
+        assert any(
+            e["event_type"] == "auth.refresh_succeeded"
+            and e["actor"] == "d69_alpha_ro"
+            and e["details"].get("tenant_id") == "tenant-alpha"
+            for e in emitted
+        )
+        assert any(
+            e["event_type"] == "auth.refresh_denied"
+            and e["details"].get("reason") == "refresh_token_revoked"
+            and e["details"].get("tenant_id") == "tenant-alpha"
+            for e in emitted
+        )
+        assert any(
+            e["event_type"] == "auth.logout"
+            and e["actor"] == "d69_alpha_ro"
+            and e["details"].get("tenant_id") == "tenant-alpha"
+            for e in emitted
+        )
+
+        # DEF-69-02: Alternating username & email failed logins share canonical uid lockout without enumeration
+        seq_statuses: List[int] = []
+        for ident_body in (
+            {"username": "d69_alpha_analyst", "password": "BadPassword!1"},
+            {"email": "d69.alpha@autosoc.local", "password": "BadPassword!2"},
+            {"username": "d69_alpha_analyst", "password": "BadPassword!3"},
+            {"email": "d69.alpha@autosoc.local", "password": "BadPassword!4"},
+            {"username": "d69_alpha_analyst", "password": "BadPassword!5"},
+            {"email": "d69.alpha@autosoc.local", "password": "BadPassword!6"},
+        ):
+            r_fail = client2.post("/api/v1/auth/login", json=ident_body)
+            seq_statuses.append(r_fail.status_code)
+        assert seq_statuses == [401, 401, 401, 401, 429, 429]
+
+        unknown_statuses = [
+            client2.post(
+                "/api/v1/auth/login",
+                json={"username": "nonexistent_def6902_op", "password": f"BadPw!{idx}"},
+            ).status_code
+            for idx in range(6)
+        ]
+        assert unknown_statuses == [401, 401, 401, 401, 429, 429]
+
+        # DEF-69-03: Authenticated rate_limit.exceeded includes server-side tenant_id
+        monkeypatch.setattr(settings, "WEEK7_RATE_LIMIT_PER_MINUTE", 1)
+        mem_redis2.counts.clear()
+        r_rl_ok = client2.post(
+            "/api/v1/auth/login",
+            json={"username": "d69_alpha_admin", "password": _AUDIT_PASSWORD},
+        )
+        rl_tok = r_rl_ok.json()["access_token"]
+        assert client2.get("/api/v1/knowledge/status", headers={"Authorization": f"Bearer {rl_tok}"}).status_code == 200
+        assert client2.get("/api/v1/knowledge/status", headers={"Authorization": f"Bearer {rl_tok}"}).status_code == 429
+        assert any(
+            e["event_type"] == "rate_limit.exceeded"
+            and e["details"].get("scope_type") == "authenticated_user"
+            and e["details"].get("tenant_id") == "tenant-alpha"
+            for e in emitted
+        )
+        monkeypatch.setattr(settings, "WEEK7_RATE_LIMIT_PER_MINUTE", 1000)
 
         # Redaction unit check on build_audit_event_record
         rec = build_audit_event_record(

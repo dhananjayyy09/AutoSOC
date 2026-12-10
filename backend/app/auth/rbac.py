@@ -69,6 +69,13 @@ INGESTION_ROLES: FrozenSet[AuthRoleEnum] = frozenset(
     }
 )
 
+GLOBAL_TENANT_SCOPE_ROLES: FrozenSet[AuthRoleEnum] = frozenset(
+    {
+        AuthRoleEnum.ADMIN,
+        AuthRoleEnum.SERVICE,
+    }
+)
+
 ENRICHMENT_WRITE_ROLES: FrozenSet[AuthRoleEnum] = frozenset(
     ANALYST_OR_HIGHER_ROLES | INGESTION_ROLES
 )
@@ -243,6 +250,7 @@ def enforce_role_membership(
             correlation_id=cid,
             details={
                 "required_roles": sorted(r.value for r in allowed_roles),
+                "tenant_id": getattr(principal, "tenant_id", None),
             },
         )
         raise HTTPException(

@@ -29,8 +29,10 @@ from app.api.v1.endpoints._phase3_common import (
     single_validation_error_response,
     validation_errors_json_response,
 )
+from app.audit.logger import emit_audit_event, safe_emit_audit_event
 from app.auth.rbac import (
     ANALYST_OR_HIGHER_ROLES,
+    GLOBAL_TENANT_SCOPE_ROLES,
     READ_ACCESS_ROLES,
     AuthenticatedPrincipal,
 )
@@ -83,6 +85,33 @@ _ALLOWED_DOCUMENTS_QUERY_KEYS = frozenset(
 _ALLOWED_DETAIL_QUERY_KEYS = frozenset({"tenant_id"})
 
 
+def _forbid_missing_principal_tenant(
+    request: Request,
+    principal: AuthenticatedPrincipal,
+) -> None:
+    """Fail closed with HTTP 403 when a non-global principal lacks an assigned tenant_id."""
+    cid = getattr(getattr(request, "state", None), "correlation_id", None)
+    safe_emit_audit_event(
+        emitter=emit_audit_event,
+        event_type="authz.deny",
+        actor=getattr(principal, "username", None),
+        actor_role=principal.role.value if hasattr(getattr(principal, "role", None), "value") else None,
+        resource_type="endpoint",
+        resource_id=request.url.path,
+        action=request.method,
+        outcome="denied",
+        correlation_id=cid,
+        details={
+            "reason": "missing_principal_tenant",
+            "tenant_id": None,
+        },
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Authenticated principal lacks an assigned tenant boundary",
+    )
+
+
 def _parse_optional_query_tenant(
     request: Request,
     principal: AuthenticatedPrincipal,
@@ -116,6 +145,8 @@ def _parse_optional_query_tenant(
             "message": "Query tenant_id conflicts with authenticated principal tenant boundary",
             "type": "value_error",
         }
+    if principal_tenant is None and getattr(principal, "role", None) not in GLOBAL_TENANT_SCOPE_ROLES:
+        _forbid_missing_principal_tenant(request, principal)
     return principal_tenant if principal_tenant is not None else query_tenant, None
 
 
@@ -565,6 +596,12 @@ def build_unmounted_knowledge_router(
                 field="body -> filters -> tenant_id",
                 message="Filter tenant_id conflicts with authenticated principal tenant boundary",
             )
+
+        if (
+            principal_tenant is None
+            and getattr(_principal, "role", None) not in GLOBAL_TENANT_SCOPE_ROLES
+        ):
+            _forbid_missing_principal_tenant(request, _principal)
 
         try:
             result = await service.retrieve_chunks(payload, tenant_id=principal_tenant)

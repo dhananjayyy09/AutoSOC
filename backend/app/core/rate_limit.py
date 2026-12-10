@@ -270,7 +270,11 @@ async def enforce_authenticated_rate_limit(
             action=request.method,
             outcome="denied",
             correlation_id=cid,
-            details={"scope_type": "authenticated_user", "limit": settings.WEEK7_RATE_LIMIT_PER_MINUTE},
+            details={
+                "scope_type": "authenticated_user",
+                "limit": settings.WEEK7_RATE_LIMIT_PER_MINUTE,
+                "tenant_id": getattr(principal, "tenant_id", None),
+            },
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

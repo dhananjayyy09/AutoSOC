@@ -89,6 +89,7 @@ class _CentralFakeVerifier:
             user_id="usr-central-day54",
             username=f"central_{self.role.value}",
             role=self.role,
+            tenant_id="default",
             is_active=True,
             auth_method="bearer_jwt",
         )
