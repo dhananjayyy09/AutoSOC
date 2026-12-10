@@ -144,6 +144,7 @@ class _CalibVerifier:
             user_id="usr-day56-calib",
             username="calib_analyst",
             role=AuthRoleEnum.ANALYST,
+            tenant_id="default",
             is_active=True,
             auth_method="bearer_jwt",
         )

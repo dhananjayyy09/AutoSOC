@@ -125,6 +125,7 @@ class _FakeVerifier:
             user_id="usr-day54-1",
             username=f"op_{self.role.value}",
             role=self.role,
+            tenant_id="default",
             is_active=True,
             auth_method="bearer_jwt",
         )
@@ -1011,7 +1012,7 @@ def test_day55_ti_mitre_knowledge_routes_validation_filters_and_error_handling(
     )
 
     class _MockRetrievalSvc:
-        async def retrieve(self, request: RAGQueryRequest) -> RAGRetrievalResult:
+        async def retrieve(self, request: RAGQueryRequest, *, tenant_id: Optional[str] = None) -> RAGRetrievalResult:
             if request.query == "trigger_timeout":
                 return RAGRetrievalResult(
                     status=RAGRetrievalStatusEnum.TIMEOUT,

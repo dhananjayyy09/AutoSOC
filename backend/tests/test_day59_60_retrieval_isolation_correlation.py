@@ -1748,7 +1748,9 @@ def test_day60_approval_gates_premount_rbac_and_phase_freeze_invariants(
     anon_client = TestClient(app_test)
     assert anon_client.get("/api/v1/knowledge/documents").status_code == 401
 
-    viewer = AuthenticatedPrincipal(user_id="v1", username="viewer1", role=AuthRoleEnum.READ_ONLY)
+    viewer = AuthenticatedPrincipal(
+        user_id="v1", username="viewer1", role=AuthRoleEnum.READ_ONLY, tenant_id="tenant-a"
+    )
     app_test.dependency_overrides[get_current_principal] = lambda: viewer
     viewer_client = TestClient(app_test)
     assert viewer_client.get("/api/v1/knowledge/documents").status_code == 200

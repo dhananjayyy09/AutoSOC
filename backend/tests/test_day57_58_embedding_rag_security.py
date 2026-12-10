@@ -116,6 +116,7 @@ class _Day58PrincipalVerifier:
             user_id="usr-day58-pranjal",
             username="pranjal_secqa",
             role=self._role,
+            tenant_id="default",
             is_active=True,
             auth_method="bearer_jwt",
         )

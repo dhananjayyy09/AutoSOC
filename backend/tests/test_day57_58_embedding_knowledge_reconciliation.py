@@ -125,6 +125,7 @@ class _StaticRoleVerifier:
             user_id="day57-user",
             username="dj-audit",
             role=self._role,
+            tenant_id="default",
             auth_method="bearer_test",
         )
 

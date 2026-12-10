@@ -1289,10 +1289,60 @@ class OllamaRuntimeDiagnosticsSummary(BaseModel):
     verified_via_live_probe: bool = False
 
 
+def reconcile_context_window_bounds(
+    *,
+    declared_context_window_tokens: Optional[int],
+    model_context_window_tokens: Optional[int],
+    runtime_num_ctx_tokens: Optional[int],
+    configured_num_ctx_tokens: Optional[int],
+    effective_context_window_tokens: Optional[int],
+) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    """
+    Synchronize declared/model context window aliases and compute fail-closed
+    effective runtime context capacity without overstating unverified limits.
+    """
+    if (
+        declared_context_window_tokens is not None
+        and model_context_window_tokens is not None
+        and declared_context_window_tokens != model_context_window_tokens
+    ):
+        raise ValueError(
+            "declared_context_window_tokens and model_context_window_tokens conflict"
+        )
+    resolved_declared = (
+        declared_context_window_tokens
+        if declared_context_window_tokens is not None
+        else model_context_window_tokens
+    )
+    active_runtime = (
+        configured_num_ctx_tokens
+        if configured_num_ctx_tokens is not None
+        else runtime_num_ctx_tokens
+    )
+    if resolved_declared is not None and active_runtime is not None:
+        upper_bound = min(resolved_declared, active_runtime)
+        if effective_context_window_tokens is None:
+            resolved_effective: Optional[int] = upper_bound
+        else:
+            if effective_context_window_tokens > upper_bound:
+                raise ValueError(
+                    "effective_context_window_tokens cannot exceed min(declared, runtime) capacity"
+                )
+            resolved_effective = effective_context_window_tokens
+    else:
+        if effective_context_window_tokens is not None:
+            raise ValueError(
+                "Cannot claim effective_context_window_tokens without both declared "
+                "model context window and verified runtime/configured num_ctx bounds"
+            )
+        resolved_effective = None
+    return resolved_declared, resolved_declared, resolved_effective
+
+
 class EmbeddingCompatibilityDiagnosticsSummary(BaseModel):
     """Sanitized read-only embedding compatibility summary."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     status: str = Field(min_length=1, max_length=64)
     provider: Optional[str] = Field(default=None, max_length=64)
@@ -1306,16 +1356,20 @@ class EmbeddingCompatibilityDiagnosticsSummary(BaseModel):
     checked_at: Optional[str] = None
     verified_via_live_probe: bool = False
     declared_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    model_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     runtime_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     configured_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    effective_context_window_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000)
 
     @field_validator(
         "expected_dimension",
         "actual_dimension",
         "observed_dimension",
         "declared_context_window_tokens",
+        "model_context_window_tokens",
         "runtime_num_ctx_tokens",
         "configured_num_ctx_tokens",
+        "effective_context_window_tokens",
         mode="before",
     )
     @classmethod
@@ -1341,6 +1395,16 @@ class EmbeddingCompatibilityDiagnosticsSummary(BaseModel):
             self.observed_dimension = self.actual_dimension
         elif self.actual_dimension is None and self.observed_dimension is not None:
             self.actual_dimension = self.observed_dimension
+        declared_ctx, model_ctx, effective_ctx = reconcile_context_window_bounds(
+            declared_context_window_tokens=self.declared_context_window_tokens,
+            model_context_window_tokens=self.model_context_window_tokens,
+            runtime_num_ctx_tokens=self.runtime_num_ctx_tokens,
+            configured_num_ctx_tokens=self.configured_num_ctx_tokens,
+            effective_context_window_tokens=self.effective_context_window_tokens,
+        )
+        self.declared_context_window_tokens = declared_ctx
+        self.model_context_window_tokens = model_ctx
+        self.effective_context_window_tokens = effective_ctx
         return self
 
 

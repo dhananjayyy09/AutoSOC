@@ -10,10 +10,20 @@ import { LoadingState } from "@/components/ui/loading-state"
 import type { ClassifiedApiError } from "@/hooks/error-classification"
 import { redactSensitiveText } from "@/lib/api"
 import type {
+  EmbeddingCompatibilityDiagnosticsRecord,
   KnowledgeCollectionsOverviewRecord,
   KnowledgeStatusResult,
   OllamaDiagnosticUiState,
 } from "@/types"
+
+interface EmbeddingContextTelemetryView {
+  declaredContextTokens: number | null
+  runtimeNumCtxTokens: number | null
+  configuredNumCtxTokens: number | null
+  effectiveContextTokens: number | null
+  malformedContextTelemetry: boolean
+  contextSummaryNote: string
+}
 
 interface DiagnosticsFailure {
   classified: ClassifiedApiError
@@ -42,6 +52,88 @@ interface ResolvedEmbeddingDiagnostics {
   probeModeLabel: string
   diagnosticCode: string | null
   detailMessage: string
+  contextTelemetry: EmbeddingContextTelemetryView
+}
+
+function isValidPositiveTokenInt(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= 1_000_000
+  )
+}
+
+function resolveEmbeddingContextTelemetry(
+  comp: EmbeddingCompatibilityDiagnosticsRecord | null
+): EmbeddingContextTelemetryView {
+  if (!comp) {
+    return {
+      declaredContextTokens: null,
+      runtimeNumCtxTokens: null,
+      configuredNumCtxTokens: null,
+      effectiveContextTokens: null,
+      malformedContextTelemetry: false,
+      contextSummaryNote:
+        "Model and runtime context-window telemetry unavailable from backend. Effective runtime capacity is not assumed.",
+    }
+  }
+
+  const malformed = comp.malformed_context_telemetry === true
+  const rawDeclared = comp.declared_context_window_tokens ?? comp.model_context_window_tokens ?? null
+  const declared = isValidPositiveTokenInt(rawDeclared) ? rawDeclared : null
+  const runtime = isValidPositiveTokenInt(comp.runtime_num_ctx_tokens)
+    ? comp.runtime_num_ctx_tokens
+    : null
+  const configured = isValidPositiveTokenInt(comp.configured_num_ctx_tokens)
+    ? comp.configured_num_ctx_tokens
+    : null
+  const activeRuntime = configured ?? runtime
+  const explicitEffective = isValidPositiveTokenInt(comp.effective_context_window_tokens)
+    ? comp.effective_context_window_tokens
+    : null
+
+  let effective: number | null = null
+  if (!malformed) {
+    if (explicitEffective !== null) {
+      effective = Math.min(
+        explicitEffective,
+        declared ?? explicitEffective,
+        activeRuntime ?? explicitEffective
+      )
+    } else if (declared !== null && activeRuntime !== null) {
+      effective = Math.min(declared, activeRuntime)
+    }
+  }
+
+  let contextSummaryNote: string
+  if (malformed) {
+    contextSummaryNote =
+      "Backend context telemetry contained malformed or out-of-range values and was rejected fail-closed."
+  } else if (declared !== null && activeRuntime !== null && effective !== null) {
+    if (effective < declared) {
+      contextSummaryNote = `Runtime context (${activeRuntime} tokens) is lower than declared model max (${declared} tokens); effective embedding capacity is ${effective} tokens. Context limits describe capacity only and do not imply document truncation.`
+    } else {
+      contextSummaryNote = `Effective embedding context matches runtime and declared capacity (${effective} tokens). Capacity limits remain distinct from document chunking and retrieval top_k.`
+    }
+  } else if (declared !== null && activeRuntime === null) {
+    contextSummaryNote = `Declared model max is ${declared} tokens, but runtime num_ctx telemetry is unavailable; declared context is not treated as verified effective runtime capacity.`
+  } else if (declared === null && activeRuntime !== null) {
+    contextSummaryNote = `Runtime num_ctx is ${activeRuntime} tokens, while declared model context metadata was not supplied; effective model-vs-runtime bound remains unverified.`
+  } else {
+    contextSummaryNote =
+      "Backend did not return declared model context or runtime num_ctx telemetry."
+  }
+
+  return {
+    declaredContextTokens: malformed ? null : declared,
+    runtimeNumCtxTokens: malformed ? null : runtime,
+    configuredNumCtxTokens: malformed ? null : configured,
+    effectiveContextTokens: effective,
+    malformedContextTelemetry: malformed,
+    contextSummaryNote,
+  }
 }
 
 function getOllamaUiBadgeClass(state: OllamaDiagnosticUiState): string {
@@ -67,6 +159,19 @@ function getOllamaUiBadgeClass(state: OllamaDiagnosticUiState): string {
 export function resolveEmbeddingDiagnosticsView(
   statusResult: KnowledgeStatusResult | null
 ): ResolvedEmbeddingDiagnostics {
+  const compForCtx = statusResult?.supported ? (statusResult.overview?.embedding_compatibility ?? null) : null
+  const contextTelemetry = resolveEmbeddingContextTelemetry(compForCtx)
+  const core = resolveCoreEmbeddingDiagnostics(statusResult, contextTelemetry)
+  return {
+    ...core,
+    contextTelemetry,
+  }
+}
+
+function resolveCoreEmbeddingDiagnostics(
+  statusResult: KnowledgeStatusResult | null,
+  contextTelemetry: EmbeddingContextTelemetryView
+): Omit<ResolvedEmbeddingDiagnostics, "contextTelemetry"> {
   if (!statusResult || !statusResult.supported || !statusResult.overview) {
     return {
       state: "NOT_MEASURED",
@@ -324,9 +429,11 @@ export function resolveEmbeddingDiagnosticsView(
     embeddingStatus === "configured_unprobed" ||
     codeCandidates.some((c) => c.includes("NOT_MEASURED") || c.includes("UNPROBED"))
 
-  // Strict guarantee: unknown or omitted verified_via_live_probe never promotes to AVAILABLE.
+  // Strict guarantee: unknown or omitted verified_via_live_probe (or malformed context telemetry)
+  // never promotes to AVAILABLE.
   const liveProbeVerified =
     !explicitlyUnprobed &&
+    !contextTelemetry.malformedContextTelemetry &&
     ((ollama?.verified_via_live_probe === true &&
       ollama?.reachable === true &&
       ollama?.model_present !== false) ||
@@ -350,23 +457,31 @@ export function resolveEmbeddingDiagnosticsView(
       verifiedLiveProbeLabel,
       compatibilityStatusLabel,
       compatibleLabel:
-        isFixtureProvider
-          ? "Not Measured (Deterministic Fixture Provider Only)"
-          : explicitlyUnprobed
-            ? "Not Measured (Configured Only — No Live Probe Executed)"
-            : "Not Measured (Live Ollama Probe Absent)",
+        contextTelemetry.malformedContextTelemetry
+          ? "Not Measured (Malformed Backend Context Telemetry Rejected)"
+          : isFixtureProvider
+            ? "Not Measured (Deterministic Fixture Provider Only)"
+            : explicitlyUnprobed
+              ? "Not Measured (Configured Only — No Live Probe Executed)"
+              : "Not Measured (Live Ollama Probe Absent)",
       checkedAt,
-      probeModeLabel: isFixtureProvider
-        ? "Deterministic test fixture provider (not a live Ollama runtime)"
-        : explicitlyUnprobed
-          ? "Configured / unprobed metadata only (no live Ollama probe)"
-          : "Backend /api/v1/knowledge/status omitted live Ollama runtime probe telemetry",
-      diagnosticCode: primaryCode ?? "LIVE_PROBE_NOT_MEASURED",
-      detailMessage: redactSensitiveText(
-        comp?.message ??
-          ollama?.message ??
-          "Backend status did not confirm a live embedding runtime probe. Fixture or configuration metadata is never promoted to AVAILABLE."
-      ),
+      probeModeLabel: contextTelemetry.malformedContextTelemetry
+        ? "Context telemetry validation rejected invalid fields fail-closed"
+        : isFixtureProvider
+          ? "Deterministic test fixture provider (not a live Ollama runtime)"
+          : explicitlyUnprobed
+            ? "Configured / unprobed metadata only (no live Ollama probe)"
+            : "Backend /api/v1/knowledge/status omitted live Ollama runtime probe telemetry",
+      diagnosticCode: contextTelemetry.malformedContextTelemetry
+        ? "MALFORMED_CONTEXT_TELEMETRY"
+        : primaryCode ?? "LIVE_PROBE_NOT_MEASURED",
+      detailMessage: contextTelemetry.malformedContextTelemetry
+        ? "Backend compatibility response included invalid context token telemetry; provider usability is not verified."
+        : redactSensitiveText(
+            comp?.message ??
+              ollama?.message ??
+              "Backend status did not confirm a live embedding runtime probe. Fixture or configuration metadata is never promoted to AVAILABLE."
+          ),
     }
   }
 
@@ -546,6 +661,57 @@ export function EmbeddingProviderDiagnosticsPanel({
                 </dd>
               </div>
             </dl>
+
+            <section
+              aria-label="Embedding context window telemetry"
+              className="space-y-2 rounded-md border bg-muted/15 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-medium text-foreground">
+                  Model &amp; Runtime Context Window Telemetry
+                </h3>
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  Capacity Metadata Only
+                </Badge>
+              </div>
+              <dl className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <dt className="text-muted-foreground">Declared Model Context</dt>
+                  <dd className="mt-0.5 font-mono font-medium text-foreground">
+                    {view.contextTelemetry.declaredContextTokens !== null
+                      ? `${view.contextTelemetry.declaredContextTokens} tokens`
+                      : "Unavailable"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Runtime Configured Context</dt>
+                  <dd className="mt-0.5 font-mono font-medium text-foreground">
+                    {view.contextTelemetry.configuredNumCtxTokens !== null
+                      ? `${view.contextTelemetry.configuredNumCtxTokens} tokens (override${
+                          view.contextTelemetry.runtimeNumCtxTokens !== null
+                            ? `, Modelfile ${view.contextTelemetry.runtimeNumCtxTokens}`
+                            : ""
+                        })`
+                      : view.contextTelemetry.runtimeNumCtxTokens !== null
+                        ? `${view.contextTelemetry.runtimeNumCtxTokens} tokens`
+                        : "Unavailable"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Effective Context Window</dt>
+                  <dd className="mt-0.5 font-mono font-medium text-foreground">
+                    {view.contextTelemetry.effectiveContextTokens !== null
+                      ? `${view.contextTelemetry.effectiveContextTokens} tokens`
+                      : view.contextTelemetry.declaredContextTokens !== null
+                        ? "Unavailable (runtime unverified)"
+                        : "Unavailable"}
+                  </dd>
+                </div>
+              </dl>
+              <p className="break-words text-[11px] text-muted-foreground">
+                {view.contextTelemetry.contextSummaryNote}
+              </p>
+            </section>
 
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/15 px-3 py-2">
               {view.state === "AVAILABLE" ? (

@@ -233,8 +233,16 @@ class LocalJwtAuthService:
             raise AuthServiceUnconfiguredError("No operator accounts are configured")
 
         identifier = (payload.email or payload.username or "").strip().lower()
-        locked_retry = await self._attempts.check_locked(identifier)
+        acct = self._user_store.find_by_login(
+            username=payload.username, email=payload.email
+        )
+        lockout_subject = f"uid:{acct.user_id}" if acct is not None else f"ident:{identifier}"
+        acct_tenant = acct.tenant_id if acct is not None else None
+        locked_retry = await self._attempts.check_locked(lockout_subject)
         if locked_retry is not None:
+            throttle_details: Dict[str, Any] = {"reason": "account_temporarily_throttled"}
+            if acct is not None:
+                throttle_details["tenant_id"] = acct_tenant
             safe_emit_audit_event(
                 emitter=emit_audit_event,
                 event_type="auth.login_denied",
@@ -244,7 +252,7 @@ class LocalJwtAuthService:
                 action="POST",
                 outcome="denied",
                 correlation_id=correlation_id,
-                details={"reason": "account_temporarily_throttled"},
+                details=throttle_details,
             )
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -252,12 +260,9 @@ class LocalJwtAuthService:
                 headers={"Retry-After": str(locked_retry)},
             )
 
-        acct = self._user_store.find_by_login(
-            username=payload.username, email=payload.email
-        )
         if acct is None:
             verify_dummy_password(payload.password)
-            retry_after = await self._attempts.record_failure(identifier)
+            retry_after = await self._attempts.record_failure(lockout_subject)
             safe_emit_audit_event(
                 emitter=emit_audit_event,
                 event_type="auth.login_denied",
@@ -283,7 +288,7 @@ class LocalJwtAuthService:
 
         password_ok = verify_password(payload.password, acct.password_hash)
         if not password_ok or acct.is_active is not True:
-            retry_after = await self._attempts.record_failure(identifier)
+            retry_after = await self._attempts.record_failure(lockout_subject)
             safe_emit_audit_event(
                 emitter=emit_audit_event,
                 event_type="auth.login_denied",
@@ -297,7 +302,8 @@ class LocalJwtAuthService:
                 details={
                     "reason": (
                         "account_inactive" if password_ok and acct.is_active is not True else "invalid_credentials"
-                    )
+                    ),
+                    "tenant_id": acct.tenant_id,
                 },
             )
             if retry_after is not None:
@@ -312,7 +318,7 @@ class LocalJwtAuthService:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        await self._attempts.clear(identifier)
+        await self._attempts.clear(lockout_subject)
         response = self._issue_session_response(
             user_id=acct.user_id,
             username=acct.username,
@@ -334,6 +340,7 @@ class LocalJwtAuthService:
             details={
                 "user_id": acct.user_id,
                 "auth_method": "local_jwt_password",
+                "tenant_id": acct.tenant_id,
             },
         )
         return response
@@ -384,7 +391,10 @@ class LocalJwtAuthService:
                 action="POST",
                 outcome="denied",
                 correlation_id=correlation_id,
-                details={"reason": "refresh_token_revoked"},
+                details={
+                    "reason": "refresh_token_revoked",
+                    "tenant_id": claims.tenant_id,
+                },
             )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -403,7 +413,10 @@ class LocalJwtAuthService:
                 action="POST",
                 outcome="denied",
                 correlation_id=correlation_id,
-                details={"reason": "account_inactive"},
+                details={
+                    "reason": "account_inactive",
+                    "tenant_id": acct.tenant_id if acct is not None else claims.tenant_id,
+                },
             )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -431,7 +444,10 @@ class LocalJwtAuthService:
             action="POST",
             outcome="allowed",
             correlation_id=correlation_id,
-            details={"user_id": acct.user_id},
+            details={
+                "user_id": acct.user_id,
+                "tenant_id": acct.tenant_id,
+            },
         )
         return response
 
@@ -468,7 +484,10 @@ class LocalJwtAuthService:
             action="POST",
             outcome="allowed",
             correlation_id=correlation_id,
-            details={"user_id": principal.user_id},
+            details={
+                "user_id": principal.user_id,
+                "tenant_id": getattr(principal, "tenant_id", None),
+            },
         )
         return AuthLogoutResponse(logged_out=True, revoked_at=revoked_at)
 

@@ -330,7 +330,10 @@ class QdrantKnowledgeStore:
             )
             return _extract_vector_params(info)
         except ResponseHandlingException as exc:
-            if _is_qdrant_timeout(exc):
+            if _is_qdrant_timeout(exc) or any(
+                isinstance(item, (httpx.HTTPError, OSError, ConnectionError))
+                for item in iter_exception_chain(exc)
+            ):
                 raise
             rest_uri = getattr(getattr(client, "_client", None), "rest_uri", None)
             base_url = (
@@ -343,8 +346,8 @@ class QdrantKnowledgeStore:
                 resp.raise_for_status()
                 try:
                     payload = resp.json()
-                except ValueError as exc:
-                    raise KnowledgeValidationError("Malformed JSON returned by Qdrant /collections") from exc
+                except ValueError as json_exc:
+                    raise KnowledgeValidationError("Malformed JSON returned by Qdrant /collections") from json_exc
                 return _extract_vector_params(payload)
 
     def _resolve_read_only_client_state(
