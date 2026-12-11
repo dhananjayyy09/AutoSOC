@@ -119,7 +119,9 @@ class MitreToKnowledgeAdapter:
                     f"Unknown MITRE ATT&CK technique '{canon_id}' rejected by REQ-OUTPUT-004"
                 )
             rec = technique.to_mitre_technique_record(
+                # pyrefly: ignore[unexpected-keyword]
                 source_id=rec_in_kb.provenance.source_id,
+                # pyrefly: ignore[unexpected-keyword]
                 source_name=rec_in_kb.provenance.source_name,
                 ingested_at=rec_in_kb.provenance.ingested_at,
             )

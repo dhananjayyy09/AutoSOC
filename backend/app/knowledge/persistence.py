@@ -1719,6 +1719,7 @@ class ReadOnlyKnowledgeService:
                     collection_config=config,
                     check_runtime_tags=True,
                     probe_inference=True,
+                    # pyrefly: ignore[unexpected-keyword]
                     pre_checked_runtime=runtime_report,
                 )
             else:
@@ -1764,9 +1765,11 @@ class ReadOnlyKnowledgeService:
             checked_at=getattr(compat, "checked_at", None) or overview.checked_at,
             verified_via_live_probe=compat.verified_via_live_probe,
             declared_context_window_tokens=declared_ctx,
+            # pyrefly: ignore[unexpected-keyword]
             model_context_window_tokens=model_ctx if model_ctx is not None else declared_ctx,
             runtime_num_ctx_tokens=runtime_ctx,
             configured_num_ctx_tokens=configured_ctx,
+            # pyrefly: ignore[unexpected-keyword]
             effective_context_window_tokens=effective_ctx,
         )
         overview_updates: Dict[str, Any] = {

@@ -240,7 +240,7 @@ class LocalJwtAuthService:
         acct_tenant = acct.tenant_id if acct is not None else None
         locked_retry = await self._attempts.check_locked(lockout_subject)
         if locked_retry is not None:
-            throttle_details: Dict[str, Any] = {"reason": "account_temporarily_throttled"}
+            throttle_details: dict[str, Any] = {"reason": "account_temporarily_throttled"}
             if acct is not None:
                 throttle_details["tenant_id"] = acct_tenant
             safe_emit_audit_event(
@@ -611,6 +611,7 @@ def build_auth_router(
                 return await svc.revoke(
                     principal,
                     correlation_id=cid if isinstance(cid, str) else None,
+                    # pyrefly: ignore[unexpected-keyword]
                     refresh_token=refresh_tok,
                 )
             return await svc.revoke(principal, correlation_id=cid if isinstance(cid, str) else None)

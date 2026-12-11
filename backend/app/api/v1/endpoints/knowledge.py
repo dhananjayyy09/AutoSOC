@@ -231,6 +231,7 @@ def build_unmounted_knowledge_router(
             if probe_live_val and "probe_live" in sig.parameters:
                 return await service.get_status_overview(
                     collection_name=collection_val,
+                    # pyrefly: ignore[unexpected-keyword]
                     probe_live=True,
                 )
             return await service.get_status_overview(collection_name=collection_val)
