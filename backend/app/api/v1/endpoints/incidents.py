@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.rbac import READ_ACCESS_ROLES, AuthenticatedPrincipal
 from app.core.exceptions import reject_unknown_query_params, validation_error_response
 from app.core.rate_limit import require_rate_limited_roles
+from app.core.tenant import resolve_principal_tenant_scope
 from app.db.session import get_db
 from app.detection.contracts import parse_detection_uuid
 from app.events.query_contract import (
@@ -40,7 +41,10 @@ from app.incidents.service import IncidentService
 
 router = APIRouter()
 _default_incident_service = IncidentService()
-_ALLOWED_INCIDENT_QUERY_KEYS = frozenset(IncidentQueryParams.__annotations__.keys())
+_ALLOWED_INCIDENT_QUERY_KEYS = frozenset(
+    IncidentQueryParams.__annotations__.keys()
+) | frozenset({"tenant_id"})
+_ALLOWED_INCIDENT_DETAIL_QUERY_KEYS = frozenset({"tenant_id"})
 
 
 def get_incident_service() -> IncidentService:
@@ -100,6 +104,15 @@ async def list_incidents(
     if rejected is not None:
         return rejected
 
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request, _principal, allow_anonymous=False
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
     try:
         query_params = IncidentQueryParams(
             limit=limit,
@@ -120,7 +133,9 @@ async def list_incidents(
     except ValidationError as exc:
         return validation_error_response(exc, prefix="query", request=request)
 
-    return await incident_service.list_incidents(db, query_params)
+    return await incident_service.list_incidents(
+        db, query_params, tenant_scope=tenant_scope
+    )
 
 
 @router.get(
@@ -139,15 +154,26 @@ async def get_incident_detail(
     incident_service: IncidentService = Depends(get_incident_service),
 ) -> Any:
     """Retrieve a grouped Incident including linked Alerts, NormalizedEvents, and history."""
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_INCIDENT_DETAIL_QUERY_KEYS)
     if rejected is not None:
         return rejected
+
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request, _principal, allow_anonymous=False
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
 
     canonical_id = parse_detection_uuid(incident_id)
     if canonical_id is None:
         return _invalid_incident_id_response(request)
 
-    detail = await incident_service.get_incident_detail(db, canonical_id)
+    detail = await incident_service.get_incident_detail(
+        db, canonical_id, tenant_scope=tenant_scope
+    )
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return detail

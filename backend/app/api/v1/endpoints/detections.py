@@ -22,7 +22,13 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.rbac import AuthenticatedPrincipal, get_event_auth_enforced
 from app.core.exceptions import reject_unknown_query_params, validation_error_response
+from app.core.rate_limit import (
+    require_optional_detection_read_principal,
+    require_optional_detection_write_principal,
+)
+from app.core.tenant import resolve_principal_tenant_scope
 from app.db.session import get_db
 from app.detection.contracts import (
     DetectionEvaluationRequest,
@@ -73,11 +79,14 @@ _ALLOWED_SIGMA_CATALOG_QUERY_KEYS = frozenset(
 )
 _ALLOWED_DETECTION_RESULTS_QUERY_KEYS = frozenset(
     DetectionResultQueryParams.__annotations__.keys()
-)
-_ALLOWED_DETECTION_QUERY_KEYS = frozenset(DetectionQueryParams.__annotations__.keys())
+) | frozenset({"tenant_id"})
+_ALLOWED_DETECTION_QUERY_KEYS = frozenset(
+    DetectionQueryParams.__annotations__.keys()
+) | frozenset({"tenant_id"})
 _ALLOWED_HISTORY_QUERY_KEYS = frozenset(
     DetectionLifecycleHistoryQueryParams.__annotations__.keys()
-)
+) | frozenset({"tenant_id"})
+_ALLOWED_DETAIL_TENANT_QUERY_KEYS = frozenset({"tenant_id"})
 
 
 def _invalid_detection_id_response() -> JSONResponse:
@@ -283,6 +292,10 @@ async def list_detection_results(
         default=SortOrderEnum.DESC,
         description="Sort direction (asc or desc)",
     ),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_detection_read_principal
+    ),
+    auth_enforced: bool = Depends(get_event_auth_enforced),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """
@@ -294,6 +307,17 @@ async def list_detection_results(
     )
     if rejected is not None:
         return rejected
+
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(auth_enforced),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
 
     try:
         query_params = DetectionResultQueryParams(
@@ -312,7 +336,9 @@ async def list_detection_results(
     except ValidationError as exc:
         return _validation_error_response(exc, prefix="query")
 
-    return await list_detection_results_page(db, query_params)
+    return await list_detection_results_page(
+        db, query_params, tenant_scope=tenant_scope
+    )
 
 
 @router.get(
@@ -324,6 +350,10 @@ async def list_detection_results(
 async def get_detection_result(
     request: Request,
     detection_id: str,
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_detection_read_principal
+    ),
+    auth_enforced: bool = Depends(get_event_auth_enforced),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Retrieve a single persisted per-event detection result by its UUID v4 detection_id."""
@@ -331,11 +361,24 @@ async def get_detection_result(
     if canonical_id is None:
         return _invalid_detection_id_response()
 
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_TENANT_QUERY_KEYS)
     if rejected is not None:
         return rejected
 
-    found = await get_detection_result_detail(db, canonical_id)
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(auth_enforced),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
+    found = await get_detection_result_detail(
+        db, canonical_id, tenant_scope=tenant_scope
+    )
     if found is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return found
@@ -350,6 +393,10 @@ async def get_detection_result(
 async def evaluate_normalized_events(
     request: Request,
     payload: Optional[Dict[str, Any]] = Body(default=None),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_detection_write_principal
+    ),
+    auth_enforced: bool = Depends(get_event_auth_enforced),
     db: AsyncSession = Depends(get_db),
     detection_service: DetectionService = Depends(get_detection_service),
 ) -> Any:
@@ -357,7 +404,7 @@ async def evaluate_normalized_events(
     Evaluate eligible normalized security events against enabled deterministic rules
     and persist deduplicated detection findings.
     """
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_TENANT_QUERY_KEYS)
     if rejected is not None:
         return rejected
     if payload is not None and not isinstance(payload, dict):
@@ -379,7 +426,21 @@ async def evaluate_normalized_events(
     except ValidationError as exc:
         return _validation_error_response(exc, prefix="body")
 
-    return await detection_service.evaluate_stored_events(db, eval_req)
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        explicit_tenant_id=eval_req.tenant_id,
+        allow_anonymous=not bool(auth_enforced),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
+    return await detection_service.evaluate_stored_events(
+        db, eval_req, tenant_scope=tenant_scope
+    )
 
 
 @router.get(
@@ -434,6 +495,10 @@ async def list_detections(
         default=SortOrderEnum.DESC,
         description="Sort direction (asc or desc)",
     ),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_detection_read_principal
+    ),
+    auth_enforced: bool = Depends(get_event_auth_enforced),
     db: AsyncSession = Depends(get_db),
     detection_service: DetectionService = Depends(get_detection_service),
 ) -> Any:
@@ -444,6 +509,17 @@ async def list_detections(
     rejected = reject_unknown_query_params(request, _ALLOWED_DETECTION_QUERY_KEYS)
     if rejected is not None:
         return rejected
+
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(auth_enforced),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
 
     try:
         query_params = DetectionQueryParams(
@@ -460,7 +536,9 @@ async def list_detections(
     except ValidationError as exc:
         return _validation_error_response(exc, prefix="query")
 
-    return await detection_service.list_detections(db, query_params)
+    return await detection_service.list_detections(
+        db, query_params, tenant_scope=tenant_scope
+    )
 
 
 @router.get(
@@ -472,14 +550,30 @@ async def list_detections(
 async def get_detection(
     request: Request,
     detection_id: str,
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_detection_read_principal
+    ),
+    auth_enforced: bool = Depends(get_event_auth_enforced),
     db: AsyncSession = Depends(get_db),
     detection_service: DetectionService = Depends(get_detection_service),
 ) -> Any:
     """Retrieve a single persisted detection finding by its detection_id."""
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_TENANT_QUERY_KEYS)
     if rejected is not None:
         return rejected
-    found = await detection_service.get_detection_detail(db, detection_id)
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(auth_enforced),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+    found = await detection_service.get_detection_detail(
+        db, detection_id, tenant_scope=tenant_scope
+    )
     if found is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return found
@@ -495,6 +589,10 @@ async def update_detection_lifecycle_status(
     request: Request,
     detection_id: str,
     payload: Any = Body(...),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_detection_write_principal
+    ),
+    auth_enforced: bool = Depends(get_event_auth_enforced),
     db: AsyncSession = Depends(get_db),
     detection_service: DetectionService = Depends(get_detection_service),
 ) -> Any:
@@ -506,9 +604,20 @@ async def update_detection_lifecycle_status(
     if canonical_id is None:
         return _invalid_detection_id_response()
 
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_TENANT_QUERY_KEYS)
     if rejected is not None:
         return rejected
+
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(auth_enforced),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
 
     if not isinstance(payload, dict):
         return JSONResponse(
@@ -530,7 +639,14 @@ async def update_detection_lifecycle_status(
     except ValidationError as exc:
         return _validation_error_response(exc, prefix="body")
 
-    updated = await detection_service.update_lifecycle_status(db, canonical_id, update_req)
+    updated = await detection_service.update_lifecycle_status(
+        db,
+        canonical_id,
+        update_req,
+        actor=_principal.username if _principal is not None else None,
+        auth_verified=bool(_principal is not None),
+        tenant_scope=tenant_scope,
+    )
     if updated is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return updated
@@ -561,6 +677,10 @@ async def get_detection_lifecycle_history(
         le=MAX_QUERY_OFFSET,
         description="Number of history records to skip (0-10000)",
     ),
+    _principal: Optional[AuthenticatedPrincipal] = Depends(
+        require_optional_detection_read_principal
+    ),
+    auth_enforced: bool = Depends(get_event_auth_enforced),
     db: AsyncSession = Depends(get_db),
     detection_service: DetectionService = Depends(get_detection_service),
 ) -> Any:
@@ -573,6 +693,17 @@ async def get_detection_lifecycle_history(
     if rejected is not None:
         return rejected
 
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(auth_enforced),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
     try:
         history_params = DetectionLifecycleHistoryQueryParams(
             sort_order=sort_order,
@@ -582,7 +713,9 @@ async def get_detection_lifecycle_history(
     except ValidationError as exc:
         return _validation_error_response(exc, prefix="query")
 
-    history = await detection_service.list_lifecycle_history(db, canonical_id, history_params)
+    history = await detection_service.list_lifecycle_history(
+        db, canonical_id, history_params, tenant_scope=tenant_scope
+    )
     if history is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return history

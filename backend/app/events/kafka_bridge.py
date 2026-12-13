@@ -20,13 +20,14 @@ from dataclasses import dataclass
 import inspect
 import json
 import logging
-from typing import Any, Callable, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.diagnostics import LoopAsyncLock, classify_exception
 from app.core.logging import normalize_correlation_id, sanitize_log_text
+from app.core.tenant import normalize_tenant_id, resolve_trusted_sensor_tenant
 from app.db.session import AsyncSessionLocal
 from app.events.ingestion_service import IngestionService, IngestionValidationFailedError
 from app.events.kafka_contract import (
@@ -165,6 +166,8 @@ class KafkaIngestionBridge:
         max_retries: Optional[int] = None,
         retry_base_delay_seconds: Optional[float] = None,
         retry_max_delay_seconds: Optional[float] = None,
+        sensor_tenant_map: Optional[Mapping[str, str]] = None,
+        require_trusted_sensor_tenant: bool = False,
     ) -> None:
         self._kafka = kafka if kafka is not None else kafka_service
         self._ingestion_service = ingestion_service if ingestion_service is not None else IngestionService()
@@ -178,6 +181,12 @@ class KafkaIngestionBridge:
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay_seconds
         self._retry_max_delay = retry_max_delay_seconds
+        self._sensor_tenant_map = (
+            {str(k): normalize_tenant_id(v, allow_none=False) or "" for k, v in sensor_tenant_map.items()}
+            if sensor_tenant_map is not None
+            else None
+        )
+        self._require_trusted_sensor_tenant = bool(require_trusted_sensor_tenant)
 
         self._lifecycle_lock = LoopAsyncLock()
         self._task: Optional[asyncio.Task[None]] = None
@@ -426,6 +435,35 @@ class KafkaIngestionBridge:
         assert validation_result.envelope is not None
         env = validation_result.envelope
 
+        # Never trust Kafka headers (`X-Tenant-Id`, etc.) for tenant identity;
+        # derive strictly from trusted configured sensor-to-tenant contract.
+        effective_sensor_map = (
+            self._sensor_tenant_map
+            if self._sensor_tenant_map is not None
+            else settings.get_kafka_sensor_tenant_map()
+        )
+        trusted_tenant = resolve_trusted_sensor_tenant(
+            env.sensor_id, effective_sensor_map
+        )
+        if self._require_trusted_sensor_tenant and trusted_tenant is None:
+            return await self._route_and_commit_dlq(
+                consumer,
+                message,
+                stage=PipelineFailureStage.INGESTION,
+                error_category="untrusted_tenant_boundary",
+                error_summary="Untrusted or unmapped Kafka sensor_id rejected before persistence",
+                raw_payload=env.raw_payload,
+                raw_hash=env.raw_hash,
+                source_type=env.source_type.value,
+                sensor_id=env.sensor_id,
+                ingestion_id=env.ingestion_id,
+                ingest_time=env.ingest_time,
+                correlation_id=cid,
+                source_topic=source_topic,
+                attempt=1,
+                retryable=False,
+            )
+
         # 3. Persist raw + normalize with bounded retries on transient infra failures
         max_retries = (
             self._max_retries
@@ -452,12 +490,20 @@ class KafkaIngestionBridge:
             try:
                 async with self._session_factory() as session:
                     assert isinstance(session, AsyncSession) or hasattr(session, "commit")
-                    raw_record = await self._ingestion_service.persist_raw_receipt(
-                        session, validation_result
-                    )
-                    norm_record = await self._normalization_service.normalize_and_persist(
-                        session, raw_record
-                    )
+                    persist_fn = self._ingestion_service.persist_raw_receipt
+                    if "tenant_id" in inspect.signature(persist_fn).parameters:
+                        raw_record = await persist_fn(
+                            session, validation_result, tenant_id=trusted_tenant
+                        )
+                    else:
+                        raw_record = await persist_fn(session, validation_result)
+                    norm_fn = self._normalization_service.normalize_and_persist
+                    if "tenant_id" in inspect.signature(norm_fn).parameters:
+                        norm_record = await norm_fn(
+                            session, raw_record, tenant_id=trusted_tenant
+                        )
+                    else:
+                        norm_record = await norm_fn(session, raw_record)
                 last_exc = None
                 break
             except DuplicateIngestionIdError:
@@ -777,6 +823,10 @@ def build_kafka_ingestion_bridge_from_settings(
         from app.detection.sigma_factory import resolve_safe_runtime_detection_hook
 
         kwargs["detection_hook"] = resolve_safe_runtime_detection_hook(settings_obj)
+    if settings_obj is not None and "sensor_tenant_map" not in kwargs:
+        getter = getattr(settings_obj, "get_kafka_sensor_tenant_map", None)
+        if callable(getter):
+            kwargs["sensor_tenant_map"] = getter()
     return KafkaIngestionBridge(**kwargs)
 
 

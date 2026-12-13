@@ -20,6 +20,11 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.tenant import (
+    TenantScope,
+    extract_record_tenant_id,
+    stamp_tenant_metadata,
+)
 from app.detection.contracts import (
     DetectionResultListResponse,
     DetectionResultQueryParams,
@@ -152,6 +157,11 @@ def detection_result_to_record(
     effective_rule_meta = (
         rule_metadata if rule_metadata is not None else dumped.get("rule_metadata")
     )
+    norm_tenant = extract_record_tenant_id(norm_record)
+    source_ref = stamp_tenant_metadata(source_ref, norm_tenant)
+    stamped_rule_meta = stamp_tenant_metadata(
+        dict(effective_rule_meta or {}), norm_tenant
+    )
 
     record = DetectionResultRecord(
         detection_id=str(dumped["detection_id"]),
@@ -174,7 +184,7 @@ def detection_result_to_record(
         mitre_techniques=[str(x) for x in (dumped.get("mitre_techniques") or [])],
         explanation=dumped.get("explanation"),
         explanation_data=copy.deepcopy(dumped.get("explanation_data")),
-        rule_metadata=copy.deepcopy(dict(effective_rule_meta or {})),
+        rule_metadata=copy.deepcopy(stamped_rule_meta),
         raw_score=dumped.get("raw_score"),
         feature_snapshot=copy.deepcopy(dumped.get("feature_snapshot")),
     )
@@ -577,6 +587,8 @@ def serialize_detection_result_for_api(
 async def list_detection_results_page(
     session: AsyncSession,
     params: DetectionResultQueryParams,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> DetectionResultListResponse:
     """Query bounded, sorted persisted detection results and serialize safely for HTTP API."""
     records, total = await query_detection_results(
@@ -592,6 +604,7 @@ async def list_detection_results_page(
         sort_order=params.sort_order,
         limit=params.limit,
         offset=params.offset,
+        tenant_scope=tenant_scope,
     )
     internal_paths = collect_internal_paths()
     items = [
@@ -611,12 +624,16 @@ async def list_detection_results_page(
 async def get_detection_result_detail(
     session: AsyncSession,
     detection_id: str,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[DetectionResult]:
     """Retrieve and safely serialize a single persisted detection result by UUID v4."""
     canonical_id = parse_detection_uuid(detection_id)
     if canonical_id is None:
         return None
-    record = await get_detection_result_by_id(session, canonical_id)
+    record = await get_detection_result_by_id(
+        session, canonical_id, tenant_scope=tenant_scope
+    )
     if record is None:
         return None
     return serialize_detection_result_for_api(record)

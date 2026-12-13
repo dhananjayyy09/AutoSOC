@@ -18,7 +18,7 @@ import struct
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,15 @@ from app.alerts.dedup_contract import (
 from app.alerts.models import AlertRecord
 from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
+from app.core.tenant import (
+    TenantScope,
+    TenantScopeKind,
+    build_json_tenant_filter,
+    check_record_matches_scope,
+    extract_record_tenant_id,
+    get_session_dialect_name,
+    scope_from_tenant_id,
+)
 from app.events.models import NormalizedEvent
 from app.events.query_contract import SortOrderEnum, escape_like_pattern
 from app.events.validation import _UUID_V4_CANONICAL_RE
@@ -159,11 +168,77 @@ def _append_timeline_event(
     return timeline
 
 
+def _inc_dialect_name(session: AsyncSession) -> str:
+    return get_session_dialect_name(session)
+
+
+def _build_incident_tenant_clause(tenant_scope: Optional[TenantScope]) -> Any:
+    if tenant_scope is None or tenant_scope.is_global:
+        return None
+    alert_pred = build_json_tenant_filter(AlertRecord.alert_metadata, tenant_scope)
+    if alert_pred is None:
+        return None
+    if tenant_scope.kind == TenantScopeKind.TENANT:
+        return exists(
+            select(AlertRecord.id).where(
+                AlertRecord.incident_id == IncidentRecord.incident_id,
+                alert_pred,
+            )
+        )
+    # Unattributed scope: must not have any alert belonging to another named tenant
+    tenant_expr = AlertRecord.alert_metadata["tenant_id"].as_string()
+    return ~exists(
+        select(AlertRecord.id).where(
+            AlertRecord.incident_id == IncidentRecord.incident_id,
+            tenant_expr.is_not(None),
+            tenant_expr != "",
+        )
+    )
+
+
+async def resolve_incident_tenants(
+    session: AsyncSession, records: Sequence[IncidentRecord]
+) -> Dict[str, Optional[str]]:
+    """Batch-resolve each Incident's tenant_id from its linked AlertRecord rows."""
+    if not records or not _inc_dialect_name(session):
+        return {r.incident_id: None for r in records}
+    inc_ids = [r.incident_id for r in records if r.incident_id]
+    if not inc_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(AlertRecord.incident_id, AlertRecord.alert_metadata).where(
+                AlertRecord.incident_id.in_(inc_ids)
+            )
+        )
+    ).all()
+    tenants_by_inc: Dict[str, set[Optional[str]]] = {}
+    for inc_id, meta in rows:
+        if inc_id:
+            tenants_by_inc.setdefault(str(inc_id), set()).add(
+                extract_record_tenant_id(meta)
+            )
+    resolved: Dict[str, Optional[str]] = {}
+    for rec in records:
+        t_set = tenants_by_inc.get(rec.incident_id, set())
+        resolved[rec.incident_id] = next(iter(t_set)) if len(t_set) == 1 else None
+    return resolved
+
+
 def _compute_grouping_key(
-    host: str, rule_family: str, timestamp_dt: datetime, window_seconds: int
+    host: str,
+    rule_family: str,
+    timestamp_dt: datetime,
+    window_seconds: int,
+    *,
+    tenant_id: Optional[str] = None,
 ) -> str:
     bucket = int(timestamp_dt.astimezone(timezone.utc).timestamp() // window_seconds)
-    raw = f"{host}:{rule_family}:{bucket}"
+    raw = (
+        f"{tenant_id}:{host}:{rule_family}:{bucket}"
+        if tenant_id is not None
+        else f"{host}:{rule_family}:{bucket}"
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:64]
 
 
@@ -279,8 +354,9 @@ async def _sync_linked_active_incident(
 
     if needs_inc_update:
         if use_advisory_lock and dialect_name == "postgresql":
+            alert_tenant_lock = extract_record_tenant_id(alert) or ""
             lock_id = _signed_advisory_lock_key(
-                f"incident:{canonical_host}:{existing_incident.rule_family}"
+                f"incident:{alert_tenant_lock}:{canonical_host}:{existing_incident.rule_family}"
             )
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(:lock_id)"),
@@ -407,9 +483,12 @@ async def group_alert_into_incident(
             )
             return synced, "replayed"
 
-        # 2. Serialize concurrent incident-grouping races for identical (host, rule_family)
+        # 2. Serialize concurrent incident-grouping races for identical (tenant, host, rule_family)
+        alert_tenant_id = extract_record_tenant_id(alert)
         if dialect_name == "postgresql":
-            lock_id = _signed_advisory_lock_key(f"incident:{canonical_host}:{canonical_family}")
+            lock_id = _signed_advisory_lock_key(
+                f"incident:{alert_tenant_id or ''}:{canonical_host}:{canonical_family}"
+            )
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(:lock_id)"),
                 {"lock_id": lock_id},
@@ -444,14 +523,24 @@ async def group_alert_into_incident(
                 f"Alert '{alert.alert_id}' must be persisted before incident grouping"
             )
 
-        # 3. Search active (`new`, `investigating`) Incidents matching (host, rule_family)
+        db_alert_tenant = extract_record_tenant_id(db_alert)
+        alert_tenant_scope = scope_from_tenant_id(
+            db_alert_tenant, unattributed_when_none=True
+        )
+        tenant_cluster_clause = _build_incident_tenant_clause(alert_tenant_scope)
+
+        # 3. Search active (`new`, `investigating`) Incidents matching (tenant, host, rule_family)
+        cand_filters: List[Any] = [
+            func.lower(IncidentRecord.primary_host) == canonical_host,
+            IncidentRecord.rule_family == canonical_family,
+            IncidentRecord.status.in_(_ACTIVE_GROUPING_STATUSES),
+        ]
+        if dialect_name and tenant_cluster_clause is not None:
+            cand_filters.append(tenant_cluster_clause)
+
         candidates_stmt = (
             select(IncidentRecord)
-            .where(
-                func.lower(IncidentRecord.primary_host) == canonical_host,
-                IncidentRecord.rule_family == canonical_family,
-                IncidentRecord.status.in_(_ACTIVE_GROUPING_STATUSES),
-            )
+            .where(*cand_filters)
             .order_by(IncidentRecord.last_seen.desc(), IncidentRecord.id.desc())
             .limit(10)
         )
@@ -554,7 +643,11 @@ async def group_alert_into_incident(
             target_incident = IncidentRecord(
                 incident_id=inc_id,
                 grouping_key=_compute_grouping_key(
-                    canonical_host, canonical_family, alert_ts, window_seconds
+                    canonical_host,
+                    canonical_family,
+                    alert_ts,
+                    window_seconds,
+                    tenant_id=db_alert_tenant,
                 ),
                 grouping_window_seconds=window_seconds,
                 title=inc_title,
@@ -639,9 +732,16 @@ _SORT_COLUMN_MAP = {
 
 
 def _build_incident_filters(
-    params: IncidentQueryParams, *, dialect_name: str
+    params: IncidentQueryParams,
+    *,
+    dialect_name: str,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> List[Any]:
     filters: List[Any] = []
+    if dialect_name:
+        tenant_clause = _build_incident_tenant_clause(tenant_scope)
+        if tenant_clause is not None:
+            filters.append(tenant_clause)
     if params.status is not None:
         filters.append(IncidentRecord.status == params.status.value)
     if params.severity is not None:
@@ -687,14 +787,15 @@ def _build_incident_filters(
 
 
 async def query_incidents(
-    session: AsyncSession, params: IncidentQueryParams
+    session: AsyncSession,
+    params: IncidentQueryParams,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Tuple[List[IncidentRecord], int]:
-    dialect_name = (
-        session.bind.dialect.name
-        if getattr(session, "bind", None) is not None and getattr(session.bind, "dialect", None) is not None
-        else ""
+    dialect_name = _inc_dialect_name(session)
+    filters = _build_incident_filters(
+        params, dialect_name=dialect_name, tenant_scope=tenant_scope
     )
-    filters = _build_incident_filters(params, dialect_name=dialect_name)
     primary_col = _SORT_COLUMN_MAP[params.sort_by]
     order_clauses = (
         (primary_col.asc(), IncidentRecord.incident_id.asc())
@@ -723,15 +824,22 @@ async def query_incidents(
 
 
 async def get_incident_by_id(
-    session: AsyncSession, incident_id: str
+    session: AsyncSession,
+    incident_id: str,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[IncidentRecord]:
     clean_id = incident_id.strip().lower() if isinstance(incident_id, str) else incident_id
     if not isinstance(clean_id, str) or not _UUID_V4_CANONICAL_RE.fullmatch(clean_id):
         return None
+    dialect_name = _inc_dialect_name(session)
     try:
-        return await session.scalar(
-            select(IncidentRecord).where(IncidentRecord.incident_id == clean_id).limit(1)
-        )
+        stmt = select(IncidentRecord).where(IncidentRecord.incident_id == clean_id)
+        if dialect_name:
+            tenant_clause = _build_incident_tenant_clause(tenant_scope)
+            if tenant_clause is not None:
+                stmt = stmt.where(tenant_clause)
+        return await session.scalar(stmt.limit(1))
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("get_incident_by_id", exc, incident_id=incident_id)

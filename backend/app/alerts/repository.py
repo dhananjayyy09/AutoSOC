@@ -36,6 +36,13 @@ from app.alerts.schemas import (
 )
 from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
+from app.core.tenant import (
+    TenantScope,
+    apply_unbacked_tenant_post_filter,
+    build_json_tenant_filter,
+    check_record_matches_scope,
+    get_session_dialect_name,
+)
 from app.events.models import NormalizedEvent
 from app.events.query_contract import SortOrderEnum, escape_like_pattern
 from app.events.validation import _UUID_V4_CANONICAL_RE
@@ -539,9 +546,16 @@ _SORT_COLUMN_MAP = {
 
 
 def _build_alert_filters(
-    params: AlertQueryParams, *, dialect_name: str
+    params: AlertQueryParams,
+    *,
+    dialect_name: str,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> List[Any]:
     filters: List[Any] = []
+    if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+        tenant_pred = build_json_tenant_filter(AlertRecord.alert_metadata, tenant_scope)
+        if tenant_pred is not None:
+            filters.append(tenant_pred)
     if params.status is not None:
         filters.append(AlertRecord.status == params.status.value)
     if params.severity is not None:
@@ -595,19 +609,19 @@ def _build_alert_filters(
 
 
 async def query_alerts(
-    session: AsyncSession, params: AlertQueryParams
+    session: AsyncSession,
+    params: AlertQueryParams,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Tuple[List[AlertRecord], int]:
     """
-    Query alerts with parameterized filters, bounded pagination, and deterministic sorting.
-    When `params.since` is supplied (authenticated REST polling cursor), orders ascending
-    by `(updated_at ASC, alert_id ASC)` so concurrent/identical-timestamp updates drain cleanly.
+    Query alerts with parameterized filters, bounded pagination, tenant isolation,
+    and deterministic sorting.
     """
-    dialect_name = (
-        session.bind.dialect.name
-        if getattr(session, "bind", None) is not None and getattr(session.bind, "dialect", None) is not None
-        else ""
+    dialect_name = get_session_dialect_name(session)
+    filters = _build_alert_filters(
+        params, dialect_name=dialect_name, tenant_scope=tenant_scope
     )
-    filters = _build_alert_filters(params, dialect_name=dialect_name)
 
     if params.since is not None:
         order_clauses: Tuple[Any, ...] = (
@@ -637,7 +651,12 @@ async def query_alerts(
             data_stmt.order_by(*order_clauses).limit(params.limit).offset(params.offset)
         )
         items = list((await session.scalars(data_stmt)).all())
-        return items, total
+        return apply_unbacked_tenant_post_filter(
+            items,
+            total_raw=total_raw,
+            dialect_name=dialect_name,
+            tenant_scope=tenant_scope,
+        )
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("query_alerts", exc)
@@ -645,15 +664,29 @@ async def query_alerts(
 
 
 async def get_alert_by_id(
-    session: AsyncSession, alert_id: str
+    session: AsyncSession,
+    alert_id: str,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[AlertRecord]:
     clean_id = alert_id.strip().lower() if isinstance(alert_id, str) else alert_id
     if not isinstance(clean_id, str) or not _UUID_V4_CANONICAL_RE.fullmatch(clean_id):
         return None
+    dialect_name = (
+        session.bind.dialect.name
+        if getattr(session, "bind", None) is not None and getattr(session.bind, "dialect", None) is not None
+        else ""
+    )
     try:
-        return await session.scalar(
-            select(AlertRecord).where(AlertRecord.alert_id == clean_id).limit(1)
-        )
+        stmt = select(AlertRecord).where(AlertRecord.alert_id == clean_id)
+        if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+            pred = build_json_tenant_filter(AlertRecord.alert_metadata, tenant_scope)
+            if pred is not None:
+                stmt = stmt.where(pred)
+        rec = await session.scalar(stmt.limit(1))
+        if rec is not None and not check_record_matches_scope(rec, tenant_scope):
+            return None
+        return rec
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("get_alert_by_id", exc, alert_id=alert_id)
@@ -705,10 +738,12 @@ async def update_alert_status(
     assigned_to: Optional[str] = None,
     notes: Optional[str] = None,
     actor: Optional[str] = None,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[Tuple[AlertRecord, Optional[AlertLifecycleHistoryRecord], bool]]:
     """
     Atomically validate and apply a Week 7 alert lifecycle transition under row lock.
-    Returns `(record, history_entry, idempotent)` or `None` if `alert_id` does not exist.
+    Returns `(record, history_entry, idempotent)` or `None` if `alert_id` does not
+    exist or belongs to a different tenant boundary.
     """
     clean_id = alert_id.strip().lower() if isinstance(alert_id, str) else alert_id
     if not isinstance(clean_id, str) or not _UUID_V4_CANONICAL_RE.fullmatch(clean_id):
@@ -722,7 +757,8 @@ async def update_alert_status(
             .with_for_update()
             .limit(1)
         )
-        if record is None:
+        if record is None or not check_record_matches_scope(record, tenant_scope):
+            await _safe_rollback(session)
             return None
 
         current_enum = AlertStatusEnum(record.status)

@@ -19,6 +19,7 @@ from app.alerts.models import AlertRecord
 from app.alerts.service import _to_linked_event_summary, to_alert_response
 from app.audit.logger import emit_audit_event, safe_emit_audit_event
 from app.core.config import settings
+from app.core.tenant import TenantScope, extract_record_tenant_id
 from app.incidents.models import IncidentLifecycleHistoryRecord, IncidentRecord
 from app.incidents.repository import (
     IncidentGroupingAnchorPolicy,
@@ -26,6 +27,7 @@ from app.incidents.repository import (
     get_incident_related_records,
     group_alert_into_incident,
     query_incidents,
+    resolve_incident_tenants,
     update_incident_status,
 )
 from app.incidents.schemas import (
@@ -49,7 +51,9 @@ class IncidentGroupingOutcome:
     record: IncidentRecord
 
 
-def to_incident_response(rec: IncidentRecord) -> IncidentResponse:
+def to_incident_response(
+    rec: IncidentRecord, *, tenant_id: Optional[str] = None
+) -> IncidentResponse:
     """Serialize a persisted `IncidentRecord` cleanly while enforcing Phase 2 invariants."""
     return IncidentResponse(
         incident_id=rec.incident_id,
@@ -75,6 +79,7 @@ def to_incident_response(rec: IncidentRecord) -> IncidentResponse:
         llm_triage_summary=None,
         llm_recommended_actions=[],
         timeline=list(rec.timeline or []),
+        tenant_id=tenant_id,
         closed_at=(
             format_canonical_utc_iso(rec.closed_at)
             if rec.closed_at is not None
@@ -146,15 +151,27 @@ class IncidentService:
         )
         return IncidentGroupingOutcome(
             disposition=disposition,
-            incident=to_incident_response(inc_rec),
+            incident=to_incident_response(
+                inc_rec, tenant_id=extract_record_tenant_id(alert)
+            ),
             record=inc_rec,
         )
 
     async def list_incidents(
-        self, session: AsyncSession, params: IncidentQueryParams
+        self,
+        session: AsyncSession,
+        params: IncidentQueryParams,
+        *,
+        tenant_scope: Optional[TenantScope] = None,
     ) -> IncidentListResponse:
-        records, total = await query_incidents(session, params)
-        items = [to_incident_response(rec) for rec in records]
+        records, total = await query_incidents(
+            session, params, tenant_scope=tenant_scope
+        )
+        tenant_map = await resolve_incident_tenants(session, records)
+        items = [
+            to_incident_response(rec, tenant_id=tenant_map.get(rec.incident_id))
+            for rec in records
+        ]
         return IncidentListResponse(
             items=items,
             count=len(items),
@@ -165,13 +182,23 @@ class IncidentService:
         )
 
     async def get_incident_detail(
-        self, session: AsyncSession, incident_id: str
+        self,
+        session: AsyncSession,
+        incident_id: str,
+        *,
+        tenant_scope: Optional[TenantScope] = None,
     ) -> Optional[IncidentDetailResponse]:
-        rec = await get_incident_by_id(session, incident_id)
+        rec = await get_incident_by_id(
+            session, incident_id, tenant_scope=tenant_scope
+        )
         if rec is None:
             return None
         alerts, events, history = await get_incident_related_records(session, rec)
-        base_dto = to_incident_response(rec)
+        resolved_tenant = next(
+            (extract_record_tenant_id(a) for a in alerts if extract_record_tenant_id(a) is not None),
+            None,
+        )
+        base_dto = to_incident_response(rec, tenant_id=resolved_tenant)
         return IncidentDetailResponse(
             **base_dto.model_dump(),
             linked_alert_ids=list(base_dto.alert_ids),

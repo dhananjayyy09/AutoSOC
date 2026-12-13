@@ -402,7 +402,7 @@ def test_mocked_failed_outcomes_do_not_leak_unvalidated_classification_fields() 
         {"host": "bad\x00host"},
         {"start_time": "2026-11-30T15:00:00Z", "end_time": "2026-11-30T14:00:00Z"},
         {"min_severity": 2},
-        {"tenant_id": "org-alpha"},
+        {"tenant_id": "org alpha!"},
         {"raw_payload": "secret"},
         {"unsupported_filter": "value"},
     ],
@@ -419,6 +419,23 @@ def test_mocked_api_rejects_invalid_day27_filters_with_422(bad_params: Dict[str,
         ) as mocked_query:
             resp = client.get("/api/v1/events/normalized", params=bad_params)
         assert resp.status_code == 422
+        mocked_query.assert_not_awaited()
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_mocked_api_forbids_anonymous_tenant_filter_with_403() -> None:
+    async def _noop_db():
+        yield AsyncMock()
+
+    app.dependency_overrides[get_db] = _noop_db
+    try:
+        with patch(
+            "app.api.v1.endpoints.events.query_normalized_events",
+            new_callable=AsyncMock,
+        ) as mocked_query:
+            resp = client.get("/api/v1/events/normalized", params={"tenant_id": "org-alpha"})
+        assert resp.status_code == 403
         mocked_query.assert_not_awaited()
     finally:
         app.dependency_overrides.pop(get_db, None)

@@ -126,18 +126,21 @@ def _default_test_tokens() -> Dict[str, AuthenticatedPrincipal]:
             username="readonly_op",
             role=AuthRoleEnum.READ_ONLY,
             auth_method="test_harness",
+            tenant_id="default",
         ),
         "tok-analyst": AuthenticatedPrincipal(
             user_id="usr-an-46",
             username="analyst_op",
             role=AuthRoleEnum.ANALYST,
             auth_method="test_harness",
+            tenant_id="default",
         ),
         "tok-service": AuthenticatedPrincipal(
             user_id="usr-svc-46",
             username="sysmon_sensor_01",
             role=AuthRoleEnum.SERVICE,
             auth_method="test_harness",
+            tenant_id="default",
         ),
         "tok-inactive": AuthenticatedPrincipal(
             user_id="usr-dis-46",
@@ -739,6 +742,7 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
             r_benign = client.post(
                 "/api/v1/events/ingest",
                 json=_envelope_dict("sysmon", _sysmon_benign_payload(), sensor_tag="benign"),
+                headers={"Authorization": "Bearer tok-analyst"},
             )
             assert r_benign.status_code == 201
             async with session_factory() as s:
@@ -754,6 +758,7 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
                     _sysmon_powershell_payload(extra_cmd="--password=TopSecretOrchestrator99"),
                     sensor_tag="mal1",
                 ),
+                headers={"Authorization": "Bearer tok-analyst"},
             )
             assert r_mal1.status_code == 201
             assert r_mal1.json()["normalization_status"] == "normalized"
@@ -789,6 +794,7 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
                     _sysmon_powershell_payload(),
                     sensor_tag="mal2",
                 ),
+                headers={"Authorization": "Bearer tok-analyst"},
             )
             assert r_mal2.status_code == 201
             async with session_factory() as s:
@@ -984,6 +990,7 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
             r_terminal_check = client.post(
                 "/api/v1/events/ingest",
                 json=closed_host_new_det_payload,
+                headers={"Authorization": "Bearer tok-analyst"},
             )
             assert r_terminal_check.status_code == 201
             # Trigger a distinct rule_id alert on the same host after closing first_inc
@@ -1040,18 +1047,25 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
                 assert recheck_closed.status == IncidentStatusEnum.CLOSED.value
 
             # Also verify full Kafka bridge built via settings factory runs end-to-end
-            full_kafka_bridge = build_kafka_ingestion_bridge_from_settings(
-                orch_settings,
-                kafka=KafkaService(producer_factory=lambda _c: producer),
-                ingestion_service=IngestionService(dedup_cache=None),
-                session_factory=session_factory,
-            )
-            assert full_kafka_bridge._detection_hook is not None
             k_env3 = _envelope_dict(
                 "sysmon",
                 _sysmon_powershell_payload(host="new-bucket-host-47.corp.local"),
                 sensor_tag="kafka-full",
             )
+            kafka_bridge_settings = orch_settings.model_copy(
+                update={
+                    "KAFKA_SENSOR_TENANT_MAP_JSON": json.dumps(
+                        {k_env3["sensor_id"]: "default"}
+                    )
+                }
+            )
+            full_kafka_bridge = build_kafka_ingestion_bridge_from_settings(
+                kafka_bridge_settings,
+                kafka=KafkaService(producer_factory=lambda _c: producer),
+                ingestion_service=IngestionService(dedup_cache=None),
+                session_factory=session_factory,
+            )
+            assert full_kafka_bridge._detection_hook is not None
             k_out3 = await full_kafka_bridge.process_message(
                 FakeKafkaMessage(
                     topic=KafkaTopic.RAW_SYSMON.value,
@@ -1062,7 +1076,11 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
             assert k_out3.committed is True
 
             # J. FTS & Search API verification + X-01 rejected unsupported Alert filters
-            r_fts = client.get("/api/v1/events", params={"command_line": "EncodedCommand", "limit": 10})
+            r_fts = client.get(
+                "/api/v1/events",
+                params={"command_line": "EncodedCommand", "limit": 10},
+                headers={"Authorization": "Bearer tok-readonly"},
+            )
             assert r_fts.status_code == 200
             assert r_fts.json()["total"] >= 1
             assert "TopSecretOrchestrator99" not in json.dumps(r_fts.json())
@@ -1070,6 +1088,7 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
             r_sqli = client.get(
                 "/api/v1/events",
                 params={"command_line": "EncodedCommand' OR 1=1;--"},
+                headers={"Authorization": "Bearer tok-readonly"},
             )
             assert r_sqli.status_code == 200
 
@@ -1096,11 +1115,26 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
                 client.get(
                     "/api/v1/events",
                     params={"search": "powershell.exe"},
+                    headers={"Authorization": "Bearer tok-readonly"},
                 ).status_code
                 == 200
             )
-            assert client.get("/api/v1/events", params={"limit": 0}).status_code == 422
-            assert client.get("/api/v1/events", params={"offset": 10001}).status_code == 422
+            assert (
+                client.get(
+                    "/api/v1/events",
+                    params={"limit": 0},
+                    headers={"Authorization": "Bearer tok-readonly"},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.get(
+                    "/api/v1/events",
+                    params={"offset": 10001},
+                    headers={"Authorization": "Bearer tok-readonly"},
+                ).status_code
+                == 422
+            )
 
             # X-01 check: unbacked source_ip filter remains cleanly rejected 422
             assert (

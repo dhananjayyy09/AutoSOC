@@ -305,6 +305,7 @@ class AlertResponse(BaseModel):
 
     explanation: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    tenant_id: Optional[str] = None
 
     status_updated_at: Optional[str] = None
     status_updated_by: Optional[str] = None
@@ -360,6 +361,7 @@ class AlertQueryParams(BaseModel):
     search: Optional[str] = None
     sort_by: AlertSortFieldEnum = AlertSortFieldEnum.CREATED_AT
     sort_order: SortOrderEnum = SortOrderEnum.DESC
+    tenant_id: Optional[str] = None
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
 
@@ -381,6 +383,7 @@ class AlertQueryParams(BaseModel):
                 "start_time",
                 "end_time",
                 "search",
+                "tenant_id",
             ),
         )
 
@@ -517,6 +520,7 @@ class PipelineStatsResponse(BaseModel):
         le=MAX_ALERT_DEDUP_WINDOW_SECONDS,
     )
     sigma_enabled: bool
+    tenant_id: Optional[str] = None
     generated_at: str
 
     @model_validator(mode="before")
