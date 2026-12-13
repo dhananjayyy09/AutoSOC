@@ -24,6 +24,7 @@ import {
   validateSafeRouteResourceId,
   type SafeIocDeepLinkTarget,
 } from "@/navigation/phase3-navigation"
+import { isValidRuleId } from "@/lib/api"
 import { CrossEntityProvenanceChain } from "@/features/threat-intelligence/cross-entity-provenance-chain"
 import {
   AlertStatusBadge,
@@ -44,6 +45,7 @@ interface AlertDetailPanelProps {
   error: string | null
   errorTitle?: string
   errorCorrelationId?: string | null
+  errorHttpStatus?: number | null
   canMutate?: boolean
   authStatus?: AuthSessionStatus
   onBack: () => void
@@ -90,6 +92,7 @@ export function AlertDetailPanel({
   error,
   errorTitle = "Unable to Load Alert Detail",
   errorCorrelationId = null,
+  errorHttpStatus = null,
   canMutate = false,
   authStatus = "unauthenticated",
   onBack,
@@ -159,13 +162,55 @@ export function AlertDetailPanel({
         )}
 
         {!isLoading && error && !alert && (
-          <ErrorState
-            title={errorTitle}
-            description={error}
-            correlationId={errorCorrelationId}
-            onRetry={onRetry}
-            className="h-[260px]"
-          />
+          <div className="space-y-3">
+            <ErrorState
+              title={errorTitle}
+              description={error}
+              correlationId={errorCorrelationId}
+              onRetry={onRetry}
+              className="h-[260px]"
+            />
+            {errorHttpStatus === 401 && (
+              <div className="flex justify-center">
+                <Link
+                  href="/login?next=%2Falerts"
+                  className="text-xs font-medium text-primary hover:underline"
+                >
+                  Sign In to View Alert Detail
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!isLoading && error && alert && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
+          >
+            <div className="space-y-0.5">
+              <p className="font-medium">{errorTitle}</p>
+              <p>{error}</p>
+              {errorCorrelationId && (
+                <p className="font-mono text-[11px]">Request ID: {errorCorrelationId}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {errorHttpStatus === 401 && (
+                <Link
+                  href="/login?next=%2Falerts"
+                  className="font-medium text-primary underline-offset-2 hover:underline"
+                >
+                  Sign In
+                </Link>
+              )}
+              {onRetry && (
+                <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+                  Retry
+                </Button>
+              )}
+            </div>
+          </div>
         )}
 
         {!isLoading && !error && !alert && (
@@ -196,9 +241,29 @@ export function AlertDetailPanel({
                 </div>
                 <DetailField label="Detector ID" value={alert.detector_id} mono />
                 <DetailField label="Detector Type" value={alert.detector_type} mono />
+                <DetailField label="Detector Version" value={alert.detector_version} mono />
                 <DetailField label="Rule Name" value={alert.rule_name} />
                 <DetailField label="Rule Family" value={alert.rule_family} mono />
-                <DetailField label="Rule ID" value={alert.rule_id} mono />
+                <div className="space-y-0.5">
+                  <dt className="text-xs font-medium text-muted-foreground">Rule ID</dt>
+                  <dd className="font-mono text-xs">
+                    {alert.rule_id && isValidRuleId(alert.rule_id) ? (
+                      <Link
+                        href={buildDetectionsHref({
+                          ruleId: alert.rule_id,
+                          returnTo: `/alerts?alertId=${encodeURIComponent(alert.alert_id)}`,
+                        })}
+                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        <span className="break-all">{alert.rule_id}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      </Link>
+                    ) : (
+                      <span className="break-all">{alert.rule_id || "—"}</span>
+                    )}
+                  </dd>
+                </div>
+                {alert.model_id && <DetailField label="Model ID" value={alert.model_id} mono />}
                 <DetailField label="Host" value={alert.host} mono />
                 <DetailField label="User" value={alert.user} mono />
                 <DetailField label="Source IP" value={alert.source_ip} mono />
@@ -261,6 +326,16 @@ export function AlertDetailPanel({
                   value={formatAlertUtcTimestamp(alert.updated_at)}
                   mono
                 />
+                {alert.status_updated_at && (
+                  <DetailField
+                    label="Status Updated At"
+                    value={formatAlertUtcTimestamp(alert.status_updated_at)}
+                    mono
+                  />
+                )}
+                {alert.status_updated_by && (
+                  <DetailField label="Status Updated By" value={alert.status_updated_by} mono />
+                )}
                 <DetailField
                   label="Latest Detection Result"
                   value={alert.latest_detection_result_id}
@@ -302,6 +377,7 @@ export function AlertDetailPanel({
                 const iocCandidates = [
                   alert.source_ip,
                   alert.destination_ip,
+                  ...(alert.matched_indicators ?? []),
                   ...evidenceItems.flatMap((item) => [
                     item.indicator,
                     typeof item.value === "string" ? item.value : null,
@@ -432,6 +508,7 @@ export function AlertDetailPanel({
                 [
                   alert.source_ip,
                   alert.destination_ip,
+                  ...(alert.matched_indicators ?? []),
                   ...evidenceItems.flatMap((i) => [i.indicator, typeof i.value === "string" ? i.value : null]),
                 ]
                   .map((c) => extractSafeIocDeepLinkTarget(c))
@@ -440,7 +517,6 @@ export function AlertDetailPanel({
               if (!primaryResultId) gaps.push("No DetectionResult ID linked to AlertResponse")
               if (!primaryEventId) gaps.push("No source event IDs linked to AlertResponse")
               if (!firstTech) gaps.push("No validated MITRE ATT&CK technique IDs returned on alert")
-              gaps.push("Phase 3 Knowledge / TI / MITRE endpoints remain unmounted (HTTP 404)")
               return (
                 <CrossEntityProvenanceChain
                   steps={[
@@ -487,12 +563,12 @@ export function AlertDetailPanel({
                     {
                       key: "alert-phase3",
                       entityType: "Phase 3 Evidence",
-                      state: "unmounted_phase3",
-                      statusLabel: "Phase 3 Route Unmounted (HTTP 404)",
+                      state: firstTech || firstIoc ? "candidate_pivot" : "absent",
+                      statusLabel: firstTech || firstIoc ? "Phase 3 Lookup Pivot" : "No ATT&CK / IOC Pivot",
                       identifier: firstTech ?? firstIoc?.search ?? null,
                       detail:
                         firstTech || firstIoc
-                          ? "Validated ATT&CK/IOC pivot (routes unmounted until PO approval)"
+                          ? "Validated ATT&CK/IOC pivot to mounted Phase 3 Knowledge & TI views"
                           : "No ATT&CK or IOC identifier extracted",
                       href:
                         firstTech || firstIoc
@@ -502,7 +578,7 @@ export function AlertDetailPanel({
                               returnTo: currentAlertHref,
                             })
                           : null,
-                      linkLabel: "Open Knowledge Base (Pending 404)",
+                      linkLabel: "Open Knowledge Base",
                     },
                   ]}
                   provenanceGaps={gaps}
@@ -574,6 +650,25 @@ export function AlertDetailPanel({
                 <p className="text-xs text-muted-foreground">
                   No additional DetectionResult references attached.
                 </p>
+              )}
+
+              {(alert.matched_indicators?.length ?? 0) > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Matched Indicators ({alert.matched_indicators!.length})
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {alert.matched_indicators!.map((indicator, idx) => (
+                      <Badge
+                        key={`${indicator}-${idx}`}
+                        variant="outline"
+                        className="max-w-full break-all font-mono text-[11px]"
+                      >
+                        {formatSafeDetectionEvidenceValue(indicator, 180)}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
               )}
 
               {evidenceItems.length > 0 ? (

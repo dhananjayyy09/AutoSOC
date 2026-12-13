@@ -645,7 +645,7 @@ export function KnowledgeDocumentDetailPanel({
                     href: safeSourceId
                       ? buildThreatIntelHref({ sourceId: safeSourceId, returnTo: currentContextHref })
                       : null,
-                    linkLabel: "Inspect Source in TI (Pending 404)",
+                    linkLabel: "Inspect Source in TI",
                   },
                   {
                     key: "kdoc-doc",
@@ -683,7 +683,7 @@ export function KnowledgeDocumentDetailPanel({
                             returnTo: currentContextHref,
                           })
                         : null,
-                    linkLabel: safeTech ? "Inspect in MITRE (Pending 404)" : "Inspect in TI (Pending 404)",
+                    linkLabel: safeTech ? "Inspect in MITRE" : "Inspect in TI",
                   },
                 ]}
                 provenanceGaps={docGaps}

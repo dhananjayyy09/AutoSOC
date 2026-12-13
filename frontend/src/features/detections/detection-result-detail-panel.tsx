@@ -513,7 +513,6 @@ export function DetectionResultDetailPanel({
               const gaps: string[] = []
               if (!provenance) gaps.push("Rule catalog provenance metadata absent on DetectionResult")
               if (!firstSafeTech) gaps.push("No valid MITRE technique IDs attached to DetectionResult")
-              gaps.push("Phase 3 Knowledge & TI endpoints remain unmounted (HTTP 404)")
               return (
                 <CrossEntityProvenanceChain
                   steps={[
@@ -567,15 +566,21 @@ export function DetectionResultDetailPanel({
                               returnTo: returnHref,
                             })
                           : null,
-                      linkLabel: firstSafeTech ? "Inspect in MITRE (Pending 404)" : "Inspect in TI (Pending 404)",
+                      linkLabel: firstSafeTech ? "Inspect in MITRE" : "Inspect in TI",
                     },
                     {
                       key: "res-knowledge",
                       entityType: "Knowledge Context",
-                      state: "unmounted_phase3",
-                      statusLabel: "Phase 3 Route Unmounted (HTTP 404)",
+                      state: firstSafeTech || firstSafeIoc ? "candidate_pivot" : "absent",
+                      statusLabel:
+                        firstSafeTech || firstSafeIoc
+                          ? "Knowledge Lookup Pivot"
+                          : "No Knowledge Pivot",
                       identifier: firstSafeIoc?.search ?? firstSafeTech,
-                      detail: "Knowledge lookup awaits Phase 3 route mounting.",
+                      detail:
+                        firstSafeTech || firstSafeIoc
+                          ? "Pivot to mounted Phase 3 Knowledge Explorer using validated finding evidence."
+                          : "No ATT&CK technique or IOC reference attached for knowledge lookup.",
                       href:
                         firstSafeTech || firstSafeIoc
                           ? buildKnowledgeHref({
@@ -584,7 +589,7 @@ export function DetectionResultDetailPanel({
                               returnTo: returnHref,
                             })
                           : null,
-                      linkLabel: "Related Knowledge Docs (Pending 404)",
+                      linkLabel: "Inspect Knowledge Context",
                     },
                   ]}
                   provenanceGaps={gaps}

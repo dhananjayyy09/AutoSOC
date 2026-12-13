@@ -73,7 +73,9 @@ export function Sidebar({ className, onNavigate }: SidebarProps) {
       <div className="flex-1 overflow-auto py-4">
         <nav aria-label="Sidebar navigation" className="grid gap-1 px-4">
           {navigation.map((item) => {
-            const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`)
+            const isActive = Boolean(
+              pathname && (pathname === item.href || pathname.startsWith(`${item.href}/`))
+            )
             return (
               <Link
                 key={item.name}
