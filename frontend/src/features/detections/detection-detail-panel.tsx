@@ -336,9 +336,7 @@ export function DetectionDetailPanel({
               const gaps: string[] = []
               if (!validRule) gaps.push("Invalid or missing rule_id")
               if (!safeEventId) gaps.push("No linked evidence_event_ids recorded")
-              gaps.push(
-                "DetectionResponse carries rule & event IDs only; Phase 3 TI/MITRE/Knowledge routes remain unmounted (HTTP 404)"
-              )
+              if (!firstIoc) gaps.push("DetectionResponse carries rule & event IDs only (no observable IOC pivot)")
               return (
                 <CrossEntityProvenanceChain
                   steps={[
@@ -380,19 +378,21 @@ export function DetectionDetailPanel({
                             returnTo: returnHref,
                           })
                         : null,
-                      linkLabel: "Lookup in TI (Pending 404)",
+                      linkLabel: "Lookup in TI",
                     },
                     {
                       key: "det-knowledge",
-                      entityType: "Knowledge / Correlation",
-                      state: "unmounted_phase3",
-                      statusLabel: "Phase 3 Route Unmounted (HTTP 404)",
+                      entityType: "Knowledge / Context",
+                      state: firstIoc ? "candidate_pivot" : "absent",
+                      statusLabel: firstIoc ? "Knowledge Lookup Pivot" : "No Observable Pivot",
                       identifier: firstIoc?.search ?? null,
-                      detail: "Semantic retrieval & TI correlation endpoints are not mounted yet.",
+                      detail: firstIoc
+                        ? "Pivot to mounted Phase 3 Knowledge Explorer using detection observable."
+                        : "No IP/domain identifier supplied for knowledge lookup.",
                       href: firstIoc
                         ? buildKnowledgeHref({ iocRef: firstIoc.search, returnTo: returnHref })
                         : null,
-                      linkLabel: "Query Knowledge Base (Pending 404)",
+                      linkLabel: "Query Knowledge Base",
                     },
                   ]}
                   provenanceGaps={gaps}

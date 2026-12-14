@@ -116,6 +116,18 @@ function parseDatetimeLocalToUtcIso(raw: string): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
 }
 
+function deduplicateIncidentsById(items: IncidentResponse[]): IncidentResponse[] {
+  if (items.length <= 1) return items
+  const seen = new Set<string>()
+  const deduped: IncidentResponse[] = []
+  for (const item of items) {
+    if (seen.has(item.incident_id)) continue
+    seen.add(item.incident_id)
+    deduped.push(item)
+  }
+  return deduped
+}
+
 export interface IncidentsDashboardProps {
   initialIncidentId?: string | null
   initialStatus?: IncidentStatus | null
@@ -202,8 +214,10 @@ export function IncidentsDashboard({
   const [selectedIncident, setSelectedIncident] = React.useState<IncidentDetailResponse | null>(
     null
   )
+  const [loadedDetailId, setLoadedDetailId] = React.useState<string | null>(null)
   const [isDetailLoading, setIsDetailLoading] = React.useState(false)
   const [detailError, setDetailError] = React.useState<string | null>(null)
+  const [detailErrorHttpStatus, setDetailErrorHttpStatus] = React.useState<number | null>(null)
   const [detailErrorTitle, setDetailErrorTitle] = React.useState("Unable to Load Incident Detail")
   const [detailErrorCorrelationId, setDetailErrorCorrelationId] = React.useState<string | null>(
     null
@@ -219,6 +233,56 @@ export function IncidentsDashboard({
       isMountedRef.current = false
     }
   }, [])
+
+  const prevInitialStatusRef = React.useRef<"" | IncidentStatus>(initialStatus ?? "")
+  React.useEffect(() => {
+    const nextStatus = initialStatus ?? ""
+    if (prevInitialStatusRef.current === nextStatus) return
+    prevInitialStatusRef.current = nextStatus
+    setFilters((current) => ({
+      ...current,
+      status: nextStatus,
+      offset: 0,
+    }))
+    setIsLoading(true)
+    setError(null)
+  }, [initialStatus])
+
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      setResult(null)
+      setSelectedIncident(null)
+      setLoadedDetailId(null)
+      setSelectionOverride(null)
+      setError(null)
+      setErrorHttpStatus(null)
+      setDetailError(null)
+      setDetailErrorHttpStatus(null)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
 
   const buildApiParams = React.useCallback((state: IncidentsFilterState): IncidentQueryParams => {
     const parsedSeverity = state.severity ? Number(state.severity) : undefined
@@ -257,7 +321,12 @@ export function IncidentsDashboard({
         if (controller.signal.aborted || !isMountedRef.current || listReqSeqRef.current !== seq) {
           return
         }
-        setResult(res)
+        const uniqueItems = deduplicateIncidentsById(res.items)
+        setResult({
+          ...res,
+          items: uniqueItems,
+          count: uniqueItems.length,
+        })
         setError(null)
         setErrorHttpStatus(null)
         setErrorTitle("Unable to Load Incidents")
@@ -339,6 +408,7 @@ export function IncidentsDashboard({
       }
       setIsDetailLoading(true)
       setDetailError(null)
+      setDetailErrorHttpStatus(null)
       setDetailErrorTitle("Unable to Load Incident Detail")
       setDetailErrorCorrelationId(null)
 
@@ -349,8 +419,15 @@ export function IncidentsDashboard({
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
         setSelectedIncident(detail)
         setDetailError(null)
+        setDetailErrorHttpStatus(null)
       } catch (err) {
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
+        const httpStatus = err instanceof ApiError ? err.status : null
+        setDetailErrorHttpStatus(httpStatus)
+        if (httpStatus === 401) {
+          setSelectedIncident(null)
+          setResult(null)
+        }
         if (err instanceof ApiError && err.status === 404) {
           setDetailErrorTitle("Incident Not Found")
           setDetailError(
@@ -376,8 +453,6 @@ export function IncidentsDashboard({
     [onFetchIncidentDetail]
   )
 
-  const [loadedDetailId, setLoadedDetailId] = React.useState<string | null>(null)
-
   React.useEffect(() => {
     if (!selectedIncidentId) {
       return
@@ -397,13 +472,19 @@ export function IncidentsDashboard({
         setSelectedIncident(detail)
         setLoadedDetailId(selectedIncidentId)
         setDetailError(null)
+        setDetailErrorHttpStatus(null)
         setIsDetailLoading(false)
       })
       .catch((err) => {
         if (controller.signal.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) {
           return
         }
-        if (seed) {
+        const httpStatus = err instanceof ApiError ? err.status : null
+        setDetailErrorHttpStatus(httpStatus)
+        if (httpStatus === 401) {
+          setSelectedIncident(null)
+          setResult(null)
+        } else if (seed) {
           setSelectedIncident((prev) =>
             prev && prev.incident_id === seed.incident_id
               ? prev
@@ -628,17 +709,19 @@ export function IncidentsDashboard({
       {selectedIncidentId ? (
         <IncidentDetailPanel
           incident={
-            selectedIncident && selectedIncident.incident_id === selectedIncidentId
-              ? selectedIncident
-              : (result?.items.find((inc) => inc.incident_id === selectedIncidentId)
-                  ? {
-                      ...result.items.find((inc) => inc.incident_id === selectedIncidentId)!,
-                      linked_alert_ids:
-                        result.items.find((inc) => inc.incident_id === selectedIncidentId)!
-                          .alert_ids ?? [],
-                      alerts: [],
-                    }
-                  : null)
+            detailErrorHttpStatus === 401
+              ? null
+              : selectedIncident && selectedIncident.incident_id === selectedIncidentId
+                ? selectedIncident
+                : (result?.items.find((inc) => inc.incident_id === selectedIncidentId)
+                    ? {
+                        ...result.items.find((inc) => inc.incident_id === selectedIncidentId)!,
+                        linked_alert_ids:
+                          result.items.find((inc) => inc.incident_id === selectedIncidentId)!
+                            .alert_ids ?? [],
+                        alerts: [],
+                      }
+                    : null)
           }
           isLoading={
             isDetailLoading ||
@@ -648,6 +731,7 @@ export function IncidentsDashboard({
           error={detailError}
           errorTitle={detailErrorTitle}
           errorCorrelationId={detailErrorCorrelationId}
+          errorHttpStatus={detailErrorHttpStatus}
           canMutate={canMutate}
           authStatus={effectiveAuthStatus}
           enableStatusMutation={enableStatusMutation}

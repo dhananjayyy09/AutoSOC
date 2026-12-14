@@ -126,6 +126,18 @@ function parseDatetimeLocalToUtcIso(raw: string): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
 }
 
+function deduplicateAlertsById(items: AlertResponse[]): AlertResponse[] {
+  if (items.length <= 1) return items
+  const seen = new Set<string>()
+  const deduped: AlertResponse[] = []
+  for (const item of items) {
+    if (seen.has(item.alert_id)) continue
+    seen.add(item.alert_id)
+    deduped.push(item)
+  }
+  return deduped
+}
+
 function getRealtimeBadgeProps(state: RealtimeConnectionState): {
   label: string
   className: string
@@ -252,8 +264,10 @@ export function AlertsDashboard({
     [sanitizedInitialAlertId]
   )
   const [selectedAlert, setSelectedAlert] = React.useState<AlertDetailResponse | null>(null)
+  const [loadedDetailId, setLoadedDetailId] = React.useState<string | null>(null)
   const [isDetailLoading, setIsDetailLoading] = React.useState(false)
   const [detailError, setDetailError] = React.useState<string | null>(null)
+  const [detailErrorHttpStatus, setDetailErrorHttpStatus] = React.useState<number | null>(null)
   const [detailErrorTitle, setDetailErrorTitle] = React.useState("Unable to Load Alert Detail")
   const [detailErrorCorrelationId, setDetailErrorCorrelationId] = React.useState<string | null>(
     null
@@ -286,6 +300,31 @@ export function AlertsDashboard({
     [filters]
   )
 
+  const prevInitialUrlFilterRef = React.useRef({
+    incidentId: sanitizedInitialIncident,
+    status: initialStatus ?? "",
+  })
+  React.useEffect(() => {
+    const prev = prevInitialUrlFilterRef.current
+    const nextStatus = initialStatus ?? ""
+    if (prev.incidentId === sanitizedInitialIncident && prev.status === nextStatus) {
+      return
+    }
+    prevInitialUrlFilterRef.current = {
+      incidentId: sanitizedInitialIncident,
+      status: nextStatus,
+    }
+    setIncidentIdInput(sanitizedInitialIncident)
+    setFilters((current) => ({
+      ...current,
+      appliedIncidentId: sanitizedInitialIncident,
+      status: nextStatus,
+      offset: 0,
+    }))
+    setIsLoading(true)
+    setError(null)
+  }, [sanitizedInitialIncident, initialStatus])
+
   const realtime = useRealtimeAlerts({
     enabled:
       realtimeEnabled &&
@@ -300,13 +339,14 @@ export function AlertsDashboard({
     onAlertsUpdated: React.useCallback((merged: AlertResponse[]) => {
       setResult((prev) => {
         if (!prev) return prev
-        const sliced = merged.slice(0, prev.limit)
+        const uniqueMerged = deduplicateAlertsById(merged)
+        const sliced = uniqueMerged.slice(0, prev.limit)
         return {
           ...prev,
           items: sliced,
           count: sliced.length,
-          total: Math.max(prev.total ?? sliced.length, merged.length),
-          has_more: merged.length > prev.limit || prev.has_more,
+          total: Math.max(prev.total ?? sliced.length, uniqueMerged.length),
+          has_more: uniqueMerged.length > prev.limit || prev.has_more,
         }
       })
     }, []),
@@ -316,6 +356,48 @@ export function AlertsDashboard({
   React.useEffect(() => {
     upsertLocalAlertRef.current = realtime.upsertLocalAlert
   }, [realtime.upsertLocalAlert])
+
+  const resetRealtimeCursorRef = React.useRef(realtime.resetCursor)
+  React.useEffect(() => {
+    resetRealtimeCursorRef.current = realtime.resetCursor
+  }, [realtime.resetCursor])
+
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      setResult(null)
+      setSelectedAlert(null)
+      setLoadedDetailId(null)
+      setSelectionOverride(null)
+      setError(null)
+      setErrorHttpStatus(null)
+      setDetailError(null)
+      setDetailErrorHttpStatus(null)
+      resetRealtimeCursorRef.current()
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
 
   const buildApiParams = React.useCallback((state: AlertsFilterState): AlertQueryParams => {
     const parsedSeverity = state.severity ? Number(state.severity) : undefined
@@ -354,13 +436,18 @@ export function AlertsDashboard({
         if (controller.signal.aborted || !isMountedRef.current || listReqSeqRef.current !== seq) {
           return
         }
-        setResult(res)
+        const uniqueItems = deduplicateAlertsById(res.items)
+        setResult({
+          ...res,
+          items: uniqueItems,
+          count: uniqueItems.length,
+        })
         setError(null)
         setErrorHttpStatus(null)
         setErrorTitle("Unable to Load Alerts")
         setErrorCorrelationId(null)
         if (filters.offset === 0) {
-          realtime.seedAlerts(res.items)
+          realtime.seedAlerts(uniqueItems)
         }
       })
       .catch((err) => {
@@ -436,6 +523,7 @@ export function AlertsDashboard({
       }
       setIsDetailLoading(true)
       setDetailError(null)
+      setDetailErrorHttpStatus(null)
       setDetailErrorTitle("Unable to Load Alert Detail")
       setDetailErrorCorrelationId(null)
 
@@ -446,6 +534,7 @@ export function AlertsDashboard({
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
         setSelectedAlert(detail)
         setDetailError(null)
+        setDetailErrorHttpStatus(null)
         setResult((prev) =>
           prev
             ? {
@@ -459,6 +548,13 @@ export function AlertsDashboard({
         upsertLocalAlertRef.current(detail)
       } catch (err) {
         if (signal?.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) return
+        const httpStatus = err instanceof ApiError ? err.status : null
+        setDetailErrorHttpStatus(httpStatus)
+        if (httpStatus === 401) {
+          setSelectedAlert(null)
+          setResult(null)
+          resetRealtimeCursorRef.current()
+        }
         if (err instanceof ApiError && err.status === 404) {
           setDetailErrorTitle("Alert Not Found")
           setDetailError(
@@ -487,8 +583,6 @@ export function AlertsDashboard({
     },
     [onFetchAlertDetail]
   )
-
-  const [loadedDetailId, setLoadedDetailId] = React.useState<string | null>(null)
 
   const handleSelectAlert = (alert: AlertResponse) => {
     setSelectedAlertId(alert.alert_id)
@@ -523,6 +617,7 @@ export function AlertsDashboard({
         setSelectedAlert(detail)
         setLoadedDetailId(selectedAlertId)
         setDetailError(null)
+        setDetailErrorHttpStatus(null)
         setIsDetailLoading(false)
         setResult((prev) =>
           prev
@@ -540,7 +635,13 @@ export function AlertsDashboard({
         if (controller.signal.aborted || !isMountedRef.current || detailReqSeqRef.current !== seq) {
           return
         }
-        if (seed) {
+        const httpStatus = err instanceof ApiError ? err.status : null
+        setDetailErrorHttpStatus(httpStatus)
+        if (httpStatus === 401) {
+          setSelectedAlert(null)
+          setResult(null)
+          resetRealtimeCursorRef.current()
+        } else if (seed) {
           setSelectedAlert((prev) =>
             prev && prev.alert_id === seed.alert_id
               ? prev
@@ -772,19 +873,21 @@ export function AlertsDashboard({
       {selectedAlertId ? (
         <AlertDetailPanel
           alert={
-            selectedAlert && selectedAlert.alert_id === selectedAlertId
-              ? selectedAlert
-              : (result?.items.find((a) => a.alert_id === selectedAlertId)
-                  ? {
-                      ...result.items.find((a) => a.alert_id === selectedAlertId)!,
-                      evidence_summary:
-                        result.items.find((a) => a.alert_id === selectedAlertId)!.evidence ?? [],
-                      linked_detection_result_ids:
-                        result.items.find((a) => a.alert_id === selectedAlertId)!
-                          .detection_result_ids ?? [],
-                      status_history_count: 0,
-                    }
-                  : null)
+            detailErrorHttpStatus === 401
+              ? null
+              : selectedAlert && selectedAlert.alert_id === selectedAlertId
+                ? selectedAlert
+                : (result?.items.find((a) => a.alert_id === selectedAlertId)
+                    ? {
+                        ...result.items.find((a) => a.alert_id === selectedAlertId)!,
+                        evidence_summary:
+                          result.items.find((a) => a.alert_id === selectedAlertId)!.evidence ?? [],
+                        linked_detection_result_ids:
+                          result.items.find((a) => a.alert_id === selectedAlertId)!
+                            .detection_result_ids ?? [],
+                        status_history_count: 0,
+                      }
+                    : null)
           }
           isLoading={
             isDetailLoading ||
@@ -794,6 +897,7 @@ export function AlertsDashboard({
           error={detailError}
           errorTitle={detailErrorTitle}
           errorCorrelationId={detailErrorCorrelationId}
+          errorHttpStatus={detailErrorHttpStatus}
           canMutate={canMutate}
           authStatus={effectiveAuthStatus}
           onBack={handleBackToList}
