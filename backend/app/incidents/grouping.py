@@ -40,6 +40,7 @@ from app.alerts.mapper import (
     validate_alert_severity,
 )
 from app.alerts.schemas import AlertResponse
+from app.core.tenant import extract_record_tenant_id
 from app.detection.result_service import collect_internal_paths, sanitize_detection_api_text
 from app.incidents.schemas import (
     INCIDENT_GROUPING_WINDOW_SECONDS,
@@ -140,6 +141,11 @@ def evaluate_alert_matches_incident(
     if incident.status not in ACTIVE_MERGEABLE_INCIDENT_STATUSES:
         return False
 
+    alert_tenant = extract_record_tenant_id(alert)
+    inc_tenant = extract_record_tenant_id(incident)
+    if alert_tenant != inc_tenant:
+        return False
+
     alert_host = normalize_alert_host(alert.host)
     inc_host = (
         normalize_alert_host(incident.primary_host)
@@ -237,6 +243,7 @@ def build_new_incident_from_alert(
         llm_triage_summary=None,
         llm_recommended_actions=[],
         timeline=[timeline_entry],
+        tenant_id=extract_record_tenant_id(alert),
         closed_at=None,
         created_at=alert.created_at,
         updated_at=alert.updated_at,

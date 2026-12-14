@@ -242,6 +242,7 @@ class IncidentResponse(BaseModel):
         description="Reserved Phase 3 field (must remain empty in Phase 2)",
     )
     timeline: List[Dict[str, Any]] = Field(default_factory=list)
+    tenant_id: Optional[str] = None
 
     closed_at: Optional[str] = None
     created_at: str
@@ -291,6 +292,7 @@ class IncidentQueryParams(BaseModel):
     search: Optional[str] = None
     sort_by: IncidentSortFieldEnum = IncidentSortFieldEnum.CREATED_AT
     sort_order: SortOrderEnum = SortOrderEnum.DESC
+    tenant_id: Optional[str] = None
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=DEFAULT_QUERY_OFFSET, ge=0, le=MAX_QUERY_OFFSET)
 
@@ -309,6 +311,7 @@ class IncidentQueryParams(BaseModel):
                 "start_time",
                 "end_time",
                 "search",
+                "tenant_id",
             ),
         )
 

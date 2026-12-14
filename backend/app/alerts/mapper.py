@@ -169,6 +169,7 @@ class AlertCandidate:
     explanation: Optional[str] = None
     rule_metadata: Dict[str, Any] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    tenant_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -573,6 +574,16 @@ def detection_result_to_alert_candidate(
     raw_rule_meta = _attr_or_key(result_or_record, "rule_metadata")
     if raw_rule_meta is not None and not isinstance(raw_rule_meta, Mapping):
         raise AlertMappingValidationError("rule_metadata must be a mapping when provided")
+
+    from app.core.tenant import extract_record_tenant_id, stamp_tenant_metadata
+
+    norm_tenant = extract_record_tenant_id(normalized_event)
+    det_tenant = extract_record_tenant_id(result_or_record)
+    if norm_tenant is not None and det_tenant is not None and norm_tenant != det_tenant:
+        raise AlertMappingValidationError(
+            "Tenant boundary mismatch between NormalizedEvent and DetectionResult"
+        )
+    resolved_tenant = norm_tenant if norm_tenant is not None else det_tenant
     sanitized_rule_meta = _sanitize_api_json_node(
         dict(raw_rule_meta or {}),
         depth=0,
@@ -663,6 +674,7 @@ def detection_result_to_alert_candidate(
         timestamp=event_ts_iso,
         dedup_window_seconds=valid_ttl,
         allow_unknown_sentinel=allow_unknown_sentinel,
+        tenant_id=resolved_tenant,
     )
     redis_key = build_alert_dedup_redis_key(dedup_hash)
 
@@ -673,10 +685,13 @@ def detection_result_to_alert_candidate(
     rule_id = None if is_ml else detector_id[:MAX_RULE_ID_LENGTH]
     model_id = detector_id if is_ml else None
 
-    metadata: Dict[str, Any] = {
-        "host_source": host_res.source_used,
-        "host_conflict_detected": host_res.conflict_detected,
-    }
+    metadata: Dict[str, Any] = stamp_tenant_metadata(
+        {
+            "host_source": host_res.source_used,
+            "host_conflict_detected": host_res.conflict_detected,
+        },
+        resolved_tenant,
+    )
     if host_res.conflict_detected:
         metadata["host_mismatch"] = {
             "normalized_event": host_res.normalized_host_candidate,
@@ -721,6 +736,7 @@ def detection_result_to_alert_candidate(
         explanation=clean_explanation,
         rule_metadata=sanitized_rule_meta,
         metadata=metadata,
+        tenant_id=resolved_tenant,
     )
 
 
@@ -829,6 +845,7 @@ def alert_candidate_to_response(
         mitre_techniques=list(candidate.mitre_techniques),
         explanation=candidate.explanation,
         metadata=copy.deepcopy(candidate.metadata),
+        tenant_id=candidate.tenant_id,
         created_at=created_iso,
         updated_at=updated_iso,
     )

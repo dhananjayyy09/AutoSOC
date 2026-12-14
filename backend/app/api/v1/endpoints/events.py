@@ -18,13 +18,17 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.rbac import AuthenticatedPrincipal
+from app.auth.rbac import AuthenticatedPrincipal, get_event_auth_enforced
 from app.core.config import settings
 from app.core.exceptions import reject_unknown_query_params, validation_error_response
 from app.core.rate_limit import (
     require_optional_event_enrich_principal,
     require_optional_event_ingest_principal,
     require_optional_event_read_principal,
+)
+from app.core.tenant import (
+    resolve_ingest_tenant_id,
+    resolve_principal_tenant_scope,
 )
 from app.db.session import get_db
 from app.events.api_schemas import (
@@ -101,17 +105,20 @@ def build_default_normalization_service() -> NormalizationService:
 _default_ingestion_service = IngestionService()
 _default_normalization_service = build_default_normalization_service()
 _default_enrichment_service = EnrichmentService()
-_ALLOWED_INGESTED_QUERY_KEYS = frozenset({"limit"})
+_ALLOWED_INGESTED_QUERY_KEYS = frozenset({"limit", "tenant_id"})
 _ALLOWED_NORMALIZED_QUERY_KEYS = frozenset(
     NormalizedEventQueryParams.__annotations__.keys()
-)
-_ALLOWED_WEEK7_EVENTS_QUERY_KEYS = _ALLOWED_NORMALIZED_QUERY_KEYS | frozenset(
-    Week7EventQueryParams.__annotations__.keys()
+) | frozenset({"tenant_id"})
+_ALLOWED_WEEK7_EVENTS_QUERY_KEYS = (
+    _ALLOWED_NORMALIZED_QUERY_KEYS
+    | frozenset(Week7EventQueryParams.__annotations__.keys())
+    | frozenset({"tenant_id"})
 )
 _ALLOWED_ENRICHMENT_QUERY_KEYS = frozenset(
     EventEnrichmentQueryParams.__annotations__.keys()
-)
-_ALLOWED_ENRICH_TRIGGER_QUERY_KEYS = frozenset({"force_retry"})
+) | frozenset({"tenant_id"})
+_ALLOWED_DETAIL_TENANT_QUERY_KEYS = frozenset({"tenant_id"})
+_ALLOWED_ENRICH_TRIGGER_QUERY_KEYS = frozenset({"force_retry", "tenant_id"})
 
 
 def get_ingestion_service() -> IngestionService:
@@ -274,6 +281,18 @@ async def ingest_event_envelope(
     rejected = reject_unknown_query_params(request, frozenset())
     if rejected is not None:
         return rejected
+    raw_sensor = (
+        payload.get("sensor_id")
+        if isinstance(payload, dict) and isinstance(payload.get("sensor_id"), str)
+        else None
+    )
+    ingest_tenant = resolve_ingest_tenant_id(
+        request,
+        _principal,
+        sensor_id=raw_sensor,
+        sensor_tenant_map=settings.get_kafka_sensor_tenant_map(),
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
     try:
         return await ingestion_service.ingest_envelope(
             db,
@@ -281,6 +300,7 @@ async def ingest_event_envelope(
             normalization_service=normalization_service,
             enrichment_service=enrichment_service,
             detection_hook=detection_hook,
+            tenant_id=ingest_tenant,
         )
     except IngestionValidationFailedError as exc:
         return JSONResponse(
@@ -316,7 +336,19 @@ async def get_recent_ingested_events(
     rejected = reject_unknown_query_params(request, _ALLOWED_INGESTED_QUERY_KEYS)
     if rejected is not None:
         return rejected
-    return await ingestion_service.list_recent_ingested(db, limit=limit)
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+    return await ingestion_service.list_recent_ingested(
+        db, limit=limit, tenant_scope=tenant_scope
+    )
 
 
 @router.get(
@@ -423,6 +455,17 @@ async def get_recent_normalized_events(
     if rejected is not None:
         return rejected
 
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
     try:
         query_params = NormalizedEventQueryParams(
             limit=limit,
@@ -447,7 +490,7 @@ async def get_recent_normalized_events(
         return validation_error_response(exc, prefix="query", request=request)
 
     return await _execute_normalized_event_query(
-        db, normalization_service, query_params
+        db, normalization_service, query_params, tenant_scope=tenant_scope
     )
 
 
@@ -455,11 +498,14 @@ async def _execute_normalized_event_query(
     db: AsyncSession,
     normalization_service: NormalizationService,
     query_params: NormalizedEventQueryParams,
+    *,
+    tenant_scope: Any = None,
 ) -> NormalizedEventListResponse:
     records, enrichment_map, total = (
         await normalization_service.query_normalized_events_with_enrichments(
             db,
             query_params,
+            tenant_scope=tenant_scope,
             query_fn=query_normalized_events,
             enrichments_fn=get_event_enrichments_by_event_ids,
         )
@@ -523,6 +569,17 @@ async def list_event_enrichments(
     if rejected is not None:
         return rejected
 
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
     try:
         query_params = EventEnrichmentQueryParams(
             limit=limit,
@@ -541,6 +598,7 @@ async def list_event_enrichments(
         enrichment_status=query_params.enrichment_status,
         provider=query_params.provider,
         sort_order=query_params.sort_order,
+        tenant_scope=tenant_scope,
     )
     items = [_to_enrichment_response(rec) for rec in records]
     return EventEnrichmentListResponse(
@@ -569,13 +627,25 @@ async def get_normalized_event(
     normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> Any:
     """Retrieve a single normalized security event by its stable event_id."""
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_TENANT_QUERY_KEYS)
     if rejected is not None:
         return rejected
+
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
 
     found = await normalization_service.get_normalized_event_with_enrichment(
         db,
         event_id,
+        tenant_scope=tenant_scope,
         event_fn=get_normalized_event_by_event_id,
         enrichment_fn=get_event_enrichment_by_event_id,
     )
@@ -600,15 +670,28 @@ async def get_normalized_event_enrichment(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Retrieve the enrichment record associated with a normalized event_id."""
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_TENANT_QUERY_KEYS)
     if rejected is not None:
         return rejected
+
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
 
     clean_event_id = normalize_lookup_id(event_id)
     if clean_event_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
-    record = await get_event_enrichment_by_event_id(db, clean_event_id)
+    record = await get_event_enrichment_by_event_id(
+        db, clean_event_id, tenant_scope=tenant_scope
+    )
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return _to_enrichment_response(record)
@@ -641,15 +724,30 @@ async def trigger_normalized_event_enrichment(
     if rejected is not None:
         return rejected
 
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
     clean_event_id = normalize_lookup_id(event_id)
     if clean_event_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
-    norm_record = await get_normalized_event_by_event_id(db, clean_event_id)
+    norm_record = await get_normalized_event_by_event_id(
+        db, clean_event_id, tenant_scope=tenant_scope
+    )
     if norm_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
 
-    existing = await get_event_enrichment_by_event_id(db, clean_event_id)
+    existing = await get_event_enrichment_by_event_id(
+        db, clean_event_id, tenant_scope=tenant_scope
+    )
     should_retry = force_retry or (
         existing is not None
         and existing.enrichment_status == EnrichmentStatusEnum.FAILED.value
@@ -738,6 +836,17 @@ async def list_week7_events(
     if rejected is not None:
         return rejected
 
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
+
     try:
         query_params = Week7EventQueryParams(
             limit=limit,
@@ -764,7 +873,7 @@ async def list_week7_events(
         return validation_error_response(exc, prefix="query", request=request)
 
     return await _execute_normalized_event_query(
-        db, normalization_service, query_params
+        db, normalization_service, query_params, tenant_scope=tenant_scope
     )
 
 
@@ -784,13 +893,25 @@ async def get_week7_event_detail(
     normalization_service: NormalizationService = Depends(get_normalization_service),
 ) -> Any:
     """Retrieve a single persisted NormalizedEvent by its stable UUID v4 event_id."""
-    rejected = reject_unknown_query_params(request, frozenset())
+    rejected = reject_unknown_query_params(request, _ALLOWED_DETAIL_TENANT_QUERY_KEYS)
     if rejected is not None:
         return rejected
+
+    tenant_scope, tenant_err = resolve_principal_tenant_scope(
+        request,
+        _principal,
+        allow_anonymous=not bool(get_event_auth_enforced()),
+    )
+    if tenant_err is not None:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"message": "Validation error", "errors": [tenant_err]},
+        )
 
     found = await normalization_service.get_normalized_event_with_enrichment(
         db,
         event_id,
+        tenant_scope=tenant_scope,
         event_fn=get_normalized_event_by_event_id,
         enrichment_fn=get_event_enrichment_by_event_id,
     )

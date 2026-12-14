@@ -192,6 +192,7 @@ class DetectionCandidate(BaseModel):
     matched_condition_summary: str = Field(min_length=1, max_length=MAX_SUMMARY_LENGTH)
     evidence_event_ids: List[str] = Field(min_length=1)
     evidence_refs: List[DetectionEvidenceRef] = Field(min_length=1)
+    tenant_id: Optional[str] = None
 
 
 class DetectionRuleSummary(BaseModel):
@@ -240,6 +241,7 @@ class DetectionResponse(BaseModel):
     status: DetectionStatusEnum
     status_updated_at: Optional[str] = None
     status_updated_by: Optional[str] = None
+    tenant_id: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -263,6 +265,7 @@ class DetectionEvaluationRequest(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     rule_ids: Optional[List[str]] = None
+    tenant_id: Optional[str] = None
     limit: int = Field(
         default=DEFAULT_EVALUATION_EVENT_LIMIT,
         ge=1,
@@ -339,6 +342,7 @@ class DetectionEvaluationResponse(BaseModel):
     deduplicated_count: int = Field(ge=0)
     rule_errors: List[DetectionRuleErrorSummary] = Field(default_factory=list)
     detections: List[DetectionResponse] = Field(default_factory=list)
+    alert_orchestration: Optional[Dict[str, Any]] = None
 
 
 class DetectionQueryParams(BaseModel):

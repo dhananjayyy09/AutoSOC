@@ -151,6 +151,7 @@ async def _seed_alert_row(
     severity: int = 3,
     extra_bucket_ts: Optional[str] = None,
     extra_severity: Optional[int] = None,
+    tenant_id: Optional[str] = None,
 ) -> AlertRecord:
     """Create a persisted AlertRecord (optionally spanning first_seen..last_seen via dedup)."""
     events_spec = [(event_timestamp, severity)]
@@ -191,7 +192,7 @@ async def _seed_alert_row(
             host=host,
             user_name="CORP\\incuser",
             severity=sev_val,
-            event_metadata={},
+            event_metadata={"tenant_id": tenant_id} if tenant_id else {},
             normalization_status=NormalizationStatusEnum.NORMALIZED.value,
             normalization_errors=[],
             normalization_warnings=[],
@@ -210,6 +211,7 @@ async def _seed_alert_row(
                 "timestamp": ts_str,
                 "host": host,
                 "event_type": "process.create",
+                **({"tenant_id": tenant_id} if tenant_id else {}),
             },
             event_timestamp=ts_str,
             detector_type=DetectorTypeEnum.RULE_SIGMA.value,
@@ -400,8 +402,8 @@ def test_day47_auth_rbac_rate_limit_audit_and_occ_isolated_pg(
 
     class TestVerifier:
         TOKENS = {
-            "tok-ro-47": AuthenticatedPrincipal(user_id=f"u-ro-{uuid4().hex[:6]}", username="ro_d47", role=AuthRoleEnum.READ_ONLY),
-            "tok-an-47": AuthenticatedPrincipal(user_id=f"u-an-{uuid4().hex[:6]}", username="an_d47", role=AuthRoleEnum.ANALYST),
+            "tok-ro-47": AuthenticatedPrincipal(user_id=f"u-ro-{uuid4().hex[:6]}", username="ro_d47", role=AuthRoleEnum.READ_ONLY, tenant_id="default"),
+            "tok-an-47": AuthenticatedPrincipal(user_id=f"u-an-{uuid4().hex[:6]}", username="an_d47", role=AuthRoleEnum.ANALYST, tenant_id="default"),
         }
 
         async def verify_access_token(self, token: str) -> AuthenticatedPrincipal:
@@ -424,6 +426,7 @@ def test_day47_auth_rbac_rate_limit_audit_and_occ_isolated_pg(
                     rule_metadata={"title": "RBAC Test", "logsource": {"product": "windows", "category": "process_creation"}},
                     event_timestamp="2026-12-06T15:00:00Z",
                     severity=4,
+                    tenant_id="default",
                 )
                 g = await inc_svc.group_alert(s, ar)
                 return ar.alert_id, g.incident.incident_id
@@ -739,7 +742,12 @@ def test_day47_pipeline_conservation_32_benign_and_malicious_isolated_pg(
 
     class AllowAllPrincipalVerifier:
         async def verify_access_token(self, token: str) -> AuthenticatedPrincipal:
-            return AuthenticatedPrincipal(user_id="u-1", username="sec_tester", role=AuthRoleEnum.ANALYST)
+            return AuthenticatedPrincipal(
+                user_id="u-1",
+                username="sec_tester",
+                role=AuthRoleEnum.ANALYST,
+                tenant_id="default",
+            )
 
     sigma_hook = resolve_runtime_detection_hook(Settings(_env_file=None, SIGMA_DETECTION_ENABLED=True))
     assert sigma_hook is not None
@@ -831,6 +839,7 @@ def test_day47_pipeline_conservation_32_benign_and_malicious_isolated_pg(
                         "raw_hash": compute_raw_hash(raw_payload),
                         "raw_payload": raw_payload,
                     },
+                    headers=hdrs,
                 )
                 assert resp.status_code == 201, f"Fixture {idx} ({src_type}) failed: {resp.text}"
 
@@ -854,6 +863,7 @@ def test_day47_pipeline_conservation_32_benign_and_malicious_isolated_pg(
                 "raw_hash": compute_raw_hash(corrupt_xml_payload),
                 "raw_payload": corrupt_xml_payload,
             },
+            headers=hdrs,
         )
         assert bad_resp.status_code == 201
         assert bad_resp.json()["normalization_status"] == "failed"
@@ -886,6 +896,7 @@ def test_day47_pipeline_conservation_32_benign_and_malicious_isolated_pg(
                 "raw_hash": compute_raw_hash(mal_1),
                 "raw_payload": mal_1,
             },
+            headers=hdrs,
         )
         r_m2 = client.post(
             "/api/v1/events/ingest",
@@ -897,6 +908,7 @@ def test_day47_pipeline_conservation_32_benign_and_malicious_isolated_pg(
                 "raw_hash": compute_raw_hash(mal_2),
                 "raw_payload": mal_2,
             },
+            headers=hdrs,
         )
         assert r_m1.status_code == 201 and r_m2.status_code == 201
 
@@ -918,6 +930,7 @@ def test_day47_pipeline_conservation_32_benign_and_malicious_isolated_pg(
                             "timestamp": "2026-12-06T07:02:10Z",
                             "host": "wkst-cons-01",
                             "event_type": "process.create",
+                            "tenant_id": "default",
                         },
                         event_timestamp="2026-12-06T07:02:10Z",
                         detector_type=DetectorTypeEnum.RULE_SIGMA.value,

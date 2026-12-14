@@ -17,12 +17,15 @@ from fastapi import Depends, Header, HTTPException, Request, status
 
 from app.audit.logger import emit_audit_event, safe_emit_audit_event
 from app.auth.rbac import (
+    ANALYST_OR_HIGHER_ROLES,
     ENRICHMENT_WRITE_ROLES,
     INGESTION_ROLES,
     READ_ACCESS_ROLES,
     AuthenticatedPrincipal,
     AuthRoleEnum,
     TokenVerifierProtocol,
+    _extract_bearer_token,
+    _is_valid_principal_identity,
     enforce_role_membership,
     get_current_principal,
     get_event_auth_enforced,
@@ -341,12 +344,17 @@ def require_rate_limited_roles(
 
 def require_optional_rate_limited_roles(
     *allowed_roles: AuthRoleEnum,
+    enforce_roles_when_optional: bool = True,
 ) -> Callable[..., Optional[AuthenticatedPrincipal]]:
     """
     Staged authentication/RBAC dependency gated by `get_event_auth_enforced`
-    (`AUTH_ENFORCE_EVENT_ROUTES`). When disabled (default), returns `None` for
-    Day 27 compatibility; when enabled, enforces verified bearer auth, role
-    membership, and Redis rate limiting fail-closed.
+    (`AUTH_ENFORCE_EVENT_ROUTES`).
+    - When `AUTH_ENFORCE_EVENT_ROUTES=True`: enforces verified bearer auth, role
+      membership, and Redis rate limiting fail-closed (`401` / `403` / `429`).
+    - When `AUTH_ENFORCE_EVENT_ROUTES=False` (default compatibility): returns `None`
+      for unauthenticated/unverified calls while still cryptographically resolving
+      any valid supplied `Authorization: Bearer <token>` so server-derived
+      `tenant_id` and actor provenance remain trustworthy without trusting headers.
     """
     allowed_set = frozenset(allowed_roles)
 
@@ -357,14 +365,30 @@ def require_optional_rate_limited_roles(
         auth_enforced: bool = Depends(get_event_auth_enforced),
         redis_client: Any = Depends(get_rate_limit_redis_service),
     ) -> Optional[AuthenticatedPrincipal]:
-        if not auth_enforced:
+        if auth_enforced:
+            principal = await get_current_principal(
+                request,
+                authorization=authorization,
+                verifier=verifier,
+            )
+            enforce_role_membership(request, principal, allowed_set)
+            await enforce_authenticated_rate_limit(request, principal, redis_client)
+            return principal
+
+        if not isinstance(authorization, str) or not authorization.strip() or verifier is None:
             return None
-        principal = await get_current_principal(
-            request,
-            authorization=authorization,
-            verifier=verifier,
-        )
-        enforce_role_membership(request, principal, allowed_set)
+        try:
+            token = _extract_bearer_token(authorization)
+            principal = await verifier.verify_access_token(token)
+        except Exception:
+            # Compatibility mode ignores unverified/forged tokens safely -> anonymous
+            # unattributed scope (`tenant_id=None`, `actor=None`), never granting
+            # access to named tenant boundaries.
+            return None
+        if not _is_valid_principal_identity(principal):
+            return None
+        if enforce_roles_when_optional:
+            enforce_role_membership(request, principal, allowed_set)
         await enforce_authenticated_rate_limit(request, principal, redis_client)
         return principal
 
@@ -375,8 +399,15 @@ require_optional_event_read_principal = require_optional_rate_limited_roles(
     *READ_ACCESS_ROLES
 )
 require_optional_event_ingest_principal = require_optional_rate_limited_roles(
-    *INGESTION_ROLES
+    *INGESTION_ROLES,
+    enforce_roles_when_optional=False,
 )
 require_optional_event_enrich_principal = require_optional_rate_limited_roles(
     *ENRICHMENT_WRITE_ROLES
+)
+require_optional_detection_read_principal = require_optional_rate_limited_roles(
+    *READ_ACCESS_ROLES
+)
+require_optional_detection_write_principal = require_optional_rate_limited_roles(
+    *(ANALYST_OR_HIGHER_ROLES | INGESTION_ROLES)
 )

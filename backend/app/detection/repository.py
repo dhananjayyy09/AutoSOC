@@ -12,12 +12,20 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import cast, exists, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
+from app.core.tenant import (
+    TenantScope,
+    TenantScopeKind,
+    build_json_tenant_filter,
+    extract_metadata_tenant_id,
+    get_session_dialect_name,
+)
 from app.detection.contracts import (
     DETECTION_SORT_TO_COLUMN_NAME,
     DetectionCandidate,
@@ -89,9 +97,22 @@ async def _release_read_transaction(session: AsyncSession) -> None:
     if callable(in_tx_fn) and in_tx_fn() is True:
         commit_fn = getattr(session, "commit", None)
         if callable(commit_fn):
-            res = commit_fn()
-            if inspect.isawaitable(res):
-                await res
+            sync_sess = getattr(session, "sync_session", None)
+            prev_expire = (
+                getattr(sync_sess, "expire_on_commit", None)
+                if sync_sess is not None
+                else None
+            )
+            restore_expire = isinstance(prev_expire, bool) and prev_expire
+            if restore_expire:
+                sync_sess.expire_on_commit = False
+            try:
+                res = commit_fn()
+                if inspect.isawaitable(res):
+                    await res
+            finally:
+                if restore_expire:
+                    sync_sess.expire_on_commit = True
 
 
 def _is_history_transition_conflict_error(exc: IntegrityError) -> bool:
@@ -126,6 +147,97 @@ def _is_dedup_integrity_error(exc: IntegrityError) -> bool:
     )
 
 
+def _det_dialect_name(session: AsyncSession) -> str:
+    return get_session_dialect_name(session)
+
+
+async def resolve_detection_evidence_tenants(
+    session: AsyncSession,
+    records: Sequence[DetectionRecord],
+) -> Dict[str, Optional[str]]:
+    """
+    Resolve `tenant_id` for each `DetectionRecord` from its linked `NormalizedEvent`
+    evidence rows without altering Phase 2 `detections` table schema.
+    Returns `{detection_id: tenant_id_or_none}`.
+    """
+    if not records or not _det_dialect_name(session):
+        return {rec.detection_id: None for rec in records}
+
+    all_eids = list(
+        dict.fromkeys(
+            eid
+            for rec in records
+            for eid in (rec.evidence_event_ids or [])
+            if isinstance(eid, str) and eid
+        )
+    )
+    ev_tenants: Dict[str, Optional[str]] = {}
+    if all_eids:
+        res = await session.execute(
+            select(NormalizedEvent.event_id, NormalizedEvent.event_metadata).where(
+                NormalizedEvent.event_id.in_(all_eids)
+            )
+        )
+        for ev_id, meta in res.all():
+            ev_tenants[str(ev_id)] = extract_metadata_tenant_id(meta)
+
+    resolved: Dict[str, Optional[str]] = {}
+    for rec in records:
+        rec_eids = [e for e in (rec.evidence_event_ids or []) if isinstance(e, str) and e]
+        distinct = {ev_tenants[e] for e in rec_eids if e in ev_tenants}
+        resolved[rec.detection_id] = next(iter(distinct)) if len(distinct) == 1 else None
+    return resolved
+
+
+async def _detection_matches_scope(
+    session: AsyncSession,
+    record: DetectionRecord,
+    tenant_scope: Optional[TenantScope],
+) -> bool:
+    if tenant_scope is None or tenant_scope.is_global:
+        return True
+    if not _det_dialect_name(session):
+        return tenant_scope.is_unattributed_only
+    ev_ids = [e for e in (record.evidence_event_ids or []) if isinstance(e, str) and e]
+    if not ev_ids:
+        return tenant_scope.is_unattributed_only
+    res = await session.execute(
+        select(NormalizedEvent.event_id, NormalizedEvent.event_metadata).where(
+            NormalizedEvent.event_id.in_(ev_ids)
+        )
+    )
+    rows = res.all()
+    if tenant_scope.kind == TenantScopeKind.TENANT:
+        if len(rows) != len(set(ev_ids)):
+            return False
+        return all(extract_metadata_tenant_id(meta) == tenant_scope.tenant_id for _, meta in rows)
+    return all(extract_metadata_tenant_id(meta) is None for _, meta in rows)
+
+
+def _build_pg_detection_tenant_filter(tenant_scope: TenantScope) -> Any:
+    norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+    if tenant_scope.kind == TenantScopeKind.TENANT:
+        return exists(
+            select(NormalizedEvent.id).where(
+                cast(DetectionRecord.evidence_event_ids, JSONB).op("@>")(
+                    func.jsonb_build_array(NormalizedEvent.event_id)
+                ),
+                norm_pred,
+            )
+        )
+    # UNATTRIBUTED: exclude any detection whose evidence belongs to any named tenant
+    tenant_expr = NormalizedEvent.event_metadata["tenant_id"].as_string()
+    return ~exists(
+        select(NormalizedEvent.id).where(
+            cast(DetectionRecord.evidence_event_ids, JSONB).op("@>")(
+                func.jsonb_build_array(NormalizedEvent.event_id)
+            ),
+            tenant_expr.is_not(None),
+            tenant_expr != "",
+        )
+    )
+
+
 async def fetch_candidate_normalized_events(
     session: AsyncSession,
     *,
@@ -133,16 +245,22 @@ async def fetch_candidate_normalized_events(
     end_time: Optional[str] = None,
     event_types: Optional[Sequence[str]] = None,
     limit: int = 500,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> List[NormalizedEvent]:
     """
-    Fetch eligible NormalizedEvent records using indexed status, timestamp, and
-    event_type predicates without touching raw_event_envelopes.
+    Fetch eligible NormalizedEvent records using indexed status, timestamp,
+    event_type, and tenant-isolation predicates without touching raw_event_envelopes.
     """
+    dialect_name = _det_dialect_name(session)
     filters: List[Any] = [
         NormalizedEvent.normalization_status.in_(_ELIGIBLE_STATUS_VALUES),
         NormalizedEvent.event_id.is_not(None),
         NormalizedEvent.event_timestamp.is_not(None),
     ]
+    if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+        tenant_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+        if tenant_pred is not None:
+            filters.append(tenant_pred)
     if event_types:
         filters.append(NormalizedEvent.event_type.in_(list(event_types)))
     if start_time is not None:
@@ -159,6 +277,17 @@ async def fetch_candidate_normalized_events(
     try:
         res = await session.scalars(stmt)
         rows = list(res.all())
+        if not dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+            rows = [
+                r
+                for r in rows
+                if (
+                    extract_metadata_tenant_id(getattr(r, "event_metadata", None)) is None
+                    if tenant_scope.is_unattributed_only
+                    else extract_metadata_tenant_id(getattr(r, "event_metadata", None))
+                    == tenant_scope.tenant_id
+                )
+            ]
         rows.reverse()
         return rows
     except SQLAlchemyError as exc:
@@ -306,13 +435,41 @@ def _resolve_detection_sort(
 
 
 async def query_detections(
-    session: AsyncSession, params: DetectionQueryParams
+    session: AsyncSession,
+    params: DetectionQueryParams,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Tuple[List[DetectionRecord], int]:
-    """Query persisted detections with parameterized filtering and offset pagination."""
+    """Query persisted detections with parameterized filtering, tenant isolation, and offset pagination."""
+    dialect_name = _det_dialect_name(session)
     filters = _build_detection_filters(params)
     order_clauses = _resolve_detection_sort(params.sort_by, params.sort_order)
+    use_pg_tenant_sql = (
+        dialect_name == "postgresql"
+        and tenant_scope is not None
+        and not tenant_scope.is_global
+    )
+    if use_pg_tenant_sql and tenant_scope is not None:
+        filters.append(_build_pg_detection_tenant_filter(tenant_scope))
 
     try:
+        if (
+            tenant_scope is not None
+            and not tenant_scope.is_global
+            and not use_pg_tenant_sql
+            and dialect_name
+        ):
+            stmt = select(DetectionRecord).order_by(*order_clauses)
+            if filters:
+                stmt = stmt.where(*filters)
+            candidates = list((await session.scalars(stmt)).all())
+            matched_rows: List[DetectionRecord] = []
+            for rec in candidates:
+                if await _detection_matches_scope(session, rec, tenant_scope):
+                    matched_rows.append(rec)
+            total = len(matched_rows)
+            return matched_rows[params.offset : params.offset + params.limit], total
+
         count_stmt = select(func.count(DetectionRecord.id))
         data_stmt = select(DetectionRecord)
         if filters:
@@ -339,15 +496,23 @@ async def query_detections(
 
 
 async def get_detection_by_id(
-    session: AsyncSession, detection_id: str
+    session: AsyncSession,
+    detection_id: str,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[DetectionRecord]:
-    """Retrieve a single DetectionRecord by its UUID v4 detection_id."""
+    """Retrieve a single DetectionRecord by its UUID v4 detection_id within `tenant_scope`."""
     try:
-        return await session.scalar(
+        rec = await session.scalar(
             select(DetectionRecord)
             .where(DetectionRecord.detection_id == detection_id)
             .limit(1)
         )
+        if rec is None:
+            return None
+        if not await _detection_matches_scope(session, rec, tenant_scope):
+            return None
+        return rec
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("get_detection_by_id", exc, detection_id=detection_id)
@@ -376,14 +541,16 @@ async def update_detection_status(
     *,
     reason: Optional[str] = None,
     actor: Optional[str] = None,
+    auth_verified: bool = False,
     expected_previous_status: Optional[DetectionStatusEnum] = None,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[Tuple[DetectionRecord, Optional[DetectionLifecycleHistoryRecord], bool]]:
     """
     Atomically transition a persisted detection's status and append a lifecycle
     history entry in one database transaction.
 
     Returns:
-      - `None` if `detection_id` is not found.
+      - `None` if `detection_id` is not found or outside `tenant_scope`.
       - `(record, None, True)` for idempotent updates to the already-current status.
       - `(record, history_record, False)` when a transition is committed.
     """
@@ -398,6 +565,9 @@ async def update_detection_status(
         if record is None:
             await _safe_rollback(session)
             return None
+        if not await _detection_matches_scope(session, record, tenant_scope):
+            await _safe_rollback(session)
+            return None
 
         current_status_str = record.status
         try:
@@ -406,7 +576,7 @@ async def update_detection_status(
                 target_status,
                 reason=reason,
                 actor=actor,
-                auth_verified=False,
+                auth_verified=auth_verified,
                 allow_idempotent_noop=True,
                 expected_previous_status=expected_previous_status,
             )
@@ -506,10 +676,12 @@ async def query_detection_lifecycle_history(
     session: AsyncSession,
     detection_id: str,
     params: DetectionLifecycleHistoryQueryParams,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Tuple[Optional[DetectionRecord], List[DetectionLifecycleHistoryRecord], int]:
     """
     Retrieve deterministic paginated lifecycle history for `detection_id`.
-    Returns `(None, [], 0)` when the target detection does not exist.
+    Returns `(None, [], 0)` when the target detection does not exist or is outside `tenant_scope`.
     """
     try:
         detection = await session.scalar(
@@ -517,7 +689,9 @@ async def query_detection_lifecycle_history(
             .where(DetectionRecord.detection_id == detection_id)
             .limit(1)
         )
-        if detection is None:
+        if detection is None or not await _detection_matches_scope(
+            session, detection, tenant_scope
+        ):
             return None, [], 0
 
         total_raw = await session.scalar(
