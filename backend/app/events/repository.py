@@ -11,12 +11,24 @@ import inspect
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
+from app.core.tenant import (
+    GLOBAL_TENANT_SCOPE,
+    TENANT_METADATA_KEY,
+    TenantScope,
+    TenantScopeKind,
+    apply_unbacked_tenant_post_filter,
+    build_json_tenant_filter,
+    check_record_matches_scope,
+    get_session_dialect_name,
+    make_tenant_scope,
+    normalize_tenant_id,
+)
 from app.events.enrichment_contract import EnrichmentStatusEnum
 from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
 from app.events.query_contract import (
@@ -146,6 +158,21 @@ def _is_normalized_ingestion_conflict_error(exc: IntegrityError) -> bool:
     )
 
 
+def _session_dialect_name(session: AsyncSession) -> str:
+    return get_session_dialect_name(session)
+
+
+def _non_unattributed_tenant_exists_for_envelope() -> Any:
+    tenant_expr = NormalizedEvent.event_metadata[TENANT_METADATA_KEY].as_string()
+    return exists(
+        select(NormalizedEvent.id).where(
+            NormalizedEvent.raw_envelope_id == RawEventEnvelope.id,
+            tenant_expr.is_not(None),
+            tenant_expr != "",
+        )
+    )
+
+
 async def persist_raw_envelope(
     session: AsyncSession,
     envelope: IngestionEnvelope,
@@ -154,17 +181,20 @@ async def persist_raw_envelope(
     dedup_cache: Optional[Any] = None,
     source_event_id: Optional[str] = None,
     redis_duplicate: Optional[bool] = None,
+    tenant_id: Optional[str] = None,
 ) -> RawEventEnvelope:
     """
     Persist a validated IngestionEnvelope to PostgreSQL.
 
     - Preserves `raw_payload` verbatim.
     - Rejects duplicate `ingestion_id` (unique delivery attempt per contract §2.4).
-    - Flags duplicate `raw_hash` (different `ingestion_id`) with
-      `possible_duplicate=True` via PostgreSQL lookup or Redis Level-1 cache hit
-      and stores it rather than discarding (§7.4).
+    - Flags duplicate `raw_hash` (different `ingestion_id`) within the same tenant
+      boundary with `possible_duplicate=True` via PostgreSQL lookup or Redis
+      Level-1 cache hit and stores it rather than discarding (§7.4).
     - Rolls back and raises EventPersistenceError on database failure.
     """
+    clean_tenant = normalize_tenant_id(tenant_id, allow_none=True)
+    dialect_name = _session_dialect_name(session)
     try:
         # 1. Enforce delivery-attempt uniqueness on ingestion_id before touching cache
         existing_id = await session.scalar(
@@ -185,11 +215,20 @@ async def persist_raw_envelope(
         effective_redis_dup = redis_duplicate
         if effective_redis_dup is None and dedup_cache is not None:
             try:
-                dedup_res = await dedup_cache.check_and_record_dedup(
-                    raw_hash=envelope.raw_hash,
-                    source_type=source_value,
-                    source_event_id=source_event_id,
-                )
+                dedup_fn = dedup_cache.check_and_record_dedup
+                if "tenant_id" in inspect.signature(dedup_fn).parameters:
+                    dedup_res = await dedup_fn(
+                        raw_hash=envelope.raw_hash,
+                        source_type=source_value,
+                        source_event_id=source_event_id,
+                        tenant_id=clean_tenant,
+                    )
+                else:
+                    dedup_res = await dedup_fn(
+                        raw_hash=envelope.raw_hash,
+                        source_type=source_value,
+                        source_event_id=source_event_id,
+                    )
                 if dedup_res is not None and getattr(dedup_res, "checked", False):
                     effective_redis_dup = bool(getattr(dedup_res, "is_duplicate", False))
             except Exception as exc:
@@ -198,11 +237,40 @@ async def persist_raw_envelope(
                     type(exc).__name__,
                 )
 
-        existing_hash_id = await session.scalar(
-            select(RawEventEnvelope.id)
-            .where(RawEventEnvelope.raw_hash == envelope.raw_hash)
-            .limit(1)
-        )
+        if clean_tenant is not None:
+            tenant_pred = build_json_tenant_filter(
+                NormalizedEvent.event_metadata, make_tenant_scope(clean_tenant)
+            )
+            hash_stmt = (
+                select(RawEventEnvelope.id)
+                .where(
+                    RawEventEnvelope.raw_hash == envelope.raw_hash,
+                    exists(
+                        select(NormalizedEvent.id).where(
+                            NormalizedEvent.raw_envelope_id == RawEventEnvelope.id,
+                            tenant_pred,
+                        )
+                    ),
+                )
+                .limit(1)
+            )
+        elif dialect_name:
+            hash_stmt = (
+                select(RawEventEnvelope.id)
+                .where(
+                    RawEventEnvelope.raw_hash == envelope.raw_hash,
+                    ~_non_unattributed_tenant_exists_for_envelope(),
+                )
+                .limit(1)
+            )
+        else:
+            hash_stmt = (
+                select(RawEventEnvelope.id)
+                .where(RawEventEnvelope.raw_hash == envelope.raw_hash)
+                .limit(1)
+            )
+
+        existing_hash_id = await session.scalar(hash_stmt)
         is_possible_duplicate = bool(
             existing_hash_id is not None or effective_redis_dup is True
         )
@@ -255,20 +323,62 @@ async def persist_raw_envelope(
 
 
 async def list_recent_envelopes(
-    session: AsyncSession, limit: int = 20
+    session: AsyncSession,
+    limit: int = 20,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> List[RawEventEnvelope]:
     """
     Retrieve recently ingested raw event envelopes using deterministic descending order
-    (`received_at DESC, id DESC`).
+    (`received_at DESC, id DESC`), strictly filtered by `tenant_scope` when supplied.
     """
+    dialect_name = _session_dialect_name(session)
     try:
-        stmt = (
-            select(RawEventEnvelope)
-            .order_by(RawEventEnvelope.received_at.desc(), RawEventEnvelope.id.desc())
-            .limit(limit)
-        )
+        stmt = select(RawEventEnvelope)
+        if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+            if tenant_scope.kind == TenantScopeKind.TENANT:
+                tenant_pred = build_json_tenant_filter(
+                    NormalizedEvent.event_metadata, tenant_scope
+                )
+                stmt = stmt.where(
+                    exists(
+                        select(NormalizedEvent.id).where(
+                            NormalizedEvent.raw_envelope_id == RawEventEnvelope.id,
+                            tenant_pred,
+                        )
+                    )
+                )
+            elif tenant_scope.is_unattributed_only:
+                stmt = stmt.where(~_non_unattributed_tenant_exists_for_envelope())
+
+        stmt = stmt.order_by(
+            RawEventEnvelope.received_at.desc(), RawEventEnvelope.id.desc()
+        ).limit(limit)
         result = await session.scalars(stmt)
-        return list(result.all())
+        rows = list(result.all())
+        if not dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+            # In-memory test session fallback: match linked normalized event tenant
+            norm_res = await session.scalars(
+                select(NormalizedEvent).order_by(
+                    NormalizedEvent.created_at.desc(), NormalizedEvent.id.desc()
+                ).limit(1000)
+            )
+            norm_rows = list(norm_res.all()) if norm_res is not None else []
+            by_raw_id = {
+                getattr(n, "raw_envelope_id", None): n for n in norm_rows
+            }
+            filtered: List[RawEventEnvelope] = []
+            for env in rows:
+                linked_norm = by_raw_id.get(env.id)
+                if tenant_scope.is_unattributed_only:
+                    if linked_norm is None or check_record_matches_scope(linked_norm, tenant_scope):
+                        filtered.append(env)
+                elif linked_norm is not None and check_record_matches_scope(
+                    linked_norm, tenant_scope
+                ):
+                    filtered.append(env)
+            return filtered
+        return rows
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("list_recent_envelopes", exc)
@@ -308,18 +418,26 @@ async def get_normalized_event_by_ingestion_id(
 
 
 async def get_normalized_event_by_event_id(
-    session: AsyncSession, event_id: str
+    session: AsyncSession,
+    event_id: str,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[NormalizedEvent]:
-    """Retrieve a single NormalizedEvent by its stable event_id."""
+    """Retrieve a single NormalizedEvent by its stable event_id within `tenant_scope`."""
     lookup_id = event_id.strip() if isinstance(event_id, str) else event_id
     if isinstance(lookup_id, str) and _UUID_V4_CANONICAL_RE.fullmatch(lookup_id):
         lookup_id = lookup_id.lower()
+    dialect_name = _session_dialect_name(session)
     try:
-        return await session.scalar(
-            select(NormalizedEvent)
-            .where(NormalizedEvent.event_id == lookup_id)
-            .limit(1)
-        )
+        stmt = select(NormalizedEvent).where(NormalizedEvent.event_id == lookup_id)
+        if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+            pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+            if pred is not None:
+                stmt = stmt.where(pred)
+        rec = await session.scalar(stmt.limit(1))
+        if rec is not None and tenant_scope is not None and not check_record_matches_scope(rec, tenant_scope):
+            return None
+        return rec
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("get_normalized_event_by_event_id", exc, event_id=event_id)
@@ -380,9 +498,16 @@ _SORT_COLUMN_MAP = {
 
 
 def _build_normalized_event_filters(
-    params: NormalizedEventQueryParams, *, dialect_name: str = ""
+    params: NormalizedEventQueryParams,
+    *,
+    dialect_name: str = "",
+    tenant_scope: Optional[TenantScope] = None,
 ) -> List[Any]:
     filters: List[Any] = []
+    if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+        tenant_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+        if tenant_pred is not None:
+            filters.append(tenant_pred)
     effective_source = getattr(params, "source_type", None) or getattr(
         params, "source", None
     )
@@ -470,18 +595,19 @@ def _resolve_sort_clauses(
 
 
 async def query_normalized_events(
-    session: AsyncSession, params: NormalizedEventQueryParams
+    session: AsyncSession,
+    params: NormalizedEventQueryParams,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Tuple[List[NormalizedEvent], int]:
     """
     Query normalized events at the database level with filtering, search,
-    deterministic sorting, and offset pagination. Returns `(items, total)`.
+    deterministic sorting, tenant isolation, and offset pagination.
     """
-    dialect_name = (
-        session.bind.dialect.name
-        if getattr(session, "bind", None) is not None and getattr(session.bind, "dialect", None) is not None
-        else ""
+    dialect_name = _session_dialect_name(session)
+    filters = _build_normalized_event_filters(
+        params, dialect_name=dialect_name, tenant_scope=tenant_scope
     )
-    filters = _build_normalized_event_filters(params, dialect_name=dialect_name)
     order_clauses = _resolve_sort_clauses(params.sort_by, params.sort_order)
 
     try:
@@ -503,8 +629,12 @@ async def query_normalized_events(
         )
         result = await session.scalars(data_stmt)
         items = list(result.all())
-        total = int(total_raw) if total_raw is not None else len(items)
-        return items, total
+        return apply_unbacked_tenant_post_filter(
+            items,
+            total_raw=total_raw,
+            dialect_name=dialect_name,
+            tenant_scope=tenant_scope,
+        )
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("query_normalized_events", exc)
@@ -512,31 +642,51 @@ async def query_normalized_events(
 
 
 async def list_recent_normalized_events(
-    session: AsyncSession, limit: int = 20
+    session: AsyncSession,
+    limit: int = 20,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> List[NormalizedEvent]:
     """
     Retrieve recently processed normalized events using deterministic descending order
     (`created_at DESC, id DESC`).
     """
     items, _ = await query_normalized_events(
-        session, NormalizedEventQueryParams(limit=limit)
+        session, NormalizedEventQueryParams(limit=limit), tenant_scope=tenant_scope
     )
     return items
 
 
 async def get_event_enrichment_by_event_id(
-    session: AsyncSession, event_id: str
+    session: AsyncSession,
+    event_id: str,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[EventEnrichment]:
     """Retrieve an EventEnrichment record by its linked normalized event_id."""
     lookup_id = event_id.strip() if isinstance(event_id, str) else event_id
     if isinstance(lookup_id, str) and _UUID_V4_CANONICAL_RE.fullmatch(lookup_id):
         lookup_id = lookup_id.lower()
+    dialect_name = _session_dialect_name(session)
     try:
-        return await session.scalar(
-            select(EventEnrichment)
-            .where(EventEnrichment.event_id == lookup_id)
-            .limit(1)
-        )
+        stmt = select(EventEnrichment).where(EventEnrichment.event_id == lookup_id)
+        if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+            norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+            stmt = stmt.where(
+                exists(
+                    select(NormalizedEvent.id).where(
+                        NormalizedEvent.event_id == EventEnrichment.event_id,
+                        norm_pred,
+                    )
+                )
+            )
+        rec = await session.scalar(stmt.limit(1))
+        if rec is not None and tenant_scope is not None and not check_record_matches_scope(rec, tenant_scope):
+            # In real DB queries where norm_pred passed, check_record_matches_scope also passes;
+            # on legacy enrichments lacking provenance tenant_id, defer only if normalized_event exists in scope.
+            if not dialect_name:
+                return None
+        return rec
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("get_event_enrichment_by_event_id", exc, event_id=event_id)
@@ -544,7 +694,10 @@ async def get_event_enrichment_by_event_id(
 
 
 async def get_event_enrichments_by_event_ids(
-    session: AsyncSession, event_ids: List[str]
+    session: AsyncSession,
+    event_ids: List[str],
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Dict[str, EventEnrichment]:
     """
     Batch-retrieve EventEnrichment records keyed by normalized event_id in one
@@ -553,10 +706,20 @@ async def get_event_enrichments_by_event_ids(
     clean_ids = list(dict.fromkeys(eid for eid in event_ids if isinstance(eid, str) and eid))
     if not clean_ids:
         return {}
+    dialect_name = _session_dialect_name(session)
     try:
-        result = await session.scalars(
-            select(EventEnrichment).where(EventEnrichment.event_id.in_(clean_ids))
-        )
+        stmt = select(EventEnrichment).where(EventEnrichment.event_id.in_(clean_ids))
+        if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+            norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+            stmt = stmt.where(
+                exists(
+                    select(NormalizedEvent.id).where(
+                        NormalizedEvent.event_id == EventEnrichment.event_id,
+                        norm_pred,
+                    )
+                )
+            )
+        result = await session.scalars(stmt)
         rows = result.all() if result is not None else []
         if inspect.iscoroutine(rows):
             rows.close()
@@ -607,12 +770,24 @@ async def query_event_enrichments(
     enrichment_status: Optional[EnrichmentStatusEnum] = None,
     provider: Optional[str] = None,
     sort_order: SortOrderEnum = SortOrderEnum.DESC,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Tuple[List[EventEnrichment], int]:
     """
     Query persisted enrichment records at the database level with deterministic
-    ordering (`created_at`, `id` tie-breaker) and offset pagination.
+    ordering (`created_at`, `id` tie-breaker), tenant isolation, and offset pagination.
     """
+    dialect_name = _session_dialect_name(session)
     filters: List[Any] = []
+    if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+        norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+        filters.append(
+            exists(
+                select(NormalizedEvent.id).where(
+                    NormalizedEvent.event_id == EventEnrichment.event_id,
+                    norm_pred,
+                )
+            )
+        )
     if enrichment_status is not None:
         filters.append(EventEnrichment.enrichment_status == enrichment_status.value)
     if provider is not None:
@@ -635,8 +810,12 @@ async def query_event_enrichments(
         data_stmt = data_stmt.order_by(*order_clauses).limit(limit).offset(offset)
         result = await session.scalars(data_stmt)
         items = list(result.all())
-        total = int(total_raw) if total_raw is not None else len(items)
-        return items, total
+        return apply_unbacked_tenant_post_filter(
+            items,
+            total_raw=total_raw,
+            dialect_name=dialect_name,
+            tenant_scope=tenant_scope,
+        )
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_db_error("query_event_enrichments", exc)

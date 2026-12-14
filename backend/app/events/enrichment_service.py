@@ -19,6 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import format_validation_error_messages
+from app.core.tenant import (
+    TenantScope,
+    extract_record_tenant_id,
+    normalize_tenant_id,
+    stamp_tenant_metadata,
+)
 from app.events.enrichment_contract import (
     ENRICHMENT_PIPELINE_VERSION,
     CanonicalEnrichedObservable,
@@ -427,6 +433,7 @@ class EnrichmentService:
         norm_record: NormalizedEvent,
         *,
         retry: bool = False,
+        tenant_id: Optional[str] = None,
     ) -> Optional[EventEnrichment]:
         """
         Deterministically enrich a normalized security event and store or update
@@ -434,6 +441,12 @@ class EnrichmentService:
         """
         if not norm_record.event_id:
             return None
+
+        effective_tenant = (
+            normalize_tenant_id(tenant_id, allow_none=True)
+            if tenant_id is not None
+            else extract_record_tenant_id(norm_record)
+        )
 
         existing = await get_event_enrichment_by_event_id(
             session, norm_record.event_id
@@ -505,18 +518,21 @@ class EnrichmentService:
                     now_utc=now_utc,
                 )
 
-            prov = (
-                validated_result.provenance.model_dump()
-                if validated_result
-                else {
-                    "pipeline_version": ENRICHMENT_PIPELINE_VERSION,
-                    "provider": default_provider,
-                    "provider_version": default_provider_ver,
-                    "live_lookup_performed": False,
-                    "enriched_fields": [],
-                    "source_event_id": norm_record.event_id,
-                    "source_ingestion_id": norm_record.ingestion_id,
-                }
+            prov = stamp_tenant_metadata(
+                (
+                    validated_result.provenance.model_dump()
+                    if validated_result
+                    else {
+                        "pipeline_version": ENRICHMENT_PIPELINE_VERSION,
+                        "provider": default_provider,
+                        "provider_version": default_provider_ver,
+                        "live_lookup_performed": False,
+                        "enriched_fields": [],
+                        "source_event_id": norm_record.event_id,
+                        "source_ingestion_id": norm_record.ingestion_id,
+                    }
+                ),
+                effective_tenant,
             )
             return await self._upsert_enrichment(
                 session,
@@ -554,7 +570,9 @@ class EnrichmentService:
             provider=validated_result.provider,
             enrichment_status=validated_result.status.value,
             enrichment_data=data_dict,
-            provenance=validated_result.provenance.model_dump(),
+            provenance=stamp_tenant_metadata(
+                validated_result.provenance.model_dump(), effective_tenant
+            ),
             warnings=list(validated_result.warnings),
             errors=list(validated_result.errors),
             enriched_at=enriched_at,

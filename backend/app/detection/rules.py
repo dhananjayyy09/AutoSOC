@@ -62,9 +62,14 @@ def format_utc_timestamp(dt: datetime) -> str:
     return utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
 
 
-def build_dedup_key(*parts: str) -> str:
-    """Construct a deterministic SHA-256 deduplication key <= 68 chars."""
-    raw = "|".join(parts).encode("utf-8")
+def build_dedup_key(*parts: str, tenant_id: Optional[str] = None) -> str:
+    """
+    Construct a deterministic SHA-256 deduplication key <= 68 chars.
+    When `tenant_id` is supplied, prefixes the canonical digest seed with the
+    normalized tenant boundary so cross-tenant detections never collide.
+    """
+    prefix_parts = (f"tenant:{tenant_id}", *parts) if tenant_id else parts
+    raw = "|".join(prefix_parts).encode("utf-8")
     return "det:" + hashlib.sha256(raw).hexdigest()[:64]
 
 
@@ -147,9 +152,13 @@ def _evaluate_grouped_window_rule(
     event_predicate: Optional[Callable[[EventRecordView], bool]] = None,
     distinct_field: Optional[str] = None,
 ) -> List[DetectionCandidate]:
-    """Shared deterministic evaluator for grouped sliding-window rules."""
+    """
+    Shared deterministic evaluator for grouped sliding-window rules.
+    Strictly partitions candidate groups by `(tenant_id, key)` so events from
+    distinct tenants can never aggregate into a single cross-tenant burst.
+    """
     assert definition.window_seconds is not None
-    grouped: Dict[str, List[EventRecordView]] = {}
+    grouped: Dict[Tuple[str, str], List[EventRecordView]] = {}
     for ev in events:
         if ev.get("event_type") != event_type:
             continue
@@ -160,12 +169,13 @@ def _evaluate_grouped_window_rule(
         key = group_key_fn(ev)
         if not key:
             continue
-        grouped.setdefault(key, []).append(ev)
+        tenant_part = str(ev.get("tenant_id") or "")
+        grouped.setdefault((tenant_part, key), []).append(ev)
 
     matches: List[DetectionCandidate] = []
-    for key in sorted(grouped.keys()):
+    for _, key in sorted(grouped.keys()):
         bursts = _find_window_bursts(
-            grouped[key],
+            grouped[(_, key)],
             window_seconds=definition.window_seconds,
             threshold=definition.threshold,
             distinct_field=distinct_field,
@@ -235,6 +245,7 @@ def _eval_auth_failures_by_source_ip(
 ) -> List[DetectionCandidate]:
     def _build(source_ip: str, burst: List[EventRecordView]) -> DetectionCandidate:
         first_ts, last_ts, ev_ids, refs = _build_window_timestamps_and_refs(burst)
+        tenant_id = burst[0].get("tenant_id") if burst else None
         hosts = _safe_unique_non_empty(burst, "host")
         users = _safe_unique_non_empty(burst, "user")
         summary = sanitize_log_text(
@@ -244,7 +255,9 @@ def _eval_auth_failures_by_source_ip(
             max_length=500,
         )
         return DetectionCandidate(
-            dedup_key=build_dedup_key(definition.rule_id, "source_ip", source_ip, first_ts),
+            dedup_key=build_dedup_key(
+                definition.rule_id, "source_ip", source_ip, first_ts, tenant_id=tenant_id
+            ),
             rule_id=definition.rule_id,
             rule_name=definition.rule_name,
             severity=definition.severity,
@@ -258,6 +271,7 @@ def _eval_auth_failures_by_source_ip(
             matched_condition_summary=summary,
             evidence_event_ids=ev_ids,
             evidence_refs=refs,
+            tenant_id=tenant_id,
         )
 
     return _evaluate_grouped_window_rule(
@@ -297,6 +311,7 @@ def _eval_auth_failures_by_user(
 ) -> List[DetectionCandidate]:
     def _build(username: str, burst: List[EventRecordView]) -> DetectionCandidate:
         first_ts, last_ts, ev_ids, refs = _build_window_timestamps_and_refs(burst)
+        tenant_id = burst[0].get("tenant_id") if burst else None
         hosts = _safe_unique_non_empty(burst, "host")
         src_ips = _safe_unique_non_empty(burst, "source_ip")
         summary = sanitize_log_text(
@@ -306,7 +321,9 @@ def _eval_auth_failures_by_user(
             max_length=500,
         )
         return DetectionCandidate(
-            dedup_key=build_dedup_key(definition.rule_id, "user", username, first_ts),
+            dedup_key=build_dedup_key(
+                definition.rule_id, "user", username, first_ts, tenant_id=tenant_id
+            ),
             rule_id=definition.rule_id,
             rule_name=definition.rule_name,
             severity=definition.severity,
@@ -320,6 +337,7 @@ def _eval_auth_failures_by_user(
             matched_condition_summary=summary,
             evidence_event_ids=ev_ids,
             evidence_refs=refs,
+            tenant_id=tenant_id,
         )
 
     return _evaluate_grouped_window_rule(
@@ -458,13 +476,16 @@ def _eval_suspicious_dns_queries(
 
         ts_str = format_utc_timestamp(ev["_parsed_ts"])
         ev_id = str(ev["event_id"])
+        tenant_id = ev.get("tenant_id")
         summary = sanitize_log_text(
             f"Suspicious DNS query domain='{clean_domain}': {', '.join(reasons)}",
             max_length=500,
         )
         matches.append(
             DetectionCandidate(
-                dedup_key=build_dedup_key(definition.rule_id, "event", ev_id),
+                dedup_key=build_dedup_key(
+                    definition.rule_id, "event", ev_id, tenant_id=tenant_id
+                ),
                 rule_id=definition.rule_id,
                 rule_name=definition.rule_name,
                 severity=definition.severity,
@@ -480,24 +501,28 @@ def _eval_suspicious_dns_queries(
                 matched_condition_summary=summary,
                 evidence_event_ids=[ev_id],
                 evidence_refs=[_make_evidence_ref(ev)],
+                tenant_id=tenant_id,
             )
         )
 
-    # 2. Reconciled Pranjal DNS C1: Zeek NXDOMAIN burst (>= 5 distinct FQDNs / 300s / source_ip)
-    nxdomain_by_src: Dict[str, List[EventRecordView]] = {}
+    # 2. Reconciled Pranjal DNS C1: Zeek NXDOMAIN burst (>= 5 distinct FQDNs / 300s / tenant + source_ip)
+    nxdomain_by_src: Dict[Tuple[str, str], List[EventRecordView]] = {}
     for ev in sorted_dns:
         if _is_zeek_nxdomain_event(ev) and ev.get("source_ip"):
-            nxdomain_by_src.setdefault(str(ev["source_ip"]).strip(), []).append(ev)
+            nxdomain_by_src.setdefault(
+                (str(ev.get("tenant_id") or ""), str(ev["source_ip"]).strip()), []
+            ).append(ev)
 
-    for src_ip in sorted(nxdomain_by_src.keys()):
+    for tenant_part, src_ip in sorted(nxdomain_by_src.keys()):
         bursts = _find_window_bursts(
-            nxdomain_by_src[src_ip],
+            nxdomain_by_src[(tenant_part, src_ip)],
             window_seconds=DEFAULT_DETECTION_WINDOW_SECONDS,
             threshold=DEFAULT_DNS_BURST_THRESHOLD,
             distinct_field="domain",
         )
         for burst in bursts:
             first_ts, last_ts, ev_ids, refs = _build_window_timestamps_and_refs(burst)
+            tenant_id = burst[0].get("tenant_id") if burst else None
             distinct_domains = sorted(
                 {str(item["domain"]) for item in burst if item.get("domain")}
             )
@@ -512,7 +537,11 @@ def _eval_suspicious_dns_queries(
             matches.append(
                 DetectionCandidate(
                     dedup_key=build_dedup_key(
-                        definition.rule_id, "nxdomain_burst", src_ip, first_ts
+                        definition.rule_id,
+                        "nxdomain_burst",
+                        src_ip,
+                        first_ts,
+                        tenant_id=tenant_id,
                     ),
                     rule_id=definition.rule_id,
                     rule_name=definition.rule_name,
@@ -528,26 +557,30 @@ def _eval_suspicious_dns_queries(
                     matched_condition_summary=summary,
                     evidence_event_ids=ev_ids,
                     evidence_refs=refs,
+                    tenant_id=tenant_id,
                 )
             )
 
-    # 3. Reconciled Pranjal DNS C2: Anomalous subdomain burst (>= 5 distinct FQDNs / base_domain / 300s)
-    tunnel_groups: Dict[str, List[EventRecordView]] = {}
+    # 3. Reconciled Pranjal DNS C2: Anomalous subdomain burst (>= 5 distinct FQDNs / tenant + base_domain / 300s)
+    tunnel_groups: Dict[Tuple[str, str], List[EventRecordView]] = {}
     for ev in sorted_dns:
         gkey = _sub_tunneling_group_key(ev)
         if gkey is not None:
-            tunnel_groups.setdefault(gkey, []).append(ev)
+            tunnel_groups.setdefault(
+                (str(ev.get("tenant_id") or ""), gkey), []
+            ).append(ev)
 
-    for gkey in sorted(tunnel_groups.keys()):
+    for tenant_part, gkey in sorted(tunnel_groups.keys()):
         src_ip, base_domain = gkey.split("|", 1)
         bursts = _find_window_bursts(
-            tunnel_groups[gkey],
+            tunnel_groups[(tenant_part, gkey)],
             window_seconds=DEFAULT_DETECTION_WINDOW_SECONDS,
             threshold=DEFAULT_DNS_BURST_THRESHOLD,
             distinct_field="domain",
         )
         for burst in bursts:
             first_ts, last_ts, ev_ids, refs = _build_window_timestamps_and_refs(burst)
+            tenant_id = burst[0].get("tenant_id") if burst else None
             distinct_domains = sorted(
                 {str(item["domain"]) for item in burst if item.get("domain")}
             )
@@ -562,7 +595,12 @@ def _eval_suspicious_dns_queries(
             matches.append(
                 DetectionCandidate(
                     dedup_key=build_dedup_key(
-                        definition.rule_id, "subdomain_burst", src_ip, base_domain, first_ts
+                        definition.rule_id,
+                        "subdomain_burst",
+                        src_ip,
+                        base_domain,
+                        first_ts,
+                        tenant_id=tenant_id,
                     ),
                     rule_id=definition.rule_id,
                     rule_name=definition.rule_name,
@@ -578,6 +616,7 @@ def _eval_suspicious_dns_queries(
                     matched_condition_summary=summary,
                     evidence_event_ids=ev_ids,
                     evidence_refs=refs,
+                    tenant_id=tenant_id,
                 )
             )
 
@@ -612,6 +651,7 @@ def _eval_repeated_destination_connections(
 ) -> List[DetectionCandidate]:
     def _build(dest_ip: str, burst: List[EventRecordView]) -> DetectionCandidate:
         first_ts, last_ts, ev_ids, refs = _build_window_timestamps_and_refs(burst)
+        tenant_id = burst[0].get("tenant_id") if burst else None
         hosts = _safe_unique_non_empty(burst, "host")
         src_ips = _safe_unique_non_empty(burst, "source_ip")
         dst_ports = sorted(
@@ -633,7 +673,9 @@ def _eval_repeated_destination_connections(
             max_length=500,
         )
         return DetectionCandidate(
-            dedup_key=build_dedup_key(definition.rule_id, "destination_ip", dest_ip, first_ts),
+            dedup_key=build_dedup_key(
+                definition.rule_id, "destination_ip", dest_ip, first_ts, tenant_id=tenant_id
+            ),
             rule_id=definition.rule_id,
             rule_name=definition.rule_name,
             severity=definition.severity,
@@ -648,6 +690,7 @@ def _eval_repeated_destination_connections(
             matched_condition_summary=summary,
             evidence_event_ids=ev_ids,
             evidence_refs=refs,
+            tenant_id=tenant_id,
         )
 
     return _evaluate_grouped_window_rule(

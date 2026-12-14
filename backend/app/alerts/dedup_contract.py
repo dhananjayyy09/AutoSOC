@@ -29,6 +29,7 @@ import math
 import re
 from typing import Any, FrozenSet, Mapping, Optional, Sequence, Tuple
 
+from app.core.tenant import normalize_tenant_id
 from app.detection.contracts import MAX_DETECTOR_ID_LENGTH, _DETECTOR_ID_PATTERN
 from app.events.query_contract import MAX_HOST_LENGTH
 from app.events.validation import _SHA256_PATTERN, has_unsafe_control_chars
@@ -462,11 +463,14 @@ def compute_alert_dedup_hash(
     fallback_ref_host: Any = None,
     dedup_window_seconds: int = DEFAULT_ALERT_DEDUP_WINDOW_SECONDS,
     allow_unknown_sentinel: bool = False,
+    tenant_id: Any = None,
 ) -> str:
     """
-    Compute the SINGLE canonical 64-char hex SHA-256 deduplication digest using
-    exact Week 7 specification concatenation (zero delimiters):
-      sha256(detector_id + host + floor(timestamp / dedup_window_seconds))
+    Compute the canonical 64-char hex SHA-256 deduplication digest:
+      - Unattributed legacy (`tenant_id=None`): exact Week 7 concatenation
+        `sha256(detector_id + host + floor(timestamp / dedup_window_seconds))`.
+      - Tenant-scoped (`tenant_id` set): `sha256(tenant_id|detector_id|host|bucket)`
+        so identical detections across distinct tenants never merge or overwrite.
     """
     canonical_detector_id = normalize_canonical_detector_id(detector_id)
     canonical_host = normalize_alert_host(
@@ -478,7 +482,13 @@ def compute_alert_dedup_hash(
     bucket = compute_alert_dedup_bucket(
         epoch_seconds, dedup_window_seconds=dedup_window_seconds
     )
-    payload = f"{canonical_detector_id}{canonical_host}{bucket}".encode("utf-8")
+    clean_tenant = normalize_tenant_id(tenant_id, allow_none=True)
+    if clean_tenant is not None:
+        payload = f"{clean_tenant}|{canonical_detector_id}|{canonical_host}|{bucket}".encode(
+            "utf-8"
+        )
+    else:
+        payload = f"{canonical_detector_id}{canonical_host}{bucket}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 

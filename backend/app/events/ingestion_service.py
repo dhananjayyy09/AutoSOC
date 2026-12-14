@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.tenant import TenantScope, normalize_tenant_id
 from app.events.api_schemas import (
     EventIngestionResponse,
     IngestedEventListResponse,
@@ -74,6 +75,7 @@ class IngestionService:
         validation_result: IngestionValidationResult,
         *,
         source_event_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> Optional[RedisDedupOutcome]:
         """Run optional fail-open Redis Level-1 dedup without dropping events on failure."""
         if validation_result.envelope is None or self._dedup_cache is None:
@@ -84,7 +86,15 @@ class IngestionService:
                 if hasattr(validation_result.envelope.source_type, "value")
                 else str(validation_result.envelope.source_type)
             )
-            return await self._dedup_cache.check_and_record_dedup(
+            dedup_fn = self._dedup_cache.check_and_record_dedup
+            if "tenant_id" in inspect.signature(dedup_fn).parameters:
+                return await dedup_fn(
+                    raw_hash=validation_result.envelope.raw_hash,
+                    source_type=source_val,
+                    source_event_id=source_event_id,
+                    tenant_id=normalize_tenant_id(tenant_id, allow_none=True),
+                )
+            return await dedup_fn(
                 raw_hash=validation_result.envelope.raw_hash,
                 source_type=source_val,
                 source_event_id=source_event_id,
@@ -133,6 +143,7 @@ class IngestionService:
         validation_result: IngestionValidationResult,
         *,
         source_event_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> RawEventEnvelope:
         """Persist a validated RawEventEnvelope verbatim before normalization."""
         if validation_result.envelope is None:
@@ -144,6 +155,16 @@ class IngestionService:
                         "type": ValidationErrorCategory.INVALID_SCHEMA_TYPE.value,
                     }
                 ]
+            )
+        clean_tenant = normalize_tenant_id(tenant_id, allow_none=True)
+        if "tenant_id" in inspect.signature(persist_raw_envelope).parameters:
+            return await persist_raw_envelope(
+                session,
+                validation_result.envelope,
+                processing_status=validation_result.disposition.value,
+                dedup_cache=self._dedup_cache,
+                source_event_id=source_event_id,
+                tenant_id=clean_tenant,
             )
         return await persist_raw_envelope(
             session,
@@ -161,13 +182,17 @@ class IngestionService:
         normalization_service: Optional[NormalizationService] = None,
         enrichment_service: Optional[EnrichmentService] = None,
         detection_hook: Optional[NormalizedEventDetectionHookProtocol] = None,
+        tenant_id: Optional[str] = None,
     ) -> EventIngestionResponse:
         """
         Execute Stage 1 raw receipt & persistence, then run fault-isolated
-        post-persist normalization and optional enrichment.
+        post-persist normalization and optional enrichment within `tenant_id`.
         """
+        clean_tenant = normalize_tenant_id(tenant_id, allow_none=True)
         validation_result = self.validate_envelope_payload(payload)
-        record = await self.persist_raw_receipt(session, validation_result)
+        record = await self.persist_raw_receipt(
+            session, validation_result, tenant_id=clean_tenant
+        )
         # Snapshot raw and normalized attributes before downstream post-persist hooks
         # so an internal DB rollback inside an isolated stage never expires response fields.
         raw_ingestion_id = record.ingestion_id
@@ -185,9 +210,11 @@ class IngestionService:
         if normalization_service is not None:
             norm_status = "failed"
             try:
-                norm_record = await normalization_service.normalize_and_persist(
-                    session, record
-                )
+                norm_fn = normalization_service.normalize_and_persist
+                if "tenant_id" in inspect.signature(norm_fn).parameters:
+                    norm_record = await norm_fn(session, record, tenant_id=clean_tenant)
+                else:
+                    norm_record = await norm_fn(session, record)
                 event_id = norm_record.event_id
                 norm_status = norm_record.normalization_status
                 norm_raw_truncated = (
@@ -207,9 +234,13 @@ class IngestionService:
             and norm_record is not None
         ):
             try:
-                enrich_record = await enrichment_service.enrich_normalized_event(
-                    session, norm_record
-                )
+                enr_fn = enrichment_service.enrich_normalized_event
+                if "tenant_id" in inspect.signature(enr_fn).parameters:
+                    enrich_record = await enr_fn(
+                        session, norm_record, tenant_id=clean_tenant
+                    )
+                else:
+                    enrich_record = await enr_fn(session, norm_record)
                 if enrich_record is not None:
                     enrichment_status = enrich_record.enrichment_status
             except Exception as exc:
@@ -271,10 +302,19 @@ class IngestionService:
         )
 
     async def list_recent_ingested(
-        self, session: AsyncSession, *, limit: int = 20
+        self,
+        session: AsyncSession,
+        *,
+        limit: int = 20,
+        tenant_scope: Optional[TenantScope] = None,
     ) -> IngestedEventListResponse:
         """Retrieve bounded recent raw event receipts with safe payload previews."""
-        records = await list_recent_envelopes(session, limit=limit)
+        if "tenant_scope" in inspect.signature(list_recent_envelopes).parameters:
+            records = await list_recent_envelopes(
+                session, limit=limit, tenant_scope=tenant_scope
+            )
+        else:
+            records = await list_recent_envelopes(session, limit=limit)
         items = [
             IngestedEventSummary(
                 ingestion_id=rec.ingestion_id,

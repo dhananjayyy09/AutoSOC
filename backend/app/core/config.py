@@ -507,6 +507,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_TRUSTED_PROXY_CIDRS: str = ""
     AUTH_ENFORCE_EVENT_ROUTES: bool = False
     WEEK7_ALERT_ORCHESTRATION_ENABLED: bool = False
+    DETERMINISTIC_ALERT_BRIDGE_ENABLED: bool = False
+    KAFKA_SENSOR_TENANT_MAP_JSON: Optional[str] = None
 
     # Phase 3 Approved Functional Login & JWT Authentication (Day 67-68 - fail-closed until configured)
     AUTH_PROVIDER_MODE: str = "local_jwt_password"
@@ -702,6 +704,7 @@ class Settings(BaseSettings):
         "RATE_LIMIT_TRUST_PROXY_HEADERS",
         "AUTH_ENFORCE_EVENT_ROUTES",
         "WEEK7_ALERT_ORCHESTRATION_ENABLED",
+        "DETERMINISTIC_ALERT_BRIDGE_ENABLED",
         mode="before",
     )
     @classmethod
@@ -715,6 +718,31 @@ class Settings(BaseSettings):
             if lowered == "false":
                 return False
         raise ValueError("Week 7 boolean setting must be true or false")
+
+    @field_validator("KAFKA_SENSOR_TENANT_MAP_JSON", mode="before")
+    @classmethod
+    def _validate_kafka_sensor_tenant_map_json(cls, value: object) -> Optional[str]:
+        if value is None:
+            return None
+        from app.core.tenant import parse_sensor_tenant_map
+
+        if isinstance(value, dict):
+            import json as _json
+
+            value = _json.dumps(value)
+        if not isinstance(value, str):
+            raise ValueError("KAFKA_SENSOR_TENANT_MAP_JSON must be a JSON object string")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        parse_sensor_tenant_map(cleaned)
+        return cleaned
+
+    def get_kafka_sensor_tenant_map(self) -> dict[str, str]:
+        """Return validated mapping of trusted `sensor_id -> tenant_id`."""
+        from app.core.tenant import parse_sensor_tenant_map
+
+        return parse_sensor_tenant_map(self.KAFKA_SENSOR_TENANT_MAP_JSON)
 
     @field_validator("RATE_LIMIT_TRUSTED_PROXY_CIDRS", mode="before")
     @classmethod

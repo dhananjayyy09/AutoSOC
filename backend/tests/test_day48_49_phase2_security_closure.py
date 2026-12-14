@@ -159,6 +159,7 @@ async def _seed_raw_norm_and_detection(
     ref_timestamp: Optional[str] = "2026-12-06T10:02:00Z",
     detector_id: str = "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
     severity: int = 4,
+    tenant_id: Optional[str] = None,
 ) -> Tuple[NormalizedEvent, DetectionResultRecord]:
     ing_id = str(uuid4())
     ev_id = str(uuid4())
@@ -195,7 +196,7 @@ async def _seed_raw_norm_and_detection(
         destination_ip="10.48.9.9",
         destination_port=443,
         severity=severity,
-        event_metadata={},
+        event_metadata={"tenant_id": tenant_id} if tenant_id else {},
         normalization_status=NormalizationStatusEnum.NORMALIZED.value,
         normalization_errors=[],
         normalization_warnings=[],
@@ -214,6 +215,7 @@ async def _seed_raw_norm_and_detection(
             "timestamp": ref_timestamp,
             "host": host,
             "event_type": "process.create",
+            **({"tenant_id": tenant_id} if tenant_id else {}),
         },
         event_timestamp=event_timestamp,
         detector_type=DetectorTypeEnum.RULE_SIGMA.value,
@@ -303,7 +305,7 @@ def test_day48_full_pipeline_sequence_conservation_out_of_order_and_failure_isol
                 return AuthenticatedPrincipal(
                     user_id="d48-sec-qa",
                     username="pranjal_qa",
-                    role=AuthRoleEnum.ANALYST,
+                    role=AuthRoleEnum.ADMIN,
                 )
 
         redis_svc = RedisService()
@@ -1024,16 +1026,28 @@ def test_day49_cross_dev_compatibility_rbac_audit_redaction_and_unmounted_routes
     class RoleMatrixVerifier:
         async def verify_access_token(self, token: str) -> Optional[AuthenticatedPrincipal]:
             if token == "ro-tok":
-                return AuthenticatedPrincipal(user_id="u-ro", username="viewer", role=AuthRoleEnum.READ_ONLY)
+                return AuthenticatedPrincipal(
+                    user_id="u-ro",
+                    username="viewer",
+                    role=AuthRoleEnum.READ_ONLY,
+                    tenant_id="default",
+                )
             if token == "an-tok":
-                return AuthenticatedPrincipal(user_id="u-an", username="analyst49", role=AuthRoleEnum.ANALYST)
+                return AuthenticatedPrincipal(
+                    user_id="u-an",
+                    username="analyst49",
+                    role=AuthRoleEnum.ANALYST,
+                    tenant_id="default",
+                )
             return None
 
     async def _seed_alert_and_incident() -> Tuple[str, str]:
         svc = AlertService(min_severity_to_alert=2)
         inc_svc = IncidentService()
         async with fac() as s:
-            n, d = await _seed_raw_norm_and_detection(s, host="d49-rbac-host")
+            n, d = await _seed_raw_norm_and_detection(
+                s, host="d49-rbac-host", tenant_id="default"
+            )
             ao = await svc.process_detection_result(s, d, n)
             assert ao.record is not None
             io = await inc_svc.group_alert(s, ao.record)

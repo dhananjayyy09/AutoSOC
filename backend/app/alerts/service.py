@@ -49,6 +49,7 @@ from app.alerts.schemas import (
 from app.audit.logger import emit_audit_event, safe_emit_audit_event
 from app.core.config import settings
 from app.core.logging import sanitize_log_text
+from app.core.tenant import TenantScope, extract_record_tenant_id, stamp_tenant_metadata
 from app.detection.models import DetectionResultRecord
 from app.detection.schemas import DetectorTypeEnum, EvidenceItem
 from app.events.models import NormalizedEvent
@@ -119,6 +120,7 @@ def to_alert_response(rec: AlertRecord) -> AlertResponse:
         mitre_techniques=list(rec.mitre_techniques or []),
         explanation=rec.explanation,
         metadata=dict(rec.alert_metadata or {}),
+        tenant_id=extract_record_tenant_id(rec),
         status_updated_at=(
             format_canonical_utc_iso(rec.status_updated_at)
             if rec.status_updated_at is not None
@@ -202,7 +204,7 @@ class AlertService:
         effective_dt, _, _ = parse_alert_utc_timestamp(
             mapped.event_timestamp, field_name="event_timestamp"
         )
-        safe_meta: Dict[str, Any] = dict(mapped.metadata)
+        safe_meta = stamp_tenant_metadata(dict(mapped.metadata), mapped.tenant_id)
         if mapped.rule_metadata.get("logsource") and isinstance(
             mapped.rule_metadata["logsource"], dict
         ):
@@ -300,9 +302,15 @@ class AlertService:
         )
 
     async def list_alerts(
-        self, session: AsyncSession, params: AlertQueryParams
+        self,
+        session: AsyncSession,
+        params: AlertQueryParams,
+        *,
+        tenant_scope: Optional[TenantScope] = None,
     ) -> AlertListResponse:
-        records, total = await query_alerts(session, params)
+        records, total = await query_alerts(
+            session, params, tenant_scope=tenant_scope
+        )
         items = [to_alert_response(rec) for rec in records]
         return AlertListResponse(
             items=items,
@@ -314,9 +322,13 @@ class AlertService:
         )
 
     async def get_alert_detail(
-        self, session: AsyncSession, alert_id: str
+        self,
+        session: AsyncSession,
+        alert_id: str,
+        *,
+        tenant_scope: Optional[TenantScope] = None,
     ) -> Optional[AlertDetailResponse]:
-        rec = await get_alert_by_id(session, alert_id)
+        rec = await get_alert_by_id(session, alert_id, tenant_scope=tenant_scope)
         if rec is None:
             return None
         events, history = await get_alert_related_records(session, rec)
@@ -338,6 +350,7 @@ class AlertService:
         *,
         actor: Optional[str] = None,
         correlation_id: Optional[str] = None,
+        tenant_scope: Optional[TenantScope] = None,
     ) -> Optional[AlertStatusUpdateResponse]:
         result = await update_alert_status(
             session,
@@ -348,6 +361,7 @@ class AlertService:
             assigned_to=payload.assigned_to,
             notes=payload.notes,
             actor=actor,
+            tenant_scope=tenant_scope,
         )
         if result is None:
             return None

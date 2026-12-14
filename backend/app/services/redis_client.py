@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 import redis.asyncio as redis
 from app.core.config import settings
 from app.core.diagnostics import DependencyHealthTracker, ErrorCategory, LoopAsyncLock, classify_exception
+from app.core.tenant import tenant_redis_scope_token
 
 logger = logging.getLogger("autosoc")
 
@@ -58,9 +59,12 @@ class RedisRateLimitOutcome:
     reason: Optional[str] = None
 
 
-def build_raw_hash_dedup_key(raw_hash: str) -> str:
+def build_raw_hash_dedup_key(
+    raw_hash: str, *, tenant_id: Optional[str] = None
+) -> str:
     """
-    Build the canonical Level-1 Redis key `autosoc:dedup:raw_hash:<sha256>`.
+    Build the canonical Level-1 Redis key `autosoc:dedup:raw_hash:<sha256>`
+    (or tenant-scoped `autosoc:dedup:raw_hash:t:<tenant_hash>:<sha256>`).
     Validates SHA-256 format so raw payloads or arbitrary key characters cannot leak.
     """
     if not isinstance(raw_hash, str):
@@ -69,10 +73,15 @@ def build_raw_hash_dedup_key(raw_hash: str) -> str:
     if not match:
         raise ValueError("raw_hash must contain a 64-character hexadecimal SHA-256 digest")
     digest = match.group(1).lower()
+    tenant_tok = tenant_redis_scope_token(tenant_id)
+    if tenant_tok is not None:
+        return f"{DEDUP_RAW_HASH_PREFIX}:t:{tenant_tok}:{digest}"
     return f"{DEDUP_RAW_HASH_PREFIX}:{digest}"
 
 
-def build_source_event_dedup_key(source_type: str, source_event_id: str) -> str:
+def build_source_event_dedup_key(
+    source_type: str, source_event_id: str, *, tenant_id: Optional[str] = None
+) -> str:
     """
     Build a semantically distinct Level-1 Redis key for source_event_id deduplication.
     Hashes the identifier so sensitive source fields never appear in Redis keys.
@@ -82,9 +91,12 @@ def build_source_event_dedup_key(source_type: str, source_event_id: str) -> str:
         raise ValueError("source_type must be non-empty for source_event_id dedup key")
     if not isinstance(source_event_id, str) or not source_event_id.strip():
         raise ValueError("source_event_id must be a non-empty string")
+    tenant_tok = tenant_redis_scope_token(tenant_id)
     id_digest = hashlib.sha256(
         f"{clean_source}:{source_event_id.strip()}".encode("utf-8")
     ).hexdigest()
+    if tenant_tok is not None:
+        return f"{DEDUP_SOURCE_EVENT_ID_PREFIX}:t:{tenant_tok}:{clean_source}:{id_digest}"
     return f"{DEDUP_SOURCE_EVENT_ID_PREFIX}:{clean_source}:{id_digest}"
 
 
@@ -248,6 +260,7 @@ class RedisService:
         self,
         raw_hash: str,
         *,
+        tenant_id: Optional[str] = None,
         ttl_seconds: Optional[int] = None,
         timeout_seconds: Optional[float] = None,
     ) -> RedisDedupOutcome:
@@ -275,7 +288,7 @@ class RedisService:
             ),
         )
         try:
-            key = build_raw_hash_dedup_key(raw_hash)
+            key = build_raw_hash_dedup_key(raw_hash, tenant_id=tenant_id)
         except ValueError:
             return RedisDedupOutcome(
                 checked=False,
@@ -304,6 +317,7 @@ class RedisService:
         source_type: str,
         source_event_id: str,
         *,
+        tenant_id: Optional[str] = None,
         ttl_seconds: Optional[int] = None,
         timeout_seconds: Optional[float] = None,
     ) -> RedisDedupOutcome:
@@ -331,7 +345,9 @@ class RedisService:
             ),
         )
         try:
-            key = build_source_event_dedup_key(source_type, source_event_id)
+            key = build_source_event_dedup_key(
+                source_type, source_event_id, tenant_id=tenant_id
+            )
         except ValueError:
             return RedisDedupOutcome(
                 checked=False,
@@ -361,6 +377,7 @@ class RedisService:
         raw_hash: str,
         source_type: Optional[str] = None,
         source_event_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
         ttl_seconds: Optional[int] = None,
         timeout_seconds: Optional[float] = None,
     ) -> RedisDedupOutcome:
@@ -369,7 +386,10 @@ class RedisService:
         dedup across distinct keys, failing open cleanly if Redis is unavailable.
         """
         raw_res = await self.check_and_record_raw_hash(
-            raw_hash, ttl_seconds=ttl_seconds, timeout_seconds=timeout_seconds
+            raw_hash,
+            tenant_id=tenant_id,
+            ttl_seconds=ttl_seconds,
+            timeout_seconds=timeout_seconds,
         )
         src_dup = False
         src_checked = True
@@ -378,6 +398,7 @@ class RedisService:
             src_res = await self.check_and_record_source_event_id(
                 source_type,
                 source_event_id,
+                tenant_id=tenant_id,
                 ttl_seconds=ttl_seconds,
                 timeout_seconds=timeout_seconds,
             )

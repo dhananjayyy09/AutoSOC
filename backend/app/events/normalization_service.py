@@ -10,6 +10,7 @@ immutable raw source evidence.
 """
 
 from datetime import datetime
+import inspect
 import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -18,6 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import format_validation_error_messages
+from app.core.tenant import (
+    TenantScope,
+    apply_unbacked_tenant_post_filter,
+    check_record_matches_scope,
+    normalize_tenant_id,
+    stamp_tenant_metadata,
+)
 
 from app.events.models import EventEnrichment, NormalizedEvent, RawEventEnvelope
 from app.events.normalizer import (
@@ -197,22 +205,33 @@ class NormalizationService:
             )
 
     async def normalize_by_ingestion_id(
-        self, session: AsyncSession, ingestion_id: str
+        self,
+        session: AsyncSession,
+        ingestion_id: str,
+        *,
+        tenant_id: Optional[str] = None,
     ) -> Optional[NormalizedEvent]:
         """Retrieve an accepted raw envelope by ingestion_id and normalize it."""
         raw_envelope = await get_raw_envelope_by_ingestion_id(session, ingestion_id)
         if raw_envelope is None:
             return None
-        return await self.normalize_and_persist(session, raw_envelope)
+        return await self.normalize_and_persist(
+            session, raw_envelope, tenant_id=tenant_id
+        )
 
     async def normalize_and_persist(
-        self, session: AsyncSession, raw_envelope: RawEventEnvelope
+        self,
+        session: AsyncSession,
+        raw_envelope: RawEventEnvelope,
+        *,
+        tenant_id: Optional[str] = None,
     ) -> NormalizedEvent:
         """
         Deterministically normalize a persisted RawEventEnvelope and store the
         resulting NormalizedEvent record (or failure/unsupported outcome).
         Idempotent on `ingestion_id`: returns existing record if already normalized.
         """
+        clean_tenant = normalize_tenant_id(tenant_id, allow_none=True)
         existing = await get_normalized_event_by_ingestion_id(
             session, raw_envelope.ingestion_id
         )
@@ -225,11 +244,11 @@ class NormalizationService:
             self._normalizer, DeterministicEventNormalizer
         ):
             return await self._normalize_with_deterministic_pipeline(
-                session, raw_envelope, envelope_dict
+                session, raw_envelope, envelope_dict, tenant_id=clean_tenant
             )
 
         return await self._normalize_with_custom_protocols(
-            session, raw_envelope, envelope_dict
+            session, raw_envelope, envelope_dict, tenant_id=clean_tenant
         )
 
     async def _normalize_with_deterministic_pipeline(
@@ -237,6 +256,8 @@ class NormalizationService:
         session: AsyncSession,
         raw_envelope: RawEventEnvelope,
         envelope_dict: Dict[str, Any],
+        *,
+        tenant_id: Optional[str] = None,
     ) -> NormalizedEvent:
         assert isinstance(self._normalizer, DeterministicEventNormalizer)
         try:
@@ -255,6 +276,9 @@ class NormalizationService:
                 normalization_status=NormalizationStatusEnum.FAILED.value,
                 errors=[f"Normalization error: {type(exc).__name__}"],
             )
+            failed_record.event_metadata = stamp_tenant_metadata(
+                failed_record.event_metadata, tenant_id
+            )
             return await persist_normalized_event(session, failed_record)
 
         warnings = [issue.message for issue in result.warnings]
@@ -268,6 +292,9 @@ class NormalizationService:
                 errors=errors,
                 warnings=warnings,
             )
+            failed_record.event_metadata = stamp_tenant_metadata(
+                failed_record.event_metadata, tenant_id
+            )
             return await persist_normalized_event(session, failed_record)
 
         return await self._validate_and_persist_normalized(
@@ -275,6 +302,7 @@ class NormalizationService:
             raw_envelope,
             result.event.model_dump(),
             warnings=warnings,
+            tenant_id=tenant_id,
         )
 
     async def _normalize_with_custom_protocols(
@@ -282,6 +310,8 @@ class NormalizationService:
         session: AsyncSession,
         raw_envelope: RawEventEnvelope,
         envelope_dict: Dict[str, Any],
+        *,
+        tenant_id: Optional[str] = None,
     ) -> NormalizedEvent:
         parse_ok, parsed_fields, parse_error = self._parser.parse(
             raw_envelope.raw_payload, raw_envelope.source_type
@@ -301,6 +331,9 @@ class NormalizationService:
                 normalization_status=status_val,
                 errors=[parse_error or "Source parsing failed"],
             )
+            failed_record.event_metadata = stamp_tenant_metadata(
+                failed_record.event_metadata, tenant_id
+            )
             return await persist_normalized_event(session, failed_record)
 
         try:
@@ -316,10 +349,13 @@ class NormalizationService:
                 normalization_status=NormalizationStatusEnum.FAILED.value,
                 errors=[f"Normalization error: {type(exc).__name__}"],
             )
+            failed_record.event_metadata = stamp_tenant_metadata(
+                failed_record.event_metadata, tenant_id
+            )
             return await persist_normalized_event(session, failed_record)
 
         return await self._validate_and_persist_normalized(
-            session, raw_envelope, normalized_dict, warnings=[]
+            session, raw_envelope, normalized_dict, warnings=[], tenant_id=tenant_id
         )
 
     async def _validate_and_persist_normalized(
@@ -329,6 +365,7 @@ class NormalizationService:
         normalized_dict: Dict[str, Any],
         *,
         warnings: List[str],
+        tenant_id: Optional[str] = None,
     ) -> NormalizedEvent:
         combined_warnings = list(warnings)
         candidate: Dict[str, Any] = dict(normalized_dict)
@@ -379,6 +416,9 @@ class NormalizationService:
                     warnings=combined_warnings,
                     partial=candidate,
                 )
+                failed_record.event_metadata = stamp_tenant_metadata(
+                    failed_record.event_metadata, tenant_id
+                )
                 return await persist_normalized_event(session, failed_record)
             if disposition == "accepted_with_warnings":
                 combined_warnings.extend(val_messages)
@@ -392,6 +432,9 @@ class NormalizationService:
                 errors=_sanitize_validation_errors(exc),
                 warnings=combined_warnings,
                 partial=candidate,
+            )
+            failed_record.event_metadata = stamp_tenant_metadata(
+                failed_record.event_metadata, tenant_id
             )
             return await persist_normalized_event(session, failed_record)
 
@@ -413,6 +456,9 @@ class NormalizationService:
                     warnings=combined_warnings,
                     partial=dumped,
                 )
+                failed_record.event_metadata = stamp_tenant_metadata(
+                    failed_record.event_metadata, tenant_id
+                )
                 return await persist_normalized_event(session, failed_record)
             if disposition == "accepted_with_warnings":
                 combined_warnings.extend(val_messages)
@@ -426,7 +472,7 @@ class NormalizationService:
             _normalize_timestamp(dumped["timestamp"]) or dumped["timestamp"].strip()
         )
         canonical_event_type = dumped["event_type"].strip().lower()
-        persisted_metadata = dict(dumped["metadata"])
+        persisted_metadata = stamp_tenant_metadata(dumped["metadata"], tenant_id)
         if isinstance(raw_dup, bool) and raw_dup is True:
             persisted_metadata["possible_duplicate"] = True
 
@@ -463,6 +509,7 @@ class NormalizationService:
         session: AsyncSession,
         params: NormalizedEventQueryParams,
         *,
+        tenant_scope: Optional[TenantScope] = None,
         query_fn: Optional[Callable[..., Any]] = None,
         enrichments_fn: Optional[Callable[..., Any]] = None,
     ) -> Tuple[List[NormalizedEvent], Dict[str, EventEnrichment], int]:
@@ -472,9 +519,26 @@ class NormalizationService:
         """
         repo_query = query_fn or query_normalized_events
         repo_enrichments = enrichments_fn or get_event_enrichments_by_event_ids
-        records, total = await repo_query(session, params)
+        if "tenant_scope" in inspect.signature(repo_query).parameters:
+            records, total = await repo_query(session, params, tenant_scope=tenant_scope)
+        else:
+            records, total = await repo_query(session, params)
+            records, total = apply_unbacked_tenant_post_filter(
+                records,
+                total_raw=total,
+                dialect_name="",
+                tenant_scope=tenant_scope,
+            )
         event_ids = [rec.event_id for rec in records if rec.event_id]
-        enrichment_map = await repo_enrichments(session, event_ids) if event_ids else {}
+        if event_ids:
+            if "tenant_scope" in inspect.signature(repo_enrichments).parameters:
+                enrichment_map = await repo_enrichments(
+                    session, event_ids, tenant_scope=tenant_scope
+                )
+            else:
+                enrichment_map = await repo_enrichments(session, event_ids)
+        else:
+            enrichment_map = {}
         return records, enrichment_map, total
 
     async def get_normalized_event_with_enrichment(
@@ -482,6 +546,7 @@ class NormalizationService:
         session: AsyncSession,
         event_id: str,
         *,
+        tenant_scope: Optional[TenantScope] = None,
         event_fn: Optional[Callable[..., Any]] = None,
         enrichment_fn: Optional[Callable[..., Any]] = None,
     ) -> Optional[Tuple[NormalizedEvent, Optional[EventEnrichment]]]:
@@ -495,8 +560,22 @@ class NormalizationService:
 
         repo_get_event = event_fn or get_normalized_event_by_event_id
         repo_get_enrichment = enrichment_fn or get_event_enrichment_by_event_id
-        record = await repo_get_event(session, clean_event_id)
+        if "tenant_scope" in inspect.signature(repo_get_event).parameters:
+            record = await repo_get_event(
+                session, clean_event_id, tenant_scope=tenant_scope
+            )
+        else:
+            record = await repo_get_event(session, clean_event_id)
         if record is None:
             return None
-        enrichment_rec = await repo_get_enrichment(session, record.event_id or clean_event_id)
+        if tenant_scope is not None and not check_record_matches_scope(record, tenant_scope):
+            return None
+        if "tenant_scope" in inspect.signature(repo_get_enrichment).parameters:
+            enrichment_rec = await repo_get_enrichment(
+                session, record.event_id or clean_event_id, tenant_scope=tenant_scope
+            )
+        else:
+            enrichment_rec = await repo_get_enrichment(
+                session, record.event_id or clean_event_id
+            )
         return record, enrichment_rec

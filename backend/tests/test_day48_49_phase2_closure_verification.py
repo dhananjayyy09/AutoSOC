@@ -212,6 +212,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
             user_id=f"u-d48-fts-{uuid4().hex[:6]}",
             username="fts_verifier_48",
             role=AuthRoleEnum.ANALYST,
+            tenant_id="default",
         )
 
         async def verify_access_token(self, token: str) -> AuthenticatedPrincipal:
@@ -323,7 +324,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                             domain=dom,
                             severity=4 if is_target_cmd else 2,
                             normalization_status=NormalizationStatusEnum.NORMALIZED.value,
-                            event_metadata={"batch": "day48_fts", "row": i},
+                            event_metadata={"batch": "day48_fts", "row": i, "tenant_id": "default"},
                         )
                     )
 
@@ -372,7 +373,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                             matched_indicators=[],
                             mitre_tactics=[],
                             mitre_techniques=[],
-                            alert_metadata={},
+                            alert_metadata={"tenant_id": "default"},
                             first_seen=base_dt + timedelta(seconds=j),
                             last_seen=base_dt + timedelta(seconds=j),
                             created_at=base_dt + timedelta(seconds=j),
@@ -545,7 +546,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                 "x' OR '1'='1",
                 "' UNION SELECT NULL,NULL --",
             ):
-                r_ev = client.get("/api/v1/events/normalized", params={"search": sqli})
+                r_ev = client.get("/api/v1/events/normalized", params={"search": sqli}, headers=headers)
                 assert r_ev.status_code == 200 and r_ev.json()["total"] == 0
                 r_al = client.get("/api/v1/alerts", params={"search": sqli}, headers=headers)
                 assert r_al.status_code == 200 and r_al.json()["total"] == 0
@@ -553,7 +554,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                 assert r_inc.status_code == 200 and r_inc.json()["total"] == 0
 
             # Whitespace search normalizes cleanly; control chars / oversized / bounds -> HTTP 422
-            r_ws = client.get("/api/v1/events/normalized", params={"search": "   "})
+            r_ws = client.get("/api/v1/events/normalized", params={"search": "   "}, headers=headers)
             assert r_ws.status_code == 200 and r_ws.json()["total"] == 260
             assert (
                 client.get(
@@ -575,6 +576,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                 client.get(
                     "/api/v1/events/normalized",
                     params={"limit": 0},
+                    headers=headers,
                 ).status_code
                 == 422
             )
@@ -582,6 +584,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                 client.get(
                     "/api/v1/events/normalized",
                     params={"limit": 101},
+                    headers=headers,
                 ).status_code
                 == 422
             )
@@ -1141,12 +1144,14 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
                         user_id=user_id_an,
                         username="an_d48",
                         role=AuthRoleEnum.ANALYST,
+                        tenant_id="default",
                     )
                 if token == "tok-ro-48":
                     return AuthenticatedPrincipal(
                         user_id=user_id_ro,
                         username="ro_d48",
                         role=AuthRoleEnum.READ_ONLY,
+                        tenant_id="default",
                     )
                 if token == "tok-inactive-48":
                     return AuthenticatedPrincipal(
@@ -1247,7 +1252,7 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
                     host="win-sec-48.corp.local",
                     severity=4,
                     normalization_status=NormalizationStatusEnum.NORMALIZED.value,
-                    event_metadata={},
+                    event_metadata={"tenant_id": "default"},
                 )
                 s.add(norm_row)
                 await s.flush()
@@ -1262,6 +1267,7 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
                         "event_type": "process.create",
                         "host": "win-sec-48.corp.local",
                         "timestamp": ts_iso,
+                        "tenant_id": "default",
                     },
                     event_timestamp=ts_iso,
                     detector_type=DetectorTypeEnum.RULE_SIGMA.value,

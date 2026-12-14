@@ -17,6 +17,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from app.core.logging import sanitize_log_text
+from app.core.tenant import extract_metadata_tenant_id
 from app.detection.contracts import (
     DetectionCandidate,
     DetectionRuleErrorSummary,
@@ -275,11 +276,13 @@ def _extract_event_view(item: Any) -> Optional[EventRecordView]:
     safe_source_fields = dict(source_fields) if isinstance(source_fields, dict) else {}
 
     clean_protocol = _enum_str(protocol)
+    tenant_id = extract_metadata_tenant_id(metadata)
 
     return {
         "event_id": clean_event_id,
         "ingestion_id": clean_ingestion_id,
         "raw_hash": raw_hash,
+        "tenant_id": tenant_id,
         "timestamp": timestamp.strip(),
         "_parsed_ts": parsed_ts,
         "source_type": clean_source,
@@ -342,6 +345,10 @@ class DeterministicDetectionEngine:
             ev_id = str(view["event_id"])
             ing_id = view.get("ingestion_id")
             raw_hash = view.get("raw_hash")
+            ev_tenant = view.get("tenant_id")
+            raw_hash_key = (
+                f"{ev_tenant or ''}:{raw_hash}" if raw_hash is not None else None
+            )
 
             if ev_id in seen_event_ids:
                 skipped += 1
@@ -349,15 +356,15 @@ class DeterministicDetectionEngine:
             if ing_id is not None and ing_id in seen_ingestion_ids:
                 skipped += 1
                 continue
-            if raw_hash is not None and raw_hash in seen_raw_hashes:
+            if raw_hash_key is not None and raw_hash_key in seen_raw_hashes:
                 skipped += 1
                 continue
 
             seen_event_ids.add(ev_id)
             if ing_id is not None:
                 seen_ingestion_ids.add(ing_id)
-            if raw_hash is not None:
-                seen_raw_hashes.add(raw_hash)
+            if raw_hash_key is not None:
+                seen_raw_hashes.add(raw_hash_key)
             eligible_views.append(view)
 
         rules_to_run = self._registry.list_rules(enabled_only=True)

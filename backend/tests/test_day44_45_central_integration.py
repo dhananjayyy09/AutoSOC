@@ -38,7 +38,10 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from main import create_app  # noqa: E402
-from app.alerts.dedup_contract import AlertContractValidationError  # noqa: E402
+from app.alerts.dedup_contract import (  # noqa: E402
+    AlertContractValidationError,
+    build_alert_dedup_redis_key,
+)
 from app.alerts.mapper import detection_result_to_alert_candidate  # noqa: E402
 from app.alerts.models import (  # noqa: E402
     AlertDetectionLinkRecord,
@@ -501,10 +504,16 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
     class TestTokenVerifier:
         TOKENS = {
             "tok-ro": AuthenticatedPrincipal(
-                user_id="usr-ro", username="viewer_ro", role=AuthRoleEnum.READ_ONLY
+                user_id="usr-ro",
+                username="viewer_ro",
+                role=AuthRoleEnum.READ_ONLY,
+                tenant_id="default",
             ),
             "tok-an": AuthenticatedPrincipal(
-                user_id="usr-an", username="soc_analyst", role=AuthRoleEnum.ANALYST
+                user_id="usr-an",
+                username="soc_analyst",
+                role=AuthRoleEnum.ANALYST,
+                tenant_id="default",
             ),
         }
 
@@ -576,6 +585,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                 "raw_hash": compute_raw_hash(benign_xml),
                 "raw_payload": benign_xml,
             },
+            headers=an_headers,
         )
         assert r_benign.status_code == 201
         benign_body = r_benign.json()
@@ -611,6 +621,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                 "raw_hash": compute_raw_hash(mal_xml),
                 "raw_payload": mal_xml,
             },
+            headers=an_headers,
         )
         assert r_mal.status_code == 201
         mal_ev_id = r_mal.json()["event_id"]
@@ -651,7 +662,9 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     s, primary_det, norm_ev, redis_cache=redis_svc
                 )
                 assert a_out.disposition == "created" and a_out.record is not None
-                created_redis_keys.append(f"autosoc:dedup:alert:{a_out.record.dedup_hash}")
+                created_redis_keys.append(
+                    build_alert_dedup_redis_key(a_out.record.dedup_hash)
+                )
 
                 # Scenario C: DetectionResult replay (even after Redis key cleared) -> idempotent
                 if redis_svc.client is not None:
@@ -704,6 +717,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     event_type="process.create",
                     host="wkst-cen-01.corp.local",
                     severity=5,
+                    event_metadata={"tenant_id": "default"},
                     normalization_status="normalized",
                     normalization_errors=[],
                     normalization_warnings=[],
@@ -721,6 +735,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                         "timestamp": "2026-12-05T14:03:00Z",
                         "host": "wkst-cen-01.corp.local",
                         "event_type": "process.create",
+                        "tenant_id": "default",
                     },
                     event_timestamp="2026-12-05T14:03:00Z",
                     detector_type=DetectorTypeEnum.RULE_SIGMA.value,
@@ -784,6 +799,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     event_type="process.create",
                     host="wkst-cen-01.corp.local",
                     severity=3,
+                    event_metadata={"tenant_id": "default"},
                     normalization_status="normalized",
                     normalization_errors=[],
                     normalization_warnings=[],
@@ -801,6 +817,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                         "timestamp": "2026-12-05T14:05:00Z",
                         "host": "wkst-cen-01.corp.local",
                         "event_type": "process.create",
+                        "tenant_id": "default",
                     },
                     event_timestamp="2026-12-05T14:05:00Z",
                     detector_type=DetectorTypeEnum.RULE_SIGMA.value,
@@ -826,7 +843,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                 assert next_bucket_out.disposition == "created"
                 assert next_bucket_out.record is not None
                 created_redis_keys.append(
-                    f"autosoc:dedup:alert:{next_bucket_out.record.dedup_hash}"
+                    build_alert_dedup_redis_key(next_bucket_out.record.dedup_hash)
                 )
                 assert next_bucket_out.record.alert_id != a_out.record.alert_id
 
@@ -873,6 +890,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     event_type="process.create",
                     host="wkst-cen-01.corp.local",
                     severity=4,
+                    event_metadata={"tenant_id": "default"},
                     normalization_status="normalized",
                     normalization_errors=[],
                     normalization_warnings=[],
@@ -890,6 +908,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                         "timestamp": "2026-12-05T13:49:59Z",
                         "host": "wkst-cen-01.corp.local",
                         "event_type": "process.create",
+                        "tenant_id": "default",
                     },
                     event_timestamp="2026-12-05T13:49:59Z",
                     detector_type=DetectorTypeEnum.RULE_SIGMA.value,
@@ -943,13 +962,14 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
         )
 
         # Day 27 backward compatibility & Week 7 /api/v1/events FTS
-        r_ev_d27 = client.get("/api/v1/events/normalized", params={"limit": 10})
+        r_ev_d27 = client.get("/api/v1/events/normalized", params={"limit": 10}, headers=ro_headers)
         assert r_ev_d27.status_code == 200
         assert r_ev_d27.json()["total"] >= 2
 
         r_ev_fts = client.get(
             "/api/v1/events",
             params={"source": "sysmon", "command_line": "EncodedCommand"},
+            headers=ro_headers,
         )
         assert r_ev_fts.status_code == 200
         assert any(item["event_id"] == mal_ev_id for item in r_ev_fts.json()["items"])

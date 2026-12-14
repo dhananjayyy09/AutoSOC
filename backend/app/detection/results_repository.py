@@ -16,12 +16,20 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.diagnostics import classify_exception
 from app.core.logging import sanitize_log_text
+from app.core.tenant import (
+    TenantScope,
+    apply_unbacked_tenant_post_filter,
+    build_json_tenant_filter,
+    check_record_matches_scope,
+    get_session_dialect_name,
+)
+from app.events.models import NormalizedEvent
 from app.detection.contracts import (
     DETECTION_RESULT_SORT_TO_COLUMN_NAME,
     DetectionResultSortField,
@@ -367,19 +375,48 @@ def _log_results_db_error(operation: str, exc: Exception, **context: Any) -> Non
     )
 
 
+def _result_dialect_name(session: AsyncSession) -> str:
+    return get_session_dialect_name(session)
+
+
+def _build_detection_result_tenant_clause(tenant_scope: Optional[TenantScope]) -> Any:
+    if tenant_scope is None or tenant_scope.is_global:
+        return None
+    norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+    if norm_pred is None:
+        return None
+    return exists(
+        select(NormalizedEvent.id).where(
+            NormalizedEvent.id == DetectionResultRecord.normalized_event_row_id,
+            norm_pred,
+        )
+    )
+
+
 async def get_detection_result_by_id(
-    session: AsyncSession, detection_id: str
+    session: AsyncSession,
+    detection_id: str,
+    *,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Optional[DetectionResultRecord]:
-    """Retrieve a single DetectionResultRecord by UUID detection_id."""
+    """Retrieve a single DetectionResultRecord by UUID detection_id within `tenant_scope`."""
     clean_id = _normalize_uuid_lookup(detection_id)
     if clean_id is None:
         return None
+    dialect_name = _result_dialect_name(session)
     try:
-        return await session.scalar(
-            select(DetectionResultRecord)
-            .where(DetectionResultRecord.detection_id == clean_id)
-            .limit(1)
+        stmt = select(DetectionResultRecord).where(
+            DetectionResultRecord.detection_id == clean_id
         )
+        if dialect_name:
+            tenant_clause = _build_detection_result_tenant_clause(tenant_scope)
+            if tenant_clause is not None:
+                stmt = stmt.where(tenant_clause)
+        rec = await session.scalar(stmt.limit(1))
+        if rec is not None and not dialect_name and tenant_scope is not None:
+            if not check_record_matches_scope(rec, tenant_scope):
+                return None
+        return rec
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_results_db_error("get_detection_result_by_id", exc, detection_id=clean_id)
@@ -550,20 +587,29 @@ async def list_detection_results_for_event(
     source_event_id: str,
     *,
     limit: int = DEFAULT_DETECTION_RESULTS_LIMIT,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> List[DetectionResultRecord]:
     """Retrieve bounded detection results associated with one NormalizedEvent event_id."""
     clean_id = _normalize_uuid_lookup(source_event_id)
     if clean_id is None:
         return []
     safe_limit = max(1, min(int(limit), MAX_DETECTION_RESULTS_LIMIT))
+    dialect_name = _result_dialect_name(session)
     try:
-        stmt = (
-            select(DetectionResultRecord)
-            .where(DetectionResultRecord.source_event_id == clean_id)
-            .order_by(DetectionResultRecord.created_at.desc(), DetectionResultRecord.id.desc())
-            .limit(safe_limit)
+        stmt = select(DetectionResultRecord).where(
+            DetectionResultRecord.source_event_id == clean_id
         )
-        return list((await session.scalars(stmt)).all())
+        if dialect_name:
+            tenant_clause = _build_detection_result_tenant_clause(tenant_scope)
+            if tenant_clause is not None:
+                stmt = stmt.where(tenant_clause)
+        stmt = stmt.order_by(
+            DetectionResultRecord.created_at.desc(), DetectionResultRecord.id.desc()
+        ).limit(safe_limit)
+        rows = list((await session.scalars(stmt)).all())
+        if not dialect_name and tenant_scope is not None:
+            rows = [r for r in rows if check_record_matches_scope(r, tenant_scope)]
+        return rows
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_results_db_error("list_detection_results_for_event", exc, source_event_id=clean_id)
@@ -601,13 +647,19 @@ async def query_detection_results(
     sort_order: SortOrderEnum = SortOrderEnum.DESC,
     limit: int = DEFAULT_DETECTION_RESULTS_LIMIT,
     offset: int = 0,
+    tenant_scope: Optional[TenantScope] = None,
 ) -> Tuple[List[DetectionResultRecord], int]:
-    """Query persisted detection results with bounded pagination and deterministic ordering."""
+    """Query persisted detection results with bounded pagination, tenant scope, and deterministic ordering."""
     safe_limit = max(1, min(int(limit), MAX_DETECTION_RESULTS_LIMIT))
     safe_offset = max(0, int(offset))
     order_clauses = _resolve_detection_result_sort(sort_by, sort_order)
+    dialect_name = _result_dialect_name(session)
 
     filters = []
+    if dialect_name:
+        tenant_clause = _build_detection_result_tenant_clause(tenant_scope)
+        if tenant_clause is not None:
+            filters.append(tenant_clause)
     if source_event_id is not None:
         clean_id = _normalize_uuid_lookup(source_event_id)
         if clean_id is None:
@@ -647,9 +699,12 @@ async def query_detection_results(
         if filters:
             rows_stmt = rows_stmt.where(*filters)
         rows = list((await session.scalars(rows_stmt)).all())
-        if total_raw is None:
-            total = len(rows)
-        return rows, total
+        return apply_unbacked_tenant_post_filter(
+            rows,
+            total_raw=total_raw,
+            dialect_name=dialect_name,
+            tenant_scope=tenant_scope,
+        )
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
         _log_results_db_error("query_detection_results", exc)
