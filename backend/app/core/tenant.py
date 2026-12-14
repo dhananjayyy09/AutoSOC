@@ -88,6 +88,8 @@ def normalize_tenant_id(value: Any, *, allow_none: bool = True) -> Optional[str]
     cleaned = value.strip().lower()
     if not cleaned:
         raise TenantIsolationError("tenant_id cannot be empty or whitespace")
+    if ".." in cleaned:
+        raise TenantIsolationError("tenant_id must not contain consecutive dots ('..')")
     if not _TENANT_ID_RE.fullmatch(cleaned):
         raise TenantIsolationError("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$")
     return cleaned

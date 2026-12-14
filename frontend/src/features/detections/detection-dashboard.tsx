@@ -41,6 +41,7 @@ import {
   updateDetectionStatus,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
+import { useAuth } from "@/features/auth"
 import {
   buildDetectionsHref,
   buildReturnToLabel,
@@ -48,6 +49,7 @@ import {
   type DetectionsUrlState,
 } from "@/navigation/phase3-navigation"
 import type {
+  AuthSessionStatus,
   DetectionLifecycleHistoryEntry,
   DetectionResponse,
   DetectionResult,
@@ -106,6 +108,10 @@ export function DetectionDashboard({
   urlQueryKey,
   onUrlPathSync,
 }: DetectionDashboardProps = {}) {
+  const auth = useAuth()
+  const effectiveAuthStatus: AuthSessionStatus = auth.status
+  const effectiveUser = auth.user
+  const identityScopeKey = `${effectiveAuthStatus}:${effectiveUser?.user_id ?? ""}:${effectiveUser?.tenant_id ?? ""}`
   const safeReturnTo = validateSafeInternalReturnPath(initialUrlState?.returnTo ?? null)
   const [activeTab, setActiveTab] = React.useState<DetectionWorkspaceTab>(
     () => initialUrlState?.tab ?? "legacy"
@@ -200,7 +206,74 @@ export function DetectionDashboard({
     }
   }, [])
 
+  const suppressPostLogoutFetchRef = React.useRef(false)
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
   React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (effectiveAuthStatus === "authenticated" && nextUserId !== null) {
+      suppressPostLogoutFetchRef.current = false
+    } else if (loggedOut) {
+      suppressPostLogoutFetchRef.current = true
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      detailRequestCounterRef.current += 1
+      historyRequestCounterRef.current += 1
+      resultDetailRequestCounterRef.current += 1
+      activeDetectionIdRef.current = null
+      activeResultIdRef.current = null
+      selectedDetectionRef.current = null
+      confirmedDetectionByIdRef.current.clear()
+      inFlightUpdateTokensRef.current.clear()
+      latestUpdateSeqByIdRef.current.clear()
+      setRules([])
+      setRulesError(null)
+      setRulesErrorCorrelationId(null)
+      setSelectedDetectionId(null)
+      setSelectedDetection(null)
+      setDetailError(null)
+      setDetailErrorCorrelationId(null)
+      setDetailRefreshWarning(null)
+      setDetailRefreshWarningCorrelationId(null)
+      setSelectedHistory([])
+      setHistoryError(null)
+      setHistoryErrorCorrelationId(null)
+      setHistoryPagination(INITIAL_HISTORY_PAGINATION)
+      setLifecycleErrorById({})
+      setLifecycleSuccessById({})
+      setSelectedResultId(null)
+      setSelectedResult(null)
+      setResultDetailError(null)
+      setResultDetailErrorCorrelationId(null)
+      setListSnapshot(INITIAL_LIST_SNAPSHOT)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
+
+  React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     let cancelled = false
     const requestId = ++rulesRequestCounterRef.current
 
@@ -239,7 +312,7 @@ export function DetectionDashboard({
     return () => {
       cancelled = true
     }
-  }, [enabledOnlyRules, rulesRefreshTick])
+  }, [enabledOnlyRules, rulesRefreshTick, identityScopeKey, effectiveAuthStatus])
 
   const reconcileAuthoritativeDetection = React.useCallback(
     (incoming: DetectionResponse, preferIncomingOnEqualTimestamp = true): DetectionResponse => {

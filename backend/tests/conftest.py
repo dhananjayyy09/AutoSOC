@@ -27,6 +27,8 @@ _ISOLATED_ENV_SETTING_FIELDS: tuple[str, ...] = (
     "AUTH_LOCKOUT_SECONDS",
     "AUTH_BOOTSTRAP_USERS_JSON",
     "AUTH_ENFORCE_EVENT_ROUTES",
+    "KAFKA_SENSOR_TENANT_MAP_JSON",
+    "KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT",
     # Feature-gated Phase 2/3 runtime toggles (remain False unless explicitly enabled per test)
     "DETERMINISTIC_ALERT_BRIDGE_ENABLED",
     "SIGMA_DETECTION_ENABLED",

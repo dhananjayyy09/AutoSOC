@@ -41,7 +41,7 @@ _SCRYPT_DKLEN = 32
 _SCRYPT_PREFIX = "scrypt"
 _MIN_JWT_SECRET_LEN = 32
 _CLOCK_SKEW_SECONDS = 30
-_SAFE_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
+_SAFE_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$")
 
 

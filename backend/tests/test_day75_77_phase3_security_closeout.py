@@ -317,27 +317,29 @@ def test_day75_env71_01_isolation_audit_and_auth_rbac_tenant_spoofing_live_pg(
             json.dumps([{"user_id": "u1", "username": "op1", "role": "analyst", "password": "pw"}])
         )
 
-    # Audit edge case: 1-char tenant passes auth store regex (`{0,63}`) yet fails tenant.py (`{1,63}`)
-    one_char_store = ConfiguredUserAccountStore.from_json_str(
-        json.dumps(
-            [
-                {
-                    "user_id": "u-1c",
-                    "username": "op_1c",
-                    "role": "analyst",
-                    "tenant_id": "a",
-                    "password_hash": hash_password(_D75_PASSWORD),
-                    "is_active": True,
-                }
-            ]
+    # Reconciled Workstream B contract: 1-char ("a") & ".." are rejected identically across ALL
+    # trust boundaries (ConfiguredUserAccountStore, normalize_tenant_id, JWT, knowledge, rate limit).
+    with pytest.raises(ValueError, match="Invalid tenant_id format"):
+        ConfiguredUserAccountStore.from_json_str(
+            json.dumps(
+                [
+                    {
+                        "user_id": "u-1c",
+                        "username": "op_1c",
+                        "role": "analyst",
+                        "tenant_id": "a",
+                        "password_hash": hash_password(_D75_PASSWORD),
+                        "is_active": True,
+                    }
+                ]
+            )
         )
-    )
-    found_one_char = one_char_store.find_by_user_id("u-1c")
-    assert found_one_char is not None and found_one_char.tenant_id == "a"
     with pytest.raises(TenantIsolationError):
         normalize_tenant_id("a", allow_none=False)
+    with pytest.raises(TenantIsolationError):
+        normalize_tenant_id("alpha..beta", allow_none=False)
 
-    # 2. Kafka factory default check & untrusted payload/header DLQ enforcement
+    # 2. Kafka factory default compatibility check & untrusted payload/header DLQ enforcement
     default_kafka_bridge = build_kafka_ingestion_bridge_from_settings(
         Settings(_env_file=None, KAFKA_SENSOR_TENANT_MAP_JSON='{"sensor-a": "tenant-alpha"}')
     )

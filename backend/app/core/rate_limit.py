@@ -217,7 +217,7 @@ def _extract_client_scope_ip(request: Request) -> str:
     return "unknown"
 
 
-_SAFE_TENANT_SCOPE_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,63}$")
+_SAFE_TENANT_SCOPE_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
 
 
 def build_rate_limit_scope(
@@ -239,7 +239,7 @@ def build_rate_limit_scope(
             detail="Invalid authenticated tenant context",
         )
     cleaned_tenant = raw_tenant.strip().lower()
-    if not _SAFE_TENANT_SCOPE_RE.fullmatch(cleaned_tenant):
+    if ".." in cleaned_tenant or not _SAFE_TENANT_SCOPE_RE.fullmatch(cleaned_tenant):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid authenticated tenant context",

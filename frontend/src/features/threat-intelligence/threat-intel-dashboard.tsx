@@ -225,7 +225,9 @@ export function ThreatIntelDashboard({
 }: ThreatIntelDashboardProps = {}) {
   const auth = useAuth()
   const effectiveAuthStatus: AuthSessionStatus = authStatusOverride ?? auth.status
-  const effectiveRole = auth.user?.role ?? null
+  const effectiveUser = authStatusOverride && authStatusOverride !== "authenticated" ? null : auth.user
+  const identityScopeKey = `${effectiveAuthStatus}:${effectiveUser?.user_id ?? ""}:${effectiveUser?.tenant_id ?? ""}`
+  const effectiveRole = effectiveUser?.role ?? null
   const safeReturnTo = initialUrlState?.returnTo ?? null
 
   const initialIocFilters = React.useMemo<IocFilterState>(
@@ -303,6 +305,51 @@ export function ThreatIntelDashboard({
       isMountedRef.current = false
     }
   }, [])
+
+  const suppressPostLogoutFetchRef = React.useRef(false)
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (effectiveAuthStatus === "authenticated" && nextUserId !== null) {
+      suppressPostLogoutFetchRef.current = false
+    } else if (loggedOut) {
+      suppressPostLogoutFetchRef.current = true
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      setProviderStatusResult(null)
+      setProvidersError(null)
+      setSourcesResult(null)
+      setSourcesError(null)
+      setIocsResult(null)
+      setIocsError(null)
+      setEnrichmentsResult(null)
+      setEnrichmentsError(null)
+      setSelectedItem(null)
+      setDetailLookup(null)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
 
   const effectiveSelectedItem = React.useMemo<SelectedThreatIntelItem | null>(() => {
     if (selectedItem) {
@@ -423,6 +470,9 @@ export function ThreatIntelDashboard({
   }, [urlQueryKey])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     let cancelled = false
     fetchThreatIntelProvidersStatus()
       .then((res) => {
@@ -442,9 +492,12 @@ export function ThreatIntelDashboard({
     return () => {
       cancelled = true
     }
-  }, [providersTick])
+  }, [providersTick, identityScopeKey, effectiveAuthStatus])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     const controller = new AbortController()
     queryThreatIntelSourcesProvisional({ limit: 50 }, { signal: controller.signal })
       .then((res) => {
@@ -465,9 +518,12 @@ export function ThreatIntelDashboard({
         }
       })
     return () => controller.abort()
-  }, [sourcesTick])
+  }, [sourcesTick, identityScopeKey, effectiveAuthStatus])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     const controller = new AbortController()
     queryThreatIntelIocsProvisional(
       {
@@ -504,9 +560,12 @@ export function ThreatIntelDashboard({
         }
       })
     return () => controller.abort()
-  }, [iocFilters, iocsTick])
+  }, [iocFilters, iocsTick, identityScopeKey, effectiveAuthStatus])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     const controller = new AbortController()
     queryEventEnrichments(
       {
@@ -535,10 +594,13 @@ export function ThreatIntelDashboard({
         }
       })
     return () => controller.abort()
-  }, [enrichmentStatusFilter, enrichmentOffset, enrichmentsTick])
+  }, [enrichmentStatusFilter, enrichmentOffset, enrichmentsTick, identityScopeKey, effectiveAuthStatus])
 
   // Deep-link IOC detail resolution (`?iocId=...`)
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     const deepLinkedId = requestedIocId
     if (!deepLinkedId || selectedItem) return
     const controller = new AbortController()
@@ -585,7 +647,7 @@ export function ThreatIntelDashboard({
         })
       })
     return () => controller.abort()
-  }, [requestedIocId, selectedItem])
+  }, [requestedIocId, selectedItem, effectiveAuthStatus])
 
   const triggerProvidersRefresh = () => {
     setIsLoadingProviders(true)

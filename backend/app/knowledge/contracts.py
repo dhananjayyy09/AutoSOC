@@ -744,6 +744,8 @@ def validate_strict_tenant_id(value: Any, *, allow_none: bool = True) -> Optiona
     cleaned = value.strip().lower()
     if not cleaned:
         raise KnowledgeValidationError("tenant_id cannot be empty or whitespace")
+    if ".." in cleaned:
+        raise KnowledgeValidationError("tenant_id must not contain consecutive dots ('..')")
     if not _SAFE_ID_RE.fullmatch(cleaned):
         raise KnowledgeValidationError("tenant_id must match ^[a-z0-9][a-z0-9._:-]{1,63}$")
     return cleaned

@@ -17,6 +17,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { useAuth } from "@/features/auth"
 import { EmptyState } from "@/components/ui/empty-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { LoadingState } from "@/components/ui/loading-state"
@@ -52,6 +53,7 @@ import {
   validateSafeRouteResourceId,
 } from "@/navigation/phase3-navigation"
 import type {
+  AuthSessionStatus,
   KnowledgeDomain,
   RagQueryRequestPayload,
   RagRetrievalResponse,
@@ -633,6 +635,9 @@ export function KnowledgeRetrievalPanel({
   currentContextHref = null,
   onInspectDocumentId,
 }: KnowledgeRetrievalPanelProps) {
+  const auth = useAuth()
+  const effectiveAuthStatus: AuthSessionStatus = auth.status
+  const effectiveUser = auth.user
   const [queryInput, setQueryInput] = React.useState("")
   const [topKInput, setTopKInput] = React.useState(String(DEFAULT_RAG_TOP_K))
   const [minScoreInput, setMinScoreInput] = React.useState("")
@@ -667,6 +672,40 @@ export function KnowledgeRetrievalPanel({
       abortControllerRef.current?.abort()
     }
   }, [])
+
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      abortControllerRef.current?.abort()
+      setResponse(null)
+      setApiFailure(null)
+      setLastSubmittedPayload(null)
+      setStaleNotice(null)
+      setIsLoading(false)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
 
   const invalidateResultsForInputChange = React.useCallback(() => {
     setValidationError(null)

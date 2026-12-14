@@ -337,8 +337,158 @@ def test_day77_sch71_01_migrations_and_phase3_closeout_guardrails() -> None:
     assert cfg.DETERMINISTIC_ALERT_BRIDGE_ENABLED is False
     assert cfg.SIGMA_DETECTION_ENABLED is False
     assert cfg.WEEK7_ALERT_ORCHESTRATION_ENABLED is False
+    assert cfg.KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT is False
     assert cfg.TI_FEED_INGESTION_ENABLED is False
     assert cfg.TI_PERSISTENCE_ENABLED is False
     assert cfg.KNOWLEDGE_RAG_ENABLED is False
     assert cfg.LLM_ENABLED is False
     assert len(autosoc_main.app.openapi().get("paths", {})) == 44
+
+
+def test_day75_77_central_reconciliation_auth_tenant_and_kafka_policies(
+    tmp_path: Path,
+) -> None:
+    """
+    Central integration reconciliation tests (Workstreams A, B, C):
+      A. Blank whitespace `AUTH_JWT_SECRET` & `AUTH_BOOTSTRAP_USERS_JSON` normalize to `None`
+         while malformed non-blank `.env` settings still raise loudly without masking by `conftest.py`.
+      B. Unified tenant syntax (`^[a-z0-9][a-z0-9._:-]{1,63}$` without `'..'`) enforced identically
+         across `tenant.py`, `auth/security.py`, `knowledge/contracts.py`, and `core/rate_limit.py`.
+      C. `build_kafka_ingestion_bridge_from_settings()` keeps `False` default compatibility while
+         honoring explicit `KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=True`.
+    """
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+    from starlette.requests import Request
+
+    from app.auth.rbac import AuthenticatedPrincipal, AuthRoleEnum
+    from app.auth.security import ConfiguredUserAccountStore, create_signed_jwt, hash_password
+    from app.core.rate_limit import build_rate_limit_scope
+    from app.core.tenant import TenantIsolationError, normalize_tenant_id
+    from app.events.kafka_bridge import build_kafka_ingestion_bridge_from_settings
+    from app.knowledge.contracts import KnowledgeValidationError, validate_strict_tenant_id
+    from app.services.kafka_client import KafkaService
+    from tests.test_day34_redis_kafka_runtime import RecordingKafkaProducer
+
+    # Workstream A: whitespace normalization + malformed `.env` fail-closed detectability
+    blank_env = tmp_path / "blank_auth.env"
+    blank_env.write_text('AUTH_JWT_SECRET="   "\nAUTH_BOOTSTRAP_USERS_JSON="   "\n', encoding="utf-8")
+    blank_cfg = Settings(_env_file=blank_env)
+    assert blank_cfg.AUTH_JWT_SECRET is None
+    assert blank_cfg.AUTH_BOOTSTRAP_USERS_JSON is None
+    assert build_configured_token_verifier(blank_cfg) is None
+    assert isinstance(get_default_auth_service(blank_cfg), UnconfiguredAuthService)
+
+    for bad_line in (
+        "AUTH_JWT_SECRET=short-secret",
+        "AUTH_BOOTSTRAP_USERS_JSON={not-json",
+        'AUTH_BOOTSTRAP_USERS_JSON={"not":"array"}',
+        "KNOWLEDGE_RAG_ENABLED=maybe",
+    ):
+        bad_env = tmp_path / f"bad_{abs(hash(bad_line))}.env"
+        bad_env.write_text(bad_line + "\n", encoding="utf-8")
+        with pytest.raises((ValidationError, ValueError)):
+            Settings(_env_file=bad_env)
+
+    # Workstream B: consistent tenant boundary across all 4 enforcement modules
+    pw_hash = hash_password(_TEST_PASSWORD)
+    for bad_tenant in ("a", "alpha..beta", "a" * 65, "-leadhyphen", "bad$char"):
+        with pytest.raises(TenantIsolationError):
+            normalize_tenant_id(bad_tenant, allow_none=False)
+        with pytest.raises(KnowledgeValidationError):
+            validate_strict_tenant_id(bad_tenant, allow_none=False)
+        with pytest.raises(ValueError, match="Invalid tenant_id format"):
+            ConfiguredUserAccountStore.from_json_str(
+                json.dumps(
+                    [
+                        {
+                            "user_id": "u-check",
+                            "username": "op_check",
+                            "role": "analyst",
+                            "tenant_id": bad_tenant,
+                            "password_hash": pw_hash,
+                        }
+                    ]
+                )
+            )
+        with pytest.raises(ValueError, match="Invalid tenant_id format"):
+            create_signed_jwt(
+                secret=_TEST_JWT_SECRET,
+                user_id="u-check",
+                username="op_check",
+                role=AuthRoleEnum.ANALYST,
+                tenant_id=bad_tenant,
+                issuer="autosoc-api",
+                audience="autosoc-operators",
+                expires_in_seconds=300,
+            )
+        req = Request({"type": "http", "method": "GET", "path": "/api/v1/alerts", "headers": []})
+        principal = AuthenticatedPrincipal(
+            user_id="u-check",
+            username="op_check",
+            role=AuthRoleEnum.ANALYST,
+            tenant_id=bad_tenant,
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            build_rate_limit_scope(req, principal)
+        assert exc_info.value.status_code == 403
+
+    # Valid boundary values (`2`-char `"t1"`, `64`-char max, uppercase `"Tenant-Alpha"`) succeed identically
+    max_64 = "t" + ("a" * 63)
+    for raw_t, expected_t in (("t1", "t1"), ("  Tenant-Alpha  ", "tenant-alpha"), (max_64, max_64)):
+        assert normalize_tenant_id(raw_t, allow_none=False) == expected_t
+        assert validate_strict_tenant_id(raw_t, allow_none=False) == expected_t
+        store = ConfiguredUserAccountStore.from_json_str(
+            json.dumps(
+                [
+                    {
+                        "user_id": "u-ok",
+                        "username": "op_ok",
+                        "role": "analyst",
+                        "tenant_id": raw_t,
+                        "password_hash": pw_hash,
+                    }
+                ]
+            )
+        )
+        acct = store.find_by_user_id("u-ok")
+        assert acct is not None and acct.tenant_id == expected_t
+        _tok, claims = create_signed_jwt(
+            secret=_TEST_JWT_SECRET,
+            user_id="u-ok",
+            username="op_ok",
+            role=AuthRoleEnum.ANALYST,
+            tenant_id=raw_t,
+            issuer="autosoc-api",
+            audience="autosoc-operators",
+            expires_in_seconds=300,
+        )
+        assert claims.tenant_id == expected_t
+
+    # `None` optional normalizes cleanly to `None`; blank whitespace fails closed even when `allow_none=True`
+    assert normalize_tenant_id(None, allow_none=True) is None
+    assert validate_strict_tenant_id(None, allow_none=True) is None
+    with pytest.raises(TenantIsolationError):
+        normalize_tenant_id("   ", allow_none=True)
+    with pytest.raises(TenantIsolationError):
+        normalize_tenant_id("   ", allow_none=False)
+    with pytest.raises(KnowledgeValidationError):
+        validate_strict_tenant_id("   ", allow_none=True)
+
+    # Workstream C: Kafka factory default (`False`) vs opt-in `KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=True`
+    prod = RecordingKafkaProducer()
+    cfg_default = Settings(_env_file=None, KAFKA_SENSOR_TENANT_MAP_JSON='{"sensor-a": "tenant-alpha"}')
+    bridge_default = build_kafka_ingestion_bridge_from_settings(
+        cfg_default, kafka=KafkaService(producer_factory=lambda _c: prod)
+    )
+    assert bridge_default._require_trusted_sensor_tenant is False
+
+    cfg_strict = Settings(
+        _env_file=None,
+        KAFKA_SENSOR_TENANT_MAP_JSON='{"sensor-a": "tenant-alpha"}',
+        KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=True,
+    )
+    bridge_strict = build_kafka_ingestion_bridge_from_settings(
+        cfg_strict, kafka=KafkaService(producer_factory=lambda _c: prod)
+    )
+    assert bridge_strict._require_trusted_sensor_tenant is True

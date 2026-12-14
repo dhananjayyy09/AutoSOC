@@ -5,8 +5,10 @@ import { AlertDetailPanel } from "@/features/alerts"
 import { IncidentDetailPanel } from "@/features/incidents"
 import { DetectionDetailPanel } from "@/features/detections/detection-detail-panel"
 import { DetectionEvaluateControl } from "@/features/detections/detection-evaluate-control"
+import { DetectionList } from "@/features/detections/detection-list"
+import { NormalizedEventExplorer } from "@/features/events/normalized-event-explorer"
 import { PipelineStatsPanel } from "@/features/system/pipeline-stats-panel"
-import { AuthProvider } from "@/features/auth"
+import { AuthProvider, useAuth } from "@/features/auth"
 import { Sidebar } from "@/components/layout/sidebar"
 import {
   ApiClient,
@@ -376,5 +378,135 @@ describe("Days 75-77 Phase 3 Closeout DTO Parity & UI Regression", () => {
     })
     expect(statsNorm?.tenant_id).toBe("tenant-alpha")
     expect(statsNorm?.metrics?.tenant_id).toBeUndefined()
+  })
+
+  it("clears DetectionList and NormalizedEventExplorer cached state immediately on logout or identity switch (Workstream F)", async () => {
+    const user = userEvent.setup()
+    let activeTenant: "tenant-alpha" | "tenant-beta" = "tenant-alpha"
+
+    jest.spyOn(ApiClient, "get").mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith("/api/v1/auth/me")) {
+        return {
+          user_id: activeTenant === "tenant-alpha" ? "usr-alpha" : "usr-beta",
+          username: activeTenant === "tenant-alpha" ? "analyst_alpha" : "analyst_beta",
+          role: "analyst",
+          tenant_id: activeTenant,
+          is_active: true,
+        }
+      }
+      if (endpoint.startsWith("/api/v1/detections")) {
+        return {
+          items: [
+            {
+              detection_id:
+                activeTenant === "tenant-alpha"
+                  ? "55555555-5555-4555-8555-555555555501"
+                  : "66666666-6666-4666-8666-666666666602",
+              rule_id: "DET-AUTH-001",
+              rule_name:
+                activeTenant === "tenant-alpha"
+                  ? "ALPHA_SENSITIVE_RULE"
+                  : "BETA_TENANT_RULE",
+              rule_version: "1.0.0",
+              severity: 3,
+              status: "open",
+              detection_timestamp: "2026-12-14T10:01:00Z",
+              description: "Test finding",
+              evidence_event_ids: [],
+              matched_event_count: 5,
+              host: activeTenant === "tenant-alpha" ? "alpha-host" : "beta-host",
+              user_name: "svc_acc",
+              source_ip: "198.51.100.42",
+              destination_ip: null,
+              domain: null,
+              mitre_tactics: ["TA0006"],
+              mitre_techniques: ["T1110"],
+              dedup_key: `key-${activeTenant}`,
+              first_seen: "2026-12-14T10:00:00Z",
+              last_seen: "2026-12-14T10:01:00Z",
+              created_at: "2026-12-14T10:01:01Z",
+              updated_at: "2026-12-14T10:01:01Z",
+              tenant_id: activeTenant,
+            },
+          ],
+          total: 1,
+          limit: 25,
+          offset: 0,
+        }
+      }
+      if (endpoint.startsWith("/api/v1/events")) {
+        return {
+          items: [
+            {
+              event_id:
+                activeTenant === "tenant-alpha"
+                  ? "77777777-7777-4777-8777-777777777701"
+                  : "88888888-8888-4888-8888-888888888802",
+              ingestion_id: `ing-${activeTenant}`,
+              raw_hash: `sha256:${"a".repeat(64)}`,
+              source_type: "auth",
+              sensor_id: `sensor-${activeTenant}`,
+              event_category: "authentication",
+              event_type: "auth.failed",
+              normalization_status: "normalized",
+              host: activeTenant === "tenant-alpha" ? "alpha-evt-host" : "beta-evt-host",
+              user: "svc_acc",
+              source_ip: "198.51.100.42",
+              timestamp: "2026-12-14T10:00:00Z",
+              created_at: "2026-12-14T10:00:02Z",
+              metadata: { tenant_id: activeTenant },
+            },
+          ],
+          count: 1,
+          total: 1,
+          limit: 25,
+          offset: 0,
+          has_more: false,
+        }
+      }
+      throw new Error(`Unexpected GET ${endpoint}`)
+    })
+    jest.spyOn(ApiClient, "post").mockResolvedValue({ logged_out: true })
+
+    function IdentityHarness() {
+      const { refreshSession, logout } = useAuth()
+      return (
+        <div>
+          <button type="button" onClick={() => void refreshSession()}>
+            Switch Session
+          </button>
+          <button type="button" onClick={() => void logout()}>
+            Trigger Logout
+          </button>
+          <DetectionList />
+          <NormalizedEventExplorer />
+        </div>
+      )
+    }
+
+    render(
+      <AuthProvider>
+        <IdentityHarness />
+      </AuthProvider>
+    )
+
+    expect(await screen.findByText(/ALPHA_SENSITIVE_RULE/)).toBeInTheDocument()
+    expect(await screen.findByText(/alpha-evt-host/)).toBeInTheDocument()
+
+    // Identity switch in-place: alpha rows disappear, beta rows load cleanly
+    activeTenant = "tenant-beta"
+    await user.click(screen.getByRole("button", { name: /Switch Session/i }))
+
+    expect(await screen.findByText(/BETA_TENANT_RULE/)).toBeInTheDocument()
+    expect(await screen.findByText(/beta-evt-host/)).toBeInTheDocument()
+    expect(screen.queryByText(/ALPHA_SENSITIVE_RULE/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/alpha-evt-host/)).not.toBeInTheDocument()
+
+    // Logout: beta rows are cleared immediately in-memory
+    await user.click(screen.getByRole("button", { name: /Trigger Logout/i }))
+    await waitFor(() => {
+      expect(screen.queryByText(/BETA_TENANT_RULE/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/beta-evt-host/)).not.toBeInTheDocument()
+    })
   })
 })

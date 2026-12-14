@@ -1,5 +1,6 @@
 from datetime import timedelta, timezone
 import ipaddress
+import json
 import logging
 import re
 from typing import List, Optional
@@ -509,6 +510,7 @@ class Settings(BaseSettings):
     WEEK7_ALERT_ORCHESTRATION_ENABLED: bool = False
     DETERMINISTIC_ALERT_BRIDGE_ENABLED: bool = False
     KAFKA_SENSOR_TENANT_MAP_JSON: Optional[str] = None
+    KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT: bool = False
 
     # Phase 3 Approved Functional Login & JWT Authentication (Day 67-68 - fail-closed until configured)
     AUTH_PROVIDER_MODE: str = "local_jwt_password"
@@ -674,6 +676,23 @@ class Settings(BaseSettings):
             raise ValueError("AUTH_JWT_SECRET must not contain control characters")
         return SecretStr(raw)
 
+    @field_validator("AUTH_BOOTSTRAP_USERS_JSON")
+    @classmethod
+    def _validate_auth_bootstrap_users_json(
+        cls, value: Optional[SecretStr]
+    ) -> Optional[SecretStr]:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        if not raw:
+            return None
+        if "\x00" in raw or any((ord(ch) < 32 and ch not in ("\t", "\r", "\n")) or ord(ch) == 127 for ch in raw):
+            raise ValueError("AUTH_BOOTSTRAP_USERS_JSON must not contain control characters")
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            raise ValueError("AUTH_BOOTSTRAP_USERS_JSON must decode to a JSON array")
+        return SecretStr(raw)
+
     @field_validator(
         "AUTH_ACCESS_TOKEN_EXPIRE_SECONDS",
         "AUTH_REFRESH_TOKEN_EXPIRE_SECONDS",
@@ -705,6 +724,7 @@ class Settings(BaseSettings):
         "AUTH_ENFORCE_EVENT_ROUTES",
         "WEEK7_ALERT_ORCHESTRATION_ENABLED",
         "DETERMINISTIC_ALERT_BRIDGE_ENABLED",
+        "KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT",
         mode="before",
     )
     @classmethod

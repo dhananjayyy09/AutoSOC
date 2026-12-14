@@ -119,6 +119,8 @@ export function KnowledgeExplorerDashboard({
 }: KnowledgeExplorerDashboardProps = {}) {
   const auth = useAuth()
   const effectiveAuthStatus: AuthSessionStatus = authStatusOverride ?? auth.status
+  const effectiveUser = authStatusOverride && authStatusOverride !== "authenticated" ? null : auth.user
+  const identityScopeKey = `${effectiveAuthStatus}:${effectiveUser?.user_id ?? ""}:${effectiveUser?.tenant_id ?? ""}`
   const safeReturnTo = validateSafeInternalReturnPath(initialUrlState?.returnTo ?? null)
 
   const initialFilters = React.useMemo<KnowledgeFilterState>(
@@ -191,6 +193,49 @@ export function KnowledgeExplorerDashboard({
       isMountedRef.current = false
     }
   }, [])
+
+  const suppressPostLogoutFetchRef = React.useRef(false)
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (effectiveAuthStatus === "authenticated" && nextUserId !== null) {
+      suppressPostLogoutFetchRef.current = false
+    } else if (loggedOut) {
+      suppressPostLogoutFetchRef.current = true
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      resolvedDetailKeyRef.current = null
+      detailReqSeqRef.current += 1
+      setStatusResult(null)
+      setStatusError(null)
+      setDocumentsResult(null)
+      setDocumentsError(null)
+      setSelectedDocument(null)
+      setDetailLookup(null)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
 
   const matchedLoadedDocument = React.useMemo(
     () =>
@@ -304,6 +349,9 @@ export function KnowledgeExplorerDashboard({
   }, [urlQueryKey])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     const controller = new AbortController()
     fetchKnowledgeStatusProvisional({ signal: controller.signal })
       .then((res) => {
@@ -324,9 +372,12 @@ export function KnowledgeExplorerDashboard({
         }
       })
     return () => controller.abort()
-  }, [statusTick])
+  }, [statusTick, identityScopeKey, effectiveAuthStatus])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     const controller = new AbortController()
     queryKnowledgeDocumentsProvisional(
       {
@@ -366,9 +417,12 @@ export function KnowledgeExplorerDashboard({
         }
       })
     return () => controller.abort()
-  }, [filters, documentsTick])
+  }, [filters, documentsTick, identityScopeKey, effectiveAuthStatus])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     if (!requestedDocumentId) return
     if (
       selectedDocument?.document_id === requestedDocumentId ||
@@ -376,7 +430,7 @@ export function KnowledgeExplorerDashboard({
     ) {
       return
     }
-    const lookupKey = `${requestedDocumentId}:${documentsTick}:${detailTick}`
+    const lookupKey = `${requestedDocumentId}:${identityScopeKey}:${documentsTick}:${detailTick}`
     if (resolvedDetailKeyRef.current === lookupKey) {
       return
     }
@@ -428,6 +482,8 @@ export function KnowledgeExplorerDashboard({
     matchedLoadedDocument?.document_id,
     documentsTick,
     detailTick,
+    identityScopeKey,
+    effectiveAuthStatus,
   ])
 
   const handleCloseDetail = () => {

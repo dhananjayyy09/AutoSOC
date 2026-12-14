@@ -283,11 +283,17 @@ Aligned 1:1 with [`knowledge/contracts.py::KnowledgeChunk`](file:///c:/Users/ALG
 
 ### 1. Candidate Columns, SQL Types, Nullability & Syntax Constraints
 
-Every table receives an idempotent nullable column aligned strictly with [`tenant.py::_TENANT_ID_RE`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py#L29):
+Every table receives an idempotent nullable column aligned strictly with [`tenant.py::_TENANT_ID_RE`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py#L29) and runtime consecutive-dot rejection:
 
 ```sql
 tenant_id VARCHAR(64) NULL
-CHECK (tenant_id IS NULL OR tenant_id ~ '^[a-z0-9][a-z0-9._:-]{1,63}$')
+CHECK (
+  tenant_id IS NULL
+  OR (
+    tenant_id ~ '^[a-z0-9][a-z0-9._:-]{1,63}$'
+    AND tenant_id NOT LIKE '%..%'
+  )
+)
 ```
 
 - **Why initially `NULL` rather than `NOT NULL`:** Historical Phase 2 telemetry ingested prior to Day 73 (as well as global/unattributed fixtures or unmapped sensors) carries no server-verified tenant claim. Making `tenant_id` `NOT NULL` at initial DDL time would either block migration on legacy rows or force fabrication of a synthetic tenant (violating fail-closed attribution invariants). Optional `NOT NULL` promotion is deferred to Stage 4 pending a separate retention/backfill decision.
@@ -311,13 +317,13 @@ CHECK (tenant_id IS NULL OR tenant_id ~ '^[a-z0-9][a-z0-9._:-]{1,63}$')
 
 Backfill executes strictly bottom-up in dependency order inside bounded transactional batches without inventing synthetic tenants (`'default'` is NEVER injected automatically unless actually stored as an explicit server-stamped value):
 
-1. **`normalized_events`:** `UPDATE normalized_events SET tenant_id = metadata->>'tenant_id' WHERE tenant_id IS NULL AND metadata ? 'tenant_id' AND metadata->>'tenant_id' ~ '^[a-z0-9][a-z0-9._:-]{1,63}$';`
-2. **`raw_event_envelopes`:** Derive from `normalized_events.tenant_id` joined via `ingestion_id`; leave pre-Day-73 unattributed envelopes as `NULL`.
-3. **`event_enrichments`:** `COALESCE(provenance->>'tenant_id', ne.tenant_id)` joined via `normalized_event_row_id = ne.id`.
-4. **`detections`:** Inspect distinct `ne.tenant_id` across JSONB `evidence_event_ids`: populate when unanimous non-null tenant exists; log and quarantine any mixed-tenant anomaly before read cutover; propagate `detections.tenant_id` into `detection_lifecycle_history`.
+1. **`normalized_events`:** `UPDATE normalized_events SET tenant_id = metadata->>'tenant_id' WHERE tenant_id IS NULL AND metadata ? 'tenant_id' AND metadata->>'tenant_id' ~ '^[a-z0-9][a-z0-9._:-]{1,63}$' AND metadata->>'tenant_id' NOT LIKE '%..%';`
+2. **`raw_event_envelopes`:** Derive from `normalized_events.tenant_id` joined via `ingestion_id` (only when `COUNT(DISTINCT ne.tenant_id) = 1 AND COUNT(*) FILTER (WHERE ne.tenant_id IS NULL) = 0`); leave pre-Day-73 unattributed envelopes as `NULL`.
+3. **`event_enrichments`:** `COALESCE(provenance->>'tenant_id', ne.tenant_id)` joined via `normalized_event_row_id = ne.id` (rejecting mismatched non-null values if provenance differs from `ne.tenant_id`).
+4. **`detections`:** Inspect all `ne.tenant_id` values across JSONB `evidence_event_ids`: populate ONLY when `COUNT(DISTINCT ne.tenant_id) = 1 AND COUNT(*) FILTER (WHERE ne.tenant_id IS NULL) = 0`; log, halt, and quarantine any mixed-tenant or mixed null/non-null anomaly before read cutover; propagate `detections.tenant_id` into `detection_lifecycle_history`.
 5. **`detection_results`:** Join `normalized_events ne ON dr.normalized_event_row_id = ne.id` (cross-checked against `source_event_ref->>'tenant_id'`, `explanation_data->>'tenant_id'`, and `rule_metadata->>'tenant_id'`).
-6. **`alerts`, `alert_detection_links`, `alert_lifecycle_history`:** `COALESCE(alert_metadata->>'tenant_id', dr.tenant_id)` via `latest_detection_result_id` / `alert_detection_links`; propagate `alerts.tenant_id` to link/history tables.
-7. **`incidents`, `incident_alerts`, `incident_lifecycle_history`:** Aggregate distinct `a.tenant_id` via `incident_alerts -> alerts`; stamp when count of non-null distinct tenants `<= 1` (quarantine anomalies if `> 1` or mixed null/non-null); propagate `incidents.tenant_id` to `incident_alerts` and `incident_lifecycle_history`.
+6. **`alerts`, `alert_detection_links`, `alert_lifecycle_history`:** `COALESCE(alert_metadata->>'tenant_id', dr.tenant_id)` via `latest_detection_result_id` / `alert_detection_links`; verify zero distinct-tenant disagreement across linked detection results before stamping; propagate `alerts.tenant_id` to link/history tables.
+7. **`incidents`, `incident_alerts`, `incident_lifecycle_history`:** Aggregate distinct `a.tenant_id` via `incident_alerts -> alerts`; stamp ONLY when 100% unanimous non-null tenant exists across all constituent alerts (`COUNT(DISTINCT a.tenant_id) = 1 AND COUNT(*) FILTER (WHERE a.tenant_id IS NULL) = 0`); halt and quarantine anomalies whenever `COUNT(DISTINCT a.tenant_id) > 1` or mixed null/non-null rows exist; propagate `incidents.tenant_id` to `incident_alerts` and `incident_lifecycle_history`.
 
 ### 3. Indexes, Query Patterns & Unique-Constraint Changes
 
@@ -354,7 +360,7 @@ Replaces full-table scans over JSONB extraction (`metadata->>'tenant_id'`) with 
 1. **Stage 1 — Additive Schema + Dual-Write (Zero Downtime):** Add nullable `tenant_id` columns, regex `CHECK` constraints, and composite indexes idempotently (`ADD COLUMN IF NOT EXISTS` / `CREATE INDEX CONCURRENTLY` or migration-window lock); update ORM models and repositories to dual-write SQL `tenant_id` *and* existing metadata keys.
 2. **Stage 2 — Idempotent Backfill & Consistency Audit:** Execute bottom-up backfill SQL, verify `0` cross-tenant link mismatches via read-only `JOIN` audit, and switch `detections.dedup_key` / `alerts.dedup_hash` uniqueness to `(COALESCE(tenant_id, '__unattributed__'), ...)`.
 3. **Stage 3 — Read Cutover:** Update [`backend/app/core/tenant.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py) and repositories (`events`, `detection`, `alerts`, `incidents`, `stats`) to filter indexed SQL `tenant_id` columns directly rather than JSONB `->>` operators; retain `test_day71_74_*` cross-tenant tests + add migration upgrade tests against live PostgreSQL.
-4. **Stage 4 — Optional Legacy Retention Lock (Separate Decision):** Evaluate `NOT NULL` tightening only after Project Owner approves archival or synthetic assignment policy for `tenant_id IS NULL` Phase 2 rows.
+4. **Stage 4 — Optional Legacy Retention Lock (Separate Decision):** Evaluate `NOT NULL` tightening only after Project Owner approves archival or synthetic assignment policy for `tenant_id IS NULL` Phase 2 rows **and** reviews runtime Kafka strict-sensor policy (`KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=True` alongside `KAFKA_SENSOR_TENANT_MAP_JSON`) so new unmapped Kafka telemetry cannot re-introduce `NULL` rows.
 - **Rollback Procedure (`Stage 1/2` Reverse-Order DDL Preview — Not Executed):**
   - Drop added `(tenant_id, ...)` indexes and `ck_*_tenant_id_format` constraints, restore original unique indexes only if pre-check confirms zero conflicting cross-tenant rows exist on legacy un-prefixed `dedup_hash`/`dedup_key` (`SELECT COUNT(*) ... HAVING COUNT(*) > 1` safety gate!), and run `ALTER TABLE ... DROP COLUMN IF EXISTS tenant_id` in reverse dependency order (`incident_lifecycle_history`, `incident_alerts`, `incidents`, `alert_lifecycle_history`, `alert_detection_links`, `alerts`, `detection_results`, `detection_lifecycle_history`, `detections`, `event_enrichments`, `normalized_events`, `raw_event_envelopes`).
 
