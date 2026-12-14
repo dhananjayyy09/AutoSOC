@@ -728,6 +728,7 @@ def test_l12_l13_curated_live_ollama_all_minilm_neural_evaluation() -> None:
             KNOWLEDGE_EMBEDDING_BASE_URL="http://127.0.0.1:11434",
             KNOWLEDGE_OLLAMA_API_MODE="embed",
             KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS=15.0,
+            KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED=False,
         )
         runtime = await probe_ollama_runtime(settings_obj=cfg, timeout_seconds=5.0)
         if runtime.runtime_status != OllamaRuntimeStatusEnum.REACHABLE:

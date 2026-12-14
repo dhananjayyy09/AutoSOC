@@ -799,7 +799,9 @@ def test_day56_lifecycle_trust_qdrant_contracts_and_phase2_conservation() -> Non
         for p in paths
     )
     repo_root = Path(__file__).resolve().parents[2]
-    assert len(sorted((repo_root / "backend" / "app" / "db" / "migrations").glob("*.sql"))) == 12
+    all_mig = sorted(p.name for p in (repo_root / "backend" / "app" / "db" / "migrations").glob("*.sql"))
+    assert len([f for f in all_mig if f < "013_"]) == 12
+    assert all_mig[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
     assert len(DEFAULT_SYNTHETIC_PLAYBOOK_FIXTURES) >= 2
 
 
@@ -1186,7 +1188,9 @@ def test_day56_postgres_qdrant_partial_failure_isolation_and_governance_freeze(
 
     # Final Week 8 Governance snapshot checks
     migrations_dir = Path(__file__).resolve().parents[1] / "app" / "db" / "migrations"
-    assert len(list(migrations_dir.glob("*.sql"))) == 12
+    all_mig = sorted(p.name for p in migrations_dir.glob("*.sql"))
+    assert len([f for f in all_mig if f < "013_"]) == 12
+    assert all_mig[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
     assert len(Base.metadata.tables) == 12
     assert len(app_main.app.openapi().get("paths", {})) == 44
     s = Settings(_env_file=None)

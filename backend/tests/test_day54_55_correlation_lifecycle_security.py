@@ -1244,5 +1244,7 @@ def test_day54_55_boundaries_flags_routes_and_migrations_unchanged() -> None:
     )
 
     mig_files = sorted(p.name for p in (BACKEND_ROOT / "app" / "db" / "migrations").glob("*.sql"))
-    assert len(mig_files) == 12
-    assert mig_files[0].startswith("001_") and mig_files[-1].startswith("012_")
+    phase2_files = [f for f in mig_files if f < "013_"]
+    assert len(phase2_files) == 12
+    assert phase2_files[0].startswith("001_") and phase2_files[-1].startswith("012_")
+    assert mig_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"

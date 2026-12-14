@@ -2,8 +2,9 @@ from datetime import timedelta, timezone
 import ipaddress
 import json
 import logging
+import math
 import re
-from typing import List, Optional
+from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,6 +18,14 @@ _SUPPORTED_LLM_PROVIDERS = frozenset({"ollama", "fixture"})
 _SUPPORTED_EMBEDDING_PROVIDERS = frozenset({"unconfigured", "fixture", "local_ollama"})
 _SUPPORTED_OLLAMA_API_MODES = frozenset({"embed", "embeddings"})
 _KNOWLEDGE_COLLECTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
+DEFAULT_KNOWLEDGE_DOMAIN_MIN_SCORES: Dict[str, float] = {
+    "incident_postmortem": 0.38,
+    "detection_guidance": 0.45,
+    "mitre_attack": 0.45,
+    "threat_playbook": 0.48,
+    "ioc_context": 0.48,
+    "vendor_advisory": 0.48,
+}
 _VALID_APP_ENVS = frozenset({"development", "testing", "staging", "production"})
 _FORBIDDEN_ENDPOINT_CHARS = frozenset("@/?#\\;,'\"")
 
@@ -510,7 +519,7 @@ class Settings(BaseSettings):
     WEEK7_ALERT_ORCHESTRATION_ENABLED: bool = False
     DETERMINISTIC_ALERT_BRIDGE_ENABLED: bool = False
     KAFKA_SENSOR_TENANT_MAP_JSON: Optional[str] = None
-    KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT: bool = False
+    KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT: bool = True
 
     # Phase 3 Approved Functional Login & JWT Authentication (Day 67-68 - fail-closed until configured)
     AUTH_PROVIDER_MODE: str = "local_jwt_password"
@@ -544,11 +553,17 @@ class Settings(BaseSettings):
     KNOWLEDGE_EMBED_BATCH_SIZE: int = Field(default=16, ge=1, le=128)
     KNOWLEDGE_RAG_TOP_K_DEFAULT: int = Field(default=5, ge=1, le=20)
     KNOWLEDGE_RAG_TOP_K_MAX: int = Field(default=20, ge=1, le=50)
+    KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED: bool = True
+    KNOWLEDGE_DOMAIN_MIN_SCORES: Dict[str, float] = Field(
+        default_factory=lambda: dict(DEFAULT_KNOWLEDGE_DOMAIN_MIN_SCORES)
+    )
 
     @field_validator(
         "TI_FEED_INGESTION_ENABLED",
         "TI_PERSISTENCE_ENABLED",
         "KNOWLEDGE_RAG_ENABLED",
+        "KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED",
+        "KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT",
         mode="before",
     )
     @classmethod
@@ -617,6 +632,32 @@ class Settings(BaseSettings):
         if len(cleaned) > 128:
             raise ValueError("KNOWLEDGE_EMBEDDING_MODEL must not exceed 128 characters")
         return cleaned
+
+    @field_validator("KNOWLEDGE_DOMAIN_MIN_SCORES", mode="before")
+    @classmethod
+    def _validate_knowledge_domain_min_scores(cls, value: object) -> Dict[str, float]:
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError as exc:
+                raise ValueError("KNOWLEDGE_DOMAIN_MIN_SCORES must be valid JSON") from exc
+        if not isinstance(value, dict):
+            raise ValueError("KNOWLEDGE_DOMAIN_MIN_SCORES must be a mapping of domain to float")
+        allowed_domains = set(DEFAULT_KNOWLEDGE_DOMAIN_MIN_SCORES.keys())
+        validated: Dict[str, float] = {}
+        for raw_key, raw_score in value.items():
+            if not isinstance(raw_key, str):
+                raise ValueError("KNOWLEDGE_DOMAIN_MIN_SCORES keys must be strings")
+            key = raw_key.strip().lower()
+            if key not in allowed_domains:
+                raise ValueError(f"Unsupported domain key in KNOWLEDGE_DOMAIN_MIN_SCORES: {raw_key!r}")
+            if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+                raise ValueError(f"Invalid score threshold type for {key!r}")
+            score_f = float(raw_score)
+            if not math.isfinite(score_f) or score_f < 0.0 or score_f > 1.0:
+                raise ValueError(f"Score threshold for {key!r} must be finite within [0.0, 1.0]")
+            validated[key] = round(score_f, 4)
+        return validated
 
     @field_validator("KNOWLEDGE_EMBEDDING_BASE_URL")
     @classmethod

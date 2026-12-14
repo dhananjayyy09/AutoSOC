@@ -401,6 +401,7 @@ def test_day61_62_live_ollama_all_minilm_and_qdrant_compatibility() -> None:
             KNOWLEDGE_EMBEDDING_BASE_URL="http://127.0.0.1:11434",
             KNOWLEDGE_OLLAMA_API_MODE="embed",
             KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS=15.0,
+            KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED=False,
         )
         runtime_report = await probe_ollama_runtime(settings_obj=cfg, timeout_seconds=5.0)
         if runtime_report.runtime_status != OllamaRuntimeStatusEnum.REACHABLE:
@@ -1331,13 +1332,15 @@ def test_day62_multi_domain_filters_qdrant_sql_api_and_diagnostics() -> None:
 
 
 def test_day62_migration_013_014_governance_and_phase_freeze() -> None:
-    """Confirm 001..012 immutable (no unneeded 013/014+ created) and safe defaults unchanged."""
+    """Confirm 001..012 immutable + approved SCH-71-01 014 (013 reserved, 015+ unapproved) and safe defaults unchanged."""
     migrations_dir = Path(__file__).resolve().parents[1] / "app" / "db" / "migrations"
     sql_files = sorted(p.name for p in migrations_dir.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert sql_files[0].startswith("001_")
-    assert sql_files[-1].startswith("012_")
-    assert not any(f.startswith(("013_", "014_", "015_")) for f in sql_files)
+    phase2_files = [f for f in sql_files if f < "013_"]
+    assert len(phase2_files) == 12
+    assert phase2_files[0].startswith("001_")
+    assert phase2_files[-1].startswith("012_")
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
+    assert not any(f.startswith(("013_", "015_")) for f in sql_files)
     assert len(Base.metadata.tables) == 12
 
     mig_status = assess_phase3_migration_readiness()

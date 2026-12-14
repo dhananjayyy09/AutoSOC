@@ -648,6 +648,7 @@ class DeterministicDetectionBridge:
             ),
             rule_metadata=rule_meta,
             feature_snapshot=None,
+            tenant_id=resolved_tenant,
             created_at=now_utc,
         )
 

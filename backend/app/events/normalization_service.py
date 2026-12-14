@@ -104,6 +104,7 @@ def _build_outcome_record(
     errors: Optional[List[str]] = None,
     warnings: Optional[List[str]] = None,
     partial: Optional[Dict[str, Any]] = None,
+    tenant_id: Optional[str] = None,
 ) -> NormalizedEvent:
     partial_data = partial or {}
     base_metadata: Dict[str, Any] = {
@@ -129,6 +130,10 @@ def _build_outcome_record(
 
     # Failed/unsupported records must never expose unvalidated or contradictory
     # normalized classification fields (event_timestamp, event_category, event_type, host).
+    resolved_tenant = normalize_tenant_id(
+        tenant_id if tenant_id is not None else getattr(raw_envelope, "tenant_id", None),
+        allow_none=True,
+    )
     return NormalizedEvent(
         event_id=None,
         raw_envelope_id=raw_envelope.id,
@@ -139,7 +144,8 @@ def _build_outcome_record(
         event_category=None,
         event_type=None,
         host=None,
-        event_metadata=merged_metadata,
+        tenant_id=resolved_tenant,
+        event_metadata=stamp_tenant_metadata(merged_metadata, resolved_tenant),
         normalization_status=normalization_status,
         normalization_errors=list(errors or []),
         normalization_warnings=list(warnings or []),
@@ -472,7 +478,11 @@ class NormalizationService:
             _normalize_timestamp(dumped["timestamp"]) or dumped["timestamp"].strip()
         )
         canonical_event_type = dumped["event_type"].strip().lower()
-        persisted_metadata = stamp_tenant_metadata(dumped["metadata"], tenant_id)
+        effective_tenant = normalize_tenant_id(
+            tenant_id if tenant_id is not None else getattr(raw_envelope, "tenant_id", None),
+            allow_none=True,
+        )
+        persisted_metadata = stamp_tenant_metadata(dumped["metadata"], effective_tenant)
         if isinstance(raw_dup, bool) and raw_dup is True:
             persisted_metadata["possible_duplicate"] = True
 
@@ -497,6 +507,7 @@ class NormalizationService:
             domain=dumped.get("domain"),
             command_line=dumped.get("command_line"),
             severity=dumped["severity"],
+            tenant_id=effective_tenant,
             event_metadata=persisted_metadata,
             normalization_status=norm_status,
             normalization_errors=[],

@@ -23,7 +23,10 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 import main as autosoc_main
 from app.alerts.models import AlertRecord
@@ -308,12 +311,15 @@ def test_day76_demo_profile_bridge_isolated_pg_and_default_off_invariant(
 
 def test_day77_sch71_01_migrations_and_phase3_closeout_guardrails() -> None:
     """
-    Verify SQL migrations remain strictly `001–012`, ORM tables exclude premature `tenant_id`
-    columns prior to PO approval of SCH-71-01, and Phase 4+ features remain disabled/unmounted.
+    Verify Phase 2 SQL migrations remain immutable (`001–012`), PO-approved SCH-71-01 Migration 014
+    adds native `tenant_id` columns across all 12 ORM tables (Slot 013 reserved, 015+ TI DDL
+    disabled), calibrated domain-aware RAG thresholds & strict Kafka sensor default are active,
+    and Phase 4+ features remain disabled/unmounted.
     """
     sql_files = sorted(p.name for p in _MIGRATIONS_DIR.glob("*.sql"))
     assert sql_files == list(_SQL_MIGRATION_NAMES)
-    assert not any(name.startswith(("013", "014")) for name in sql_files)
+    assert "014_add_sch71_01_native_tenant_id_columns.sql" in sql_files
+    assert not any(name.startswith(("013", "015")) for name in sql_files)
 
     expected_phase2_tables = {
         "raw_event_envelopes",
@@ -331,13 +337,14 @@ def test_day77_sch71_01_migrations_and_phase3_closeout_guardrails() -> None:
     }
     assert set(Base.metadata.tables.keys()) == expected_phase2_tables
     for tbl in Base.metadata.tables.values():
-        assert "tenant_id" not in tbl.columns
+        assert "tenant_id" in tbl.columns
 
     cfg = Settings(_env_file=None)
     assert cfg.DETERMINISTIC_ALERT_BRIDGE_ENABLED is False
     assert cfg.SIGMA_DETECTION_ENABLED is False
     assert cfg.WEEK7_ALERT_ORCHESTRATION_ENABLED is False
-    assert cfg.KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT is False
+    assert cfg.KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT is True
+    assert cfg.KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED is True
     assert cfg.TI_FEED_INGESTION_ENABLED is False
     assert cfg.TI_PERSISTENCE_ENABLED is False
     assert cfg.KNOWLEDGE_RAG_ENABLED is False
@@ -475,20 +482,504 @@ def test_day75_77_central_reconciliation_auth_tenant_and_kafka_policies(
     with pytest.raises(KnowledgeValidationError):
         validate_strict_tenant_id("   ", allow_none=True)
 
-    # Workstream C: Kafka factory default (`False`) vs opt-in `KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=True`
+    # Workstream C (Post-Closeout PO-Approved Default): Kafka factory defaults strict `True`
+    # while explicit opt-out `KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=False` stays configurable.
     prod = RecordingKafkaProducer()
     cfg_default = Settings(_env_file=None, KAFKA_SENSOR_TENANT_MAP_JSON='{"sensor-a": "tenant-alpha"}')
     bridge_default = build_kafka_ingestion_bridge_from_settings(
         cfg_default, kafka=KafkaService(producer_factory=lambda _c: prod)
     )
-    assert bridge_default._require_trusted_sensor_tenant is False
+    assert bridge_default._require_trusted_sensor_tenant is True
 
-    cfg_strict = Settings(
+    cfg_opt_out = Settings(
         _env_file=None,
         KAFKA_SENSOR_TENANT_MAP_JSON='{"sensor-a": "tenant-alpha"}',
-        KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=True,
+        KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT=False,
     )
-    bridge_strict = build_kafka_ingestion_bridge_from_settings(
-        cfg_strict, kafka=KafkaService(producer_factory=lambda _c: prod)
+    bridge_opt_out = build_kafka_ingestion_bridge_from_settings(
+        cfg_opt_out, kafka=KafkaService(producer_factory=lambda _c: prod)
     )
-    assert bridge_strict._require_trusted_sensor_tenant is True
+    assert bridge_opt_out._require_trusted_sensor_tenant is False
+
+
+def test_post_closeout_sch71_01_live_pg_upgrade_backfill_and_constraints() -> None:
+    """
+    PO-Approved SCH-71-01 Verification (`001–012 -> pre-014 seed -> 014 upgrade`):
+      1. Clean tenant-alpha provenance chain backfills natively across all 12 pipeline tables.
+      2. Pre-Day-73 unattributed chain (`metadata={}`) stays NULL across all 12 tables.
+      3. Malformed metadata tenant (`Bad..Tenant`) and mixed-tenant detection/incident chains
+         fail closed (`tenant_id IS NULL`) during backfill without raising constraint violations.
+      4. Re-applying Migration 014 and calling `_apply_sch71_01_migration_014` is idempotent.
+      5. PostgreSQL CHECK constraints reject direct invalid `tenant_id` inserts (`UPPER`, `'..'`),
+         all composite `(tenant_id, ...)` indexes exist and are `indisvalid=true`, and repository
+         queries read/filter native indexed `tenant_id` columns cleanly.
+    """
+    from app.core.tenant import make_tenant_scope
+    from app.db.session import _apply_sch71_01_migration_014
+    from app.events.query_contract import NormalizedEventQueryParams
+    from app.events.repository import query_normalized_events
+    from app.events.validation import compute_raw_hash
+    from app.incidents.repository import query_incidents
+    from app.incidents.schemas import IncidentQueryParams
+    from tests.test_day44_45_central_integration import (
+        _apply_sql_files,
+        _create_isolated_database,
+        _ensure_isolated_pg_or_skip,
+    )
+
+    admin_uri = asyncio.run(_ensure_isolated_pg_or_skip())
+    db_name = f"autosoc_sch71_upg_{uuid4().hex[:10]}"
+    pre_014_sqls = [_MIGRATIONS_DIR / n for n in _SQL_MIGRATION_NAMES if n < "013_"]
+    mig_014 = [_MIGRATIONS_DIR / "014_add_sch71_01_native_tenant_id_columns.sql"]
+
+    async def _run() -> None:
+        iso_uri = await _create_isolated_database(admin_uri, db_name)
+        eng = create_async_engine(iso_uri, poolclass=NullPool)
+        factory = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+        try:
+            await _apply_sql_files(iso_uri, pre_014_sqls)
+
+            # Seed pre-014 database: clean tenant-alpha chain, malformed tenant row, mixed detection & incident
+            async with factory() as s:
+                ing_a = str(uuid4())
+                ev_a = str(uuid4())
+                enr_a = str(uuid4())
+                det_a = str(uuid4())
+                dr_a = str(uuid4())
+                al_a = str(uuid4())
+                inc_a = str(uuid4())
+                raw_a_id = (
+                    await s.execute(
+                        text(
+                            "INSERT INTO raw_event_envelopes "
+                            "(ingestion_id, source_type, sensor_id, ingest_time, raw_hash, raw_payload, "
+                            "payload_size_bytes, possible_duplicate, processing_status) "
+                            "VALUES (:iid, 'auth', 'sensor-a', '2026-12-14T10:00:00Z', :rh, '{}', 2, FALSE, 'accepted') "
+                            "RETURNING id"
+                        ),
+                        {"iid": ing_a, "rh": compute_raw_hash("alpha-chain")},
+                    )
+                ).scalar_one()
+                norm_a_id = (
+                    await s.execute(
+                        text(
+                            "INSERT INTO normalized_events "
+                            "(event_id, raw_envelope_id, ingestion_id, event_timestamp, source_type, sensor_id, "
+                            "event_category, event_type, host, severity, metadata, normalization_status, "
+                            "normalization_errors, normalization_warnings) "
+                            "VALUES (:eid, :rid, :iid, '2026-12-14T10:00:00Z', 'auth', 'sensor-a', "
+                            "'auth', 'auth.failure', 'alpha-host', 3, '{\"tenant_id\": \"tenant-alpha\"}'::jsonb, "
+                            "'normalized', '[]'::jsonb, '[]'::jsonb) RETURNING id"
+                        ),
+                        {"eid": ev_a, "rid": raw_a_id, "iid": ing_a},
+                    )
+                ).scalar_one()
+                await s.execute(
+                    text(
+                        "INSERT INTO event_enrichments "
+                        "(enrichment_id, normalized_event_row_id, event_id, ingestion_id, provider, "
+                        "enrichment_status, enrichment_data, provenance, enrichment_warnings, enrichment_errors, attempt_count) "
+                        "VALUES (:enrid, :nid, :eid, :iid, 'geo', 'enriched', '{}'::jsonb, "
+                        "'{\"tenant_id\": \"tenant-alpha\"}'::jsonb, '[]'::jsonb, '[]'::jsonb, 1)"
+                    ),
+                    {"enrid": enr_a, "nid": norm_a_id, "eid": ev_a, "iid": ing_a},
+                )
+                ev_list_json = json.dumps([ev_a])
+                await s.execute(
+                    text(
+                        "INSERT INTO detections "
+                        "(detection_id, dedup_key, rule_id, rule_name, severity, status, "
+                        "detection_timestamp, first_observed_timestamp, last_observed_timestamp, "
+                        "matched_event_count, host, matched_condition_summary, evidence_event_ids, evidence_refs) "
+                        "VALUES (:did, :dk, 'DET-AUTH-001', 'SSH Brute', 3, 'acknowledged', "
+                        "'2026-12-14T10:00:00Z', '2026-12-14T10:00:00Z', '2026-12-14T10:00:00Z', "
+                        "1, 'alpha-host', 'summary', CAST(:evs AS jsonb), '[]'::jsonb)"
+                    ),
+                    {"did": det_a, "dk": f"dk-{det_a}", "evs": ev_list_json},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO detection_lifecycle_history "
+                        "(history_id, detection_id, previous_status, new_status, actor, reason) "
+                        "VALUES (:hid, :did, 'open', 'acknowledged', 'analyst', 'ack')"
+                    ),
+                    {"hid": str(uuid4()), "did": det_a},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO detection_results "
+                        "(detection_id, normalized_event_row_id, source_event_id, ingestion_id, "
+                        "source_event_ref, event_timestamp, detector_type, detector_id, detector_version, "
+                        "severity, confidence, matched_indicators, evidence, mitre_tactics, mitre_techniques, rule_metadata) "
+                        "VALUES (:did, :nid, :eid, :iid, '{\"tenant_id\":\"tenant-alpha\"}'::jsonb, "
+                        "'2026-12-14T10:00:00Z', 'correlation', 'DET-AUTH-001', '1.0.0', 3, 0.67, "
+                        "'[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{\"tenant_id\":\"tenant-alpha\"}'::jsonb)"
+                    ),
+                    {"did": dr_a, "nid": norm_a_id, "eid": ev_a, "iid": ing_a},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO incidents "
+                        "(incident_id, grouping_key, grouping_window_seconds, title, rule_family, primary_host, "
+                        "affected_hosts, affected_users, severity, status, alert_count, alert_ids, event_ids, "
+                        "mitre_tactics, mitre_techniques, llm_recommended_actions, timeline, first_seen, last_seen) "
+                        "VALUES (:incid, :gk, 900, 'Alpha Inc', 'det-auth', 'alpha-host', '[]'::jsonb, '[]'::jsonb, "
+                        "3, 'investigating', 1, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, "
+                        "'[]'::jsonb, NOW(), NOW())"
+                    ),
+                    {"incid": inc_a, "gk": f"gk-{inc_a}"},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO alerts "
+                        "(alert_id, dedup_hash, dedup_bucket, dedup_window_seconds, detection_count, "
+                        "detector_type, detector_id, detector_version, rule_name, severity, confidence, status, "
+                        "host, latest_detection_result_id, incident_id, event_ids, detection_result_ids, "
+                        "evidence, matched_indicators, mitre_tactics, mitre_techniques, alert_metadata, first_seen, last_seen) "
+                        "VALUES (:aid, :dh, 1, 300, 1, 'correlation', 'DET-AUTH-001', '1.0.0', 'SSH Brute', "
+                        "3, 0.67, 'acknowledged', 'alpha-host', :drid, :incid, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, "
+                        "'[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{\"tenant_id\":\"tenant-alpha\"}'::jsonb, NOW(), NOW())"
+                    ),
+                    {"aid": al_a, "dh": compute_raw_hash(f"alert-{al_a}")[7:], "drid": dr_a, "incid": inc_a},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO alert_detection_links (link_id, alert_id, detection_result_id, source_event_id) "
+                        "VALUES (:lid, :aid, :drid, :eid)"
+                    ),
+                    {"lid": str(uuid4()), "aid": al_a, "drid": dr_a, "eid": ev_a},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO alert_lifecycle_history (history_id, alert_id, previous_status, new_status, actor) "
+                        "VALUES (:hid, :aid, 'open', 'acknowledged', 'analyst')"
+                    ),
+                    {"hid": str(uuid4()), "aid": al_a},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO incident_alerts (link_id, incident_id, alert_id) VALUES (:lid, :incid, :aid)"
+                    ),
+                    {"lid": str(uuid4()), "incid": inc_a, "aid": al_a},
+                )
+                await s.execute(
+                    text(
+                        "INSERT INTO incident_lifecycle_history (history_id, incident_id, previous_status, new_status, actor) "
+                        "VALUES (:hid, :incid, 'new', 'investigating', 'analyst')"
+                    ),
+                    {"hid": str(uuid4()), "incid": inc_a},
+                )
+
+                # Malformed legacy metadata ('Bad..Tenant') -> stays NULL fail-closed without error
+                ing_bad, ev_bad = str(uuid4()), str(uuid4())
+                raw_bad_id = (
+                    await s.execute(
+                        text(
+                            "INSERT INTO raw_event_envelopes "
+                            "(ingestion_id, source_type, sensor_id, ingest_time, raw_hash, raw_payload, "
+                            "payload_size_bytes, possible_duplicate, processing_status) "
+                            "VALUES (:iid, 'auth', 'sensor-bad', '2026-12-14T10:00:00Z', :rh, '{}', 2, FALSE, 'accepted') "
+                            "RETURNING id"
+                        ),
+                        {"iid": ing_bad, "rh": compute_raw_hash("bad-chain")},
+                    )
+                ).scalar_one()
+                await s.execute(
+                    text(
+                        "INSERT INTO normalized_events "
+                        "(event_id, raw_envelope_id, ingestion_id, event_timestamp, source_type, sensor_id, "
+                        "event_category, event_type, host, severity, metadata, normalization_status, "
+                        "normalization_errors, normalization_warnings) "
+                        "VALUES (:eid, :rid, :iid, '2026-12-14T10:00:00Z', 'auth', 'sensor-bad', "
+                        "'auth', 'auth.failure', 'legacy-host', 3, '{\"tenant_id\": \"Bad..Tenant\"}'::jsonb, "
+                        "'normalized', '[]'::jsonb, '[]'::jsonb)"
+                    ),
+                    {"eid": ev_bad, "rid": raw_bad_id, "iid": ing_bad},
+                )
+
+                # Mixed-tenant detection (alpha + unattributed) & mixed-tenant incident (alpha + beta) -> fail closed NULL
+                mixed_det_id = str(uuid4())
+                await s.execute(
+                    text(
+                        "INSERT INTO detections "
+                        "(detection_id, dedup_key, rule_id, rule_name, severity, status, "
+                        "detection_timestamp, first_observed_timestamp, last_observed_timestamp, "
+                        "matched_event_count, host, matched_condition_summary, evidence_event_ids, evidence_refs) "
+                        "VALUES (:did, :dk, 'DET-AUTH-001', 'Mixed Det', 3, 'open', "
+                        "'2026-12-14T10:00:00Z', '2026-12-14T10:00:00Z', '2026-12-14T10:00:00Z', "
+                        "2, 'mixed-host', 'summary', CAST(:evs AS jsonb), '[]'::jsonb)"
+                    ),
+                    {"did": mixed_det_id, "dk": f"dk-{mixed_det_id}", "evs": json.dumps([ev_a, ev_bad])},
+                )
+                mixed_inc_id = str(uuid4())
+                al_mix_a, al_mix_b = str(uuid4()), str(uuid4())
+                await s.execute(
+                    text(
+                        "INSERT INTO incidents "
+                        "(incident_id, grouping_key, grouping_window_seconds, title, rule_family, primary_host, "
+                        "affected_hosts, affected_users, severity, status, alert_count, alert_ids, event_ids, "
+                        "mitre_tactics, mitre_techniques, llm_recommended_actions, timeline, first_seen, last_seen) "
+                        "VALUES (:incid, :gk, 900, 'Mixed Inc', 'det-auth', 'mixed-host', '[]'::jsonb, '[]'::jsonb, "
+                        "3, 'new', 2, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, "
+                        "'[]'::jsonb, NOW(), NOW())"
+                    ),
+                    {"incid": mixed_inc_id, "gk": f"gk-{mixed_inc_id}"},
+                )
+                for aid_x, t_meta in ((al_mix_a, '{"tenant_id":"tenant-alpha"}'), (al_mix_b, '{"tenant_id":"tenant-beta"}')):
+                    await s.execute(
+                        text(
+                            "INSERT INTO alerts "
+                            "(alert_id, dedup_hash, dedup_bucket, dedup_window_seconds, detection_count, "
+                            "detector_type, detector_id, detector_version, rule_name, severity, confidence, status, "
+                            "host, incident_id, event_ids, detection_result_ids, evidence, matched_indicators, "
+                            "mitre_tactics, mitre_techniques, alert_metadata, first_seen, last_seen) "
+                            "VALUES (:aid, :dh, 1, 300, 1, 'correlation', 'DET-AUTH-001', '1.0.0', 'SSH Brute', "
+                            "3, 0.67, 'open', 'mixed-host', :incid, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, "
+                            "'[]'::jsonb, '[]'::jsonb, '[]'::jsonb, CAST(:meta AS jsonb), NOW(), NOW())"
+                        ),
+                        {"aid": aid_x, "dh": compute_raw_hash(f"mix-{aid_x}")[7:], "incid": mixed_inc_id, "meta": t_meta},
+                    )
+                await s.commit()
+
+            # Apply Migration 014 TWICE + idempotent session helper
+            await _apply_sql_files(iso_uri, mig_014)
+            await _apply_sql_files(iso_uri, mig_014)
+            async with eng.begin() as conn:
+                await conn.run_sync(_apply_sch71_01_migration_014)
+
+            async with factory() as s:
+                table_where = (
+                    ("raw_event_envelopes", "ingestion_id", ing_a),
+                    ("normalized_events", "event_id", ev_a),
+                    ("event_enrichments", "enrichment_id", enr_a),
+                    ("detections", "detection_id", det_a),
+                    ("detection_lifecycle_history", "detection_id", det_a),
+                    ("detection_results", "detection_id", dr_a),
+                    ("alerts", "alert_id", al_a),
+                    ("alert_detection_links", "alert_id", al_a),
+                    ("alert_lifecycle_history", "alert_id", al_a),
+                    ("incidents", "incident_id", inc_a),
+                    ("incident_alerts", "incident_id", inc_a),
+                    ("incident_lifecycle_history", "incident_id", inc_a),
+                )
+                for tbl, col, val in table_where:
+                    got_t = await s.scalar(text(f"SELECT tenant_id FROM {tbl} WHERE {col} = :v"), {"v": val})
+                    assert got_t == "tenant-alpha", f"Backfill mismatch on {tbl}: {got_t!r}"
+
+                assert await s.scalar(text("SELECT tenant_id FROM normalized_events WHERE event_id = :v"), {"v": ev_bad}) is None
+                assert await s.scalar(text("SELECT tenant_id FROM raw_event_envelopes WHERE ingestion_id = :v"), {"v": ing_bad}) is None
+                assert await s.scalar(text("SELECT tenant_id FROM detections WHERE detection_id = :v"), {"v": mixed_det_id}) is None
+                assert await s.scalar(text("SELECT tenant_id FROM incidents WHERE incident_id = :v"), {"v": mixed_inc_id}) is None
+
+                with pytest.raises(IntegrityError):
+                    await s.execute(
+                        text("UPDATE normalized_events SET tenant_id = 'bad..tenant' WHERE event_id = :v"),
+                        {"v": ev_bad},
+                    )
+                await s.rollback()
+
+                ev_rows, ev_total = await query_normalized_events(
+                    s, NormalizedEventQueryParams(limit=20), tenant_scope=make_tenant_scope("tenant-alpha")
+                )
+                assert ev_total == 1 and ev_rows[0].event_id == ev_a and ev_rows[0].tenant_id == "tenant-alpha"
+                inc_rows, inc_total = await query_incidents(
+                    s, IncidentQueryParams(limit=20), tenant_scope=make_tenant_scope("tenant-alpha")
+                )
+                assert inc_total == 1 and inc_rows[0].incident_id == inc_a and inc_rows[0].tenant_id == "tenant-alpha"
+
+                idx_rows = (
+                    await s.execute(
+                        text(
+                            "SELECT c.relname, i.indisvalid FROM pg_index i "
+                            "JOIN pg_class c ON c.oid = i.indexrelid "
+                            "WHERE c.relname IN ('uq_detections_tenant_dedup_key', 'uq_alerts_tenant_dedup_hash', 'idx_incidents_tenant_active_cluster')"
+                        )
+                    )
+                ).all()
+                assert {r[0]: r[1] for r in idx_rows} == {
+                    "uq_detections_tenant_dedup_key": True,
+                    "uq_alerts_tenant_dedup_hash": True,
+                    "idx_incidents_tenant_active_cluster": True,
+                }
+        finally:
+            await eng.dispose()
+            await _drop_isolated_database(admin_uri, db_name)
+
+    asyncio.run(_run())
+
+
+def test_post_closeout_domain_aware_rag_thresholds_and_strict_kafka_default() -> None:
+    """
+    PO-Approved Policy Verification:
+      1. Domain-aware `KNOWLEDGE_DOMAIN_MIN_SCORES` (`0.38 / 0.45 / 0.48`) enforces per-domain
+         cutoffs on neural retrieval when `request.min_score is None`, honors explicit `request.min_score`,
+         allows opt-out via `KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED=False`, and validates Settings strictly.
+      2. `build_kafka_ingestion_bridge_from_settings()` defaults `require_trusted_sensor_tenant=True`,
+         routing unmapped/spoofed Kafka sensors cleanly to DLQ even without explicit opt-in flags.
+    """
+    from types import SimpleNamespace
+    from pydantic import ValidationError
+    from app.events.kafka_bridge import build_kafka_ingestion_bridge_from_settings
+    from app.events.kafka_contract import KafkaTopic
+    from app.events.ingestion_service import IngestionService
+    from app.knowledge.contracts import (
+        EmbeddingResponse,
+        KnowledgeDomainEnum,
+        QdrantCollectionConfig,
+        RAGMetadataFilter,
+        RAGQueryRequest,
+        RAGRetrievalStatusEnum,
+    )
+    from app.knowledge.retrieval import RAGRetrievalService
+    from app.knowledge.storage import QdrantKnowledgeStore
+    from app.services.kafka_client import KafkaService
+    from tests.test_day34_redis_kafka_runtime import FakeKafkaConsumer, FakeKafkaMessage, RecordingKafkaProducer
+
+    default_cfg = Settings(_env_file=None, KNOWLEDGE_RAG_ENABLED=True)
+    assert default_cfg.KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED is True
+    assert default_cfg.KNOWLEDGE_DOMAIN_MIN_SCORES == {
+        "incident_postmortem": 0.38,
+        "detection_guidance": 0.45,
+        "mitre_attack": 0.45,
+        "threat_playbook": 0.48,
+        "ioc_context": 0.48,
+        "vendor_advisory": 0.48,
+    }
+    assert RAGQueryRequest(query="check").min_score is None
+
+    for bad_map in (
+        {"unknown_domain": 0.5},
+        {"mitre_attack": True},
+        {"mitre_attack": 1.2},
+        {"mitre_attack": -0.1},
+        {"mitre_attack": float("nan")},
+    ):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, KNOWLEDGE_DOMAIN_MIN_SCORES=bad_map)
+
+    class _FakeNeuralAdapter:
+        provider_id = "fake_neural_adapter"
+        model_name = "all-minilm"
+        vector_size = 4
+        context_window_tokens = 512
+        runtime_num_ctx_tokens = 256
+
+        async def embed_texts(self, texts, *, timeout_seconds=None):
+            return EmbeddingResponse(
+                provider_id=self.provider_id,
+                model_name=self.model_name,
+                vector_size=4,
+                vectors=[[0.5, 0.5, 0.5, 0.5] for _ in texts],
+            )
+
+    def _hit(cid: str, dom: KnowledgeDomainEnum, score: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=cid,
+            score=score,
+            payload={
+                "chunk_id": cid,
+                "document_id": f"doc-{cid}",
+                "tenant_id": "tenant-alpha",
+                "source_id": "curated_mitre",
+                "external_id": f"EXT-{cid}",
+                "title": f"Title {cid}",
+                "domain": dom.value,
+                "chunk_index": 0,
+                "total_chunks": 1,
+                "text": f"Evidence text for {cid}",
+                "collected_at": "2026-12-14T10:00:00Z",
+                "is_expired": False,
+                "revoked": False,
+                "is_untrusted_data": False,
+            },
+        )
+
+    class _FakeQdrantClient:
+        async def get_collection(self, collection_name: str):
+            return SimpleNamespace(
+                config=SimpleNamespace(params=SimpleNamespace(vectors=SimpleNamespace(size=4, distance="Cosine")))
+            )
+
+        async def search(self, **kwargs):
+            min_s = kwargs.get("score_threshold")
+            raw = [
+                _hit("pb-low", KnowledgeDomainEnum.THREAT_PLAYBOOK, 0.45),
+                _hit("pm-pass", KnowledgeDomainEnum.INCIDENT_POSTMORTEM, 0.40),
+                _hit("pm-low", KnowledgeDomainEnum.INCIDENT_POSTMORTEM, 0.35),
+                _hit("mitre-pass", KnowledgeDomainEnum.MITRE_ATTACK, 0.46),
+            ]
+            if min_s is not None:
+                raw = [h for h in raw if h.score >= float(min_s)]
+            return raw[: int(kwargs.get("limit", 10))]
+
+    async def _check_rag_and_kafka() -> None:
+        store = QdrantKnowledgeStore(qdrant_svc=SimpleNamespace(client=_FakeQdrantClient()))
+        col_cfg = QdrantCollectionConfig(collection_name="autosoc_domain_thresh_test", vector_size=4)
+        rag_default = RAGRetrievalService(
+            store=store,
+            embedding_adapter=_FakeNeuralAdapter(),
+            collection_config=col_cfg,
+            settings_obj=default_cfg,
+            enabled=True,
+            tenant_id="tenant-alpha",
+        )
+        res_dom = await rag_default.retrieve(
+            RAGQueryRequest(
+                query="ssh brute force containment",
+                top_k=5,
+                filters=RAGMetadataFilter(
+                    domains=[
+                        KnowledgeDomainEnum.THREAT_PLAYBOOK,
+                        KnowledgeDomainEnum.INCIDENT_POSTMORTEM,
+                        KnowledgeDomainEnum.MITRE_ATTACK,
+                    ]
+                ),
+            )
+        )
+        assert res_dom.status == RAGRetrievalStatusEnum.SUCCESS
+        assert [c.chunk_id for c in res_dom.results] == ["mitre-pass", "pm-pass"]
+
+        res_explicit = await rag_default.retrieve(RAGQueryRequest(query="ssh brute force", top_k=5, min_score=0.42))
+        assert [c.chunk_id for c in res_explicit.results] == ["mitre-pass", "pb-low"]
+
+        cfg_off = Settings(_env_file=None, KNOWLEDGE_RAG_ENABLED=True, KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED=False)
+        rag_off = RAGRetrievalService(
+            store=store,
+            embedding_adapter=_FakeNeuralAdapter(),
+            collection_config=col_cfg,
+            settings_obj=cfg_off,
+            enabled=True,
+            tenant_id="tenant-alpha",
+        )
+        res_off = await rag_off.retrieve(RAGQueryRequest(query="ssh brute force", top_k=5))
+        assert len(res_off.results) == 4
+
+        prod = RecordingKafkaProducer()
+        strict_default_bridge = build_kafka_ingestion_bridge_from_settings(
+            None,
+            kafka=KafkaService(producer_factory=lambda _c: prod),
+            ingestion_service=IngestionService(dedup_cache=None),
+        )
+        assert strict_default_bridge._require_trusted_sensor_tenant is True
+        spoof_env = _envelope_for_auth_failure(
+            ts_str="2026-12-14T10:00:00Z",
+            host="host-spoof",
+            user="root",
+            source_ip="203.0.113.99",
+            pid=1111,
+            port=22222,
+            sensor_id="unmapped-rogue-sensor",
+        )
+        dlq_out = await strict_default_bridge.process_message(
+            FakeKafkaMessage(
+                topic=KafkaTopic.RAW_AUTH.value,
+                value=json.dumps(spoof_env).encode("utf-8"),
+                headers=[("X-Tenant-Id", b"tenant-alpha")],
+            ),
+            consumer=FakeKafkaConsumer(),
+        )
+        assert dlq_out.outcome == "dlq_routed"
+        assert dlq_out.committed is True
+        assert any("untrusted_tenant_boundary" in str(m.get("value", "")) for m in prod.produced)
+
+    asyncio.run(_check_rag_and_kafka())

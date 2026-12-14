@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
-from app.core.config import settings
+from app.core.config import DEFAULT_KNOWLEDGE_DOMAIN_MIN_SCORES, settings
 from app.knowledge.contracts import (
     EmbeddingAdapterProtocol,
     EmbeddingConfigurationError,
@@ -385,6 +385,35 @@ class RAGRetrievalService:
             )
 
         is_ollama = adapter.provider_id == "local_ollama"
+        is_fixture_provider = getattr(adapter, "provider_id", "") in (
+            "deterministic_fixture",
+            "fixture",
+        )
+        use_domain_thresholds = (
+            request.min_score is None
+            and bool(getattr(self._settings, "KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED", True))
+            and not is_fixture_provider
+        )
+        domain_min_scores: Dict[str, float] = {}
+        if use_domain_thresholds:
+            raw_map = getattr(
+                self._settings,
+                "KNOWLEDGE_DOMAIN_MIN_SCORES",
+                DEFAULT_KNOWLEDGE_DOMAIN_MIN_SCORES,
+            )
+            if isinstance(raw_map, dict):
+                domain_min_scores = {
+                    str(k).strip().lower(): float(v)
+                    for k, v in raw_map.items()
+                    if isinstance(k, str)
+                }
+            if not domain_min_scores:
+                domain_min_scores = dict(DEFAULT_KNOWLEDGE_DOMAIN_MIN_SCORES)
+        fetch_top_k = (
+            min(top_k_max, max(effective_top_k, effective_top_k * 2))
+            if use_domain_thresholds
+            else effective_top_k
+        )
         try:
             embed_resp = await adapter.embed_texts(
                 [request.query],
@@ -393,7 +422,7 @@ class RAGRetrievalService:
             raw_chunks = await self._store.search_chunks(
                 self._collection_config,
                 embed_resp.vectors[0],
-                top_k=effective_top_k,
+                top_k=fetch_top_k,
                 min_score=request.min_score,
                 filters=effective_filters,
                 timeout_seconds=request.timeout_seconds,
@@ -431,6 +460,10 @@ class RAGRetrievalService:
                     )
                 if chunk.chunk_id in seen_chunk_ids:
                     continue
+                if use_domain_thresholds:
+                    dom_cutoff = domain_min_scores.get(chunk.domain.value)
+                    if dom_cutoff is not None and chunk.score < dom_cutoff:
+                        continue
                 seen_chunk_ids.add(chunk.chunk_id)
                 deduped_chunks.append(
                     _attach_retrieval_chunk_context(
@@ -442,6 +475,8 @@ class RAGRetrievalService:
                         retrieval_result_truncated=False,
                     )
                 )
+                if len(deduped_chunks) >= effective_top_k:
+                    break
 
             domain_counts: Dict[str, int] = {}
             for chunk in deduped_chunks:

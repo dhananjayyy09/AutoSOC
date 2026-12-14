@@ -246,6 +246,21 @@ def _extract_json_tenant_expr(json_col: Any) -> Any:
     return json_col[TENANT_METADATA_KEY].as_string()
 
 
+def build_column_tenant_filter(tenant_col: Any, scope: Optional[TenantScope]) -> Any:
+    """
+    Build an indexed cross-dialect SQLAlchemy filter predicate matching native SQL
+    `tenant_id` column (`SCH-71-01`):
+      - `scope is None` or `scope.is_global`: `None` (no restriction)
+      - `scope.kind == TENANT`: exact indexed equality `tenant_col == scope.tenant_id`
+      - `scope.kind == UNATTRIBUTED`: matches only unattributed rows (`tenant_id IS NULL`)
+    """
+    if scope is None or scope.kind == TenantScopeKind.GLOBAL:
+        return None
+    if scope.kind == TenantScopeKind.UNATTRIBUTED:
+        return or_(tenant_col.is_(None), tenant_col == "")
+    return tenant_col == scope.tenant_id
+
+
 def build_json_tenant_filter(json_col: Any, scope: Optional[TenantScope]) -> Any:
     """
     Build a cross-dialect SQLAlchemy filter predicate matching `json_col['tenant_id']`:

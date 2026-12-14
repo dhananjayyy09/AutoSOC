@@ -604,11 +604,13 @@ def test_central_unmounted_routes_feature_flags_and_migration_governance() -> No
     )
     assert ollama_cfg.is_deterministic_fixture is False
 
-    # SQL migrations remain strictly 001..012
+    # SQL migrations keep immutable 001..012 baseline + approved SCH-71-01 014 (013 reserved, 015+ unapproved)
     mig_dir = BACKEND_ROOT / "app" / "db" / "migrations"
     sql_files = sorted(p.name for p in mig_dir.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert sql_files[0].startswith("001_")
-    assert sql_files[-1].startswith("012_")
-    assert not any(f.startswith(("013_", "014_", "015_")) for f in sql_files)
+    phase2_files = [f for f in sql_files if f < "013_"]
+    assert len(phase2_files) == 12
+    assert phase2_files[0].startswith("001_")
+    assert phase2_files[-1].startswith("012_")
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
+    assert not any(f.startswith(("013_", "015_")) for f in sql_files)
     assert (REPO_ROOT / "docs" / "database" / "initial-data-model.md").is_file()

@@ -518,8 +518,9 @@ def test_day53_ollama_compatibility_and_dimension_verification_boundaries() -> N
 def test_day53_migrations_immutable_and_schema_spec_present() -> None:
     mig_dir = BACKEND_ROOT / "app" / "db" / "migrations"
     sql_files = sorted(p.name for p in mig_dir.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert not any(name.startswith(("013", "014", "015")) for name in sql_files)
+    assert len([f for f in sql_files if f < "013_"]) == 12
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
+    assert not any(name.startswith(("013", "015")) for name in sql_files)
 
     schema_doc = (REPO_ROOT / "docs" / "database" / "initial-data-model.md").read_text(
         encoding="utf-8"

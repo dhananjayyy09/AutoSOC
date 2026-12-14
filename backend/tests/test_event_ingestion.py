@@ -444,16 +444,12 @@ def test_ingest_malformed_json_returns_422(fake_db):
 
 def test_sql_migration_matches_orm_table_columns():
     from pathlib import Path
-    migration_path = (
-        Path(__file__).resolve().parent.parent
-        / "app"
-        / "db"
-        / "migrations"
-        / "001_create_raw_event_envelopes.sql"
-    )
-    sql = migration_path.read_text(encoding="utf-8")
+    mig_dir = Path(__file__).resolve().parent.parent / "app" / "db" / "migrations"
+    sql = (mig_dir / "001_create_raw_event_envelopes.sql").read_text(encoding="utf-8")
+    sql_014 = (mig_dir / "014_add_sch71_01_native_tenant_id_columns.sql").read_text(encoding="utf-8")
+    combined_sql = sql + "\n" + sql_014
     for col_name in RawEventEnvelope.__table__.columns.keys():
-        assert col_name in sql, f"Column {col_name} missing from SQL migration"
+        assert col_name in combined_sql, f"Column {col_name} missing from SQL migration"
 
 
 # ---------------------------------------------------------------------------

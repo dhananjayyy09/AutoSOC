@@ -23,6 +23,7 @@ from app.core.tenant import (
     TenantScope,
     TenantScopeKind,
     apply_unbacked_tenant_post_filter,
+    build_column_tenant_filter,
     build_json_tenant_filter,
     check_record_matches_scope,
     get_session_dialect_name,
@@ -237,32 +238,29 @@ async def persist_raw_envelope(
                     type(exc).__name__,
                 )
 
-        if clean_tenant is not None:
-            tenant_pred = build_json_tenant_filter(
-                NormalizedEvent.event_metadata, make_tenant_scope(clean_tenant)
+        if dialect_name:
+            tenant_pred = build_column_tenant_filter(
+                RawEventEnvelope.tenant_id,
+                make_tenant_scope(clean_tenant) if clean_tenant is not None else None,
             )
-            hash_stmt = (
-                select(RawEventEnvelope.id)
-                .where(
-                    RawEventEnvelope.raw_hash == envelope.raw_hash,
-                    exists(
-                        select(NormalizedEvent.id).where(
-                            NormalizedEvent.raw_envelope_id == RawEventEnvelope.id,
-                            tenant_pred,
-                        )
-                    ),
+            if clean_tenant is not None and tenant_pred is not None:
+                hash_stmt = (
+                    select(RawEventEnvelope.id)
+                    .where(
+                        RawEventEnvelope.raw_hash == envelope.raw_hash,
+                        tenant_pred,
+                    )
+                    .limit(1)
                 )
-                .limit(1)
-            )
-        elif dialect_name:
-            hash_stmt = (
-                select(RawEventEnvelope.id)
-                .where(
-                    RawEventEnvelope.raw_hash == envelope.raw_hash,
-                    ~_non_unattributed_tenant_exists_for_envelope(),
+            else:
+                hash_stmt = (
+                    select(RawEventEnvelope.id)
+                    .where(
+                        RawEventEnvelope.raw_hash == envelope.raw_hash,
+                        RawEventEnvelope.tenant_id.is_(None),
+                    )
+                    .limit(1)
                 )
-                .limit(1)
-            )
         else:
             hash_stmt = (
                 select(RawEventEnvelope.id)
@@ -287,6 +285,7 @@ async def persist_raw_envelope(
             payload_size_bytes=payload_bytes,
             possible_duplicate=is_possible_duplicate,
             processing_status=processing_status,
+            tenant_id=clean_tenant,
         )
 
         session.add(record)
@@ -336,20 +335,9 @@ async def list_recent_envelopes(
     try:
         stmt = select(RawEventEnvelope)
         if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-            if tenant_scope.kind == TenantScopeKind.TENANT:
-                tenant_pred = build_json_tenant_filter(
-                    NormalizedEvent.event_metadata, tenant_scope
-                )
-                stmt = stmt.where(
-                    exists(
-                        select(NormalizedEvent.id).where(
-                            NormalizedEvent.raw_envelope_id == RawEventEnvelope.id,
-                            tenant_pred,
-                        )
-                    )
-                )
-            elif tenant_scope.is_unattributed_only:
-                stmt = stmt.where(~_non_unattributed_tenant_exists_for_envelope())
+            tenant_pred = build_column_tenant_filter(RawEventEnvelope.tenant_id, tenant_scope)
+            if tenant_pred is not None:
+                stmt = stmt.where(tenant_pred)
 
         stmt = stmt.order_by(
             RawEventEnvelope.received_at.desc(), RawEventEnvelope.id.desc()
@@ -505,7 +493,7 @@ def _build_normalized_event_filters(
 ) -> List[Any]:
     filters: List[Any] = []
     if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-        tenant_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+        tenant_pred = build_column_tenant_filter(NormalizedEvent.tenant_id, tenant_scope)
         if tenant_pred is not None:
             filters.append(tenant_pred)
     effective_source = getattr(params, "source_type", None) or getattr(
@@ -671,21 +659,12 @@ async def get_event_enrichment_by_event_id(
     try:
         stmt = select(EventEnrichment).where(EventEnrichment.event_id == lookup_id)
         if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-            norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
-            stmt = stmt.where(
-                exists(
-                    select(NormalizedEvent.id).where(
-                        NormalizedEvent.event_id == EventEnrichment.event_id,
-                        norm_pred,
-                    )
-                )
-            )
+            enr_pred = build_column_tenant_filter(EventEnrichment.tenant_id, tenant_scope)
+            if enr_pred is not None:
+                stmt = stmt.where(enr_pred)
         rec = await session.scalar(stmt.limit(1))
-        if rec is not None and tenant_scope is not None and not check_record_matches_scope(rec, tenant_scope):
-            # In real DB queries where norm_pred passed, check_record_matches_scope also passes;
-            # on legacy enrichments lacking provenance tenant_id, defer only if normalized_event exists in scope.
-            if not dialect_name:
-                return None
+        if rec is not None and not dialect_name and tenant_scope is not None and not check_record_matches_scope(rec, tenant_scope):
+            return None
         return rec
     except SQLAlchemyError as exc:
         await _safe_rollback(session)
@@ -710,15 +689,9 @@ async def get_event_enrichments_by_event_ids(
     try:
         stmt = select(EventEnrichment).where(EventEnrichment.event_id.in_(clean_ids))
         if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-            norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
-            stmt = stmt.where(
-                exists(
-                    select(NormalizedEvent.id).where(
-                        NormalizedEvent.event_id == EventEnrichment.event_id,
-                        norm_pred,
-                    )
-                )
-            )
+            enr_pred = build_column_tenant_filter(EventEnrichment.tenant_id, tenant_scope)
+            if enr_pred is not None:
+                stmt = stmt.where(enr_pred)
         result = await session.scalars(stmt)
         rows = result.all() if result is not None else []
         if inspect.iscoroutine(rows):
@@ -779,15 +752,9 @@ async def query_event_enrichments(
     dialect_name = _session_dialect_name(session)
     filters: List[Any] = []
     if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-        norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
-        filters.append(
-            exists(
-                select(NormalizedEvent.id).where(
-                    NormalizedEvent.event_id == EventEnrichment.event_id,
-                    norm_pred,
-                )
-            )
-        )
+        enr_pred = build_column_tenant_filter(EventEnrichment.tenant_id, tenant_scope)
+        if enr_pred is not None:
+            filters.append(enr_pred)
     if enrichment_status is not None:
         filters.append(EventEnrichment.enrichment_status == enrichment_status.value)
     if provider is not None:

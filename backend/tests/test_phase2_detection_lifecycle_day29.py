@@ -616,14 +616,18 @@ def test_migration_006_ddl_matches_lifecycle_orm():
     migrations_dir = Path(__file__).resolve().parent.parent / "app" / "db" / "migrations"
     sql_005 = (migrations_dir / "005_create_detections.sql").read_text(encoding="utf-8")
     sql_006 = (migrations_dir / "006_add_detection_lifecycle.sql").read_text(encoding="utf-8")
-    combined_ddl = sql_005 + "\n" + sql_006
+    sql_014 = (migrations_dir / "014_add_sch71_01_native_tenant_id_columns.sql").read_text(
+        encoding="utf-8"
+    )
+    combined_ddl = sql_005 + "\n" + sql_006 + "\n" + sql_014
+    combined_dlh = sql_006 + "\n" + sql_014
 
     for col in DetectionRecord.__table__.columns:
         assert col.name in combined_ddl
     for col in DetectionLifecycleHistoryRecord.__table__.columns:
-        assert col.name in sql_006
+        assert col.name in combined_dlh
     for idx in DetectionLifecycleHistoryRecord.__table__.indexes:
-        assert idx.name in sql_006
+        assert idx.name in combined_dlh
     for cname in (
         "ck_detections_status_valid",
         "uq_detection_lifecycle_history_id",

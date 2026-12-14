@@ -13,7 +13,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import exists, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,8 +25,7 @@ from app.core.config import settings
 from app.core.exceptions import reject_unknown_query_params
 from app.core.rate_limit import require_rate_limited_roles
 from app.core.tenant import (
-    TENANT_METADATA_KEY,
-    build_json_tenant_filter,
+    build_column_tenant_filter,
     resolve_principal_tenant_scope,
 )
 from app.db.session import get_db
@@ -69,16 +68,6 @@ async def get_pipeline_stats(
 
     assert tenant_scope is not None
     is_scoped = not tenant_scope.is_global
-    norm_tenant_pred = (
-        build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
-        if is_scoped
-        else None
-    )
-    alert_tenant_pred = (
-        build_json_tenant_filter(AlertRecord.alert_metadata, tenant_scope)
-        if is_scoped
-        else None
-    )
 
     try:
         raw_stmt = select(func.count(RawEventEnvelope.id))
@@ -91,35 +80,26 @@ async def get_pipeline_stats(
         alert_sev_stmt = select(AlertRecord.severity, func.count(AlertRecord.id))
         inc_status_stmt = select(IncidentRecord.status, func.count(IncidentRecord.id))
 
-        if is_scoped and norm_tenant_pred is not None and alert_tenant_pred is not None:
-            raw_stmt = raw_stmt.where(
-                exists(
-                    select(NormalizedEvent.id).where(
-                        NormalizedEvent.raw_envelope_id == RawEventEnvelope.id,
-                        norm_tenant_pred,
-                    )
-                )
+        if is_scoped:
+            raw_pred = build_column_tenant_filter(RawEventEnvelope.tenant_id, tenant_scope)
+            norm_pred = build_column_tenant_filter(NormalizedEvent.tenant_id, tenant_scope)
+            det_res_pred = build_column_tenant_filter(
+                DetectionResultRecord.tenant_id, tenant_scope
             )
-            norm_stmt = norm_stmt.where(norm_tenant_pred)
-            failed_norm_stmt = failed_norm_stmt.where(norm_tenant_pred)
-            det_res_stmt = det_res_stmt.where(
-                exists(
-                    select(NormalizedEvent.id).where(
-                        NormalizedEvent.id == DetectionResultRecord.normalized_event_row_id,
-                        norm_tenant_pred,
-                    )
-                )
-            )
-            alert_status_stmt = alert_status_stmt.where(alert_tenant_pred)
-            alert_sev_stmt = alert_sev_stmt.where(alert_tenant_pred)
-            inc_status_stmt = inc_status_stmt.where(
-                exists(
-                    select(AlertRecord.id).where(
-                        AlertRecord.incident_id == IncidentRecord.incident_id,
-                        alert_tenant_pred,
-                    )
-                )
-            )
+            alert_pred = build_column_tenant_filter(AlertRecord.tenant_id, tenant_scope)
+            inc_pred = build_column_tenant_filter(IncidentRecord.tenant_id, tenant_scope)
+            if raw_pred is not None:
+                raw_stmt = raw_stmt.where(raw_pred)
+            if norm_pred is not None:
+                norm_stmt = norm_stmt.where(norm_pred)
+                failed_norm_stmt = failed_norm_stmt.where(norm_pred)
+            if det_res_pred is not None:
+                det_res_stmt = det_res_stmt.where(det_res_pred)
+            if alert_pred is not None:
+                alert_status_stmt = alert_status_stmt.where(alert_pred)
+                alert_sev_stmt = alert_sev_stmt.where(alert_pred)
+            if inc_pred is not None:
+                inc_status_stmt = inc_status_stmt.where(inc_pred)
 
         raw_total = int((await db.scalar(raw_stmt)) or 0)
         norm_total = int((await db.scalar(norm_stmt)) or 0)

@@ -217,11 +217,12 @@ def _sample_run(run_id: str = "run-day54-001", batch_salt: str = "batch1") -> TI
 
 
 def test_day54_migration_governance_and_approval_gates(tmp_path: Path) -> None:
-    """Migrations 001..012 remain immutable, 013 reserved, 014+ unapproved fails closed."""
+    """Migrations 001..012 remain immutable, 013 reserved, approved SCH-71-01 014 present, 015+ TI DDL fails closed."""
     real_migrations = Path(__file__).resolve().parents[1] / "app" / "db" / "migrations"
     sql_files = sorted(p.name for p in real_migrations.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert not any(name.startswith(("013_", "014_")) for name in sql_files)
+    assert len([f for f in sql_files if f < "013_"]) == 12
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
+    assert not any(name.startswith(("013_", "015_")) for name in sql_files)
 
     expected_phase2_tables = {
         "raw_event_envelopes",

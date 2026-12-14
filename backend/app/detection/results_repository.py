@@ -25,7 +25,7 @@ from app.core.logging import sanitize_log_text
 from app.core.tenant import (
     TenantScope,
     apply_unbacked_tenant_post_filter,
-    build_json_tenant_filter,
+    build_column_tenant_filter,
     check_record_matches_scope,
     get_session_dialect_name,
 )
@@ -380,17 +380,7 @@ def _result_dialect_name(session: AsyncSession) -> str:
 
 
 def _build_detection_result_tenant_clause(tenant_scope: Optional[TenantScope]) -> Any:
-    if tenant_scope is None or tenant_scope.is_global:
-        return None
-    norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
-    if norm_pred is None:
-        return None
-    return exists(
-        select(NormalizedEvent.id).where(
-            NormalizedEvent.id == DetectionResultRecord.normalized_event_row_id,
-            norm_pred,
-        )
-    )
+    return build_column_tenant_filter(DetectionResultRecord.tenant_id, tenant_scope)
 
 
 async def get_detection_result_by_id(

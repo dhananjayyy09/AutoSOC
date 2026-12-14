@@ -221,16 +221,20 @@ def _infer_hash_algorithm(ioc_type: IOCTypeEnum, normalized_value: str) -> Optio
     return None
 
 
+_SCH71_01_MIGRATION_FILENAME = "014_add_sch71_01_native_tenant_id_columns.sql"
+
+
 class Phase3MigrationGovernanceStatus(BaseModel):
-    """Readiness & governance gate report for proposed Phase 3 SQL Migration 014+."""
+    """Readiness & governance gate report for proposed Phase 3 TI/Knowledge DDL."""
 
     if PYDANTIC_V2:
         model_config = ConfigDict(extra="forbid", frozen=True)
 
     phase2_immutable_migrations: Tuple[str, ...]
+    sch71_01_migrations: Tuple[str, ...] = ()
     reserved_migration_slot: str = "013"
     reserved_slot_present: bool = False
-    proposed_migration_slot: str = "014+"
+    proposed_migration_slot: str = "015+"
     phase3_sql_files_present: Tuple[str, ...] = ()
     phase3_sql_migration_approved: bool = False
     persistence_flag_enabled: bool = False
@@ -247,11 +251,13 @@ def assess_phase3_migration_readiness(
     approval_record_verified: bool = False,
 ) -> Phase3MigrationGovernanceStatus:
     """
-    Evaluate whether Phase 3 relational persistence execution is permitted.
+    Evaluate whether Phase 3 relational TI/Knowledge persistence execution is permitted.
 
-    Execution requires BOTH:
-    1. Explicit project-owner approval (`approval_record_verified=True` AND a real
-       Migration `014_*.sql` script present in the target migrations directory), AND
+    `014_add_sch71_01_native_tenant_id_columns.sql` is the approved Phase 2 pipeline
+    native `tenant_id` hardening migration (`SCH-71-01`). Phase 3 TI/Knowledge DDL
+    remains blocked unless BOTH:
+    1. Explicit project-owner approval (`approval_record_verified=True` AND a dedicated
+       TI/Knowledge migration SQL script in target migrations directory), AND
     2. `TI_PERSISTENCE_ENABLED=True`.
 
     Never creates or executes DDL and never mutates `Base.metadata`.
@@ -268,6 +274,7 @@ def assess_phase3_migration_readiness(
         sql_names = sorted(p.name for p in target_dir.glob("*.sql"))
 
     phase2_files: List[str] = []
+    sch71_files: List[str] = []
     phase3_files: List[str] = []
     reserved_present = False
     for name in sql_names:
@@ -279,17 +286,19 @@ def assess_phase3_migration_readiness(
             phase2_files.append(name)
         elif num == 13:
             reserved_present = True
+        elif name == _SCH71_01_MIGRATION_FILENAME:
+            sch71_files.append(name)
         elif num >= 14:
             phase3_files.append(name)
 
     blockers: List[str] = []
     if not approval_record_verified:
         blockers.append(
-            "Explicit project-owner approval for Phase 3 Migration 014+ is absent (INT-11 BLOCKED_APPROVAL)"
+            "Explicit project-owner approval for Phase 3 TI/Knowledge DDL (015+) is absent (INT-11 BLOCKED_APPROVAL)"
         )
     if not phase3_files:
         blockers.append(
-            "No approved Migration 014+ SQL script exists in backend/app/db/migrations"
+            "No approved TI/Knowledge Migration 015+ SQL script exists in backend/app/db/migrations"
         )
     if not effective_enabled:
         blockers.append("Feature flag TI_PERSISTENCE_ENABLED is disabled (false)")
@@ -299,9 +308,10 @@ def assess_phase3_migration_readiness(
 
     return Phase3MigrationGovernanceStatus(
         phase2_immutable_migrations=tuple(phase2_files),
+        sch71_01_migrations=tuple(sch71_files),
         reserved_migration_slot="013",
         reserved_slot_present=reserved_present,
-        proposed_migration_slot="014+",
+        proposed_migration_slot="015+",
         phase3_sql_files_present=tuple(phase3_files),
         phase3_sql_migration_approved=migration_approved,
         persistence_flag_enabled=effective_enabled,

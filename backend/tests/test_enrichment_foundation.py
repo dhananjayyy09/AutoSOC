@@ -507,16 +507,12 @@ def test_ingest_triggers_enrichment_non_blocking_and_api_retrieval(day9_db):
 
 
 def test_migration_004_matches_orm_columns_and_fks():
-    migration_path = (
-        Path(__file__).resolve().parent.parent
-        / "app"
-        / "db"
-        / "migrations"
-        / "004_create_event_enrichments.sql"
-    )
-    sql = migration_path.read_text(encoding="utf-8")
+    mig_dir = Path(__file__).resolve().parent.parent / "app" / "db" / "migrations"
+    sql = (mig_dir / "004_create_event_enrichments.sql").read_text(encoding="utf-8")
+    sql_014 = (mig_dir / "014_add_sch71_01_native_tenant_id_columns.sql").read_text(encoding="utf-8")
+    combined_sql = sql + "\n" + sql_014
     for col in EventEnrichment.__table__.columns:
-        assert col.name in sql, f"Column {col.name} missing from 004 migration"
+        assert col.name in combined_sql, f"Column {col.name} missing from 004+014 migrations"
     assert "REFERENCES normalized_events(id) ON DELETE RESTRICT" in sql
     assert "REFERENCES normalized_events(event_id) ON DELETE RESTRICT" in sql
 

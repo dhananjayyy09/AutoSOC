@@ -847,8 +847,9 @@ def test_day65_66_chunk_context_dto_contract_and_live_ollama_metadata() -> None:
 
     asyncio.run(_run_pipeline())
 
-    # Preserve mounted Phase 3 routes (40 OpenAPI paths) & 12 immutable migrations
+    # Preserve mounted Phase 3 routes (44 OpenAPI paths) & 12 immutable migrations + approved SCH-71-01 014
     repo_root = Path(__file__).resolve().parents[2]
     sql_files = sorted((repo_root / "backend" / "app" / "db" / "migrations").glob("*.sql"))
-    assert len(sql_files) == 12
+    assert len([p for p in sql_files if p.name < "013_"]) == 12
+    assert sql_files[-1].name == "014_add_sch71_01_native_tenant_id_columns.sql"
     assert len(app_main.app.openapi()["paths"]) == 44

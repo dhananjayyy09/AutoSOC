@@ -595,6 +595,7 @@ class EnrichmentService:
         now_utc: datetime,
     ) -> EventEnrichment:
         assert norm_record.event_id is not None
+        enr_tenant = extract_record_tenant_id({"provenance": provenance})
         if existing is not None:
             existing.provider = provider
             existing.enrichment_status = enrichment_status
@@ -603,6 +604,7 @@ class EnrichmentService:
             existing.enrichment_warnings = warnings
             existing.enrichment_errors = errors
             existing.attempt_count = int(existing.attempt_count or 1) + 1
+            existing.tenant_id = enr_tenant
             existing.enriched_at = enriched_at
             existing.updated_at = now_utc
             return await persist_or_update_event_enrichment(session, existing)
@@ -619,6 +621,7 @@ class EnrichmentService:
             enrichment_warnings=warnings,
             enrichment_errors=errors,
             attempt_count=1,
+            tenant_id=enr_tenant,
             enriched_at=enriched_at,
             created_at=now_utc,
             updated_at=now_utc,

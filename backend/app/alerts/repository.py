@@ -39,9 +39,11 @@ from app.core.logging import sanitize_log_text
 from app.core.tenant import (
     TenantScope,
     apply_unbacked_tenant_post_filter,
-    build_json_tenant_filter,
+    build_column_tenant_filter,
     check_record_matches_scope,
+    extract_record_tenant_id,
     get_session_dialect_name,
+    normalize_tenant_id,
 )
 from app.events.models import NormalizedEvent
 from app.events.query_contract import SortOrderEnum, escape_like_pattern
@@ -108,6 +110,7 @@ class AlertUpsertCandidate:
     mitre_techniques: List[str]
     explanation: Optional[str]
     alert_metadata: Dict[str, Any]
+    tenant_id: Optional[str] = None
 
 
 async def _safe_rollback(session: AsyncSession) -> None:
@@ -315,6 +318,12 @@ async def upsert_alert_with_replay_protection(
         new_alert_id = str(uuid4())
         disposition = "created"
         target_record: Optional[AlertRecord] = None
+        cand_tenant = normalize_tenant_id(
+            candidate.tenant_id
+            if candidate.tenant_id is not None
+            else extract_record_tenant_id(candidate.alert_metadata),
+            allow_none=True,
+        )
 
         if dialect_name == "postgresql":
             # Concurrent-safe insert attempt using PostgreSQL ON CONFLICT DO NOTHING
@@ -355,6 +364,7 @@ async def upsert_alert_with_replay_protection(
                     mitre_tactics=list(candidate.mitre_tactics),
                     mitre_techniques=list(candidate.mitre_techniques),
                     explanation=candidate.explanation,
+                    tenant_id=cand_tenant,
                     alert_metadata=dict(candidate.alert_metadata),
                     first_seen=candidate.event_timestamp_dt,
                     last_seen=candidate.event_timestamp_dt,
@@ -363,7 +373,7 @@ async def upsert_alert_with_replay_protection(
                     created_at=now_utc,
                     updated_at=now_utc,
                 )
-                .on_conflict_do_nothing(index_elements=["dedup_hash"])
+                .on_conflict_do_nothing()
                 .returning(AlertRecord.alert_id)
             )
             inserted_id = await session.scalar(insert_stmt)
@@ -375,9 +385,17 @@ async def upsert_alert_with_replay_protection(
                 )
                 disposition = "created"
             else:
+                tenant_lookup_clause = (
+                    AlertRecord.tenant_id == cand_tenant
+                    if cand_tenant is not None
+                    else AlertRecord.tenant_id.is_(None)
+                )
                 target_record = await session.scalar(
                     select(AlertRecord)
-                    .where(AlertRecord.dedup_hash == candidate.dedup_hash)
+                    .where(
+                        AlertRecord.dedup_hash == candidate.dedup_hash,
+                        tenant_lookup_clause,
+                    )
                     .execution_options(populate_existing=True)
                     .with_for_update()
                     .limit(1)
@@ -446,6 +464,7 @@ async def upsert_alert_with_replay_protection(
                     mitre_tactics=list(candidate.mitre_tactics),
                     mitre_techniques=list(candidate.mitre_techniques),
                     explanation=candidate.explanation,
+                    tenant_id=cand_tenant,
                     alert_metadata=dict(candidate.alert_metadata),
                     first_seen=candidate.event_timestamp_dt,
                     last_seen=candidate.event_timestamp_dt,
@@ -464,6 +483,7 @@ async def upsert_alert_with_replay_protection(
             alert_id=target_record.alert_id,
             detection_result_id=candidate.detection_result_id,
             source_event_id=candidate.source_event_id,
+            tenant_id=getattr(target_record, "tenant_id", cand_tenant),
             linked_at=now_utc,
         )
         session.add(link_record)
@@ -506,6 +526,7 @@ async def upsert_alert_with_replay_protection(
                         alert_id=existing_bucket.alert_id,
                         detection_result_id=candidate.detection_result_id,
                         source_event_id=candidate.source_event_id,
+                        tenant_id=getattr(existing_bucket, "tenant_id", cand_tenant),
                         linked_at=now_retry,
                     )
                 )
@@ -553,7 +574,7 @@ def _build_alert_filters(
 ) -> List[Any]:
     filters: List[Any] = []
     if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-        tenant_pred = build_json_tenant_filter(AlertRecord.alert_metadata, tenant_scope)
+        tenant_pred = build_column_tenant_filter(AlertRecord.tenant_id, tenant_scope)
         if tenant_pred is not None:
             filters.append(tenant_pred)
     if params.status is not None:
@@ -680,7 +701,7 @@ async def get_alert_by_id(
     try:
         stmt = select(AlertRecord).where(AlertRecord.alert_id == clean_id)
         if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-            pred = build_json_tenant_filter(AlertRecord.alert_metadata, tenant_scope)
+            pred = build_column_tenant_filter(AlertRecord.tenant_id, tenant_scope)
             if pred is not None:
                 stmt = stmt.where(pred)
         rec = await session.scalar(stmt.limit(1))
@@ -811,6 +832,7 @@ async def update_alert_status(
             changed_at=now_utc,
             actor=actor,
             reason=reason,
+            tenant_id=getattr(record, "tenant_id", None),
         )
         session.add(history_entry)
         await session.flush()
