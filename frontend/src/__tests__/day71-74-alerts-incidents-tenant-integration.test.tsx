@@ -12,7 +12,13 @@ import {
   AUTH_LOGOUT_ENDPOINT,
   ApiClient,
   ApiError,
+  buildAlertsQueryString,
+  buildIncidentsQueryString,
   clearAuthAccessToken,
+  evaluateDetections,
+  normalizeAlertDetail,
+  normalizeIncidentDetail,
+  normalizePipelineStatsResponse,
   setAuthAccessToken,
 } from "@/lib/api"
 import type { AlertDetailResponse, AuthUser, IncidentDetailResponse } from "@/types"
@@ -399,5 +405,107 @@ describe("Day 71-74 Alerts, Incidents, Provenance & Tenant UI Integration", () =
     expect(screen.queryByText("Alpha Secret Incident")).not.toBeInTheDocument()
     expect(window.localStorage.length).toBe(0)
     expect(window.sessionStorage.length).toBe(0)
+  })
+
+  it("reconciles backend Day 73 tenant_id, alert_orchestration, and alert audit metadata cleanly", async () => {
+    const postSpy = jest.spyOn(ApiClient, "post").mockResolvedValueOnce({
+      evaluated_events: 5,
+      skipped_ineligible_events: 0,
+      rules_executed: 4,
+      matches_found: 2,
+      created_count: 2,
+      updated_count: 0,
+      deduplicated_count: 0,
+      rule_errors: [],
+      detections: [
+        {
+          detection_id: "77777777-7777-4777-8777-777777777771",
+          rule_id: "DET-AUTH-001",
+          rule_name: "Repeated Authentication Failures per Source IP",
+          severity: 3,
+          detection_timestamp: "2026-12-13T10:00:08Z",
+          first_observed_timestamp: "2026-12-13T10:00:00Z",
+          last_observed_timestamp: "2026-12-13T10:00:08Z",
+          matched_event_count: 5,
+          matched_condition_summary: "5 failures in 300s",
+          evidence_event_ids: ["22222222-2222-4222-8222-222222222271"],
+          evidence_refs: [],
+          status: "open",
+          tenant_id: "tenant-alpha",
+          created_at: "2026-12-13T10:00:08Z",
+          updated_at: "2026-12-13T10:00:08Z",
+        },
+      ],
+      alert_orchestration: {
+        enabled: true,
+        attempted: 2,
+        alerts_created: 2,
+        alerts_deduplicated: 0,
+        alerts_failed: 0,
+        incidents_created: 1,
+      },
+    })
+
+    const evalRes = await evaluateDetections({
+      rule_ids: ["DET-AUTH-001"],
+      tenant_id: "tenant-alpha",
+      limit: 50,
+    })
+    expect(postSpy).toHaveBeenCalledWith(
+      "/api/v1/detections/evaluate",
+      expect.objectContaining({ tenant_id: "tenant-alpha", rule_ids: ["DET-AUTH-001"], limit: 50 })
+    )
+    expect(evalRes.detections[0]?.tenant_id).toBe("tenant-alpha")
+    expect(evalRes.alert_orchestration).toEqual({
+      enabled: true,
+      attempted: 2,
+      alerts_created: 2,
+      alerts_deduplicated: 0,
+      alerts_failed: 0,
+      incidents_created: 1,
+    })
+
+    const alertDetail = normalizeAlertDetail({
+      ...makeWireAlert({
+        tenant_id: "tenant-alpha",
+        status_updated_at: "2026-12-13T10:02:00Z",
+        status_updated_by: "analyst_alpha",
+      }),
+      evidence_summary: [{ field: "source_ip", value: "198.51.100.42", indicator: "198.51.100.42" }],
+      linked_detection_result_ids: ["55555555-5555-4555-8555-555555555571"],
+      linked_events: [],
+      lifecycle_history: [],
+      status_history_count: 0,
+    })
+    expect(alertDetail?.tenant_id).toBe("tenant-alpha")
+    expect(alertDetail?.status_updated_at).toBe("2026-12-13T10:02:00Z")
+    expect(alertDetail?.status_updated_by).toBe("analyst_alpha")
+
+    const incDetail = normalizeIncidentDetail({
+      ...makeWireIncident({ tenant_id: "tenant-alpha" }),
+      linked_alert_ids: ["11111111-1111-4111-8111-111111111171"],
+      alerts: [makeWireAlert({ tenant_id: "tenant-alpha" })],
+      linked_events: [],
+      lifecycle_history: [],
+    })
+    expect(incDetail?.tenant_id).toBe("tenant-alpha")
+    expect(incDetail?.alerts[0]?.tenant_id).toBe("tenant-alpha")
+
+    const stats = normalizePipelineStatsResponse({
+      raw_events_total: 10,
+      normalized_events_total: 10,
+      failed_normalizations_total: 0,
+      detection_results_total: 2,
+      alerts_total: 2,
+      open_alerts_total: 2,
+      incidents_total: 1,
+      open_incidents_total: 1,
+      sigma_enabled: false,
+      tenant_id: "tenant-alpha",
+      generated_at: "2026-12-13T10:03:00Z",
+    })
+    expect(stats?.tenant_id).toBe("tenant-alpha")
+    expect(buildAlertsQueryString({ tenant_id: "tenant-alpha" })).toContain("tenant_id=tenant-alpha")
+    expect(buildIncidentsQueryString({ tenant_id: "tenant-alpha" })).toContain("tenant_id=tenant-alpha")
   })
 })

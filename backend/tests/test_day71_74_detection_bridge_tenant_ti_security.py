@@ -1002,15 +1002,17 @@ def test_day72_live_postgres_bridge_e2e_dedup_grouping_replay_and_failure_isolat
 def test_day73_tenant_isolation_audit_phase2_gaps_and_phase3_enforcement() -> None:
     """
     Day 73 Comprehensive Tenant Audit (LIVE_POSTGRES + LIVE_QDRANT + LIVE_OLLAMA + FASTAPI):
-      A. Reproduces & documents exact Phase 2 schema/API/Kafka tenant gaps (0 migrations 001–012 have
-         `tenant_id`, detections routes lack RBAC/tenant deps, Alerts dedup_hash & Incidents grouping_key
-         omit `tenant_id`, causing shared-host cross-tenant collision unless hardened).
+      A. Verifies Phase 2 SQL schema immutability (`001–012` omit `tenant_id` columns) while
+         confirming DJ's Day 73 runtime DTOs (`AlertQueryParams`, `IncidentQueryParams`),
+         optional `/api/v1/detections*` RBAC dependencies, and tenant-scoped `dedup_hash`
+         isolation (with legacy `tenant_id=None` compatibility preserved).
       B. Verifies `AUTH_ENFORCE_EVENT_ROUTES=True` RBAC & `IngestionEnvelope` strict rejection of
          user-supplied `sensor_id="tenant-b"` spoofing, plus KafkaIngestionBridge ignoring untrusted headers/fields.
       C. Verifies strict Phase 3 tenant isolation across mounted `/api/v1/auth/*` + `/api/v1/knowledge/*`
          against live Qdrant & Ollama (`403` missing tenant, `422` spoofed header/query/filter, `200` scoped).
     """
-    # A. Schema & Model Audit — prove none of the 12 Phase 2 ORM models or query DTOs have tenant_id
+    # A. Schema & Model Audit — verify Phase 2 SQL columns remain immutable (`001–012`),
+    # while integrated runtime query DTOs & RBAC/dedup contracts carry Day 73 tenant isolation.
     phase2_tables = (
         RawEventEnvelope,
         NormalizedEvent,
@@ -1023,31 +1025,59 @@ def test_day73_tenant_isolation_audit_phase2_gaps_and_phase3_enforcement() -> No
     for model_cls in phase2_tables:
         assert "tenant_id" not in model_cls.__table__.columns
 
-    for query_cls in (NormalizedEventQueryParams, AlertQueryParams, IncidentQueryParams):
-        assert "tenant_id" not in query_cls.model_fields
+    assert "tenant_id" not in NormalizedEventQueryParams.model_fields
+    for query_cls in (AlertQueryParams, IncidentQueryParams):
+        assert "tenant_id" in query_cls.model_fields
 
-    # Confirm detections endpoints currently declare zero RBAC dependencies on `/detections` & `/evaluate`
+    # Confirm operational detections endpoints attach Day 73 optional RBAC dependencies
     det_route_deps: Dict[str, List[str]] = {}
     for route in app_main.app.routes:
         path = getattr(route, "path", "")
         if path.startswith("/api/v1/detections"):
             dependant = getattr(route, "dependant", None)
             deps = [
-                getattr(d.call, "__name__", str(d.call))
+                getattr(d.call, "__qualname__", getattr(d.call, "__name__", str(d.call)))
                 for d in getattr(dependant, "dependencies", [])
             ]
             det_route_deps[f"{','.join(sorted(route.methods or []))} {path}"] = deps
-    assert any("require_" in dep for deps in det_route_deps.values() for dep in deps) is False
+    assert any("require_optional_rate_limited_roles" in dep for deps in det_route_deps.values() for dep in deps) is True
+    assert any(
+        "require_optional_rate_limited_roles" in dep
+        for key, deps in det_route_deps.items()
+        if "/api/v1/detections/evaluate" in key
+        for dep in deps
+    )
+    assert any(
+        "get_event_auth_enforced" in dep
+        for key, deps in det_route_deps.items()
+        if "/api/v1/detections/evaluate" in key
+        for dep in deps
+    )
 
-    # Prove dedup_hash & grouping_key do not include tenant_id -> cross-tenant collision risk on shared host
+    # Preserve legacy unattributed dedup_hash compatibility AND enforce distinct cross-tenant hashes
     ts_iso = "2026-12-14T11:00:05Z"
-    hash_tenant_a = compute_alert_dedup_hash(
+    hash_legacy_a = compute_alert_dedup_hash(
         detector_id="DET-AUTH-001", host="shared-bastion-01", timestamp=ts_iso
+    )
+    hash_legacy_b = compute_alert_dedup_hash(
+        detector_id="DET-AUTH-001", host="shared-bastion-01", timestamp=ts_iso
+    )
+    assert hash_legacy_a == hash_legacy_b
+
+    hash_tenant_a = compute_alert_dedup_hash(
+        detector_id="DET-AUTH-001",
+        host="shared-bastion-01",
+        timestamp=ts_iso,
+        tenant_id="tenant-alpha",
     )
     hash_tenant_b = compute_alert_dedup_hash(
-        detector_id="DET-AUTH-001", host="shared-bastion-01", timestamp=ts_iso
+        detector_id="DET-AUTH-001",
+        host="shared-bastion-01",
+        timestamp=ts_iso,
+        tenant_id="tenant-beta",
     )
-    assert hash_tenant_a == hash_tenant_b
+    assert hash_tenant_a != hash_tenant_b
+    assert hash_tenant_a != hash_legacy_a
 
     # B. Event Ingestion RBAC (when enabled) + Kafka untrusted payload/header audit
     # 1. IngestionEnvelope has no tenant_id contract; user-supplied sensor_id cannot forge tenant ownership

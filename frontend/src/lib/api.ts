@@ -2455,6 +2455,9 @@ function normalizeDetectionRecord(raw: unknown): DetectionResponse | null {
       obj.status_reason,
       MAX_DETECTION_STATUS_REASON_LENGTH
     ),
+    ...(obj.tenant_id !== undefined
+      ? { tenant_id: asOptionalSafeStringOrNull(obj.tenant_id, 128) ?? null }
+      : {}),
     created_at: asSafeTimestampString(obj.created_at) ?? "",
     updated_at: asSafeTimestampString(obj.updated_at) ?? "",
   };
@@ -2538,6 +2541,11 @@ export function buildDetectionsQueryString(params: DetectionQueryParams = {}): s
 
   if (params.sort_order) {
     searchParams.set("sort_order", params.sort_order);
+  }
+
+  const trimmedTenantId = typeof params.tenant_id === "string" ? params.tenant_id.trim() : "";
+  if (trimmedTenantId && !UNSAFE_CONTROL_CHAR_RE.test(trimmedTenantId)) {
+    searchParams.set("tenant_id", trimmedTenantId.slice(0, 128));
   }
 
   return searchParams.toString();
@@ -2681,6 +2689,12 @@ export const evaluateDetections = async (
       body.rule_ids = cleanedRuleIds;
     }
   }
+  if (typeof request.tenant_id === "string" && request.tenant_id.trim()) {
+    const trimmedTenant = request.tenant_id.trim();
+    if (!UNSAFE_CONTROL_CHAR_RE.test(trimmedTenant)) {
+      body.tenant_id = trimmedTenant.slice(0, 128);
+    }
+  }
   if (typeof request.limit === "number" && Number.isFinite(request.limit)) {
     body.limit = Math.max(
       1,
@@ -2724,6 +2738,14 @@ export const evaluateDetections = async (
     throw new Error("Malformed response from detection evaluation endpoint");
   }
 
+  const hasAlertOrchestration = res.alert_orchestration !== undefined;
+  const sanitizedOrchestration =
+    res.alert_orchestration === null
+      ? null
+      : isPlainJsonObject(res.alert_orchestration)
+        ? sanitizeBoundedDetectionJson(res.alert_orchestration)
+        : null;
+
   return {
     evaluated_events: evaluatedEvents,
     skipped_ineligible_events: sanitizeNonNegativeNumber(res.skipped_ineligible_events) ?? 0,
@@ -2734,6 +2756,7 @@ export const evaluateDetections = async (
     deduplicated_count: sanitizeNonNegativeNumber(res.deduplicated_count) ?? 0,
     rule_errors: ruleErrors,
     detections,
+    ...(hasAlertOrchestration ? { alert_orchestration: sanitizedOrchestration } : {}),
   };
 };
 
@@ -4440,6 +4463,7 @@ export function buildAlertsQueryString(params: AlertQueryParams = {}): string {
   appendSafeStringQueryParam(searchParams, "incident_id", params.incident_id, MAX_RESOURCE_ID_LENGTH);
   appendSafeStringQueryParam(searchParams, "assigned_to", params.assigned_to, MAX_ASSIGNEE_LENGTH);
   appendSafeStringQueryParam(searchParams, "since", params.since, 64);
+  appendSafeStringQueryParam(searchParams, "tenant_id", params.tenant_id, 128);
   const sortBy = typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
   if (VALID_ALERT_SORT_FIELDS.has(sortBy as AlertSortField)) {
     searchParams.set("sort_by", sortBy);
@@ -4468,6 +4492,7 @@ export function buildIncidentsQueryString(params: IncidentQueryParams = {}): str
     params.assigned_analyst,
     MAX_ASSIGNEE_LENGTH
   );
+  appendSafeStringQueryParam(searchParams, "tenant_id", params.tenant_id, 128);
   const sortBy = typeof params.sort_by === "string" ? params.sort_by.trim().toLowerCase() : "";
   if (VALID_INCIDENT_SORT_FIELDS.has(sortBy as IncidentSortField)) {
     searchParams.set("sort_by", sortBy);
@@ -4728,6 +4753,15 @@ export function normalizeProvisionalAlert(raw: unknown): AlertResponse | null {
       ? { explanation: asOptionalSanitizedDisplay(raw.explanation, 512) ?? null }
       : {}),
     ...(raw.metadata !== undefined ? { metadata: safeMetadata } : {}),
+    ...(raw.tenant_id !== undefined
+      ? { tenant_id: asOptionalSafeStringOrNull(raw.tenant_id, 128) ?? null }
+      : {}),
+    ...(raw.status_updated_at !== undefined
+      ? { status_updated_at: asSafeTimestampString(raw.status_updated_at) }
+      : {}),
+    ...(raw.status_updated_by !== undefined
+      ? { status_updated_by: asOptionalSanitizedDisplay(raw.status_updated_by, 128) ?? null }
+      : {}),
     created_at: createdAt,
     updated_at: updatedAt,
   };
@@ -4854,6 +4888,9 @@ export function normalizeProvisionalIncident(raw: unknown): IncidentResponse | n
     llm_triage_summary: null,
     llm_recommended_actions: [],
     timeline,
+    ...(raw.tenant_id !== undefined
+      ? { tenant_id: asOptionalSafeStringOrNull(raw.tenant_id, 128) ?? null }
+      : {}),
     ...(raw.closed_at !== undefined ? { closed_at: closedAt } : {}),
     created_at: createdAt,
     updated_at: updatedAt,
@@ -4944,7 +4981,8 @@ export function normalizePipelineStatsResponse(raw: unknown): PipelineStatsRespo
       FORBIDDEN_OBJECT_KEYS.has(key) ||
       key === "status" ||
       key === "generated_at" ||
-      key === "sigma_enabled"
+      key === "sigma_enabled" ||
+      key === "tenant_id"
     ) {
       continue;
     }
@@ -4958,6 +4996,9 @@ export function normalizePipelineStatsResponse(raw: unknown): PipelineStatsRespo
     ...canonicalCounts,
     ...normalizedBreakdowns,
     ...(typeof raw.sigma_enabled === "boolean" ? { sigma_enabled: raw.sigma_enabled } : {}),
+    ...(raw.tenant_id !== undefined
+      ? { tenant_id: asOptionalSafeStringOrNull(raw.tenant_id, 128) ?? null }
+      : {}),
     ...(status !== undefined ? { status } : {}),
     ...(generatedAt !== undefined ? { generated_at: generatedAt } : {}),
     metrics,

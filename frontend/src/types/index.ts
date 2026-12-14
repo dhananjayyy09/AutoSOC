@@ -795,6 +795,7 @@ export interface AlertResponse {
   mitre_techniques?: string[];
   explanation?: string | null;
   metadata?: Record<string, unknown>;
+  tenant_id?: string | null;
   status_updated_at?: string | null;
   status_updated_by?: string | null;
   created_at: string;
@@ -868,6 +869,7 @@ export interface AlertQueryParams {
   search?: string;
   sort_by?: AlertSortField;
   sort_order?: "asc" | "desc";
+  tenant_id?: string;
 }
 
 /**
@@ -959,6 +961,7 @@ export interface IncidentResponse {
   llm_triage_summary?: string | null;
   llm_recommended_actions?: string[];
   timeline?: Record<string, unknown>[];
+  tenant_id?: string | null;
   closed_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -1011,6 +1014,7 @@ export interface IncidentQueryParams {
   search?: string;
   sort_by?: IncidentSortField;
   sort_order?: "asc" | "desc";
+  tenant_id?: string;
 }
 
 /**
@@ -1070,6 +1074,7 @@ export interface PipelineStatsResponse {
   incidents_by_status?: Record<string, number>;
   dedup_window_seconds?: number;
   sigma_enabled?: boolean;
+  tenant_id?: string | null;
   generated_at?: string | null;
   status?: string;
   metrics?: Record<string, number>;
@@ -1263,6 +1268,7 @@ export interface DetectionResponse {
   status_updated_at?: string | null;
   status_updated_by?: string | null;
   status_reason?: string | null;
+  tenant_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1335,6 +1341,7 @@ export interface DetectionQueryParams {
   end_time?: string;
   sort_by?: DetectionSortField;
   sort_order?: "asc" | "desc";
+  tenant_id?: string;
 }
 
 /** Request payload accepted by POST /api/v1/detections/evaluate. */
@@ -1342,6 +1349,7 @@ export interface DetectionEvaluationRequest {
   start_time?: string | null;
   end_time?: string | null;
   rule_ids?: string[] | null;
+  tenant_id?: string | null;
   limit?: number;
 }
 
@@ -1362,6 +1370,7 @@ export interface DetectionEvaluationResponse {
   deduplicated_count: number;
   rule_errors: DetectionRuleErrorSummary[];
   detections: DetectionResponse[];
+  alert_orchestration?: Record<string, unknown> | null;
 }
 
 // ---------------------------------------------------------------------------
