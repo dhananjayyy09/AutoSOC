@@ -134,10 +134,17 @@ export function PipelineStatsPanel({ enableLiveAlerts = true }: PipelineStatsPan
       <Card aria-label="Pipeline telemetry statistics">
         <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Activity className="h-4 w-4 text-primary" aria-hidden="true" />
-              <span>Security Pipeline Overview</span>
-            </CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Activity className="h-4 w-4 text-primary" aria-hidden="true" />
+                <span>Security Pipeline Overview</span>
+              </CardTitle>
+              {stats?.tenant_id && (
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  tenant: {stats.tenant_id}
+                </Badge>
+              )}
+            </div>
             <CardDescription>
               Operational counters from{" "}
               <code className="font-mono text-xs">/api/v1/stats/pipeline</code>. Values reflect only verified backend responses.

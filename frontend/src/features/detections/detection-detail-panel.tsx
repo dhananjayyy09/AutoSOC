@@ -232,6 +232,9 @@ export function DetectionDetailPanel({
                 <div className="sm:col-span-2">
                   <DetailRow label="Detection ID" value={detection.detection_id} mono />
                 </div>
+                {detection.tenant_id && (
+                  <DetailRow label="Tenant Scope" value={detection.tenant_id} mono />
+                )}
                 <DetailRow label="Rule ID" value={detection.rule_id} mono />
                 <DetailRow label="Rule Name" value={detection.rule_name} />
                 <DetailRow label="Matched Event Count" value={detection.matched_event_count} mono />
@@ -479,7 +482,7 @@ export function DetectionDetailPanel({
 
               {detection.evidence_refs.length > 0 ? (
                 <div className="overflow-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Detection evidence references table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Event ID</th>
