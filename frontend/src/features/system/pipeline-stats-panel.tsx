@@ -9,16 +9,18 @@ import { Badge } from "@/components/ui/badge"
 import { SeverityBadge } from "@/components/ui/severity-badge"
 import { EmptyState } from "@/components/ui/empty-state"
 import { AlertStatusBadge, formatAlertUtcTimestamp, mapAlertSeverityToLevel } from "@/features/alerts/alert-status-badge"
+import { useAuth } from "@/features/auth"
 import { useRealtimeAlerts } from "@/hooks/use-realtime-alerts"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import { ApiError, fetchPipelineStatsProvisional } from "@/lib/api"
-import type { PipelineStatsResponse } from "@/types"
+import type { AuthSessionStatus, PipelineStatsResponse } from "@/types"
 
 interface PipelineStatsPanelProps {
   enableLiveAlerts?: boolean
 }
 
 export function PipelineStatsPanel({ enableLiveAlerts = true }: PipelineStatsPanelProps) {
+  const { user, status: authStatus } = useAuth()
   const [stats, setStats] = React.useState<PipelineStatsResponse | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -33,6 +35,43 @@ export function PipelineStatsPanel({ enableLiveAlerts = true }: PipelineStatsPan
     baseIntervalMs: 10_000,
     filters: { sort_by: "created_at", sort_order: "desc" },
   })
+
+  const resetRealtimeRef = React.useRef(realtime.resetCursor)
+  React.useEffect(() => {
+    resetRealtimeRef.current = realtime.resetCursor
+  }, [realtime.resetCursor])
+
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus,
+    userId: user?.user_id ?? null,
+    tenantId: user?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = user?.user_id ?? null
+    const nextTenantId = user?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && authStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      setStats(null)
+      setError(null)
+      setErrorHttpStatus(null)
+      resetRealtimeRef.current()
+    }
+  }, [authStatus, user?.user_id, user?.tenant_id])
 
   React.useEffect(() => {
     isMountedRef.current = true

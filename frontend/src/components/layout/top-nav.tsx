@@ -64,12 +64,16 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
       </div>
       <div className="flex items-center gap-3">
         {user ? (
-          <div className="hidden items-center gap-1.5 sm:inline-flex">
-            <Badge variant="outline" className="capitalize">
+          <div className="inline-flex min-w-0 items-center gap-1.5">
+            <Badge variant="outline" className="capitalize whitespace-nowrap">
               {user.role.replace(/_/g, " ")}
             </Badge>
             {user.tenant_id && (
-              <Badge variant="outline" className="font-mono text-[11px] text-muted-foreground">
+              <Badge
+                variant="outline"
+                className="max-w-[130px] truncate font-mono text-[11px] text-muted-foreground sm:max-w-none"
+                title={`tenant: ${user.tenant_id}`}
+              >
                 tenant: {user.tenant_id}
               </Badge>
             )}

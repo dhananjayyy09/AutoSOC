@@ -41,6 +41,7 @@ interface IncidentDetailPanelProps {
   error: string | null
   errorTitle?: string
   errorCorrelationId?: string | null
+  errorHttpStatus?: number | null
   canMutate?: boolean
   authStatus?: AuthSessionStatus
   enableStatusMutation?: boolean
@@ -88,6 +89,7 @@ export function IncidentDetailPanel({
   error,
   errorTitle = "Unable to Load Incident Detail",
   errorCorrelationId = null,
+  errorHttpStatus = null,
   canMutate = false,
   authStatus = "unauthenticated",
   enableStatusMutation = false,
@@ -154,13 +156,55 @@ export function IncidentDetailPanel({
         )}
 
         {!isLoading && error && !incident && (
-          <ErrorState
-            title={errorTitle}
-            description={error}
-            correlationId={errorCorrelationId}
-            onRetry={onRetry}
-            className="h-[260px]"
-          />
+          <div className="space-y-3">
+            <ErrorState
+              title={errorTitle}
+              description={error}
+              correlationId={errorCorrelationId}
+              onRetry={onRetry}
+              className="h-[260px]"
+            />
+            {errorHttpStatus === 401 && (
+              <div className="flex justify-center">
+                <Link
+                  href="/login?next=%2Fincidents"
+                  className="text-xs font-medium text-primary hover:underline"
+                >
+                  Sign In to View Incident Detail
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!isLoading && error && incident && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
+          >
+            <div className="space-y-0.5">
+              <p className="font-medium">{errorTitle}</p>
+              <p>{error}</p>
+              {errorCorrelationId && (
+                <p className="font-mono text-[11px]">Request ID: {errorCorrelationId}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {errorHttpStatus === 401 && (
+                <Link
+                  href="/login?next=%2Fincidents"
+                  className="font-medium text-primary underline-offset-2 hover:underline"
+                >
+                  Sign In
+                </Link>
+              )}
+              {onRetry && (
+                <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+                  Retry
+                </Button>
+              )}
+            </div>
+          </div>
         )}
 
         {!isLoading && !error && !incident && (
@@ -370,7 +414,6 @@ export function IncidentDetailPanel({
               if (!firstSafeTech && !firstSafeTactic) {
                 gaps.push("No ATT&CK tactic or technique mappings returned on IncidentResponse")
               }
-              gaps.push("Phase 3 Knowledge / TI / MITRE endpoints remain unmounted (HTTP 404)")
               return (
                 <CrossEntityProvenanceChain
                   steps={[
@@ -407,15 +450,15 @@ export function IncidentDetailPanel({
                     {
                       key: "inc-phase3",
                       entityType: "ATT&CK / Knowledge",
-                      state: firstSafeTech || firstSafeTactic ? "unmounted_phase3" : "absent",
+                      state: firstSafeTech || firstSafeTactic ? "candidate_pivot" : "absent",
                       statusLabel:
                         firstSafeTech || firstSafeTactic
-                          ? "Phase 3 Route Unmounted (HTTP 404)"
+                          ? "Phase 3 Knowledge Pivot"
                           : "No ATT&CK Mapping Supplied",
                       identifier: firstSafeTech ?? firstSafeTactic,
                       detail:
                         firstSafeTech || firstSafeTactic
-                          ? "Related knowledge lookup awaits Phase 3 mount"
+                          ? "Validated ATT&CK pivot to mounted Phase 3 Knowledge & MITRE views"
                           : "IncidentResponse returned empty mitre_tactics & mitre_techniques",
                       href:
                         firstSafeTech || firstSafeTactic
@@ -425,7 +468,7 @@ export function IncidentDetailPanel({
                               returnTo: currentIncidentHref,
                             })
                           : null,
-                      linkLabel: "Related Knowledge Docs (Pending 404)",
+                      linkLabel: "Inspect Knowledge Context",
                     },
                   ]}
                   provenanceGaps={gaps}
@@ -617,6 +660,63 @@ export function IncidentDetailPanel({
             </section>
 
             {/* Timeline / Audit History if provided */}
+            {incident.timeline && incident.timeline.length > 0 && (
+              <section
+                aria-label="Incident grouping timeline"
+                className="space-y-2 rounded-md border bg-muted/20 p-4"
+              >
+                <h3 className="text-sm font-semibold">
+                  Grouping Timeline ({incident.timeline.length})
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b text-muted-foreground">
+                      <tr>
+                        <th className="py-2 pr-3 font-medium">Timestamp</th>
+                        <th className="py-2 pr-3 font-medium">Event</th>
+                        <th className="py-2 pr-3 font-medium">Detector</th>
+                        <th className="py-2 pr-3 font-medium">Severity</th>
+                        <th className="py-2 font-medium">Alert Ref</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {incident.timeline.map((entry, idx) => {
+                        const rawTs = typeof entry.timestamp === "string" ? entry.timestamp : null
+                        const rawAction = typeof entry.event === "string" ? entry.event : "—"
+                        const rawDetector = typeof entry.detector_id === "string" ? entry.detector_id : "—"
+                        const rawAlertId = typeof entry.alert_id === "string" ? entry.alert_id : null
+                        const safeAlertId = validateSafeRouteResourceId(rawAlertId)
+                        const rawSev = typeof entry.severity === "number" ? entry.severity : null
+                        return (
+                          <tr key={`${rawAlertId ?? "tl"}-${idx}`} className="border-b last:border-0">
+                            <td className="py-2 pr-3 font-mono whitespace-nowrap">
+                              {formatIncidentUtcTimestamp(rawTs)}
+                            </td>
+                            <td className="py-2 pr-3 font-mono">{rawAction}</td>
+                            <td className="py-2 pr-3 font-mono break-all">{rawDetector}</td>
+                            <td className="py-2 pr-3 font-mono">{rawSev ?? "—"}</td>
+                            <td className="py-2 font-mono">
+                              {safeAlertId ? (
+                                <Link
+                                  href={`/alerts?alertId=${encodeURIComponent(safeAlertId)}`}
+                                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                                >
+                                  <span>{safeAlertId}</span>
+                                  <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                </Link>
+                              ) : (
+                                rawAlertId || "—"
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
             {lifecycleHistory.length > 0 && (
               <section
                 aria-label="Incident lifecycle history"
