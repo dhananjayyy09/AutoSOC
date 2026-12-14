@@ -29,7 +29,9 @@ import {
   queryDetectionResults,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
+import { useAuth } from "@/features/auth"
 import type {
+  AuthSessionStatus,
   DetectionResult,
   DetectionResultListResponse,
   DetectionResultQueryParams,
@@ -103,6 +105,10 @@ export function DetectionResultsPanel({
   onSelectResult,
   onResultsLoaded,
 }: DetectionResultsPanelProps) {
+  const auth = useAuth()
+  const effectiveAuthStatus: AuthSessionStatus = auth.status
+  const effectiveUser = auth.user
+  const identityScopeKey = `${effectiveAuthStatus}:${effectiveUser?.user_id ?? ""}:${effectiveUser?.tenant_id ?? ""}`
   const [detectorIdInput, setDetectorIdInput] = React.useState(
     () => initialFilters?.detector_id ?? ""
   )
@@ -135,6 +141,45 @@ export function DetectionResultsPanel({
     }
   }, [])
 
+  const suppressPostLogoutFetchRef = React.useRef(false)
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (effectiveAuthStatus === "authenticated" && nextUserId !== null) {
+      suppressPostLogoutFetchRef.current = false
+    } else if (loggedOut) {
+      suppressPostLogoutFetchRef.current = true
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      requestCounterRef.current += 1
+      setResponse(null)
+      setError(null)
+      setErrorCorrelationId(null)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
+
   React.useEffect(() => {
     onFiltersChange?.(filters)
   }, [filters, onFiltersChange])
@@ -144,6 +189,9 @@ export function DetectionResultsPanel({
   }, [response, error, onResultsLoaded])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     let cancelled = false
     const requestId = ++requestCounterRef.current
 
@@ -201,7 +249,7 @@ export function DetectionResultsPanel({
     return () => {
       cancelled = true
     }
-  }, [filters, refreshTick])
+  }, [filters, refreshTick, identityScopeKey, effectiveAuthStatus])
 
   const beginQueryReset = () => {
     setValidationError(null)

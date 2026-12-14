@@ -1,7 +1,8 @@
 "use client"
 
 import * as React from "react"
-import { AlertCircle, CheckCircle2, Loader2, Play, ShieldAlert } from "lucide-react"
+import Link from "next/link"
+import { AlertCircle, CheckCircle2, ExternalLink, Loader2, Play, ShieldAlert } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -12,6 +13,7 @@ import {
   MAX_DETECTIONS_RULE_IDS,
   evaluateDetections,
 } from "@/lib/api"
+import { validateSafeRouteResourceId } from "@/navigation/phase3-navigation"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import type {
   BackendValidationErrorItem,
@@ -454,6 +456,93 @@ export function DetectionEvaluateControl({
                 </dd>
               </div>
             </dl>
+
+            {evalResult.alert_orchestration && (() => {
+              const orch = evalResult.alert_orchestration
+              const numVal = (k: string): number | null =>
+                typeof orch[k] === "number" && Number.isFinite(orch[k] as number)
+                  ? (orch[k] as number)
+                  : null
+              const alertsCreated = numVal("alerts_created")
+              const alertsDedup = numVal("alerts_deduplicated")
+              const alertsReplayed = numVal("alerts_replayed")
+              const alertsFailed = numVal("alerts_failed")
+              const incidentsCreated = numVal("incidents_created")
+              const incidentsGrouped = numVal("incidents_grouped")
+              const incidentsFailed = numVal("incidents_failed")
+              const rawItems = Array.isArray(orch.items) ? orch.items : []
+              const linkedRecords = rawItems
+                .filter(
+                  (entry): entry is Record<string, unknown> =>
+                    Boolean(entry && typeof entry === "object" && !Array.isArray(entry))
+                )
+                .slice(0, 8)
+                .map((entry) => ({
+                  ruleId: typeof entry.rule_id === "string" ? entry.rule_id : null,
+                  alertId: validateSafeRouteResourceId(
+                    typeof entry.alert_id === "string" ? entry.alert_id : null
+                  ),
+                  incidentId: validateSafeRouteResourceId(
+                    typeof entry.incident_id === "string" ? entry.incident_id : null
+                  ),
+                }))
+                .filter((r) => r.alertId !== null || r.incidentId !== null)
+
+              return (
+                <div
+                  role="region"
+                  aria-label="Detection alert orchestration summary"
+                  className="space-y-2 rounded border border-border/70 bg-background/50 p-2.5 text-foreground"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">
+                      Alert Bridge Orchestration (
+                      {orch.enabled === false ? "Disabled" : "Executed"})
+                    </span>
+                    {((alertsFailed ?? 0) > 0 || (incidentsFailed ?? 0) > 0) && (
+                      <Badge variant="destructive" className="text-[11px]">
+                        {(alertsFailed ?? 0) + (incidentsFailed ?? 0)} failure(s)
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-3 font-mono text-[11px] text-muted-foreground">
+                    {alertsCreated !== null && <span>Alerts created: {alertsCreated}</span>}
+                    {alertsDedup !== null && <span>Deduplicated: {alertsDedup}</span>}
+                    {alertsReplayed !== null && <span>Replayed: {alertsReplayed}</span>}
+                    {incidentsCreated !== null && <span>Incidents created: {incidentsCreated}</span>}
+                    {incidentsGrouped !== null && <span>Grouped: {incidentsGrouped}</span>}
+                  </div>
+                  {linkedRecords.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                      {linkedRecords.map((rec, idx) => (
+                        <React.Fragment key={`orch-link-${idx}`}>
+                          {rec.alertId && (
+                            <Link
+                              href={`/alerts?alertId=${encodeURIComponent(rec.alertId)}`}
+                              className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <span>
+                                Alert {rec.ruleId ? `(${rec.ruleId})` : rec.alertId.slice(0, 8)}
+                              </span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </Link>
+                          )}
+                          {rec.incidentId && (
+                            <Link
+                              href={`/incidents?incidentId=${encodeURIComponent(rec.incidentId)}`}
+                              className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <span>Incident {rec.incidentId.slice(0, 8)}</span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </Link>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
 
             {evalResult.rule_errors.length > 0 && (
               <div

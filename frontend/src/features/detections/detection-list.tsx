@@ -28,7 +28,9 @@ import {
   queryDetections,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
+import { useAuth } from "@/features/auth"
 import type {
+  AuthSessionStatus,
   DetectionListResponse,
   DetectionQueryParams,
   DetectionResponse,
@@ -124,6 +126,10 @@ export function DetectionList({
   onSelectDetection,
   onListStateChange,
 }: DetectionListProps) {
+  const auth = useAuth()
+  const effectiveAuthStatus: AuthSessionStatus = auth.status
+  const effectiveUser = auth.user
+  const identityScopeKey = `${effectiveAuthStatus}:${effectiveUser?.user_id ?? ""}:${effectiveUser?.tenant_id ?? ""}`
   const [ruleIdInput, setRuleIdInput] = React.useState(
     () => initialFilters?.appliedRuleId ?? ""
   )
@@ -153,6 +159,45 @@ export function DetectionList({
       isMountedRef.current = false
     }
   }, [])
+
+  const suppressPostLogoutFetchRef = React.useRef(false)
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (effectiveAuthStatus === "authenticated" && nextUserId !== null) {
+      suppressPostLogoutFetchRef.current = false
+    } else if (loggedOut) {
+      suppressPostLogoutFetchRef.current = true
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      requestCounterRef.current += 1
+      setResult(null)
+      setError(null)
+      setErrorCorrelationId(null)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
 
   React.useEffect(() => {
     onFiltersChange?.(filters)
@@ -199,6 +244,9 @@ export function DetectionList({
   }, [])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     let cancelled = false
     const requestId = ++requestCounterRef.current
     const params = buildApiParams(filters)
@@ -258,7 +306,7 @@ export function DetectionList({
     return () => {
       cancelled = true
     }
-  }, [filters, refreshTrigger, localRefreshTick, buildApiParams])
+  }, [filters, refreshTrigger, localRefreshTick, buildApiParams, identityScopeKey, effectiveAuthStatus])
 
   const validatePendingInputs = ():
     | { ok: true; ruleId: string; startIso: string; endIso: string }

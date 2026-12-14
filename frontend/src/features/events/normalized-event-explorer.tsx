@@ -27,7 +27,9 @@ import {
   queryEvents,
 } from "@/lib/api"
 import { classifyApiFailure } from "@/hooks/error-classification"
+import { useAuth } from "@/features/auth"
 import type {
+  AuthSessionStatus,
   EventCategory,
   NormalizedEventListResult,
   NormalizedEventSortField,
@@ -204,6 +206,10 @@ export function NormalizedEventExplorer({
   initialSearch = "",
   onSelectNormalizedEvent,
 }: NormalizedEventExplorerProps) {
+  const auth = useAuth()
+  const effectiveAuthStatus: AuthSessionStatus = auth.status
+  const effectiveUser = auth.user
+  const identityScopeKey = `${effectiveAuthStatus}:${effectiveUser?.user_id ?? ""}:${effectiveUser?.tenant_id ?? ""}`
   const sanitizedInitialSearch = React.useMemo(() => {
     const trimmed = typeof initialSearch === "string" ? initialSearch.trim() : ""
     if (!trimmed || UNSAFE_CONTROL_CHAR_REGEX.test(trimmed)) return ""
@@ -241,6 +247,45 @@ export function NormalizedEventExplorer({
       isMountedRef.current = false
     }
   }, [])
+
+  const suppressPostLogoutFetchRef = React.useRef(false)
+  const prevIdentityRef = React.useRef<{
+    authStatus: AuthSessionStatus
+    userId: string | null
+    tenantId: string | null
+  }>({
+    authStatus: effectiveAuthStatus,
+    userId: effectiveUser?.user_id ?? null,
+    tenantId: effectiveUser?.tenant_id ?? null,
+  })
+  React.useEffect(() => {
+    const prev = prevIdentityRef.current
+    const nextUserId = effectiveUser?.user_id ?? null
+    const nextTenantId = effectiveUser?.tenant_id ?? null
+    const loggedOut =
+      prev.authStatus === "authenticated" && effectiveAuthStatus === "unauthenticated"
+    const switchedIdentity =
+      prev.userId !== nextUserId || prev.tenantId !== nextTenantId
+
+    prevIdentityRef.current = {
+      authStatus: effectiveAuthStatus,
+      userId: nextUserId,
+      tenantId: nextTenantId,
+    }
+
+    if (effectiveAuthStatus === "authenticated" && nextUserId !== null) {
+      suppressPostLogoutFetchRef.current = false
+    } else if (loggedOut) {
+      suppressPostLogoutFetchRef.current = true
+    }
+
+    if (loggedOut || (switchedIdentity && (prev.userId !== null || nextUserId !== null))) {
+      requestCounterRef.current += 1
+      setResult(null)
+      setError(null)
+      setErrorCorrelationId(null)
+    }
+  }, [effectiveAuthStatus, effectiveUser?.user_id, effectiveUser?.tenant_id])
 
   const hasActiveFilters = Boolean(
     filters.appliedSearch ||
@@ -290,6 +335,9 @@ export function NormalizedEventExplorer({
   }, [])
 
   React.useEffect(() => {
+    if (effectiveAuthStatus === "unauthenticated" && suppressPostLogoutFetchRef.current) {
+      return
+    }
     const controller = new AbortController()
     const requestId = ++requestCounterRef.current
     const params = buildApiParams(filters)
@@ -345,7 +393,7 @@ export function NormalizedEventExplorer({
       })
 
     return () => controller.abort()
-  }, [filters, refreshTrigger, localRefreshTick, buildApiParams])
+  }, [filters, refreshTrigger, localRefreshTick, buildApiParams, identityScopeKey, effectiveAuthStatus])
 
   const handleRefresh = () => {
     setIsLoading(true)

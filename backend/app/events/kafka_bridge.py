@@ -827,6 +827,10 @@ def build_kafka_ingestion_bridge_from_settings(
         getter = getattr(settings_obj, "get_kafka_sensor_tenant_map", None)
         if callable(getter):
             kwargs["sensor_tenant_map"] = getter()
+    if settings_obj is not None and "require_trusted_sensor_tenant" not in kwargs:
+        kwargs["require_trusted_sensor_tenant"] = bool(
+            getattr(settings_obj, "KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT", False)
+        )
     return KafkaIngestionBridge(**kwargs)
 
 

@@ -429,7 +429,7 @@ export function DetectionResultDetailPanel({
               })()}
               {result.evidence.length > 0 ? (
                 <div className="max-h-[420px] overflow-auto rounded-md border bg-background">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Detection result evidence table" className="w-full text-left text-xs">
                     <thead className="sticky top-0 border-b bg-background text-muted-foreground">
                       <tr>
                         <th className="px-3 py-2 font-medium">Field</th>
