@@ -239,6 +239,9 @@ export function AlertDetailPanel({
                 <div className="sm:col-span-2">
                   <DetailField label="Alert ID" value={alert.alert_id} mono />
                 </div>
+                {alert.tenant_id && (
+                  <DetailField label="Tenant Scope" value={alert.tenant_id} mono />
+                )}
                 <DetailField label="Detector ID" value={alert.detector_id} mono />
                 <DetailField label="Detector Type" value={alert.detector_type} mono />
                 <DetailField label="Detector Version" value={alert.detector_version} mono />
@@ -673,7 +676,7 @@ export function AlertDetailPanel({
 
               {evidenceItems.length > 0 ? (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Alert evidence summary table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Field</th>
@@ -736,7 +739,7 @@ export function AlertDetailPanel({
 
               {linkedEvents.length > 0 && (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Alert linked events table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Event ID</th>
@@ -787,7 +790,7 @@ export function AlertDetailPanel({
                   Lifecycle Transition History ({lifecycleHistory.length})
                 </h3>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Alert lifecycle transition history table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Timestamp</th>

@@ -233,6 +233,9 @@ export function IncidentDetailPanel({
                 <div className="sm:col-span-2">
                   <DetailField label="Incident ID" value={incident.incident_id} mono />
                 </div>
+                {incident.tenant_id && (
+                  <DetailField label="Tenant Scope" value={incident.tenant_id} mono />
+                )}
                 <DetailField label="Primary Host" value={incident.primary_host} mono />
                 <DetailField label="Rule Family" value={incident.rule_family} mono />
                 <DetailField label="Alert Count" value={incident.alert_count} mono />
@@ -517,7 +520,7 @@ export function IncidentDetailPanel({
 
               {relatedAlerts.length > 0 ? (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Incident related alerts table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Alert ID</th>
@@ -618,7 +621,7 @@ export function IncidentDetailPanel({
 
               {linkedEvents.length > 0 && (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Incident linked events table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Event ID</th>
@@ -669,7 +672,7 @@ export function IncidentDetailPanel({
                   Grouping Timeline ({incident.timeline.length})
                 </h3>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Incident grouping timeline table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Timestamp</th>
@@ -726,7 +729,7 @@ export function IncidentDetailPanel({
                   Incident Transition History ({lifecycleHistory.length})
                 </h3>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Incident lifecycle transition history table" className="w-full text-left text-xs">
                     <thead className="border-b text-muted-foreground">
                       <tr>
                         <th className="py-2 pr-3 font-medium">Timestamp</th>
