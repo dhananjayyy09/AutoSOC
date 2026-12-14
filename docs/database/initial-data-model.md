@@ -23,12 +23,13 @@
 
 ---
 
-## Phase 3 Threat Intelligence & Knowledge Layer — Frozen Relational Schema Specification (`Proposed Migration 014+`)
+## Phase 3 Threat Intelligence & Knowledge Layer — Frozen Relational Schema Specification (`Proposed Migration 015+`)
 
-> **Governance & Status (`Day 53 Design Freeze / Day 54 Readiness Audit — NOT EXECUTED`):**
+> **Governance & Status (`Updated Post-Day 77 PO Sign-Off`):**
 > - **Migrations `001`–`012` (`backend/app/db/migrations/`):** Immutable accepted Phase 2 schema (`12` `.sql` files, `12` ORM tables in `backend/app/db/session.py`).
-> - **Migration `013`:** Reserved exclusively for unresolved Phase 2 Project-Owner **Decision `#6`** (`users` & `audit_logs`, specified in `backend/app/auth/contracts.py::MIGRATION_013_SPEC`). **Do NOT create or apply Migration `013` here.**
-> - **Migration `014+`:** Explicit project-owner approval remains **ABSENT** as of Day 54 (`INT-11: BLOCKED_APPROVAL`). Zero `.sql` files or `Base.metadata` ORM tables have been created or executed. This section freezes the Day 54-audited relational design, lifecycle/trust nullability semantics, and PostgreSQL-vs-Qdrant boundary cleanly.
+> - **Migration `013`:** Reserved exclusively for unresolved Phase 2 Project-Owner **Decision `#6`** (`users` & `audit_logs`, specified in `backend/app/auth/contracts.py::MIGRATION_013_SPEC`). **Not created or executed.**
+> - **Migration `014` (`014_add_sch71_01_native_tenant_id_columns.sql`):** Project-Owner **APPROVED & IMPLEMENTED** for `SCH-71-01` native `tenant_id` column enforcement across the `12` existing pipeline tables (keeping `Base.metadata.tables` count at `12`).
+> - **Migration `015+` (`ti_sources`, `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, `knowledge_documents`, `knowledge_document_chunks`):** Remains blocked (`TI_PERSISTENCE_ENABLED=False`, `INT-11: BLOCKED_APPROVAL`) pending dedicated Project-Owner approval for relational TI/Knowledge storage.
 
 ---
 
@@ -36,7 +37,7 @@
 
 | Store | Owned Data | Explicitly Prohibited Data |
 |---|---|---|
-| **PostgreSQL (`014+` proposed)** | Authoritative relational metadata, TI source registry, ingestion run audit history, deduplicated IOC lifecycle/TTL/verdict catalog, canonical MITRE ATT&CK metadata references, and SQL-to-Qdrant document/chunk reconciliation records (`ti_sources`, `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, `knowledge_documents`, `knowledge_document_chunks`). | Dense float embedding vectors (`vector_float[]`), unredacted API keys/tokens, `raw_payload` / `raw_event` telemetry blobs. |
+| **PostgreSQL (`015+` proposed)** | Authoritative relational metadata, TI source registry, ingestion run audit history, deduplicated IOC lifecycle/TTL/verdict catalog, canonical MITRE ATT&CK metadata references, and SQL-to-Qdrant document/chunk reconciliation records (`ti_sources`, `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, `knowledge_documents`, `knowledge_document_chunks`). | Dense float embedding vectors (`vector_float[]`), unredacted API keys/tokens, `raw_payload` / `raw_event` telemetry blobs. |
 | **Qdrant (`autosoc_knowledge_v1`)** | Dense embedding vectors + allowlisted chunk text & filter metadata (`chunk_id` = deterministic UUID v5, `document_id`, `domain`, `source_id`, `tenant_id`, `source_version`, `mitre_tactics`, `mitre_techniques`, `ioc_refs`, `tags`, `ioc_type`, `verdict`, `is_expired`, `revoked`, `is_untrusted_data`, `content_sha256`, `collection_version`). | Unapproved `raw_payload`/`raw_event`/secret keys, mutable relational workflow state, or unvalidated dimensions. |
 
 ---
@@ -244,7 +245,7 @@ Aligned 1:1 with [`knowledge/contracts.py::KnowledgeChunk`](file:///c:/Users/ALG
 
 ### 4. Day 54 Migration-Readiness Assessment (Approval-Gated — 9-Point Review)
 
-> **Approval Dependency:** `Migration 013` is reserved for Phase 2 Decision `#6` (`users`, `audit_logs`), and **explicit Project-Owner approval for Migration `014+` is ABSENT**. Consequently, `TI_PERSISTENCE_ENABLED` remains `false`, zero `.sql` DDL files exist for `013`/`014+`, and `backend/app/db/session.py::Base.metadata.tables` remains frozen at the `12` Phase 2 tables.
+> **Approval Dependency:** `Migration 013` remains reserved for Phase 2 Decision `#6` (`users`, `audit_logs`), `Migration 014` (`014_add_sch71_01_native_tenant_id_columns.sql`) implements PO-approved `SCH-71-01` across the `12` pipeline tables, and **explicit Project-Owner approval for TI/Knowledge relational DDL (`Migration 015+`) remains ABSENT**. Consequently, `TI_PERSISTENCE_ENABLED` stays `false` and `backend/app/db/session.py::Base.metadata.tables` remains at the `12` pipeline tables.
 
 1. **Required Tables & Relationships:**
    - `ti_sources` (parent registry) → referenced by `ti_ingestion_runs`, `ioc_records`, `mitre_knowledge_refs`, and `knowledge_documents`.
@@ -274,12 +275,12 @@ Aligned 1:1 with [`knowledge/contracts.py::KnowledgeChunk`](file:///c:/Users/ALG
 
 ---
 
-## `SCH-71-01` — Native SQL `tenant_id` Column Enforcement Proposal (`Proposed Migration 014+ — Awaiting Project Owner Approval`)
+## `SCH-71-01` — Native SQL `tenant_id` Column Enforcement (`Approved & Implemented in Migration 014`)
 
-> **Governance & Approval Status (`Day 75–77 Design Proposal — NOT EXECUTED`):**
-> - **Status:** **PROPOSAL ONLY — AWAITING FORMAL PROJECT OWNER APPROVAL.** Zero `.sql` files have been created for Migration `013` or `014+`, zero SQLAlchemy ORM models (`models.py`) have been modified prematurely, and zero SQL DDL has been executed.
-> - **Migration Slot Ordering:** Migrations `001`–`012` remain immutable. Slot `013` remains reserved for Phase 2 Project-Owner **Decision `#6`** (`users` & `audit_logs`). Native SQL `tenant_id` enforcement across the `12` Phase 2 pipeline tables is scoped for **`Migration 014+`** (either paired alongside or ordered cleanly after Phase 3 TI/Knowledge DDL upon Project Owner sign-off).
-> - **Current Runtime Posture:** Existing runtime tenant isolation uses [`backend/app/core/tenant.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py) server-derived scoping backed by JSONB metadata (`normalized_events.metadata`, `event_enrichments.provenance`, `detection_results.{source_event_ref,explanation_data,rule_metadata}`, `alerts.alert_metadata`) and tenant-salted keys (`detections.dedup_key`, `alerts.dedup_hash`, `incidents.grouping_key`). That metadata behavior remains unchanged until this proposal is approved and rolled out.
+> **Governance & Approval Status (`Post-Day 77 Approved Execution`):**
+> - **Status:** **APPROVED & IMPLEMENTED (`Migration 014`).** Implemented in [`014_add_sch71_01_native_tenant_id_columns.sql`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/db/migrations/014_add_sch71_01_native_tenant_id_columns.sql), [`backend/app/db/session.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/db/session.py), SQLAlchemy ORM models (`events`, `detection`, `alerts`, `incidents`), [`backend/app/core/tenant.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py), and repositories/stats endpoints.
+> - **Migration Slot Ordering:** Migrations `001`–`012` remain immutable. Slot `013` remains reserved for Phase 2 Project-Owner **Decision `#6`** (`users` & `audit_logs`). Migration `014` executes `SCH-71-01` across all `12` pipeline tables, leaving `015+` for deferred Phase 3 TI/Knowledge DDL (`TI_PERSISTENCE_ENABLED=False`).
+> - **Implemented Stages:** Stage 1 (nullable `tenant_id VARCHAR(64)` + syntax `CHECK` + composite B-tree/partial indexes + dual-write in services/repositories), Stage 2 (unanimous fail-closed bottom-up backfill + tenant-scoped dedup unique indexes `uq_alerts_tenant_dedup_hash` and `uq_detections_tenant_dedup_key`), and Stage 3 (indexed SQL `tenant_id` read cutover via `build_column_tenant_filter` across repositories and `/api/v1/stats/pipeline`). JSONB metadata dual-write parity remains intact for transitional audits. Stage 4 (`NOT NULL` tightening) stays deferred pending retention/backfill policy on historical unattributed rows.
 
 ### 1. Candidate Columns, SQL Types, Nullability & Syntax Constraints
 

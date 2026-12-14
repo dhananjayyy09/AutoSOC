@@ -1012,7 +1012,8 @@ def test_day73_tenant_isolation_audit_phase2_gaps_and_phase3_enforcement() -> No
          against live Qdrant & Ollama (`403` missing tenant, `422` spoofed header/query/filter, `200` scoped).
     """
     # A. Schema & Model Audit — verify Phase 2 SQL columns remain immutable (`001–012`),
-    # while integrated runtime query DTOs & RBAC/dedup contracts carry Day 73 tenant isolation.
+    # while PO-approved SCH-71-01 Migration 014 attaches native `tenant_id` across all 7 tables
+    # alongside integrated runtime query DTOs & RBAC/dedup contracts.
     phase2_tables = (
         RawEventEnvelope,
         NormalizedEvent,
@@ -1023,7 +1024,7 @@ def test_day73_tenant_isolation_audit_phase2_gaps_and_phase3_enforcement() -> No
         IncidentRecord,
     )
     for model_cls in phase2_tables:
-        assert "tenant_id" not in model_cls.__table__.columns
+        assert "tenant_id" in model_cls.__table__.columns
 
     assert "tenant_id" not in NormalizedEventQueryParams.model_fields
     for query_cls in (AlertQueryParams, IncidentQueryParams):

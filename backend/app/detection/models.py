@@ -62,6 +62,7 @@ class DetectionRecord(Base):
     domain: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     matched_condition_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     evidence_event_ids: Mapped[List[str]] = mapped_column(
         _JSONB_VARIANT, nullable=False, default=list
     )
@@ -96,6 +97,8 @@ class DetectionRecord(Base):
         Index("idx_detections_rule_id", "rule_id"),
         Index("idx_detections_severity", "severity"),
         Index("idx_detections_status", "status"),
+        Index("idx_detections_tenant_created_at_id", "tenant_id", "created_at", "id"),
+        Index("idx_detections_tenant_rule_status", "tenant_id", "rule_id", "status"),
     )
 
 
@@ -121,6 +124,7 @@ class DetectionLifecycleHistoryRecord(Base):
     )
     actor: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("history_id", name="uq_detection_lifecycle_history_id"),
@@ -144,6 +148,13 @@ class DetectionLifecycleHistoryRecord(Base):
             name="ck_dlh_valid_transition",
         ),
         Index("idx_dlh_detection_changed_id", "detection_id", "changed_at", "id"),
+        Index(
+            "idx_dlh_tenant_detection_changed_id",
+            "tenant_id",
+            "detection_id",
+            "changed_at",
+            "id",
+        ),
     )
 
 
@@ -212,6 +223,7 @@ class DetectionResultRecord(Base):
     feature_snapshot: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         _JSONB_VARIANT, nullable=True
     )
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -254,4 +266,6 @@ class DetectionResultRecord(Base):
         Index("idx_detection_results_severity", "severity"),
         Index("idx_detection_results_event_timestamp", "event_timestamp", "id"),
         Index("idx_detection_results_created_at_id", "created_at", "id"),
+        Index("idx_detection_results_tenant_created_at_id", "tenant_id", "created_at", "id"),
+        Index("idx_detection_results_tenant_detector", "tenant_id", "detector_id", "detector_type"),
     )

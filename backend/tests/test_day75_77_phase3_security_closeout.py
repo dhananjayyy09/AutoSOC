@@ -343,7 +343,7 @@ def test_day75_env71_01_isolation_audit_and_auth_rbac_tenant_spoofing_live_pg(
     default_kafka_bridge = build_kafka_ingestion_bridge_from_settings(
         Settings(_env_file=None, KAFKA_SENSOR_TENANT_MAP_JSON='{"sensor-a": "tenant-alpha"}')
     )
-    assert default_kafka_bridge._require_trusted_sensor_tenant is False
+    assert default_kafka_bridge._require_trusted_sensor_tenant is True
 
     admin_uri = asyncio.run(_ensure_isolated_pg_or_skip())
     db_name = f"autosoc_d75_auth_{uuid4().hex[:10]}"

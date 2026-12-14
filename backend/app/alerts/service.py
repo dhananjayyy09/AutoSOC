@@ -246,6 +246,7 @@ class AlertService:
             mitre_techniques=list(mapped.mitre_techniques),
             explanation=mapped.explanation,
             alert_metadata=safe_meta,
+            tenant_id=mapped.tenant_id,
         )
 
     async def process_detection_result(

@@ -817,19 +817,21 @@ def build_kafka_ingestion_bridge_from_settings(
 ) -> KafkaIngestionBridge:
     """
     Construct a `KafkaIngestionBridge` wired with the guarded Sigma / Alert orchestration
-    hook resolved from settings (remains `detection_hook=None` when disabled).
+    hook and trusted sensor-to-tenant boundary resolved from settings
+    (`KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT` defaults `True`).
     """
+    effective_cfg = settings_obj if settings_obj is not None else settings
     if "detection_hook" not in kwargs:
         from app.detection.sigma_factory import resolve_safe_runtime_detection_hook
 
-        kwargs["detection_hook"] = resolve_safe_runtime_detection_hook(settings_obj)
-    if settings_obj is not None and "sensor_tenant_map" not in kwargs:
-        getter = getattr(settings_obj, "get_kafka_sensor_tenant_map", None)
+        kwargs["detection_hook"] = resolve_safe_runtime_detection_hook(effective_cfg)
+    if "sensor_tenant_map" not in kwargs:
+        getter = getattr(effective_cfg, "get_kafka_sensor_tenant_map", None)
         if callable(getter):
             kwargs["sensor_tenant_map"] = getter()
-    if settings_obj is not None and "require_trusted_sensor_tenant" not in kwargs:
+    if "require_trusted_sensor_tenant" not in kwargs:
         kwargs["require_trusted_sensor_tenant"] = bool(
-            getattr(settings_obj, "KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT", False)
+            getattr(effective_cfg, "KAFKA_REQUIRE_TRUSTED_SENSOR_TENANT", True)
         )
     return KafkaIngestionBridge(**kwargs)
 

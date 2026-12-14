@@ -110,6 +110,7 @@ class AlertRecord(Base):
         _JSONB_VARIANT, nullable=False, default=list
     )
     explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     alert_metadata: Mapped[Dict[str, Any]] = mapped_column(
         _JSONB_VARIANT, nullable=False, default=dict
     )
@@ -174,6 +175,16 @@ class AlertRecord(Base):
         Index("idx_alerts_first_seen", "first_seen", "id"),
         Index("idx_alerts_last_seen", "last_seen", "id"),
         Index("idx_alerts_assigned_to", "assigned_to"),
+        Index(
+            "idx_alerts_tenant_status_sev_created",
+            "tenant_id",
+            "status",
+            "severity",
+            "created_at",
+            "id",
+        ),
+        Index("idx_alerts_tenant_host_lower", "tenant_id", func.lower(host)),
+        Index("idx_alerts_tenant_last_seen_id", "tenant_id", "last_seen", "id"),
     )
 
 
@@ -210,6 +221,7 @@ class AlertDetectionLinkRecord(Base):
         ),
         nullable=False,
     )
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     linked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -222,6 +234,7 @@ class AlertDetectionLinkRecord(Base):
         UniqueConstraint("detection_result_id", name="uq_adl_detection_result_id"),
         Index("idx_adl_alert_id", "alert_id"),
         Index("idx_adl_source_event_id", "source_event_id"),
+        Index("idx_adl_tenant_alert_id", "tenant_id", "alert_id"),
     )
 
 
@@ -247,6 +260,7 @@ class AlertLifecycleHistoryRecord(Base):
     )
     actor: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("history_id", name="uq_alh_history_id"),
@@ -266,4 +280,5 @@ class AlertLifecycleHistoryRecord(Base):
             name="ck_alh_valid_transition",
         ),
         Index("idx_alh_alert_changed_id", "alert_id", "changed_at", "id"),
+        Index("idx_alh_tenant_alert_changed_id", "tenant_id", "alert_id", "changed_at", "id"),
     )

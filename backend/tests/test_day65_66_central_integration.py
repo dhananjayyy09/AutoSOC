@@ -418,9 +418,11 @@ def test_day65_66_central_governance_and_phase3_boundary_invariants() -> None:
     repo_root = Path(__file__).resolve().parents[2]
     migrations_dir = repo_root / "backend" / "app" / "db" / "migrations"
     sql_files = sorted(migrations_dir.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert sql_files[0].name.startswith("001_")
-    assert sql_files[-1].name.startswith("012_")
+    phase2_files = [p for p in sql_files if p.name < "013_"]
+    assert len(phase2_files) == 12
+    assert phase2_files[0].name.startswith("001_")
+    assert phase2_files[-1].name.startswith("012_")
+    assert sql_files[-1].name == "014_add_sch71_01_native_tenant_id_columns.sql"
 
     paths = set(app_main.app.openapi()["paths"].keys())
     assert len(paths) == 44

@@ -194,11 +194,15 @@ def test_poisoned_qdrant_payload_rejected_and_migrations_flags_clean():
 
     asyncio.run(_run_poison_check())
 
-    # Confirm Phase 2 migrations stay 001..012 (no 013 or 014+ unapproved migrations)
+    # Confirm Phase 2 migrations stay 001..012 (immutable) + PO-approved SCH-71-01 014 (013 reserved, 015+ unapproved)
     mig_dir = Path(__file__).resolve().parents[1] / "app" / "db" / "migrations"
     sql_files = sorted(p.name for p in mig_dir.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert not any(name.startswith(("013", "014", "015")) for name in sql_files)
+    assert [f for f in sql_files if f < "013_"] == sorted(f for f in sql_files if f[:3].isdigit() and 1 <= int(f[:3]) <= 12)
+    assert len([f for f in sql_files if f < "013_"]) == 12
+    assert sql_files == sorted(
+        f for f in sql_files if f < "013_" or f == "014_add_sch71_01_native_tenant_id_columns.sql"
+    )
+    assert not any(name.startswith(("013", "015")) for name in sql_files)
 
     # Confirm all Phase 2/3 runtime feature flags default to False
     s = Settings(_env_file=None)

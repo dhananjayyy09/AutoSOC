@@ -108,6 +108,7 @@ _SQL_MIGRATION_NAMES = (
     "010_create_alerts.sql",
     "011_create_incidents.sql",
     "012_add_week7_search_and_fts_indexes.sql",
+    "014_add_sch71_01_native_tenant_id_columns.sql",
 )
 
 _TEST_JWT_SECRET = "autosoc-day71-74-bridge-tenant-jwt-secret-min-32chars-9910"

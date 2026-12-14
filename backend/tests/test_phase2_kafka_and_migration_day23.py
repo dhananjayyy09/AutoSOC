@@ -243,6 +243,7 @@ def test_migration_sql_matches_orm_without_destructive_ddl():
         "010_create_alerts.sql",
         "011_create_incidents.sql",
         "012_add_week7_search_and_fts_indexes.sql",
+        "014_add_sch71_01_native_tenant_id_columns.sql",
     ]
     for sql_file in sql_files:
         text = sql_file.read_text(encoding="utf-8")

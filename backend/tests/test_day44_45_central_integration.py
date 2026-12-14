@@ -143,10 +143,11 @@ def test_central_isolated_db_fresh_and_phase2_upgrade_migrations_001_to_012() ->
         "001_create_raw_event_envelopes.sql",
         "002_create_normalized_events.sql",
     ]
-    assert [p.name for p in all_sqls][-3:] == [
+    assert [p.name for p in all_sqls][-4:] == [
         "010_create_alerts.sql",
         "011_create_incidents.sql",
         "012_add_week7_search_and_fts_indexes.sql",
+        "014_add_sch71_01_native_tenant_id_columns.sql",
     ]
     pre_week7_sqls = [p for p in all_sqls if p.name < "010_"]
     week7_sqls = [p for p in all_sqls if p.name >= "010_"]
@@ -234,72 +235,85 @@ def test_central_isolated_db_fresh_and_phase2_upgrade_migrations_001_to_012() ->
                 seeded_ing_id = str(uuid4())
                 now_utc = datetime.now(timezone.utc)
                 async with upg_fac() as s:
-                    raw = RawEventEnvelope(
-                        ingestion_id=seeded_ing_id,
-                        source_type="sysmon",
-                        sensor_id="upgrade-sensor",
-                        ingest_time="2026-12-05T10:00:00Z",
-                        raw_hash=compute_raw_hash('{"upgrade":true}'),
-                        raw_payload='{"upgrade":true}',
-                        payload_size_bytes=16,
-                        possible_duplicate=False,
-                        processing_status="accepted",
-                        received_at=now_utc,
-                    )
-                    s.add(raw)
-                    await s.flush()
-                    norm = NormalizedEvent(
-                        event_id=seeded_ev_id,
-                        raw_envelope_id=raw.id,
-                        ingestion_id=seeded_ing_id,
-                        event_timestamp="2026-12-05T10:00:00Z",
-                        source_type="sysmon",
-                        sensor_id="upgrade-sensor",
-                        event_category="process",
-                        event_type="process.create",
-                        host="upgrade-host-01",
-                        severity=4,
-                        normalization_status=NormalizationStatusEnum.NORMALIZED.value,
-                        normalization_errors=[],
-                        normalization_warnings=[],
-                        created_at=now_utc,
-                    )
-                    s.add(norm)
-                    await s.flush()
-                    det = DetectionResultRecord(
-                        detection_id=seeded_det_id,
-                        normalized_event_row_id=norm.id,
-                        source_event_id=seeded_ev_id,
-                        ingestion_id=seeded_ing_id,
-                        source_event_ref={
+                    raw_row_id = (
+                        await s.execute(
+                            text(
+                                "INSERT INTO raw_event_envelopes ("
+                                "  ingestion_id, source_type, sensor_id, ingest_time, raw_hash, "
+                                "  raw_payload, payload_size_bytes, possible_duplicate, processing_status, received_at"
+                                ") VALUES ("
+                                "  :iid, 'sysmon', 'upgrade-sensor', '2026-12-05T10:00:00Z', :rh, "
+                                "  :rp, 16, FALSE, 'accepted', :rx"
+                                ") RETURNING id"
+                            ),
+                            {
+                                "iid": seeded_ing_id,
+                                "rh": compute_raw_hash('{"upgrade":true}'),
+                                "rp": '{"upgrade":true}',
+                                "rx": now_utc,
+                            },
+                        )
+                    ).scalar_one()
+                    norm_row_id = (
+                        await s.execute(
+                            text(
+                                "INSERT INTO normalized_events ("
+                                "  event_id, raw_envelope_id, ingestion_id, event_timestamp, "
+                                "  source_type, sensor_id, event_category, event_type, host, severity, "
+                                "  metadata, normalization_status, normalization_errors, normalization_warnings, created_at"
+                                ") VALUES ("
+                                "  :eid, :raw_id, :iid, '2026-12-05T10:00:00Z', "
+                                "  'sysmon', 'upgrade-sensor', 'process', 'process.create', 'upgrade-host-01', 4, "
+                                "  '{}'::jsonb, 'normalized', '[]'::jsonb, '[]'::jsonb, :cx"
+                                ") RETURNING id"
+                            ),
+                            {"eid": seeded_ev_id, "raw_id": raw_row_id, "iid": seeded_ing_id, "cx": now_utc},
+                        )
+                    ).scalar_one()
+                    src_ref_json = json.dumps(
+                        {
                             "event_id": seeded_ev_id,
                             "timestamp": "2026-12-05T10:00:00Z",
                             "host": "upgrade-host-01",
                             "event_type": "process.create",
-                        },
-                        event_timestamp="2026-12-05T10:00:00Z",
-                        detector_type=DetectorTypeEnum.RULE_SIGMA.value,
-                        detector_id="6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
-                        detector_version="1.0.0",
-                        severity=4,
-                        confidence=0.9,
-                        matched_indicators=["EncodedCommand"],
-                        evidence=[{"field": "command_line", "value": "powershell -Enc x"}],
-                        mitre_tactics=["TA0002"],
-                        mitre_techniques=["T1059.001"],
-                        explanation="Pre-existing Phase 2 detection",
-                        rule_metadata={
+                        }
+                    )
+                    rule_meta_json = json.dumps(
+                        {
                             "rule_id": "6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001",
                             "title": "Encoded PowerShell",
                             "logsource": {"product": "windows", "category": "process_creation"},
-                        },
-                        created_at=now_utc,
-                        updated_at=now_utc,
+                        }
                     )
-                    s.add(det)
+                    await s.execute(
+                        text(
+                            "INSERT INTO detection_results ("
+                            "  detection_id, normalized_event_row_id, source_event_id, ingestion_id, "
+                            "  source_event_ref, event_timestamp, detector_type, detector_id, detector_version, "
+                            "  severity, confidence, matched_indicators, evidence, mitre_tactics, mitre_techniques, "
+                            "  explanation, rule_metadata, created_at, updated_at"
+                            ") VALUES ("
+                            "  :did, :nid, :seid, :iid, CAST(:sref AS jsonb), '2026-12-05T10:00:00Z', "
+                            "  'rule_sigma', '6d4a8e21-8f2c-4a6b-9d1e-0a1b2c3d1001', '1.0.0', 4, 0.9, "
+                            "  '[\"EncodedCommand\"]'::jsonb, '[{\"field\":\"command_line\",\"value\":\"powershell -Enc x\"}]'::jsonb, "
+                            "  '[\"TA0002\"]'::jsonb, '[\"T1059.001\"]'::jsonb, 'Pre-existing Phase 2 detection', "
+                            "  CAST(:rmeta AS jsonb), :cx, :ux"
+                            ")"
+                        ),
+                        {
+                            "did": seeded_det_id,
+                            "nid": norm_row_id,
+                            "seid": seeded_ev_id,
+                            "iid": seeded_ing_id,
+                            "sref": src_ref_json,
+                            "rmeta": rule_meta_json,
+                            "cx": now_utc,
+                            "ux": now_utc,
+                        },
+                    )
                     await s.commit()
 
-                # Apply 010..012 over populated Phase 2 DB
+                # Apply 010..014 over populated Phase 2 DB
                 await _apply_sql_files(upgrade_uri, week7_sqls)
 
                 async with upg_fac() as s:
@@ -702,6 +716,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     payload_size_bytes=20,
                     possible_duplicate=False,
                     processing_status="accepted",
+                    tenant_id="default",
                     received_at=now_dt,
                 )
                 s.add(raw2_row)
@@ -717,6 +732,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     event_type="process.create",
                     host="wkst-cen-01.corp.local",
                     severity=5,
+                    tenant_id="default",
                     event_metadata={"tenant_id": "default"},
                     normalization_status="normalized",
                     normalization_errors=[],
@@ -748,6 +764,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     mitre_tactics=["TA0002"],
                     mitre_techniques=["T1059.001"],
                     explanation="Same bucket escalation",
+                    tenant_id="default",
                     rule_metadata=primary_det.rule_metadata,
                     created_at=now_dt,
                     updated_at=now_dt,
@@ -778,6 +795,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                         payload_size_bytes=20,
                         possible_duplicate=False,
                         processing_status="accepted",
+                        tenant_id="default",
                         received_at=now_dt,
                     )
                 )
@@ -799,6 +817,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     event_type="process.create",
                     host="wkst-cen-01.corp.local",
                     severity=3,
+                    tenant_id="default",
                     event_metadata={"tenant_id": "default"},
                     normalization_status="normalized",
                     normalization_errors=[],
@@ -830,6 +849,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     mitre_tactics=["TA0002"],
                     mitre_techniques=["T1059.001"],
                     explanation="Next bucket alert",
+                    tenant_id="default",
                     rule_metadata=primary_det.rule_metadata,
                     created_at=now_dt,
                     updated_at=now_dt,
@@ -869,6 +889,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                         payload_size_bytes=20,
                         possible_duplicate=False,
                         processing_status="accepted",
+                        tenant_id="default",
                         received_at=now_dt,
                     )
                 )
@@ -890,6 +911,7 @@ def test_central_e2e_scenario_a_to_f_real_pipeline_sigma_alert_incident_rest_pg(
                     event_type="process.create",
                     host="wkst-cen-01.corp.local",
                     severity=4,
+                    tenant_id="default",
                     event_metadata={"tenant_id": "default"},
                     normalization_status="normalized",
                     normalization_errors=[],

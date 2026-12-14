@@ -1761,8 +1761,9 @@ def test_day60_approval_gates_premount_rbac_and_phase_freeze_invariants(
 
     # Frozen baseline invariants
     sql_files = sorted(p.name for p in MIGRATIONS_DIR.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert not any(f.startswith(("013_", "014_", "015_")) for f in sql_files)
+    assert len([f for f in sql_files if f < "013_"]) == 12
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
+    assert not any(f.startswith(("013_", "015_")) for f in sql_files)
     assert len(Base.metadata.tables) == 12
     openapi_paths = set((app_main.app.openapi().get("paths") or {}).keys())
     assert len(openapi_paths) == 44

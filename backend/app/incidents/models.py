@@ -97,6 +97,7 @@ class IncidentRecord(Base):
     status_updated_by: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -142,6 +143,22 @@ class IncidentRecord(Base):
         Index("idx_incidents_grouping_key", "grouping_key"),
         Index("idx_incidents_primary_host_lower", func.lower(primary_host)),
         Index("idx_incidents_rule_family", "rule_family"),
+        Index(
+            "idx_incidents_tenant_status_sev_last",
+            "tenant_id",
+            "status",
+            "severity",
+            "last_seen",
+            "id",
+        ),
+        Index(
+            "idx_incidents_tenant_active_cluster",
+            "tenant_id",
+            func.lower(primary_host),
+            "rule_family",
+            "last_seen",
+            postgresql_where=text("status IN ('new', 'investigating')"),
+        ),
     )
 
 
@@ -162,6 +179,7 @@ class IncidentAlertRecord(Base):
         ForeignKey("alerts.alert_id", ondelete="RESTRICT", name="fk_ia_alert_id"),
         nullable=False,
     )
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     linked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -173,6 +191,7 @@ class IncidentAlertRecord(Base):
         UniqueConstraint("link_id", name="uq_incident_alerts_link_id"),
         UniqueConstraint("alert_id", name="uq_incident_alerts_alert_id"),
         Index("idx_ia_incident_id", "incident_id"),
+        Index("idx_incident_alerts_tenant_incident_id", "tenant_id", "incident_id"),
     )
 
 
@@ -200,6 +219,7 @@ class IncidentLifecycleHistoryRecord(Base):
     )
     actor: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("history_id", name="uq_ilh_history_id"),
@@ -222,4 +242,11 @@ class IncidentLifecycleHistoryRecord(Base):
             name="ck_ilh_valid_transition",
         ),
         Index("idx_ilh_incident_changed_id", "incident_id", "changed_at", "id"),
+        Index(
+            "idx_ilh_tenant_incident_changed_id",
+            "tenant_id",
+            "incident_id",
+            "changed_at",
+            "id",
+        ),
     )

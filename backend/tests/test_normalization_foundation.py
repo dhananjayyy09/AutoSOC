@@ -465,16 +465,12 @@ def test_normalized_event_fk_integrity_enforced():
 
 
 def test_sql_migration_002_matches_orm_columns_and_fks():
-    migration_path = (
-        Path(__file__).resolve().parent.parent
-        / "app"
-        / "db"
-        / "migrations"
-        / "002_create_normalized_events.sql"
-    )
-    sql = migration_path.read_text(encoding="utf-8")
+    mig_dir = Path(__file__).resolve().parent.parent / "app" / "db" / "migrations"
+    sql = (mig_dir / "002_create_normalized_events.sql").read_text(encoding="utf-8")
+    sql_014 = (mig_dir / "014_add_sch71_01_native_tenant_id_columns.sql").read_text(encoding="utf-8")
+    combined_sql = sql + "\n" + sql_014
     for col in NormalizedEvent.__table__.columns:
-        assert col.name in sql, f"Column {col.name} missing from 002 migration"
+        assert col.name in combined_sql, f"Column {col.name} missing from 002+014 migrations"
     assert "REFERENCES raw_event_envelopes(id) ON DELETE RESTRICT" in sql
     assert "REFERENCES raw_event_envelopes(ingestion_id) ON DELETE RESTRICT" in sql
 

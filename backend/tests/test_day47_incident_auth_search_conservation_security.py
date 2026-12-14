@@ -175,6 +175,7 @@ async def _seed_alert_row(
             payload_size_bytes=len(raw_body.encode("utf-8")),
             possible_duplicate=False,
             processing_status="accepted",
+            tenant_id=tenant_id,
             received_at=now_dt,
         )
         session.add(raw_row)
@@ -192,6 +193,7 @@ async def _seed_alert_row(
             host=host,
             user_name="CORP\\incuser",
             severity=sev_val,
+            tenant_id=tenant_id,
             event_metadata={"tenant_id": tenant_id} if tenant_id else {},
             normalization_status=NormalizationStatusEnum.NORMALIZED.value,
             normalization_errors=[],
@@ -224,6 +226,7 @@ async def _seed_alert_row(
             mitre_tactics=["TA0002"],
             mitre_techniques=["T1059.001"],
             explanation="Incident test alert",
+            tenant_id=tenant_id,
             rule_metadata=rule_metadata,
             created_at=now_dt,
             updated_at=now_dt,
@@ -943,6 +946,7 @@ def test_day47_pipeline_conservation_32_benign_and_malicious_isolated_pg(
                         mitre_tactics=[],
                         mitre_techniques=[],
                         explanation="Info only finding",
+                        tenant_id="default",
                         rule_metadata={"title": "Info Event", "logsource": {"product": "windows", "category": "process_creation"}},
                         created_at=datetime.now(timezone.utc),
                         updated_at=datetime.now(timezone.utc),

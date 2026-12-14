@@ -306,6 +306,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                         raw_payload=raw_text,
                         payload_size_bytes=len(raw_text),
                         processing_status="normalized",
+                        tenant_id="default",
                     )
                     s.add(raw_rec)
                     await s.flush()
@@ -324,6 +325,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                             domain=dom,
                             severity=4 if is_target_cmd else 2,
                             normalization_status=NormalizationStatusEnum.NORMALIZED.value,
+                            tenant_id="default",
                             event_metadata={"batch": "day48_fts", "row": i, "tenant_id": "default"},
                         )
                     )
@@ -373,6 +375,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                             matched_indicators=[],
                             mitre_tactics=[],
                             mitre_techniques=[],
+                            tenant_id="default",
                             alert_metadata={"tenant_id": "default"},
                             first_seen=base_dt + timedelta(seconds=j),
                             last_seen=base_dt + timedelta(seconds=j),
@@ -406,6 +409,7 @@ def test_day48_pg_search_explain_analyze_gin_indexes_and_adversarial_queries() -
                             mitre_tactics=[],
                             mitre_techniques=[],
                             timeline=[],
+                            tenant_id="default",
                             first_seen=base_dt + timedelta(seconds=k),
                             last_seen=base_dt + timedelta(seconds=k),
                         )
@@ -1054,7 +1058,9 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
     assert settings.INCIDENT_GROUPING_ANCHOR_POLICY == "fixed_first_seen"
 
     migration_names = [p.name for p in sorted(_MIGRATIONS_DIR.glob("*.sql"))]
-    assert len(migration_names) == 12
+    phase2_names = [name for name in migration_names if name < "013_"]
+    assert len(phase2_names) == 12
+    assert migration_names[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
     assert not any(name.startswith("013_") for name in migration_names)
     assert set(Base.metadata.tables.keys()) == {
         "raw_event_envelopes",
@@ -1237,6 +1243,7 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
                     raw_payload="{}",
                     payload_size_bytes=2,
                     processing_status="normalized",
+                    tenant_id="default",
                 )
                 s.add(raw_rec)
                 await s.flush()
@@ -1252,6 +1259,7 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
                     host="win-sec-48.corp.local",
                     severity=4,
                     normalization_status=NormalizationStatusEnum.NORMALIZED.value,
+                    tenant_id="default",
                     event_metadata={"tenant_id": "default"},
                 )
                 s.add(norm_row)
@@ -1261,6 +1269,7 @@ def test_day48_audit_rbac_ratelimit_and_phase2_closure_invariants(
                     normalized_event_row_id=norm_row.id,
                     source_event_id=evt_id,
                     ingestion_id=raw_id,
+                    tenant_id="default",
                     source_event_ref={
                         "event_id": evt_id,
                         "source_type": "sysmon",

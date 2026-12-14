@@ -218,13 +218,13 @@ def test_orm_models_match_sql_migrations_and_response_dtos():
 
     assert {c.name for c in RawEventEnvelope.__table__.columns} == _extract_table_columns(
         sql_001, "raw_event_envelopes"
-    )
+    ) | {"tenant_id"}
     assert {c.name for c in NormalizedEvent.__table__.columns} == _extract_table_columns(
         sql_002, "normalized_events"
-    )
+    ) | {"tenant_id"}
     assert {c.name for c in EventEnrichment.__table__.columns} == _extract_table_columns(
         sql_004, "event_enrichments"
-    )
+    ) | {"tenant_id"}
 
     for idx in (
         "idx_normalized_events_event_timestamp",

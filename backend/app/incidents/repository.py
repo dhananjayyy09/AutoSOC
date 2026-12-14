@@ -33,10 +33,11 @@ from app.core.logging import sanitize_log_text
 from app.core.tenant import (
     TenantScope,
     TenantScopeKind,
-    build_json_tenant_filter,
+    build_column_tenant_filter,
     check_record_matches_scope,
     extract_record_tenant_id,
     get_session_dialect_name,
+    normalize_tenant_id,
     scope_from_tenant_id,
 )
 from app.events.models import NormalizedEvent
@@ -173,55 +174,47 @@ def _inc_dialect_name(session: AsyncSession) -> str:
 
 
 def _build_incident_tenant_clause(tenant_scope: Optional[TenantScope]) -> Any:
-    if tenant_scope is None or tenant_scope.is_global:
-        return None
-    alert_pred = build_json_tenant_filter(AlertRecord.alert_metadata, tenant_scope)
-    if alert_pred is None:
-        return None
-    if tenant_scope.kind == TenantScopeKind.TENANT:
-        return exists(
-            select(AlertRecord.id).where(
-                AlertRecord.incident_id == IncidentRecord.incident_id,
-                alert_pred,
-            )
-        )
-    # Unattributed scope: must not have any alert belonging to another named tenant
-    tenant_expr = AlertRecord.alert_metadata["tenant_id"].as_string()
-    return ~exists(
-        select(AlertRecord.id).where(
-            AlertRecord.incident_id == IncidentRecord.incident_id,
-            tenant_expr.is_not(None),
-            tenant_expr != "",
-        )
-    )
+    return build_column_tenant_filter(IncidentRecord.tenant_id, tenant_scope)
 
 
 async def resolve_incident_tenants(
     session: AsyncSession, records: Sequence[IncidentRecord]
 ) -> Dict[str, Optional[str]]:
-    """Batch-resolve each Incident's tenant_id from its linked AlertRecord rows."""
-    if not records or not _inc_dialect_name(session):
-        return {r.incident_id: None for r in records}
-    inc_ids = [r.incident_id for r in records if r.incident_id]
-    if not inc_ids:
-        return {}
+    """Batch-resolve each Incident's tenant_id (native column first, linked alerts fallback)."""
+    resolved: Dict[str, Optional[str]] = {}
+    unresolved_ids: List[str] = []
+    for rec in records:
+        col_tid = normalize_tenant_id(getattr(rec, "tenant_id", None), allow_none=True)
+        if col_tid is not None:
+            resolved[rec.incident_id] = col_tid
+        elif rec.incident_id:
+            unresolved_ids.append(rec.incident_id)
+    if not unresolved_ids or not _inc_dialect_name(session):
+        for r in records:
+            resolved.setdefault(r.incident_id, None)
+        return resolved
     rows = (
         await session.execute(
-            select(AlertRecord.incident_id, AlertRecord.alert_metadata).where(
-                AlertRecord.incident_id.in_(inc_ids)
-            )
+            select(
+                AlertRecord.incident_id,
+                AlertRecord.tenant_id,
+                AlertRecord.alert_metadata,
+            ).where(AlertRecord.incident_id.in_(unresolved_ids))
         )
     ).all()
     tenants_by_inc: Dict[str, set[Optional[str]]] = {}
-    for inc_id, meta in rows:
+    for inc_id, alert_col_tid, meta in rows:
         if inc_id:
-            tenants_by_inc.setdefault(str(inc_id), set()).add(
-                extract_record_tenant_id(meta)
+            t_val = (
+                normalize_tenant_id(alert_col_tid, allow_none=True)
+                if alert_col_tid is not None
+                else extract_record_tenant_id(meta)
             )
-    resolved: Dict[str, Optional[str]] = {}
+            tenants_by_inc.setdefault(str(inc_id), set()).add(t_val)
     for rec in records:
-        t_set = tenants_by_inc.get(rec.incident_id, set())
-        resolved[rec.incident_id] = next(iter(t_set)) if len(t_set) == 1 else None
+        if rec.incident_id not in resolved:
+            t_set = tenants_by_inc.get(rec.incident_id, set())
+            resolved[rec.incident_id] = next(iter(t_set)) if len(t_set) == 1 else None
     return resolved
 
 
@@ -550,6 +543,8 @@ async def group_alert_into_incident(
         candidates = list((await session.scalars(candidates_stmt)).all())
         matched: Optional[IncidentRecord] = None
         for inc in candidates:
+            if extract_record_tenant_id(inc) != db_alert_tenant:
+                continue
             inc_first = (
                 inc.first_seen.replace(tzinfo=timezone.utc)
                 if inc.first_seen.tzinfo is None
@@ -681,6 +676,7 @@ async def group_alert_into_incident(
                 closed_at=None,
                 status_updated_at=None,
                 status_updated_by=None,
+                tenant_id=db_alert_tenant,
                 created_at=now_utc,
                 updated_at=now_utc,
             )
@@ -695,6 +691,7 @@ async def group_alert_into_incident(
                 link_id=str(uuid4()),
                 incident_id=target_incident.incident_id,
                 alert_id=db_alert.alert_id,
+                tenant_id=getattr(target_incident, "tenant_id", db_alert_tenant),
                 linked_at=now_utc,
             )
         )
@@ -965,6 +962,7 @@ async def update_incident_status(
             changed_at=now_utc,
             actor=actor,
             reason=reason,
+            tenant_id=getattr(record, "tenant_id", None),
         )
         session.add(history_entry)
         await session.flush()

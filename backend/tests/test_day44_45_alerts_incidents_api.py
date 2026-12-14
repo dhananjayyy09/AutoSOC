@@ -260,6 +260,7 @@ async def _seed_event_and_detection(
         payload_size_bytes=len(raw_body.encode("utf-8")),
         possible_duplicate=False,
         processing_status="accepted",
+        tenant_id=tenant_id,
         received_at=now_dt,
     )
     session.add(raw_row)
@@ -285,6 +286,7 @@ async def _seed_event_and_detection(
         domain=domain,
         command_line=command_line,
         severity=severity,
+        tenant_id=tenant_id,
         event_metadata={"tenant_id": tenant_id} if tenant_id else {},
         normalization_status=NormalizationStatusEnum.NORMALIZED.value,
         normalization_errors=[],
@@ -336,6 +338,7 @@ async def _seed_event_and_detection(
         explanation=explanation,
         explanation_data={"matched_fields": ["process.command_line"]},
         rule_metadata=meta,
+        tenant_id=tenant_id,
         created_at=now_dt,
         updated_at=now_dt,
     )

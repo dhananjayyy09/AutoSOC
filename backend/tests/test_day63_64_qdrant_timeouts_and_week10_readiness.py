@@ -618,10 +618,12 @@ def test_day64_week10_governance_migrations_routes_and_plan_boundaries() -> None
     repo_root = Path(__file__).resolve().parents[2]
     migrations_dir = repo_root / "backend" / "app" / "db" / "migrations"
     sql_files = sorted(p.name for p in migrations_dir.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert sql_files[0].startswith("001_")
-    assert sql_files[-1].startswith("012_")
-    assert not any(f.startswith(("013_", "014_", "015_")) for f in sql_files)
+    phase2_files = [f for f in sql_files if f < "013_"]
+    assert len(phase2_files) == 12
+    assert phase2_files[0].startswith("001_")
+    assert phase2_files[-1].startswith("012_")
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
+    assert not any(f.startswith(("013_", "015_")) for f in sql_files)
     assert len(Base.metadata.tables) == 12
 
     mig = assess_phase3_migration_readiness()

@@ -22,9 +22,11 @@ from app.core.logging import sanitize_log_text
 from app.core.tenant import (
     TenantScope,
     TenantScopeKind,
+    build_column_tenant_filter,
     build_json_tenant_filter,
     extract_metadata_tenant_id,
     get_session_dialect_name,
+    normalize_tenant_id,
 )
 from app.detection.contracts import (
     DETECTION_SORT_TO_COLUMN_NAME,
@@ -163,26 +165,43 @@ async def resolve_detection_evidence_tenants(
     if not records or not _det_dialect_name(session):
         return {rec.detection_id: None for rec in records}
 
+    resolved: Dict[str, Optional[str]] = {}
+    unresolved: List[DetectionRecord] = []
+    for rec in records:
+        col_tid = normalize_tenant_id(getattr(rec, "tenant_id", None), allow_none=True)
+        if col_tid is not None:
+            resolved[rec.detection_id] = col_tid
+        else:
+            unresolved.append(rec)
+
+    if not unresolved:
+        return resolved
+
     all_eids = list(
         dict.fromkeys(
             eid
-            for rec in records
+            for rec in unresolved
             for eid in (rec.evidence_event_ids or [])
             if isinstance(eid, str) and eid
         )
     )
     ev_tenants: Dict[str, Optional[str]] = {}
-    if all_eids:
+    if all_eids and _det_dialect_name(session):
         res = await session.execute(
-            select(NormalizedEvent.event_id, NormalizedEvent.event_metadata).where(
-                NormalizedEvent.event_id.in_(all_eids)
-            )
+            select(
+                NormalizedEvent.event_id,
+                NormalizedEvent.tenant_id,
+                NormalizedEvent.event_metadata,
+            ).where(NormalizedEvent.event_id.in_(all_eids))
         )
-        for ev_id, meta in res.all():
-            ev_tenants[str(ev_id)] = extract_metadata_tenant_id(meta)
+        for ev_id, ev_col_tid, meta in res.all():
+            ev_tenants[str(ev_id)] = (
+                normalize_tenant_id(ev_col_tid, allow_none=True)
+                if ev_col_tid is not None
+                else extract_metadata_tenant_id(meta)
+            )
 
-    resolved: Dict[str, Optional[str]] = {}
-    for rec in records:
+    for rec in unresolved:
         rec_eids = [e for e in (rec.evidence_event_ids or []) if isinstance(e, str) and e]
         distinct = {ev_tenants[e] for e in rec_eids if e in ev_tenants}
         resolved[rec.detection_id] = next(iter(distinct)) if len(distinct) == 1 else None
@@ -196,46 +215,40 @@ async def _detection_matches_scope(
 ) -> bool:
     if tenant_scope is None or tenant_scope.is_global:
         return True
+    col_tid = normalize_tenant_id(getattr(record, "tenant_id", None), allow_none=True)
+    if col_tid is not None:
+        if tenant_scope.kind == TenantScopeKind.TENANT:
+            return col_tid == tenant_scope.tenant_id
+        return False
     if not _det_dialect_name(session):
         return tenant_scope.is_unattributed_only
     ev_ids = [e for e in (record.evidence_event_ids or []) if isinstance(e, str) and e]
     if not ev_ids:
         return tenant_scope.is_unattributed_only
     res = await session.execute(
-        select(NormalizedEvent.event_id, NormalizedEvent.event_metadata).where(
-            NormalizedEvent.event_id.in_(ev_ids)
-        )
+        select(
+            NormalizedEvent.event_id,
+            NormalizedEvent.tenant_id,
+            NormalizedEvent.event_metadata,
+        ).where(NormalizedEvent.event_id.in_(ev_ids))
     )
     rows = res.all()
     if tenant_scope.kind == TenantScopeKind.TENANT:
         if len(rows) != len(set(ev_ids)):
             return False
-        return all(extract_metadata_tenant_id(meta) == tenant_scope.tenant_id for _, meta in rows)
-    return all(extract_metadata_tenant_id(meta) is None for _, meta in rows)
+        return all(
+            (ev_col if ev_col is not None else extract_metadata_tenant_id(meta))
+            == tenant_scope.tenant_id
+            for _, ev_col, meta in rows
+        )
+    return all(
+        (ev_col if ev_col is not None else extract_metadata_tenant_id(meta)) is None
+        for _, ev_col, meta in rows
+    )
 
 
 def _build_pg_detection_tenant_filter(tenant_scope: TenantScope) -> Any:
-    norm_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
-    if tenant_scope.kind == TenantScopeKind.TENANT:
-        return exists(
-            select(NormalizedEvent.id).where(
-                cast(DetectionRecord.evidence_event_ids, JSONB).op("@>")(
-                    func.jsonb_build_array(NormalizedEvent.event_id)
-                ),
-                norm_pred,
-            )
-        )
-    # UNATTRIBUTED: exclude any detection whose evidence belongs to any named tenant
-    tenant_expr = NormalizedEvent.event_metadata["tenant_id"].as_string()
-    return ~exists(
-        select(NormalizedEvent.id).where(
-            cast(DetectionRecord.evidence_event_ids, JSONB).op("@>")(
-                func.jsonb_build_array(NormalizedEvent.event_id)
-            ),
-            tenant_expr.is_not(None),
-            tenant_expr != "",
-        )
-    )
+    return build_column_tenant_filter(DetectionRecord.tenant_id, tenant_scope)
 
 
 async def fetch_candidate_normalized_events(
@@ -258,7 +271,7 @@ async def fetch_candidate_normalized_events(
         NormalizedEvent.event_timestamp.is_not(None),
     ]
     if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
-        tenant_pred = build_json_tenant_filter(NormalizedEvent.event_metadata, tenant_scope)
+        tenant_pred = build_column_tenant_filter(NormalizedEvent.tenant_id, tenant_scope)
         if tenant_pred is not None:
             filters.append(tenant_pred)
     if event_types:
@@ -352,6 +365,9 @@ async def upsert_detection(
             return existing, "updated"
 
         now_utc = datetime.now(timezone.utc)
+        candidate_tenant = normalize_tenant_id(
+            getattr(candidate, "tenant_id", None), allow_none=True
+        )
         record = DetectionRecord(
             detection_id=str(uuid4()),
             dedup_key=candidate.dedup_key,
@@ -370,6 +386,7 @@ async def upsert_detection(
             user_name=candidate.user,
             domain=candidate.domain,
             matched_condition_summary=candidate.matched_condition_summary,
+            tenant_id=candidate_tenant,
             evidence_event_ids=list(candidate.evidence_event_ids),
             evidence_refs=[ref.model_dump() for ref in candidate.evidence_refs],
             created_at=now_utc,
@@ -444,32 +461,12 @@ async def query_detections(
     dialect_name = _det_dialect_name(session)
     filters = _build_detection_filters(params)
     order_clauses = _resolve_detection_sort(params.sort_by, params.sort_order)
-    use_pg_tenant_sql = (
-        dialect_name == "postgresql"
-        and tenant_scope is not None
-        and not tenant_scope.is_global
-    )
-    if use_pg_tenant_sql and tenant_scope is not None:
-        filters.append(_build_pg_detection_tenant_filter(tenant_scope))
+    if dialect_name and tenant_scope is not None and not tenant_scope.is_global:
+        col_pred = build_column_tenant_filter(DetectionRecord.tenant_id, tenant_scope)
+        if col_pred is not None:
+            filters.append(col_pred)
 
     try:
-        if (
-            tenant_scope is not None
-            and not tenant_scope.is_global
-            and not use_pg_tenant_sql
-            and dialect_name
-        ):
-            stmt = select(DetectionRecord).order_by(*order_clauses)
-            if filters:
-                stmt = stmt.where(*filters)
-            candidates = list((await session.scalars(stmt)).all())
-            matched_rows: List[DetectionRecord] = []
-            for rec in candidates:
-                if await _detection_matches_scope(session, rec, tenant_scope):
-                    matched_rows.append(rec)
-            total = len(matched_rows)
-            return matched_rows[params.offset : params.offset + params.limit], total
-
         count_stmt = select(func.count(DetectionRecord.id))
         data_stmt = select(DetectionRecord)
         if filters:
@@ -617,6 +614,7 @@ async def update_detection_status(
             changed_at=now_utc,
             actor=decision.actor_id,
             reason=decision.reason,
+            tenant_id=getattr(record, "tenant_id", None),
         )
         verify_detection_immutability(before_snapshot, record)
         session.add(history_entry)

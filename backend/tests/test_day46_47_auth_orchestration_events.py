@@ -704,6 +704,7 @@ def test_day47_end_to_end_orchestration_fault_isolation_and_fts_live_pg() -> Non
             "010_create_alerts.sql",
             "011_create_incidents.sql",
             "012_add_week7_search_and_fts_indexes.sql",
+            "014_add_sch71_01_native_tenant_id_columns.sql",
         )
     ]
 

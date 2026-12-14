@@ -594,11 +594,14 @@ def test_api_evaluate_dedup_merge_filtering_pagination_and_migration_parity():
     finally:
         isolated_app.dependency_overrides.pop(get_db, None)
 
-    # Confirm 005 + 006 migrations match DetectionRecord columns, indexes & constraints
+    # Confirm 005 + 006 + 014 migrations match DetectionRecord columns, indexes & constraints
     migrations_dir = Path(__file__).resolve().parent.parent / "app" / "db" / "migrations"
     sql_005 = (migrations_dir / "005_create_detections.sql").read_text(encoding="utf-8")
     sql_006 = (migrations_dir / "006_add_detection_lifecycle.sql").read_text(encoding="utf-8")
-    combined_ddl = sql_005 + "\n" + sql_006
+    sql_014 = (migrations_dir / "014_add_sch71_01_native_tenant_id_columns.sql").read_text(
+        encoding="utf-8"
+    )
+    combined_ddl = sql_005 + "\n" + sql_006 + "\n" + sql_014
     for col in DetectionRecord.__table__.columns:
         assert col.name in combined_ddl
     for idx in DetectionRecord.__table__.indexes:

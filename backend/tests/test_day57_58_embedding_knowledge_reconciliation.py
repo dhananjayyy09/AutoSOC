@@ -1087,8 +1087,9 @@ def test_day58_phase3_routers_rbac_openapi_and_governance_readiness_audit() -> N
     # 1. Production app & migration/flag governance invariants strictly preserved
     migrations_dir = Path(__file__).resolve().parents[1] / "app" / "db" / "migrations"
     sql_files = sorted(f.name for f in migrations_dir.glob("*.sql"))
-    assert len(sql_files) == 12
-    assert all(not name.startswith(("013_", "014_")) for name in sql_files)
+    assert len([f for f in sql_files if f < "013_"]) == 12
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
+    assert all(not name.startswith(("013_", "015_")) for name in sql_files)
     assert len(Base.metadata.tables) == 12
 
     main_paths = set(app_main.app.openapi().get("paths", {}).keys())

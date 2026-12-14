@@ -42,6 +42,7 @@ class RawEventEnvelope(Base):
     processing_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="accepted"
     )
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -52,6 +53,13 @@ class RawEventEnvelope(Base):
     __table_args__ = (
         # Supports deterministic descending retrieval of recent envelopes
         Index("idx_raw_event_envelopes_received_at_id", "received_at", "id"),
+        Index("idx_raw_event_envelopes_tenant_raw_hash", "tenant_id", "raw_hash"),
+        Index(
+            "idx_raw_event_envelopes_tenant_received_at_id",
+            "tenant_id",
+            "received_at",
+            "id",
+        ),
     )
 
 
@@ -99,6 +107,7 @@ class NormalizedEvent(Base):
     domain: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     command_line: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     severity: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     # Named `event_metadata` in Python to avoid shadowing SQLAlchemy DeclarativeBase.metadata
     event_metadata: Mapped[Dict[str, Any]] = mapped_column(
@@ -155,6 +164,20 @@ class NormalizedEvent(Base):
             event_metadata,
             postgresql_using="gin",
         ),
+        # Migration 014 SCH-71-01 composite tenant lookup indexes
+        Index("idx_normalized_events_tenant_created_at_id", "tenant_id", "created_at", "id"),
+        Index(
+            "idx_normalized_events_tenant_event_ts_id",
+            "tenant_id",
+            "event_timestamp",
+            "id",
+        ),
+        Index(
+            "idx_normalized_events_tenant_source_ts",
+            "tenant_id",
+            "source_type",
+            "event_timestamp",
+        ),
     )
 
 
@@ -196,6 +219,7 @@ class EventEnrichment(Base):
         _JSONB_VARIANT, nullable=False, default=list
     )
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     enriched_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -216,4 +240,5 @@ class EventEnrichment(Base):
         Index("idx_event_enrichments_status", "enrichment_status"),
         Index("idx_event_enrichments_provider", "provider"),
         Index("idx_event_enrichments_created_at_id", "created_at", "id"),
+        Index("idx_event_enrichments_tenant_created_at_id", "tenant_id", "created_at", "id"),
     )

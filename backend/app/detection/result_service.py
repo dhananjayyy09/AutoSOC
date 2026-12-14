@@ -187,6 +187,7 @@ def detection_result_to_record(
         rule_metadata=copy.deepcopy(stamped_rule_meta),
         raw_score=dumped.get("raw_score"),
         feature_snapshot=copy.deepcopy(dumped.get("feature_snapshot")),
+        tenant_id=norm_tenant,
     )
     validate_detection_result_record_payloads(record)
     return record

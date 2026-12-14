@@ -222,9 +222,11 @@ def test_day63_mounted_security_audit_and_governance_freeze() -> None:
     migrations, zero Phase 4+ libraries, and safe default feature flags.
     """
     sql_files = sorted(p.name for p in (BACKEND_DIR / "app" / "db" / "migrations").glob("*.sql"))
-    assert len(sql_files) == 12
-    assert sql_files[0] == "001_create_raw_event_envelopes.sql"
-    assert sql_files[-1] == "012_add_week7_search_and_fts_indexes.sql"
+    phase2_files = [f for f in sql_files if f < "013_"]
+    assert len(phase2_files) == 12
+    assert phase2_files[0] == "001_create_raw_event_envelopes.sql"
+    assert phase2_files[-1] == "012_add_week7_search_and_fts_indexes.sql"
+    assert sql_files[-1] == "014_add_sch71_01_native_tenant_id_columns.sql"
     assert len(Base.metadata.tables) == 12
 
     default_cfg = Settings(_env_file=None)
@@ -717,6 +719,7 @@ def test_day64_expanded_live_ollama_neural_retrieval_benchmark() -> None:
             KNOWLEDGE_EMBEDDING_TIMEOUT_SECONDS=20.0,
             KNOWLEDGE_CHUNK_SIZE_CHARS=700,
             KNOWLEDGE_CHUNK_OVERLAP_CHARS=80,
+            KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED=False,
         )
         runtime = await probe_ollama_runtime(settings_obj=cfg, timeout_seconds=5.0)
         if runtime.runtime_status != OllamaRuntimeStatusEnum.REACHABLE:

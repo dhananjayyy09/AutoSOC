@@ -176,6 +176,7 @@ async def _seed_raw_norm_and_detection(
         payload_size_bytes=len(raw_body.encode("utf-8")),
         possible_duplicate=False,
         processing_status="accepted",
+        tenant_id=tenant_id,
         received_at=now_dt,
     )
     session.add(raw_row)
@@ -196,6 +197,7 @@ async def _seed_raw_norm_and_detection(
         destination_ip="10.48.9.9",
         destination_port=443,
         severity=severity,
+        tenant_id=tenant_id,
         event_metadata={"tenant_id": tenant_id} if tenant_id else {},
         normalization_status=NormalizationStatusEnum.NORMALIZED.value,
         normalization_errors=[],
@@ -210,6 +212,7 @@ async def _seed_raw_norm_and_detection(
         normalized_event_row_id=norm_row.id,
         source_event_id=ev_id,
         ingestion_id=ing_id,
+        tenant_id=tenant_id,
         source_event_ref={
             "event_id": ev_id,
             "timestamp": ref_timestamp,

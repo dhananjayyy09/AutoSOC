@@ -154,6 +154,93 @@ def _apply_week7_migrations_010_012(sync_conn: Any) -> None:
         sync_conn.execute(text(fts_sql))
 
 
+def _apply_sch71_01_migration_014(sync_conn: Any) -> None:
+    """
+    Idempotently apply Project-Owner-approved Migration 014 (`SCH-71-01`) native
+    `tenant_id` columns, syntax CHECK constraints, composite indexes, and bottom-up
+    backfill across existing Phase 2 PostgreSQL tables without modifying 001-012.
+    """
+    if sync_conn.dialect.name != "postgresql":
+        return
+
+    sync_conn.execute(
+        text(
+            "DO $$ "
+            "DECLARE tbl_name TEXT; con_name TEXT; "
+            "BEGIN "
+            "FOR tbl_name, con_name IN VALUES "
+            "('raw_event_envelopes', 'ck_raw_event_envelopes_tenant_id_format'), "
+            "('normalized_events', 'ck_normalized_events_tenant_id_format'), "
+            "('event_enrichments', 'ck_event_enrichments_tenant_id_format'), "
+            "('detections', 'ck_detections_tenant_id_format'), "
+            "('detection_lifecycle_history', 'ck_dlh_tenant_id_format'), "
+            "('detection_results', 'ck_detection_results_tenant_id_format'), "
+            "('alerts', 'ck_alerts_tenant_id_format'), "
+            "('alert_detection_links', 'ck_adl_tenant_id_format'), "
+            "('alert_lifecycle_history', 'ck_alh_tenant_id_format'), "
+            "('incidents', 'ck_incidents_tenant_id_format'), "
+            "('incident_alerts', 'ck_incident_alerts_tenant_id_format'), "
+            "('incident_lifecycle_history', 'ck_ilh_tenant_id_format') "
+            "LOOP "
+            "EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64) NULL', tbl_name); "
+            "IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = con_name AND conrelid = tbl_name::regclass) THEN "
+            "EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (tenant_id IS NULL OR (tenant_id ~ ''^[a-z0-9][a-z0-9._:-]{1,63}$'' AND tenant_id NOT LIKE ''%%..%%''))', tbl_name, con_name); "
+            "END IF; "
+            "END LOOP; "
+            "UPDATE normalized_events SET tenant_id = metadata->>'tenant_id' "
+            "WHERE tenant_id IS NULL AND metadata ? 'tenant_id' "
+            "AND (metadata->>'tenant_id') ~ '^[a-z0-9][a-z0-9._:-]{1,63}$' "
+            "AND (metadata->>'tenant_id') NOT LIKE '%..%'; "
+            "UPDATE raw_event_envelopes AS r SET tenant_id = sub.resolved_tenant FROM ("
+            "SELECT ne.raw_envelope_id, MIN(ne.tenant_id) AS resolved_tenant FROM normalized_events AS ne "
+            "GROUP BY ne.raw_envelope_id HAVING COUNT(*) > 0 AND COUNT(DISTINCT ne.tenant_id) = 1 "
+            "AND COUNT(*) FILTER (WHERE ne.tenant_id IS NULL) = 0"
+            ") AS sub WHERE r.id = sub.raw_envelope_id AND r.tenant_id IS NULL; "
+            "UPDATE alerts AS a SET tenant_id = a.alert_metadata->>'tenant_id' "
+            "WHERE a.tenant_id IS NULL AND a.alert_metadata ? 'tenant_id' "
+            "AND (a.alert_metadata->>'tenant_id') ~ '^[a-z0-9][a-z0-9._:-]{1,63}$' "
+            "AND (a.alert_metadata->>'tenant_id') NOT LIKE '%..%'; "
+            "UPDATE detection_results AS dr SET tenant_id = ne.tenant_id FROM normalized_events AS ne "
+            "WHERE dr.normalized_event_row_id = ne.id AND dr.tenant_id IS NULL AND ne.tenant_id IS NOT NULL; "
+            "UPDATE event_enrichments AS ee SET tenant_id = ne.tenant_id FROM normalized_events AS ne "
+            "WHERE ee.normalized_event_row_id = ne.id AND ee.tenant_id IS NULL AND ne.tenant_id IS NOT NULL; "
+            "UPDATE detections AS d SET tenant_id = sub.resolved_tenant FROM ("
+            "SELECT det.id AS det_row_id, MIN(ne.tenant_id) AS resolved_tenant FROM detections AS det "
+            "CROSS JOIN LATERAL jsonb_array_elements_text(det.evidence_event_ids) AS ev_id(val) "
+            "LEFT JOIN normalized_events AS ne ON ne.event_id = ev_id.val "
+            "WHERE jsonb_typeof(det.evidence_event_ids) = 'array' AND jsonb_array_length(det.evidence_event_ids) > 0 "
+            "GROUP BY det.id HAVING COUNT(*) > 0 AND COUNT(*) FILTER (WHERE ne.event_id IS NULL) = 0 "
+            "AND COUNT(DISTINCT ne.tenant_id) = 1 AND COUNT(*) FILTER (WHERE ne.tenant_id IS NULL) = 0"
+            ") AS sub WHERE d.id = sub.det_row_id AND d.tenant_id IS NULL; "
+            "UPDATE detection_lifecycle_history AS dlh SET tenant_id = d.tenant_id FROM detections AS d "
+            "WHERE dlh.detection_id = d.detection_id AND dlh.tenant_id IS NULL AND d.tenant_id IS NOT NULL; "
+            "UPDATE alert_detection_links AS adl SET tenant_id = a.tenant_id FROM alerts AS a "
+            "WHERE adl.alert_id = a.alert_id AND adl.tenant_id IS NULL AND a.tenant_id IS NOT NULL; "
+            "UPDATE alert_lifecycle_history AS alh SET tenant_id = a.tenant_id FROM alerts AS a "
+            "WHERE alh.alert_id = a.alert_id AND alh.tenant_id IS NULL AND a.tenant_id IS NOT NULL; "
+            "UPDATE incidents AS inc SET tenant_id = sub.resolved_tenant FROM ("
+            "SELECT i.id AS inc_row_id, MIN(a.tenant_id) AS resolved_tenant FROM incidents AS i "
+            "JOIN alerts AS a ON (a.incident_id = i.incident_id OR EXISTS ("
+            "SELECT 1 FROM incident_alerts AS ia WHERE ia.incident_id = i.incident_id AND ia.alert_id = a.alert_id"
+            ")) GROUP BY i.id HAVING COUNT(*) > 0 AND COUNT(DISTINCT a.tenant_id) = 1 "
+            "AND COUNT(*) FILTER (WHERE a.tenant_id IS NULL) = 0"
+            ") AS sub WHERE inc.id = sub.inc_row_id AND inc.tenant_id IS NULL; "
+            "UPDATE incident_alerts AS ia SET tenant_id = i.tenant_id FROM incidents AS i "
+            "WHERE ia.incident_id = i.incident_id AND ia.tenant_id IS NULL AND i.tenant_id IS NOT NULL; "
+            "UPDATE incident_lifecycle_history AS ilh SET tenant_id = i.tenant_id FROM incidents AS i "
+            "WHERE ilh.incident_id = i.incident_id AND ilh.tenant_id IS NULL AND i.tenant_id IS NOT NULL; "
+            "END $$;"
+        )
+    )
+    for idx_sql in (
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_detections_tenant_dedup_key "
+        "ON detections ((COALESCE(tenant_id, '__unattributed__')), dedup_key)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_alerts_tenant_dedup_hash "
+        "ON alerts ((COALESCE(tenant_id, '__unattributed__')), dedup_hash)",
+    ):
+        sync_conn.execute(text(idx_sql))
+
+
 async def _init_db_schema() -> None:
     # Ensure ORM models are imported and registered before metadata sync
     import app.events.models  # noqa: F401
@@ -166,6 +253,7 @@ async def _init_db_schema() -> None:
         if sync_conn.dialect.name == "postgresql":
             _apply_normalized_events_migration_008(sync_conn)
             _apply_week7_migrations_010_012(sync_conn)
+            _apply_sch71_01_migration_014(sync_conn)
             sync_conn.execute(
                 text(
                     "ALTER TABLE detections "
