@@ -271,3 +271,95 @@ Aligned 1:1 with [`knowledge/contracts.py::KnowledgeChunk`](file:///c:/Users/ALG
    - Strictly additive; zero FK coupling or alterations to Phase 2 tables (`raw_event_envelopes`, `normalized_events`, `event_enrichments`, `detections`, `detection_results`, `alerts`, `incidents`, etc.), leaving Migrations `001`–`012` immutable and slot `013` untouched.
 9. **Rollback Considerations:**
    - Reverse-order `DROP TABLE IF EXISTS` script cleans up only the 6 Phase 3 tables cleanly, with Qdrant collection cleanup executed separately (`knowledge_documents` / `knowledge_document_chunks` deleted in coordination with Qdrant points so Phase 2 operational tables remain wholly unaffected).
+
+---
+
+## `SCH-71-01` — Native SQL `tenant_id` Column Enforcement Proposal (`Proposed Migration 014+ — Awaiting Project Owner Approval`)
+
+> **Governance & Approval Status (`Day 75–77 Design Proposal — NOT EXECUTED`):**
+> - **Status:** **PROPOSAL ONLY — AWAITING FORMAL PROJECT OWNER APPROVAL.** Zero `.sql` files have been created for Migration `013` or `014+`, zero SQLAlchemy ORM models (`models.py`) have been modified prematurely, and zero SQL DDL has been executed.
+> - **Migration Slot Ordering:** Migrations `001`–`012` remain immutable. Slot `013` remains reserved for Phase 2 Project-Owner **Decision `#6`** (`users` & `audit_logs`). Native SQL `tenant_id` enforcement across the `12` Phase 2 pipeline tables is scoped for **`Migration 014+`** (either paired alongside or ordered cleanly after Phase 3 TI/Knowledge DDL upon Project Owner sign-off).
+> - **Current Runtime Posture:** Existing runtime tenant isolation uses [`backend/app/core/tenant.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py) server-derived scoping backed by JSONB metadata (`normalized_events.metadata`, `event_enrichments.provenance`, `detection_results.{source_event_ref,explanation_data,rule_metadata}`, `alerts.alert_metadata`) and tenant-salted keys (`detections.dedup_key`, `alerts.dedup_hash`, `incidents.grouping_key`). That metadata behavior remains unchanged until this proposal is approved and rolled out.
+
+### 1. Candidate Columns, SQL Types, Nullability & Syntax Constraints
+
+Every table receives an idempotent nullable column aligned strictly with [`tenant.py::_TENANT_ID_RE`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py#L29):
+
+```sql
+tenant_id VARCHAR(64) NULL
+CHECK (tenant_id IS NULL OR tenant_id ~ '^[a-z0-9][a-z0-9._:-]{1,63}$')
+```
+
+- **Why initially `NULL` rather than `NOT NULL`:** Historical Phase 2 telemetry ingested prior to Day 73 (as well as global/unattributed fixtures or unmapped sensors) carries no server-verified tenant claim. Making `tenant_id` `NOT NULL` at initial DDL time would either block migration on legacy rows or force fabrication of a synthetic tenant (violating fail-closed attribution invariants). Optional `NOT NULL` promotion is deferred to Stage 4 pending a separate retention/backfill decision.
+
+| Target Table | Migration Origin | Column & Nullability | Primary Attribution Source (Server-Trusted Only) |
+|---|---|---|---|
+| `raw_event_envelopes` | `001` | `tenant_id VARCHAR(64) NULL` | Authenticated ingest principal `tenant_id`, or `KAFKA_SENSOR_TENANT_MAP_JSON[sensor_id]` for Kafka runtime ingestion (never HTTP `X-Tenant-Id` or body claims) |
+| `normalized_events` | `002`/`008` | `tenant_id VARCHAR(64) NULL` | Inherited strictly from owning `raw_event_envelopes.tenant_id` (`metadata->>'tenant_id'` on transition) |
+| `event_enrichments` | `004` | `tenant_id VARCHAR(64) NULL` | Inherited strictly from `normalized_events.tenant_id` (`provenance->>'tenant_id'` fallback during transition) |
+| `detections` | `005`/`006`/`007` | `tenant_id VARCHAR(64) NULL` | Uniform validated `tenant_id` shared across all `evidence_event_ids` in `normalized_events` (`NULL` if all unattributed; mixed-tenant sets remain rejected) |
+| `detection_lifecycle_history` | `006`/`007` | `tenant_id VARCHAR(64) NULL` | Denormalized from parent `detections.tenant_id` for direct tenant-scoped audit filtering |
+| `detection_results` | `009` | `tenant_id VARCHAR(64) NULL` | Inherited strictly from linked `normalized_events.tenant_id` (`source_event_ref` / `explanation_data` / `rule_metadata` JSONB parity) |
+| `alerts` | `010` | `tenant_id VARCHAR(64) NULL` | Inherited from `detection_results.tenant_id` (`alert_metadata->>'tenant_id'` parity) |
+| `alert_detection_links` | `010` | `tenant_id VARCHAR(64) NULL` | Must match both parent `alerts.tenant_id` and `detection_results.tenant_id` |
+| `alert_lifecycle_history` | `010` | `tenant_id VARCHAR(64) NULL` | Denormalized from parent `alerts.tenant_id` |
+| `incidents` | `011` | `tenant_id VARCHAR(64) NULL` | Derived unanimously from constituent `incident_alerts -> alerts.tenant_id` (plus `grouping_key` tenant prefix validation) |
+| `incident_alerts` | `011` | `tenant_id VARCHAR(64) NULL` | Must match both parent `incidents.tenant_id` and child `alerts.tenant_id` |
+| `incident_lifecycle_history` | `011` | `tenant_id VARCHAR(64) NULL` | Denormalized from parent `incidents.tenant_id` |
+
+### 2. Authoritative Backfill Strategy (Existing Records)
+
+Backfill executes strictly bottom-up in dependency order inside bounded transactional batches without inventing synthetic tenants (`'default'` is NEVER injected automatically unless actually stored as an explicit server-stamped value):
+
+1. **`normalized_events`:** `UPDATE normalized_events SET tenant_id = metadata->>'tenant_id' WHERE tenant_id IS NULL AND metadata ? 'tenant_id' AND metadata->>'tenant_id' ~ '^[a-z0-9][a-z0-9._:-]{1,63}$';`
+2. **`raw_event_envelopes`:** Derive from `normalized_events.tenant_id` joined via `ingestion_id`; leave pre-Day-73 unattributed envelopes as `NULL`.
+3. **`event_enrichments`:** `COALESCE(provenance->>'tenant_id', ne.tenant_id)` joined via `normalized_event_row_id = ne.id`.
+4. **`detections`:** Inspect distinct `ne.tenant_id` across JSONB `evidence_event_ids`: populate when unanimous non-null tenant exists; log and quarantine any mixed-tenant anomaly before read cutover; propagate `detections.tenant_id` into `detection_lifecycle_history`.
+5. **`detection_results`:** Join `normalized_events ne ON dr.normalized_event_row_id = ne.id` (cross-checked against `source_event_ref->>'tenant_id'`, `explanation_data->>'tenant_id'`, and `rule_metadata->>'tenant_id'`).
+6. **`alerts`, `alert_detection_links`, `alert_lifecycle_history`:** `COALESCE(alert_metadata->>'tenant_id', dr.tenant_id)` via `latest_detection_result_id` / `alert_detection_links`; propagate `alerts.tenant_id` to link/history tables.
+7. **`incidents`, `incident_alerts`, `incident_lifecycle_history`:** Aggregate distinct `a.tenant_id` via `incident_alerts -> alerts`; stamp when count of non-null distinct tenants `<= 1` (quarantine anomalies if `> 1` or mixed null/non-null); propagate `incidents.tenant_id` to `incident_alerts` and `incident_lifecycle_history`.
+
+### 3. Indexes, Query Patterns & Unique-Constraint Changes
+
+Replaces full-table scans over JSONB extraction (`metadata->>'tenant_id'`) with selective composite B-tree and partial indexes matching existing descending `ORDER BY ..., id` pagination and window queries:
+
+- **Lookup & Timeline Indexes (Candidate DDL Preview — Not Executed):**
+  - `raw_event_envelopes`: `(tenant_id, raw_hash)`, `(tenant_id, received_at DESC, id DESC)`
+  - `normalized_events`: `(tenant_id, created_at DESC, id DESC)`, `(tenant_id, event_timestamp DESC, id DESC)`, `(tenant_id, source_type, event_timestamp)`
+  - `event_enrichments`: `(tenant_id, created_at DESC, id DESC)`
+  - `detections`: `(tenant_id, created_at DESC, id DESC)`, `(tenant_id, rule_id, status)`
+  - `detection_results`: `(tenant_id, created_at DESC, id DESC)`, `(tenant_id, detector_id, detector_type)`
+  - `alerts`: `(tenant_id, status, severity, created_at DESC, id DESC)`, `(tenant_id, LOWER(host))`, `(tenant_id, last_seen DESC, id DESC)`
+  - `incidents`: `(tenant_id, status, severity, last_seen DESC, id DESC)`, partial active-cluster replacement `idx_incidents_tenant_active_cluster ON incidents (tenant_id, LOWER(primary_host), rule_family, last_seen) WHERE status IN ('new', 'investigating')`
+  - Relationship & history tables (`detection_lifecycle_history`, `alert_detection_links`, `alert_lifecycle_history`, `incident_alerts`, `incident_lifecycle_history`): composite `(tenant_id, <parent_uuid>, ...)` indexes
+- **Unique Constraints & Tenant-Scoped Deduplication:**
+  - `alerts`: Replace single-column `uq_alerts_dedup_hash UNIQUE (dedup_hash)` (Migration `010`) with canonical tenant-scoped unique index `uq_alerts_tenant_dedup_hash ON alerts (COALESCE(tenant_id, '__unattributed__'), dedup_hash)` so cross-tenant alerts never collide even if un-salted hashes occur, while still preventing duplicates within any tenant or unattributed scope.
+  - `detections`: Replace `uq_detections_dedup_key UNIQUE (dedup_key)` (Migration `005`) with `uq_detections_tenant_dedup_key ON detections (COALESCE(tenant_id, '__unattributed__'), dedup_key)` while keeping runtime `tenant:<id>:` dedup key scoping intact.
+  - `detection_results`: Retain `uq_detection_results_event_detector (source_event_id, detector_type, detector_id, detector_version)` because `source_event_id` uniquely belongs to one `NormalizedEvent` (and therefore at most one tenant).
+  - `alert_detection_links` / `incident_alerts`: Retain `UNIQUE (detection_result_id)` and `UNIQUE (alert_id)` (1:1 cardinality preserved).
+
+### 4. Foreign-Key & Cross-Table Tenant Integrity
+
+- **Preserved Deletion Semantics:** All existing `ON DELETE RESTRICT` foreign keys across `001`–`011` remain unchanged.
+- **Same-Tenant Edge Guard:** Upon full SQL cutover (Stage 3), service writes and optional PostgreSQL trigger/check guards validate `child.tenant_id IS NOT DISTINCT FROM parent.tenant_id` across:
+  - `normalized_events -> raw_event_envelopes`
+  - `event_enrichments -> normalized_events`
+  - `detection_results -> normalized_events`
+  - `alert_detection_links -> (alerts, detection_results, normalized_events)`
+  - `incident_alerts -> (incidents, alerts)`
+  - Lifecycle history tables -> parent entity (`detections`, `alerts`, `incidents`)
+
+### 5. Phased Deployment, Verification & Rollback Plan
+
+1. **Stage 1 — Additive Schema + Dual-Write (Zero Downtime):** Add nullable `tenant_id` columns, regex `CHECK` constraints, and composite indexes idempotently (`ADD COLUMN IF NOT EXISTS` / `CREATE INDEX CONCURRENTLY` or migration-window lock); update ORM models and repositories to dual-write SQL `tenant_id` *and* existing metadata keys.
+2. **Stage 2 — Idempotent Backfill & Consistency Audit:** Execute bottom-up backfill SQL, verify `0` cross-tenant link mismatches via read-only `JOIN` audit, and switch `detections.dedup_key` / `alerts.dedup_hash` uniqueness to `(COALESCE(tenant_id, '__unattributed__'), ...)`.
+3. **Stage 3 — Read Cutover:** Update [`backend/app/core/tenant.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/core/tenant.py) and repositories (`events`, `detection`, `alerts`, `incidents`, `stats`) to filter indexed SQL `tenant_id` columns directly rather than JSONB `->>` operators; retain `test_day71_74_*` cross-tenant tests + add migration upgrade tests against live PostgreSQL.
+4. **Stage 4 — Optional Legacy Retention Lock (Separate Decision):** Evaluate `NOT NULL` tightening only after Project Owner approves archival or synthetic assignment policy for `tenant_id IS NULL` Phase 2 rows.
+- **Rollback Procedure (`Stage 1/2` Reverse-Order DDL Preview — Not Executed):**
+  - Drop added `(tenant_id, ...)` indexes and `ck_*_tenant_id_format` constraints, restore original unique indexes only if pre-check confirms zero conflicting cross-tenant rows exist on legacy un-prefixed `dedup_hash`/`dedup_key` (`SELECT COUNT(*) ... HAVING COUNT(*) > 1` safety gate!), and run `ALTER TABLE ... DROP COLUMN IF EXISTS tenant_id` in reverse dependency order (`incident_lifecycle_history`, `incident_alerts`, `incidents`, `alert_lifecycle_history`, `alert_detection_links`, `alerts`, `detection_results`, `detection_lifecycle_history`, `detections`, `event_enrichments`, `normalized_events`, `raw_event_envelopes`).
+
+### 6. Unattributed Historical Record Risks
+
+1. **Visibility Isolation Risk:** Pre-Day-73 records with `tenant_id IS NULL` are intentionally invisible to named-tenant `ANALYST`/`READ_ONLY` callers (`TenantScopeKind.TENANT`) and visible only to authorized `ADMIN`/`SERVICE` `GLOBAL` or `UNATTRIBUTED` audit scopes. Do not auto-assign unattributed rows to a specific tenant without verified audit provenance.
+2. **Mixed-Tenant Historical Clusters:** Legacy detections or incidents seeded before Day 73 on shared hostnames (`localhost`, `shared-bastion`) could span events lacking tenant boundaries. Backfill scripts must **halt and flag** mixed-tenant joins rather than overwriting one tenant's records into another's ownership.
+3. **Rollback Lock-In Once Active:** Once two tenants create alerts sharing the same `(detector_id, host, dedup_window)` with identical raw timestamps (before tenant-salting) or distinct `dedup_hash`, dropping the tenant-scoped unique constraint cannot blindly revert without archiving or preserving tenant-salted hashes.
