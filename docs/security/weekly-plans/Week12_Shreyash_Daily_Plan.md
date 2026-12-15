@@ -48,7 +48,7 @@
 
 ---
 
-### Day 79 — AI Provider Status UI `[PLANNED]`
+### Day 79 — AI Provider Status UI `[COMPLETED]`
 - **Tag:** `PROPOSED`
 - **Objective:** Build the Phase 4 AI Foundation Provider Status card consuming `GET /api/v1/llm/status` via `fetchLlmProviderStatus`, displaying only backend-confirmed telemetry with bounded manual refresh (`0` aggressive polling timers).
 - **Relevant Files:**
@@ -118,4 +118,13 @@
   - `npm run lint`: Exit `0` (`STATIC`)
   - `npx jest src/__tests__/day78-llm-foundation-contracts.test.ts src/__tests__/ai-provider-status.test.tsx --runInBand --no-cache`: `2/2` suites, `20/20` tests passed (`11.168 s`, `MOCKED`)
 - **API Contract Status:** `GET /api/v1/llm/status` and `POST /api/v1/knowledge/retrieve` mounted (`develop @ 31d8981`); `POST /api/v1/llm/generate-structured` and `POST /api/v1/llm/context` marked `@provisional` (pending DJ HTTP route mounting; HTTP `404`/`501` handled honestly).
+- **Commit / Push Verification:** `33ac482` pushed cleanly to `origin/feature/shreyash/day78-81`.
 - **Blockers / Carry-Forward:** Proceeding cleanly to Day 79 AI Provider Status UI (`LlmFoundationStatusPanel`).
+
+### Day 79 Completion Record (`[COMPLETED]`)
+- **Completed Tasks:** Implemented [`LlmFoundationStatusPanel`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-foundation-status-panel.tsx) consuming `GET /api/v1/llm/status` (`fetchLlmProviderStatus`), displaying `enabled`, `configured`, `provider`, `model`, credential-stripped `base_url`, `supports_structured_output`, `supports_json_mode`, `model_supports_completion`, `inference_verified`, `runtime_context_tokens`/`declared_context_tokens`, `model_metadata`, embedding-only warnings, bounded manual refresh (zero background polling), logout/tenant-switch state reset, and complete failure states (`401`/`403`, `404`/`501`, `503`, `timeout`, `invalid_response`, `500`), plus [`day79-llm-provider-status-ui.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day79-llm-provider-status-ui.test.tsx).
+- **Commands & Results (`STATIC` + `MOCKED`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`STATIC`, zero warnings including React 19 hooks rules)
+  - `npx jest src/__tests__/day79-llm-provider-status-ui.test.tsx src/__tests__/day78-llm-foundation-contracts.test.ts src/__tests__/ai-provider-status.test.tsx --runInBand --no-cache`: `3/3` suites, `23/23` tests passed (`6.005 s`, `MOCKED`)
+- **Blockers / Carry-Forward:** Proceeding cleanly to Day 80 structured-output test bench & read-only RAG context panels.
