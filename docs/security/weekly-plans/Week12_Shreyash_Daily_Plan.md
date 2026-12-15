@@ -1,0 +1,121 @@
+# AutoSOC — Week 12 Shreyash Weekly & Daily Implementation Plan (Phase 4: AI & LLM Foundation)
+
+- **Document Classification:** `PROPOSED` Phase 4 Week 12 Frontend Plan aligned with the `ORIGINAL` 36-Week / 11-Phase AutoSOC Roadmap (`Phase 4: Weeks 12–16`)
+- **Owner:** Shreyash *(Frontend Engineering, SOC Dashboard, Next.js Architecture, API Integration & Browser QA)*
+- **Roadmap Window:** Week 12 (`Days 78–84`) | Active Execution Window: **Days 78–81** | Planned Subsequent Window (Advisory Only): **Days 82–84**
+- **Verified Feature Branch:** `feature/shreyash/day78-81` (branched cleanly from `develop` / `origin/develop` @ `31d89818ee180970738b98deda4806be951db47e`)
+- **Prior Week Plan (Untouched):** [`Week11_Shreyash_Daily_Plan.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/weekly-plans/Week11_Shreyash_Daily_Plan.md)
+- **Coordinated Upstream Backend/Security Context:**
+  - `develop @ 31d8981`: Exposes `44` OpenAPI paths (`GET /api/v1/llm/status` mounted in `backend/app/api/v1/endpoints/llm.py`; `POST /api/v1/knowledge/retrieve` mounted; Phase 3 Closeout accepted).
+  - Coordinated `origin/feature/dj/day78-81` (`a682edb`): Defines backend Phase 4 schemas (`LLMProviderStatusResponse`, `LLMModelMetadata`, `LLMProviderCapabilities`, `LLMGenerationRequest`, `LLMSecurityAnalysisOutput`, `StructuredGenerationResult`, `LLMRagContextRequest`, `LLMRagContextChunk`, `LLMRagContextBundle`). HTTP `POST` structured-output/LLM-context endpoints remain unmounted (`@provisional` / HTTP `404` on current server).
+  - Coordinated `origin/feature/pranjal/day78-81` (`739bd65`): Threat model & deterministic RAG grounding evaluation (`claim_origin="llm_advisory"`, untrusted delimiter protections, zero auto-execution/SOAR controls).
+
+---
+
+## 1. Security, Architecture & Scope Constraints (`Days 78–84`)
+
+- **Strict In-Scope Phase 4 Work (`Days 78–81`):** Provider operational readiness UI (`GET /api/v1/llm/status`), strict TypeScript DTOs & validators matching DJ's agreed schemas, controlled `@provisional` structured-output verification UI (honestly reporting HTTP `404`/`501` unmounted status without inventing responses), and read-only RAG evidence presentation (`POST /api/v1/knowledge/retrieve` + `LLMRagContextBundle` mapping) kept visually distinct from model output.
+- **Explicit Exclusions (`Days 78–81`):** Zero multi-agent dashboards, agent traces, agent-to-agent messaging, autonomous triage/investigation, SHAP explainability charts, Neo4j graph views, SOAR execution buttons, OpenAI client calls, or Phase 5+ work.
+- **Authentication & Tenant Isolation:** Attach JWT Bearer purely via existing `ApiClient` (`in-memory` token lifecycle); zero client-controlled `X-Tenant-Id`/`X-Role`/`X-User` headers; purge AI provider state, RAG context chunks, selected evidence refs, and structured request/response state immediately on logout or in-place `user_id`/`tenant_id` switches.
+
+---
+
+## 2. Week 12 Day-by-Day Plan (`Days 78–84`)
+
+### Day 78 — Frontend Architecture & AI Contract Reconciliation `[COMPLETED]`
+- **Tag:** `PROPOSED` within `ORIGINAL` Phase 4 kickoff
+- **Objective:** Inspect existing frontend auth/API/UI architecture, preserve Day 12 `AiProviderStatus` compatibility (`ai-provider-status.test.tsx`), reconcile DJ's Day 78–81 `LLMProviderStatusResponse`, `LLMSecurityAnalysisRequest/Output`, `StructuredGenerationResult`, and `LLMRagContextBundle` contracts in TypeScript + API normalizers, and cover all normalizers & fail-closed validators with Jest tests.
+- **Relevant Files (Determined via Inspection):**
+  - `frontend/src/types/index.ts`
+  - `frontend/src/lib/api.ts`
+  - `frontend/src/features/auth/auth-context.tsx`
+  - `frontend/src/features/auth/protected-route-guard.tsx`
+  - `frontend/src/features/system/index.ts`
+  - `frontend/src/__tests__/day78-llm-foundation-contracts.test.ts` *(new)*
+- **Backend API Dependencies & Coordination (DJ):**
+  - Mounted: `GET /api/v1/llm/status` (`AI_PROVIDER_STATUS_ENDPOINT`) + `POST /api/v1/knowledge/retrieve` (`KNOWLEDGE_RETRIEVE_ENDPOINT`).
+  - Agreed Python DTOs (`@provisional` HTTP routes pending DJ mount): `LLM_STRUCTURED_GENERATE_ENDPOINT = "/api/v1/llm/generate-structured"`, `LLM_RAG_CONTEXT_ENDPOINT = "/api/v1/llm/context"`.
+- **Commands:**
+  ```powershell
+  Get-ChildItem frontend/src -Recurse -File
+  cd frontend; npx tsc --noEmit; npm run lint; npx jest src/__tests__/day78-llm-foundation-contracts.test.ts src/__tests__/ai-provider-status.test.tsx --runInBand --no-cache
+  ```
+- **Expected Deliverables:** Reconciled TypeScript contracts & safe normalizers/validators; passing contract unit suite; updated Day 78 status below.
+- **Acceptance Criteria:** Zero invented backend endpoints; existing `AiProviderStatus` tests pass unchanged; forbidden keys (`raw_payload`, `api_key`, `password`, etc.) and unsafe URLs/control chars rejected fail-closed.
+- **Risks & Blockers:** `POST` LLM endpoints return HTTP `404` until DJ mounts routes in backend router; mitigate with `@provisional` explicit `404`/`501` -> `{ supported: false }` handling.
+- **End-of-Day Git Procedure:** `git commit -m "feat: complete AutoSOC Day 78 AI frontend contracts"` & `git push -u origin feature/shreyash/day78-81`.
+- **Carry-Forward Target:** Provider status UI wiring (`Day 79`).
+
+---
+
+### Day 79 — AI Provider Status UI `[PLANNED]`
+- **Tag:** `PROPOSED`
+- **Objective:** Build the Phase 4 AI Foundation Provider Status card consuming `GET /api/v1/llm/status` via `fetchLlmProviderStatus`, displaying only backend-confirmed telemetry with bounded manual refresh (`0` aggressive polling timers).
+- **Relevant Files:**
+  - `frontend/src/features/ai-foundation/llm-foundation-status-panel.tsx` *(new)*
+  - `frontend/src/features/ai-foundation/index.ts` *(new)*
+  - `frontend/src/__tests__/day79-llm-provider-status-ui.test.tsx` *(new)*
+- **UI States Covered:** `loading`, `ready`, `disabled`, `unconfigured`, `unavailable` (incl. `503`), `timeout`, `invalid_response` (malformed JSON), `unauthorized` (`401`/`403`), `unmounted` (`404`/`501`), `error` (`500`). Displays `enabled`, `configured`, `provider`, `model`, `base_url` (secret-redacted), `provider_available`, `model_available`, `model_supports_completion`, `inference_verified`, `declared_context_tokens` / `runtime_context_tokens`, `model_metadata` (`is_embedding_only` safeguard), `capabilities.supports_structured_output` / JSON mode, `checked_at`, and sanitized `error`.
+- **Security & Accessibility Checks:** Clears snapshot/error cleanly on logout or `user_id`/`tenant_id` transition (`useAuth()`); `role="status"` / `role="alert"`, disabled refresh button while loading, accessible button labels.
+- **Commands:**
+  ```powershell
+  cd frontend; npx tsc --noEmit; npm run lint; npx jest src/__tests__/day79-llm-provider-status-ui.test.tsx --runInBand --no-cache
+  ```
+- **End-of-Day Git Procedure:** `git commit -m "feat: complete AutoSOC Day 79 provider status UI"` & `git push origin feature/shreyash/day78-81`.
+
+---
+
+### Day 80 — Structured-Output Verification & Read-Only RAG Context Presentation `[PLANNED]`
+- **Tag:** `PROPOSED`
+- **Objective:** Build the controlled structured-output test form (`LlmStructuredOutputPanel`) and read-only retrieval-grounded context presenter (`RagContextPanel`) keeping untrusted retrieval context visually and structurally distinct from untrusted advisory LLM output.
+- **Relevant Files:**
+  - `frontend/src/features/ai-foundation/rag-context-panel.tsx` *(new)*
+  - `frontend/src/features/ai-foundation/llm-structured-output-panel.tsx` *(new)*
+  - `frontend/src/features/ai-foundation/ai-foundation-dashboard.tsx` *(new)*
+  - `frontend/src/features/ai-foundation/index.ts`
+  - `frontend/src/__tests__/day80-structured-output-rag-ui.test.tsx` *(new)*
+- **UI & Security Requirements:**
+  - **RAG Context Panel:** Consumes `queryKnowledgeRetrieveProvisional` (`POST /api/v1/knowledge/retrieve`) + maps through `LLMRagContextBundle` (`evidence_ref_id`, `title`, `document_id`, `chunk_id`, `score` if present, tenant scope badge, retrieval status, excerpt rendered verbatim in inert `<pre>`/`<p>`, copyable citation ref, explicit `UNTRUSTED RETRIEVED CONTEXT` demarcation).
+  - **Structured Output Panel:** Validated task/prompt/`max_tokens`/`temperature`/`allowed_evidence_refs` inputs; explicit `@provisional` `404`/`501` unmounted state (`Endpoint Pending Backend Activation`); strict JSON & schema validation errors (`MISSING_REQUIRED_FIELD`, `UNEXPECTED_FIELDS`, `SCHEMA_VALIDATION_FAILED`, `INVALID_JSON`, `RESPONSE_TOO_LARGE`, `SEMANTIC_VALIDATION_FAILED`); copyable metadata; explicit `llm_advisory` badge; zero command/SQL execution controls.
+- **Commands:**
+  ```powershell
+  cd frontend; npx tsc --noEmit; npm run lint; npx jest src/__tests__/day80-structured-output-rag-ui.test.tsx --runInBand --no-cache
+  ```
+- **End-of-Day Git Procedure:** `git commit -m "feat: complete AutoSOC Day 80 structured output UI"` & `git push origin feature/shreyash/day78-81`.
+
+---
+
+### Day 81 — Tenant Lifecycle, Route Integration, Responsive/A11y Regression & Final Report `[PLANNED]`
+- **Tag:** `PROPOSED`
+- **Objective:** Mount the protected `/ai-foundation` route in dashboard navigation, verify logout and in-place tenant-switch cleanup across all Phase 4 panels, complete keyboard/ARIA/mobile checks, run full Jest/TSC/lint/Next build + live/simulated Edge CDP verification, and publish `Day78-81_Shreyash_Implementation_Report.md`.
+- **Relevant Files:**
+  - `frontend/src/app/(dashboard)/ai-foundation/page.tsx` *(new)*
+  - `frontend/src/components/layout/sidebar.tsx`
+  - `frontend/src/__tests__/day81-ai-tenant-lifecycle-a11y.test.tsx` *(new)*
+  - `docs/security/integration/Day78-81_Shreyash_Implementation_Report.md` *(new)*
+  - `docs/security/weekly-plans/Week12_Shreyash_Daily_Plan.md`
+- **Commands:**
+  ```powershell
+  cd frontend; npx tsc --noEmit; npm run lint; npx jest --runInBand --no-cache; npm run build
+  ```
+- **End-of-Day Git Procedure:** `git commit -m "feat: complete AutoSOC Day 81 AI frontend regression"` & `git push origin feature/shreyash/day78-81`.
+
+---
+
+### Days 82–84 — Planned Advisory Week 12 Remainder *(DO NOT IMPLEMENT NOW — ADVISORY ONLY)*
+- **Day 82 (`PROPOSED`):** Wire live HTTP structured-generation & grounded RAG-context submission once DJ mounts and approves `POST /api/v1/llm/*` routes behind analyst/senior_analyst RBAC and server-derived `tenant_id`.
+- **Day 83 (`PROPOSED`):** Build side-by-side advisory triage preview card within alert/incident read-only inspection drawers, displaying verified MITRE ATT&CK links (`MitreAttackKnowledgeBase`-backed only) and evidence citation highlighters (`evidence_refs` -> source chunk popover).
+- **Day 84 (`PROPOSED`):** Week 12 central integration QA alongside DJ's mounted LLM endpoints and Pranjal's adversarial security evaluation suite, full live Ollama + Qdrant + PostgreSQL browser E2E, and Week 12 closeout sign-off.
+
+---
+
+## 3. Daily Completion Records *(Updated At End of Each Implementation Day)*
+
+### Day 78 Completion Record (`[COMPLETED]`)
+- **Completed Tasks:** Inspected frontend auth/API/UI architecture (`ProtectedRouteGuard`, `AuthProvider`, `ApiClient`, `AiProviderStatus`), reconciled DJ's `LLMProviderStatusResponse`, `LLMSecurityAnalysisRequest/Output`, `StructuredGenerationResult`, and `LLMRagContextBundle` contracts into `frontend/src/types/index.ts` and `frontend/src/lib/api.ts` (`fetchLlmProviderStatus`, `submitLlmStructuredGenerationProvisional`, `buildLlmRagContextBundleFromRetrieval`), preserved existing Day 12 `AiProviderStatus` compatibility, and added [`day78-llm-foundation-contracts.test.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day78-llm-foundation-contracts.test.ts).
+- **Commands & Results (`STATIC` + `MOCKED`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`STATIC`)
+  - `npx jest src/__tests__/day78-llm-foundation-contracts.test.ts src/__tests__/ai-provider-status.test.tsx --runInBand --no-cache`: `2/2` suites, `20/20` tests passed (`11.168 s`, `MOCKED`)
+- **API Contract Status:** `GET /api/v1/llm/status` and `POST /api/v1/knowledge/retrieve` mounted (`develop @ 31d8981`); `POST /api/v1/llm/generate-structured` and `POST /api/v1/llm/context` marked `@provisional` (pending DJ HTTP route mounting; HTTP `404`/`501` handled honestly).
+- **Blockers / Carry-Forward:** Proceeding cleanly to Day 79 AI Provider Status UI (`LlmFoundationStatusPanel`).

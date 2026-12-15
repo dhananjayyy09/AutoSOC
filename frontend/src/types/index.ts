@@ -2520,3 +2520,208 @@ export interface KnowledgeDocumentDetailResult {
   supported: boolean;
   document: KnowledgeDocumentRecord | null;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4 — AI & LLM Foundation Contracts (Week 12, Days 78–81)
+// Aligned with backend/app/llm/{schemas.py,contracts.py,structured_output.py,rag_boundary.py}
+// ---------------------------------------------------------------------------
+
+/** Sanitized error metadata returned by local LLM runtime services. */
+export interface LlmErrorInfo {
+  category: string;
+  message: string;
+  retryable: boolean;
+}
+
+/** Sanitized local model capability and context metadata returned by backend inspection. */
+export interface LlmModelMetadata {
+  model_name: string;
+  family: string | null;
+  format: string | null;
+  parameter_size: string | null;
+  quantization_level: string | null;
+  context_length: number | null;
+  embedding_length: number | null;
+  capabilities: string[];
+  supports_completion: boolean | null;
+  is_embedding_only: boolean;
+}
+
+/** Declared capabilities supported by the configured backend LLM adapter. */
+export interface LlmProviderCapabilities {
+  supports_chat: boolean;
+  supports_json_mode: boolean;
+  supports_structured_output: boolean;
+  supports_streaming: boolean;
+  supports_system_messages: boolean;
+  supported_response_formats: string[];
+  max_context_tokens: number | null;
+}
+
+/** Full Phase 4 Day 78–81 provider operational readiness snapshot (`GET /api/v1/llm/status`). */
+export interface LlmProviderStatusSnapshot {
+  enabled: boolean;
+  configured: boolean;
+  provider: string;
+  model: string | null;
+  base_url: string | null;
+  status: AiProviderOperationalState;
+  available: boolean;
+  provider_available: boolean | null;
+  model_available: boolean | null;
+  model_supports_completion: boolean | null;
+  inference_verified: boolean | null;
+  runtime_context_tokens: number | null;
+  declared_context_tokens: number | null;
+  model_metadata: LlmModelMetadata | null;
+  timeout_seconds: number | null;
+  max_tokens: number | null;
+  temperature: number | null;
+  capabilities: LlmProviderCapabilities | null;
+  error: LlmErrorInfo | null;
+  checked_at: string | null;
+}
+
+/** Envelope separating unsupported endpoints (`404`/`501`) from structured provider snapshots. */
+export interface LlmProviderStatusFetchResult {
+  supported: boolean;
+  httpStatus: number;
+  data?: LlmProviderStatusSnapshot;
+}
+
+/** Explicit bounded analysis task allowed on structured LLM foundation requests. */
+export type LlmAnalysisTask =
+  | "event_summary"
+  | "triage_explanation"
+  | "threat_intel_synthesis";
+
+/** Advisory assessment categories produced by untrusted LLM structured outputs. */
+export type LlmAssessment =
+  | "benign_context"
+  | "suspicious_activity"
+  | "uncertain";
+
+/** Structured output validation outcomes from `backend/app/llm/structured_output.py`. */
+export type LlmStructuredOutputStatus =
+  | "valid"
+  | "valid_uncertain"
+  | "rejected"
+  | "disabled"
+  | "unconfigured"
+  | "unavailable"
+  | "timeout"
+  | "invalid_json"
+  | "missing_required_field"
+  | "unexpected_fields"
+  | "schema_validation_failed"
+  | "semantic_validation_failed"
+  | "response_too_large"
+  | "unsupported_capability"
+  | "provider_error";
+
+/** ATT&CK technique reference emitted in advisory output tied to evidence refs. */
+export interface LlmMitreReference {
+  technique_id: string;
+  technique_name: string;
+  supporting_evidence_refs: string[];
+}
+
+/** Strict structured output schema matching `LLMSecurityAnalysisOutput`. */
+export interface LlmSecurityAnalysisOutput {
+  schema_version: string;
+  claim_origin: "llm_advisory";
+  assessment: LlmAssessment;
+  insufficient_evidence: boolean;
+  summary: string;
+  evidence_refs: string[];
+  confidence: number | null;
+  mitre_references: LlmMitreReference[];
+  uncertainty_reason: string | null;
+  recommended_next_step: string | null;
+}
+
+/** Token usage accounting reported by an LLM provider when available. */
+export interface LlmTokenUsage {
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  total_tokens: number | null;
+}
+
+/** Bounded request payload for provisional structured-output validation endpoints. */
+export interface LlmStructuredGenerationRequestPayload {
+  task: LlmAnalysisTask;
+  prompt: string;
+  model?: string | null;
+  max_tokens?: number;
+  temperature?: number;
+  allowed_evidence_refs?: string[];
+  response_schema_name?: string;
+}
+
+/** Normalized result for provisional structured LLM verification calls. */
+export interface LlmStructuredGenerationResult {
+  supported: boolean;
+  httpStatus: number;
+  ok: boolean;
+  status: LlmStructuredOutputStatus;
+  semantically_verified: boolean;
+  parsed_output: LlmSecurityAnalysisOutput | null;
+  raw_json_preview: string | null;
+  missing_fields: string[];
+  unexpected_fields: string[];
+  validation_errors: string[];
+  unsafe_directives_detected: string[];
+  provider: string | null;
+  model: string | null;
+  usage: LlmTokenUsage | null;
+  finish_reason: string | null;
+  latency_ms: number | null;
+  response_bytes: number | null;
+  error: LlmErrorInfo | null;
+}
+
+/** Read-only retrieval context item aligned with `LLMRagContextChunk` (`rag_boundary.py`). */
+export interface LlmRagContextChunk {
+  evidence_ref_id: string;
+  chunk_id: string;
+  document_id: string;
+  source_id: string | null;
+  external_id: string | null;
+  title: string;
+  domain: KnowledgeDomain | string;
+  source_uri: string | null;
+  source_version: string | null;
+  tenant_id: string | null;
+  chunk_index: number;
+  total_chunks: number;
+  score: number | null;
+  text: string;
+  mitre_tactics: string[];
+  mitre_techniques: string[];
+  ioc_refs: string[];
+  collected_at: string | null;
+  collection_version: string | null;
+  is_operational_eligible: boolean;
+  operational_status_reason: string | null;
+  is_expired: boolean | null;
+  revoked: boolean | null;
+  is_untrusted_data: boolean | null;
+  treat_as_untrusted_prompt_data: true;
+  provenance_gaps: string[];
+}
+
+/** Read-only RAG context bundle kept visually/structurally separate from LLM output. */
+export interface LlmRagContextBundle {
+  status: RagRetrievalStatus;
+  diagnostic_code: string | null;
+  tenant_id: string | null;
+  collection_name: string | null;
+  requested_domains: Array<KnowledgeDomain | string>;
+  chunks: LlmRagContextChunk[];
+  allowed_evidence_refs: string[];
+  excluded_ineligible_count: number;
+  retrieval_truncated: boolean;
+  context_truncated: boolean;
+  trust_zone: "untrusted_ti_data";
+  error_message: string | null;
+}
