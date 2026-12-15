@@ -89,12 +89,15 @@ export function RagContextPanel({
   const [state, setState] = React.useState<ScopedRagState>(() => emptyRagState(scopeKey))
 
   if (scopeKey !== prevScopeKey) {
+    const hadAuthSession = prevScopeKey.startsWith("authenticated:")
     setPrevScopeKey(scopeKey)
-    setQueryInput("")
-    setSelectedDomains([])
-    setExcludeIneligible(true)
-    setCopiedRef(null)
-    setState(emptyRagState(scopeKey))
+    if (hadAuthSession) {
+      setQueryInput("")
+      setSelectedDomains([])
+      setExcludeIneligible(true)
+      setCopiedRef(null)
+      setState(emptyRagState(scopeKey))
+    }
   }
 
   const isMountedRef = React.useRef(true)

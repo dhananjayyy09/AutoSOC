@@ -85,12 +85,15 @@
 
 ---
 
-### Day 81 — Tenant Lifecycle, Route Integration, Responsive/A11y Regression & Final Report `[PLANNED]`
+### Day 81 — Tenant Lifecycle, Route Integration, Responsive/A11y Regression & Final Report `[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`
 - **Tag:** `PROPOSED`
 - **Objective:** Mount the protected `/ai-foundation` route in dashboard navigation, verify logout and in-place tenant-switch cleanup across all Phase 4 panels, complete keyboard/ARIA/mobile checks, run full Jest/TSC/lint/Next build + live/simulated Edge CDP verification, and publish `Day78-81_Shreyash_Implementation_Report.md`.
 - **Relevant Files:**
   - `frontend/src/app/(dashboard)/ai-foundation/page.tsx` *(new)*
   - `frontend/src/components/layout/sidebar.tsx`
+  - `frontend/src/features/ai-foundation/ai-foundation-dashboard.tsx` *(derived scope-reset hydration fix)*
+  - `frontend/src/features/ai-foundation/llm-structured-output-panel.tsx` *(derived scope-reset hydration fix)*
+  - `frontend/src/features/ai-foundation/rag-context-panel.tsx` *(derived scope-reset hydration fix)*
   - `frontend/src/__tests__/day81-ai-tenant-lifecycle-a11y.test.tsx` *(new)*
   - `docs/security/integration/Day78-81_Shreyash_Implementation_Report.md` *(new)*
   - `docs/security/weekly-plans/Week12_Shreyash_Daily_Plan.md`
@@ -137,3 +140,15 @@
   - `npm run lint`: Exit `0` (`STATIC`, zero errors or warnings)
   - `npx jest src/__tests__/day80-structured-output-rag-ui.test.tsx src/__tests__/day79-llm-provider-status-ui.test.tsx src/__tests__/day78-llm-foundation-contracts.test.ts --runInBand --no-cache`: `3/3` suites, `12/12` tests passed (`9.972 s`, `MOCKED`)
 - **Blockers / Carry-Forward:** Proceeding cleanly to Day 81 route wiring (`/ai-foundation`), tenant lifecycle/accessibility/responsive regression, production build, live Edge CDP verification, and `Day78-81_Shreyash_Implementation_Report.md`.
+
+### Day 81 Completion Record (`[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`)
+- **Completed Tasks:** Wired [`/ai-foundation`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/app/%28dashboard%29/ai-foundation/page.tsx) behind `ProtectedRouteGuard` (`(dashboard)/layout.tsx`), added `AI Foundation` navigation link to [`sidebar.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/components/layout/sidebar.tsx), hardened derived previous-scope transition resets across [`ai-foundation-dashboard.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/ai-foundation-dashboard.tsx), [`llm-structured-output-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-structured-output-panel.tsx), and [`rag-context-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/rag-context-panel.tsx) so `checking -> authenticated` hydrates cleanly while logout and `alpha -> beta` tenant switches purge state synchronously, added [`day81-ai-tenant-lifecycle-a11y.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day81-ai-tenant-lifecycle-a11y.test.tsx), and completed [`Day78-81_Shreyash_Implementation_Report.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/integration/Day78-81_Shreyash_Implementation_Report.md).
+- **Commands & Results (`STATIC` + `MOCKED` + `LIVE`):**
+  - `cd frontend && npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `cd frontend && npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
+  - `cd frontend && npx jest --runInBand --no-cache`: `63/63` suites, `580/580` tests passed (`111.113 s`, `MOCKED`)
+  - `cd frontend && npm run build`: Exit `0` (`Next.js 16.4.6` Turbopack, `19/19` static routes including `/ai-foundation`, `STATIC`)
+  - Headless Microsoft Edge CDP (`LIVE_BROWSER_LIVE_API` + `LIVE_BROWSER_SIMULATED_API`): `/ai-foundation` unauthenticated redirect (`next=/ai-foundation`), `analyst_alpha` login, live `GET /api/v1/llm/status` (`disabled`), live `404` on `/api/v1/llm/generate-structured`, live `503` on `/api/v1/knowledge/retrieve`, logout & Beta tenant switch (`hasStaleAlpha: false`), `0` Web Storage/cookie tokens, `0` direct `:11434` calls, `0` console/page errors, `overflowX: false` across all `6` viewports (`360`, `390`, `768`, `1024`, `1366`, `1920`), plus simulated `ready` / RAG / `valid_uncertain` UI states.
+  - Host Ollama probe (`LIVE`): `ollama 0.40.21` running with `all-minilm:latest` (embedding-only; zero local completion models pulled).
+- **Commit / Push Verification:** Committed cleanly (`feat: complete AutoSOC Day 81 AI frontend regression`) and pushed to `origin/feature/shreyash/day78-81`.
+- **Blockers / Carry-Forward:** `POST /api/v1/llm/generate-structured` and `POST /api/v1/llm/context` remain unmounted (`HTTP 404`) on `develop @ 31d8981` and `LLM_ENABLED=False` by default; carried cleanly to `Days 82–84` (`PROPOSED` advisory only).

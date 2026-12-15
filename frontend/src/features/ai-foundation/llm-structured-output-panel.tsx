@@ -94,12 +94,15 @@ export function LlmStructuredOutputPanel({
   )
 
   if (scopeKey !== prevScopeKey) {
+    const hadAuthSession = prevScopeKey.startsWith("authenticated:")
     setPrevScopeKey(scopeKey)
-    setPromptInput("")
-    setModelInput("")
-    setEvidenceRefsInput("")
-    setCopiedMetadata(false)
-    setState(emptyStructuredState(scopeKey))
+    if (hadAuthSession) {
+      setPromptInput("")
+      setModelInput("")
+      setEvidenceRefsInput("")
+      setCopiedMetadata(false)
+      setState(emptyStructuredState(scopeKey))
+    }
   }
 
   const nextAttachedKey = (attachedEvidenceRefs ?? []).join(",")

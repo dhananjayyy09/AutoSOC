@@ -16,9 +16,12 @@ export function AiFoundationDashboard() {
   const [attachedEvidenceRefs, setAttachedEvidenceRefs] = React.useState<string[]>([])
 
   if (scopeKey !== prevScopeKey) {
+    const hadAuthSession = prevScopeKey.startsWith("authenticated:")
     setPrevScopeKey(scopeKey)
-    setProviderSnapshot(null)
-    setAttachedEvidenceRefs([])
+    if (hadAuthSession) {
+      setProviderSnapshot(null)
+      setAttachedEvidenceRefs([])
+    }
   }
 
   return (
