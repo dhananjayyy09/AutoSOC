@@ -21,7 +21,7 @@ import math
 import re
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
-from app.events.schemas import BaseModel, Field, SourceTypeEnum
+from app.events.schemas import BaseModel, ConfigDict, Field, SourceTypeEnum
 from app.events.validation import ValidationErrorCategory, ValidationIssue
 try:
     from app.threat_intelligence.schemas import (
@@ -222,6 +222,8 @@ class LLMSecurityAnalysisRequest(BaseModel):
 class LLMMitreReference(BaseModel):
     """MITRE ATT&CK technique reference permitted only when tied to valid evidence refs."""
 
+    model_config = ConfigDict(extra="forbid")
+
     technique_id: str = Field(description="ATT&CK ID (e.g. T1059 or T1059.001)")
     technique_name: str = Field(description="Human-readable ATT&CK technique name")
     supporting_evidence_refs: List[str] = Field(
@@ -232,6 +234,8 @@ class LLMMitreReference(BaseModel):
 
 class LLMSecurityAnalysisOutput(BaseModel):
     """Strict structured output contract required from future LLM analysis."""
+
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: str = Field(default="1.0.0")
     claim_origin: str = Field(
@@ -553,9 +557,20 @@ def validate_llm_analysis_output(
                 "llm_output",
                 "LLM output string is empty",
             )
+        if len(stripped.encode("utf-8", errors="replace")) > 65_536:
+            return _reject(
+                ValidationErrorCategory.MALFORMED_PAYLOAD,
+                "llm_output",
+                "LLM output string exceeds maximum 65536 byte bound",
+            )
         try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
+            parsed = json.loads(
+                stripped,
+                parse_constant=lambda bad: (_ for _ in ()).throw(
+                    ValueError(f"Non-standard JSON constant {bad!r} rejected")
+                ),
+            )
+        except (json.JSONDecodeError, ValueError):
             return _reject(
                 ValidationErrorCategory.MALFORMED_PAYLOAD,
                 "llm_output",
@@ -575,6 +590,15 @@ def validate_llm_analysis_output(
             ValidationErrorCategory.INVALID_SCHEMA_TYPE,
             "llm_output",
             "LLM output JSON root must be an object",
+        )
+
+    allowed_output_keys = frozenset(LLMSecurityAnalysisOutput.model_fields.keys())
+    unexpected_keys = sorted(str(k) for k in parsed.keys() if str(k) not in allowed_output_keys)
+    if unexpected_keys:
+        return _reject(
+            ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+            "unexpected_fields",
+            f"Unexpected field(s) in LLM security output: {', '.join(unexpected_keys[:8])}",
         )
 
     # Check claim_origin cannot masquerade as authoritative TI

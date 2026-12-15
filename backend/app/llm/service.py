@@ -1,13 +1,16 @@
 """
-AutoSOC - LLM Runtime Service & Status Diagnostics (Day 12)
+AutoSOC - LLM Runtime Service, Dependency Injection & Structured Dispatch (Day 12 / Phase 4 Days 78-81)
 
-Resolves configured local LLM providers (`ollama` or `fixture`), executes bounded
-readiness checks and generation calls cleanly, and produces sanitized status
-responses without exposing secrets, raw prompts, generated output, or traces.
+Resolves configured local LLM providers (`ollama` or `fixture`), enforces config/timeout/
+size guardrails, supports normalized text + schema-constrained structured generation,
+and exposes FastAPI dependency providers without vendor SDK lock-in or secret leaks.
 """
 
 import asyncio
-from typing import Any, Optional
+import inspect
+from typing import Any, Callable, Optional, Tuple, Type, TypeVar
+
+from pydantic import BaseModel as PydanticBaseModel
 
 from app.core.config import settings
 from app.llm.ollama_adapter import (
@@ -26,6 +29,15 @@ from app.llm.schemas import (
     sanitize_base_url,
     utc_now_iso,
 )
+from app.llm.structured_output import (
+    DEFAULT_MAX_STRUCTURED_JSON_BYTES,
+    StructuredGenerationResult,
+    StructuredOutputStatusEnum,
+    build_structured_generation_failure,
+    validate_structured_json_output,
+)
+
+SchemaT = TypeVar("SchemaT", bound=PydanticBaseModel)
 
 
 def build_configured_llm_provider(app_settings: Any) -> Optional[LLMProviderProtocol]:
@@ -34,6 +46,9 @@ def build_configured_llm_provider(app_settings: Any) -> Optional[LLMProviderProt
     timeout_seconds = float(getattr(app_settings, "LLM_TIMEOUT_SECONDS", 30.0))
     max_tokens = int(getattr(app_settings, "LLM_MAX_TOKENS", 512))
     temperature = float(getattr(app_settings, "LLM_TEMPERATURE", 0.1))
+    max_response_bytes = int(
+        getattr(app_settings, "LLM_MAX_RESPONSE_BYTES", DEFAULT_MAX_STRUCTURED_JSON_BYTES)
+    )
     model = str(getattr(app_settings, "LLM_MODEL", "") or "").strip()
     base_url = getattr(app_settings, "LLM_BASE_URL", None)
 
@@ -44,6 +59,9 @@ def build_configured_llm_provider(app_settings: Any) -> Optional[LLMProviderProt
             timeout_seconds=timeout_seconds,
             max_tokens=max_tokens,
             temperature=temperature,
+            max_response_bytes=max_response_bytes,
+            keep_alive=getattr(app_settings, "LLM_OLLAMA_KEEP_ALIVE", None),
+            num_ctx=getattr(app_settings, "LLM_OLLAMA_NUM_CTX", None),
         )
     if provider_name == "fixture":
         return DeterministicFixtureLLMProvider(
@@ -51,14 +69,18 @@ def build_configured_llm_provider(app_settings: Any) -> Optional[LLMProviderProt
             timeout_seconds=timeout_seconds,
             max_tokens=max_tokens,
             temperature=temperature,
+            max_response_bytes=max_response_bytes,
+            supports_structured_output=bool(
+                getattr(app_settings, "LLM_STRUCTURED_OUTPUT_ENABLED", True)
+            ),
         )
     return None
 
 
 class LLMRuntimeService:
     """
-    Coordinates provider resolution, sanitized readiness status checks, and bounded
-    LLM generation requests without vendor SDK lock-in.
+    Coordinates provider resolution, sanitized readiness status checks, bounded text
+    generation, and schema-validated structured outputs without vendor SDK lock-in.
     """
 
     def __init__(
@@ -70,9 +92,23 @@ class LLMRuntimeService:
         self._settings = settings_obj
         self._explicit_provider = provider
 
+    @classmethod
+    def from_settings(
+        cls,
+        settings_obj: Any = settings,
+        *,
+        provider: Optional[LLMProviderProtocol] = None,
+    ) -> "LLMRuntimeService":
+        """Construct an `LLMRuntimeService` bound explicitly to `settings_obj`."""
+        return cls(settings_obj=settings_obj, provider=provider)
+
     @property
     def enabled(self) -> bool:
         return bool(getattr(self._settings, "LLM_ENABLED", False))
+
+    @property
+    def structured_output_enabled(self) -> bool:
+        return bool(getattr(self._settings, "LLM_STRUCTURED_OUTPUT_ENABLED", True))
 
     @property
     def provider_name(self) -> str:
@@ -100,6 +136,12 @@ class LLMRuntimeService:
         return float(getattr(self._settings, "LLM_TEMPERATURE", 0.1))
 
     @property
+    def max_response_bytes(self) -> int:
+        return int(
+            getattr(self._settings, "LLM_MAX_RESPONSE_BYTES", DEFAULT_MAX_STRUCTURED_JSON_BYTES)
+        )
+
+    @property
     def sanitized_base_url(self) -> Optional[str]:
         return sanitize_base_url(getattr(self._settings, "LLM_BASE_URL", None))
 
@@ -108,7 +150,12 @@ class LLMRuntimeService:
             return self._explicit_provider
         return build_configured_llm_provider(self._settings)
 
-    async def get_status(self) -> LLMProviderStatusResponse:
+    async def get_status(
+        self,
+        *,
+        probe_metadata: bool = False,
+        probe_inference: bool = False,
+    ) -> LLMProviderStatusResponse:
         """
         Return sanitized LLM readiness state:
         disabled -> unconfigured -> ready | unavailable | error.
@@ -137,6 +184,9 @@ class LLMRuntimeService:
                 base_url=reported_base,
                 status=LLMProviderStatusEnum.DISABLED,
                 available=False,
+                provider_available=None,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=self.timeout_seconds,
                 max_tokens=self.max_tokens,
                 temperature=self.temperature,
@@ -154,6 +204,9 @@ class LLMRuntimeService:
                 base_url=self.sanitized_base_url,
                 status=LLMProviderStatusEnum.ERROR,
                 available=False,
+                provider_available=False,
+                model_available=False,
+                inference_verified=False,
                 timeout_seconds=self.timeout_seconds,
                 max_tokens=self.max_tokens,
                 temperature=self.temperature,
@@ -177,6 +230,9 @@ class LLMRuntimeService:
                 base_url=reported_base,
                 status=LLMProviderStatusEnum.UNCONFIGURED,
                 available=False,
+                provider_available=None,
+                model_available=False,
+                inference_verified=False,
                 timeout_seconds=self.timeout_seconds,
                 max_tokens=self.max_tokens,
                 temperature=self.temperature,
@@ -190,10 +246,18 @@ class LLMRuntimeService:
             )
 
         try:
+            check_kwargs: dict[str, Any] = {"timeout_seconds": self.timeout_seconds}
+            sig_params = inspect.signature(provider.check_readiness).parameters
+            if "probe_metadata" in sig_params:
+                check_kwargs["probe_metadata"] = probe_metadata
+            if "probe_inference" in sig_params:
+                check_kwargs["probe_inference"] = probe_inference
             return await asyncio.wait_for(
-                provider.check_readiness(timeout_seconds=self.timeout_seconds),
+                provider.check_readiness(**check_kwargs),
                 timeout=self.timeout_seconds,
             )
+        except asyncio.CancelledError:
+            raise
         except asyncio.TimeoutError:
             return LLMProviderStatusResponse(
                 enabled=True,
@@ -203,6 +267,9 @@ class LLMRuntimeService:
                 base_url=reported_base,
                 status=LLMProviderStatusEnum.UNAVAILABLE,
                 available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=self.timeout_seconds,
                 max_tokens=self.max_tokens,
                 temperature=self.temperature,
@@ -223,6 +290,9 @@ class LLMRuntimeService:
                 base_url=reported_base,
                 status=LLMProviderStatusEnum.ERROR,
                 available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=self.timeout_seconds,
                 max_tokens=self.max_tokens,
                 temperature=self.temperature,
@@ -240,11 +310,13 @@ class LLMRuntimeService:
     async def generate(self, request: LLMGenerationRequest) -> LLMGenerationResponse:
         """Execute a bounded generation call enforcing enabled/configured guards and timeout."""
         model = (request.model or self.model_name or "").strip()
+        structured_requested = bool(request.json_mode or request.response_schema is not None)
         if not self.enabled:
             return LLMGenerationResponse(
                 provider=self.provider_name,
                 model=model,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.DISABLED,
                     message="LLM runtime is disabled",
@@ -258,6 +330,7 @@ class LLMRuntimeService:
                 provider=self.provider_name,
                 model=model,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.PROVIDER_ERROR,
                     message=scrub_llm_error_message(
@@ -272,6 +345,7 @@ class LLMRuntimeService:
                 provider=provider.provider_id,
                 model=model,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.UNCONFIGURED,
                     message="LLM provider is not configured",
@@ -289,11 +363,14 @@ class LLMRuntimeService:
                 provider.generate(request),
                 timeout=effective_timeout,
             )
+        except asyncio.CancelledError:
+            raise
         except asyncio.TimeoutError:
             return LLMGenerationResponse(
                 provider=provider.provider_id,
                 model=model or provider.model_name,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.TIMEOUT,
                     message=f"LLM request timed out after {effective_timeout:.1f}s",
@@ -305,6 +382,7 @@ class LLMRuntimeService:
                 provider=provider.provider_id,
                 model=model or provider.model_name,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.PROVIDER_ERROR,
                     message=scrub_llm_error_message(
@@ -313,3 +391,154 @@ class LLMRuntimeService:
                     retryable=False,
                 ),
             )
+
+    async def generate_structured(
+        self,
+        request: LLMGenerationRequest,
+        output_model: Type[SchemaT],
+        *,
+        reject_unexpected_fields: bool = True,
+        pass_schema_to_provider: bool = True,
+        semantic_validator: Optional[Callable[[SchemaT], Tuple[bool, Optional[str]]]] = None,
+    ) -> StructuredGenerationResult:
+        """
+        Execute bounded generation and strictly parse + validate the JSON output against
+        `output_model`, returning explicit normalized provider or schema failure states.
+        """
+        schema_name = output_model.__name__
+        model_label = (request.model or self.model_name or "").strip()
+
+        if not self.enabled:
+            return StructuredGenerationResult(
+                ok=False,
+                status=StructuredOutputStatusEnum.DISABLED,
+                provider=self.provider_name,
+                model=model_label,
+                schema_name=schema_name,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.DISABLED,
+                    message="LLM runtime is disabled",
+                    retryable=False,
+                ),
+            )
+
+        if not self.structured_output_enabled:
+            return StructuredGenerationResult(
+                ok=False,
+                status=StructuredOutputStatusEnum.UNSUPPORTED_CAPABILITY,
+                provider=self.provider_name,
+                model=model_label,
+                schema_name=schema_name,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                    message="Structured output generation is disabled by LLM_STRUCTURED_OUTPUT_ENABLED",
+                    retryable=False,
+                ),
+            )
+
+        provider = self.resolve_provider()
+        if provider is None:
+            return StructuredGenerationResult(
+                ok=False,
+                status=StructuredOutputStatusEnum.PROVIDER_ERROR,
+                provider=self.provider_name,
+                model=model_label,
+                schema_name=schema_name,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                    message=scrub_llm_error_message(
+                        f"Unsupported LLM provider '{self.provider_name}'"
+                    ),
+                    retryable=False,
+                ),
+            )
+
+        if not provider.is_configured():
+            return StructuredGenerationResult(
+                ok=False,
+                status=StructuredOutputStatusEnum.UNCONFIGURED,
+                provider=provider.provider_id,
+                model=model_label,
+                schema_name=schema_name,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNCONFIGURED,
+                    message="LLM provider is not configured",
+                    retryable=False,
+                ),
+            )
+
+        caps = provider.capabilities
+        if not caps.supports_json_mode and not caps.supports_structured_output:
+            return StructuredGenerationResult(
+                ok=False,
+                status=StructuredOutputStatusEnum.UNSUPPORTED_CAPABILITY,
+                provider=provider.provider_id,
+                model=model_label or provider.model_name,
+                schema_name=schema_name,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                    message=f"Provider '{provider.provider_id}' does not support JSON or structured output",
+                    retryable=False,
+                ),
+            )
+
+        updates: dict[str, Any] = {"json_mode": True}
+        if (
+            pass_schema_to_provider
+            and caps.supports_structured_output
+            and request.response_schema is None
+        ):
+            updates["response_schema"] = output_model.model_json_schema()
+            updates["response_schema_name"] = schema_name
+        bounded_req = request.model_copy(update=updates)
+
+        raw_resp = await self.generate(bounded_req)
+        if not raw_resp.ok:
+            return build_structured_generation_failure(
+                raw_resp, schema_name=schema_name
+            )
+
+        max_json_bytes = (
+            min(int(bounded_req.max_response_bytes), self.max_response_bytes)
+            if bounded_req.max_response_bytes is not None
+            else self.max_response_bytes
+        )
+        val_res = validate_structured_json_output(
+            raw_resp.content,
+            output_model,
+            reject_unexpected_fields=reject_unexpected_fields,
+            max_bytes=max_json_bytes,
+            semantic_validator=semantic_validator,
+        )
+        return StructuredGenerationResult(
+            ok=val_res.ok,
+            status=val_res.status,
+            provider=raw_resp.provider,
+            model=raw_resp.model,
+            schema_name=schema_name,
+            syntactically_valid_json=val_res.syntactically_valid_json,
+            schema_valid=val_res.schema_valid,
+            semantically_verified=val_res.semantically_verified,
+            validated_output=val_res.validated_output,
+            missing_fields=val_res.missing_fields,
+            unexpected_fields=val_res.unexpected_fields,
+            validation_errors=val_res.validation_errors,
+            usage=raw_resp.usage,
+            finish_reason=raw_resp.finish_reason,
+            latency_ms=raw_resp.latency_ms,
+            response_bytes=raw_resp.response_bytes,
+            provider_response=raw_resp,
+            error=val_res.error,
+        )
+
+
+def get_llm_service() -> LLMRuntimeService:
+    """FastAPI dependency factory resolving an `LLMRuntimeService` from active settings."""
+    return LLMRuntimeService.from_settings(settings)
+
+
+def get_llm_rag_boundary_service():
+    """FastAPI dependency factory resolving the RAG-to-LLM context boundary."""
+    from app.llm.rag_boundary import LLMRagContextBoundary
+
+    return LLMRagContextBoundary()

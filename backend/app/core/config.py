@@ -428,7 +428,7 @@ class Settings(BaseSettings):
     TI_GENERIC_API_KEY: Optional[SecretStr] = None
     TI_GENERIC_BASE_URL: Optional[str] = None
 
-    # Local LLM Foundation (Day 12 - disabled by default; local Ollama runtime)
+    # Local LLM Foundation (Day 12 / Phase 4 Day 78-81 - disabled by default; local Ollama runtime)
     LLM_ENABLED: bool = False
     LLM_PROVIDER: str = "ollama"
     LLM_MODEL: str = ""
@@ -436,6 +436,45 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0.0, le=300.0)
     LLM_MAX_TOKENS: int = Field(default=512, ge=1, le=32768)
     LLM_TEMPERATURE: float = Field(default=0.1, ge=0.0, le=2.0)
+    LLM_STRUCTURED_OUTPUT_ENABLED: bool = True
+    LLM_MAX_RESPONSE_BYTES: int = Field(default=262_144, ge=1024, le=4_194_304)
+    LLM_OLLAMA_KEEP_ALIVE: Optional[str] = None
+    LLM_OLLAMA_NUM_CTX: Optional[int] = Field(default=None, ge=128, le=131_072)
+
+    @field_validator("LLM_ENABLED", "LLM_STRUCTURED_OUTPUT_ENABLED", mode="before")
+    @classmethod
+    def _validate_llm_bool_settings(cls, value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered == "true":
+                return True
+            if lowered == "false":
+                return False
+        raise ValueError("LLM boolean setting must be true or false")
+
+    @field_validator("LLM_MAX_TOKENS", "LLM_MAX_RESPONSE_BYTES", "LLM_OLLAMA_NUM_CTX", mode="before")
+    @classmethod
+    def _reject_bool_float_llm_ints(cls, value: object, info: object) -> object:
+        if info.field_name == "LLM_OLLAMA_NUM_CTX" and value is None:
+            return None
+        if isinstance(value, str) and info.field_name == "LLM_OLLAMA_NUM_CTX" and not value.strip():
+            return None
+        if isinstance(value, (bool, float)):
+            raise ValueError(f"{info.field_name} must be an integer")
+        return value
+
+    @field_validator("LLM_TIMEOUT_SECONDS", "LLM_TEMPERATURE", mode="before")
+    @classmethod
+    def _reject_bad_llm_floats(cls, value: object, info: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must be a finite number")
+        if isinstance(value, (int, float)):
+            fval = float(value)
+            if math.isnan(fval) or math.isinf(fval):
+                raise ValueError(f"{info.field_name} must be finite")
+        return value
 
     @field_validator("LLM_PROVIDER")
     @classmethod
@@ -461,6 +500,26 @@ class Settings(BaseSettings):
     @classmethod
     def validate_llm_base_url(cls, value: Optional[str]) -> Optional[str]:
         return _validate_http_base_url(value, "LLM_BASE_URL")
+
+    @field_validator("LLM_OLLAMA_KEEP_ALIVE", mode="before")
+    @classmethod
+    def validate_llm_ollama_keep_alive(cls, value: object) -> Optional[str]:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("LLM_OLLAMA_KEEP_ALIVE must be a duration string (e.g. '5m', '0')")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("LLM_OLLAMA_KEEP_ALIVE invalid length or control characters")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > 32:
+            raise ValueError("LLM_OLLAMA_KEEP_ALIVE invalid length or control characters")
+        if not re.fullmatch(r"(?:-1|0|\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h)?)", cleaned):
+            raise ValueError(
+                "LLM_OLLAMA_KEEP_ALIVE must be a valid Ollama duration string (e.g. '5m', '30s', '0', '-1')"
+            )
+        return cleaned
 
     @property
     def enabled_ti_providers(self) -> List[str]:

@@ -7,12 +7,54 @@ capability, normalized error, and operational status contracts for local LLM run
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, List, Literal, Optional
+import json
+import math
+import re
+from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlsplit
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from app.events.schemas import BaseModel
+
+_MAX_RESPONSE_SCHEMA_BYTES = 65_536
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_FORBIDDEN_SCHEMA_KEYS = frozenset(
+    {"api_key", "apikey", "secret", "token", "authorization", "password", "credentials", "private_key"}
+)
+
+
+def _reject_nonfinite_float(value: Any, *, field_name: str, allow_none: bool = True) -> Optional[float]:
+    if value is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{field_name} must not be None")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be numeric")
+    fval = float(value)
+    if math.isnan(fval) or math.isinf(fval):
+        raise ValueError(f"{field_name} must be finite")
+    return fval
+
+
+def _reject_bool_or_float_int(value: Any, *, field_name: str, allow_none: bool = True) -> Optional[int]:
+    if value is None:
+        if allow_none:
+            return None
+        raise ValueError(f"{field_name} must not be None")
+    if isinstance(value, (bool, float)) or not isinstance(value, int):
+        raise ValueError(f"{field_name} must be an integer")
+    return int(value)
+
+
+def _contains_forbidden_keys(obj: Any) -> bool:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).strip().lower() in _FORBIDDEN_SCHEMA_KEYS or _contains_forbidden_keys(v):
+                return True
+    elif isinstance(obj, list):
+        return any(_contains_forbidden_keys(item) for item in obj)
+    return False
 
 
 def utc_now_iso() -> str:
@@ -67,6 +109,10 @@ class LLMErrorCategoryEnum(str, Enum):
     UNAVAILABLE = "unavailable"
     MODEL_NOT_FOUND = "model_not_found"
     MALFORMED_RESPONSE = "malformed_response"
+    RESPONSE_TOO_LARGE = "response_too_large"
+    INVALID_JSON = "invalid_json"
+    SCHEMA_VALIDATION_FAILED = "schema_validation_failed"
+    UNSUPPORTED_CAPABILITY = "unsupported_capability"
     VALIDATION_ERROR = "validation_error"
     PROVIDER_ERROR = "provider_error"
 
@@ -81,6 +127,23 @@ class LLMErrorInfo(BaseModel):
     retryable: bool = False
 
 
+class LLMModelMetadata(BaseModel):
+    """Sanitized model capability and context metadata returned by local model inspection."""
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    model_name: str = Field(min_length=1, max_length=128)
+    family: Optional[str] = Field(default=None, max_length=64)
+    format: Optional[str] = Field(default=None, max_length=32)
+    parameter_size: Optional[str] = Field(default=None, max_length=32)
+    quantization_level: Optional[str] = Field(default=None, max_length=32)
+    context_length: Optional[int] = Field(default=None, ge=1)
+    embedding_length: Optional[int] = Field(default=None, ge=1)
+    capabilities: List[str] = Field(default_factory=list, max_length=16)
+    supports_completion: Optional[bool] = None
+    is_embedding_only: bool = False
+
+
 class LLMProviderCapabilities(BaseModel):
     """Declared capabilities supported by an LLM provider adapter."""
 
@@ -88,7 +151,10 @@ class LLMProviderCapabilities(BaseModel):
 
     supports_chat: bool = True
     supports_json_mode: bool = False
+    supports_structured_output: bool = False
     supports_streaming: bool = False
+    supports_system_messages: bool = True
+    supported_response_formats: List[str] = Field(default_factory=lambda: ["text"])
     max_context_tokens: Optional[int] = Field(default=None, ge=1)
 
 
@@ -115,6 +181,50 @@ class LLMGenerationRequest(BaseModel):
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     timeout_seconds: Optional[float] = Field(default=None, gt=0.0, le=300.0)
     json_mode: bool = False
+    stop_sequences: Optional[List[str]] = Field(default=None, max_length=16)
+    response_schema: Optional[Dict[str, Any]] = None
+    response_schema_name: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    max_response_bytes: Optional[int] = Field(default=None, ge=1024, le=4_194_304)
+
+    @field_validator("max_tokens", "max_response_bytes", mode="before")
+    @classmethod
+    def _validate_request_ints(cls, value: Any, info: Any) -> Optional[int]:
+        return _reject_bool_or_float_int(value, field_name=info.field_name, allow_none=True)
+
+    @field_validator("temperature", "timeout_seconds", mode="before")
+    @classmethod
+    def _validate_request_floats(cls, value: Any, info: Any) -> Optional[float]:
+        return _reject_nonfinite_float(value, field_name=info.field_name, allow_none=True)
+
+    @field_validator("stop_sequences")
+    @classmethod
+    def _validate_stop_sequences(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is None:
+            return None
+        cleaned: List[str] = []
+        for idx, seq in enumerate(value):
+            if not isinstance(seq, str) or not seq or len(seq) > 128:
+                raise ValueError(f"stop_sequences[{idx}] must be a non-empty string <= 128 chars")
+            if _CONTROL_CHAR_RE.search(seq):
+                raise ValueError(f"stop_sequences[{idx}] contains unsafe control characters")
+            cleaned.append(seq)
+        return cleaned
+
+    @field_validator("response_schema")
+    @classmethod
+    def _validate_response_schema(cls, value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if value is None:
+            return None
+        if not isinstance(value, dict) or not value:
+            raise ValueError("response_schema must be a non-empty JSON Schema object")
+        if _contains_forbidden_keys(value):
+            raise ValueError("response_schema contains forbidden credential or secret keys")
+        encoded = json.dumps(value, ensure_ascii=True).encode("utf-8")
+        if len(encoded) > _MAX_RESPONSE_SCHEMA_BYTES:
+            raise ValueError(
+                f"response_schema exceeds maximum serialized size of {_MAX_RESPONSE_SCHEMA_BYTES} bytes"
+            )
+        return value
 
 
 class LLMTokenUsage(BaseModel):
@@ -139,6 +249,9 @@ class LLMGenerationResponse(BaseModel):
     usage: Optional[LLMTokenUsage] = None
     finish_reason: Optional[str] = Field(default=None, max_length=64)
     latency_ms: Optional[float] = Field(default=None, ge=0.0)
+    response_bytes: Optional[int] = Field(default=None, ge=0)
+    structured_output_requested: bool = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     error: Optional[LLMErrorInfo] = None
     generated_at: str = Field(default_factory=utc_now_iso, min_length=1, max_length=64)
 
@@ -163,7 +276,7 @@ class LLMProviderStatusResponse(BaseModel):
     Never exposes credentials, prompts, generated text, or stack traces.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     enabled: bool
     configured: bool
@@ -172,6 +285,13 @@ class LLMProviderStatusResponse(BaseModel):
     base_url: Optional[str] = Field(default=None, max_length=256)
     status: LLMProviderStatusEnum
     available: bool
+    provider_available: Optional[bool] = None
+    model_available: Optional[bool] = None
+    model_supports_completion: Optional[bool] = None
+    inference_verified: Optional[bool] = None
+    runtime_context_tokens: Optional[int] = Field(default=None, ge=1)
+    declared_context_tokens: Optional[int] = Field(default=None, ge=1)
+    model_metadata: Optional[LLMModelMetadata] = None
     timeout_seconds: float = Field(gt=0.0, le=300.0)
     max_tokens: int = Field(ge=1, le=32768)
     temperature: float = Field(ge=0.0, le=2.0)
