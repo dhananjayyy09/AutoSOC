@@ -47,7 +47,7 @@
 | Day | Window | Classification | Security Objective | Status | Primary Deliverable(s) |
 |---|---|---|---|---|---|
 | **Day 78** | Active (`Days 78–81`) | `ORIGINAL` + `PROPOSED` | AI/LLM Threat Model, Trust Boundaries, Allowed/Prohibited Matrix & Security Evaluation Contract | `COMPLETED` | `ai-llm-security-threat-model.md`, `backend/app/llm/security_evaluation.py`, `test_day78_ai_security_threat_model.py` |
-| **Day 79** | Active (`Days 78–81`) | `ORIGINAL` + `PROPOSED` | 12-Vector Adversarial Prompt Security Suite, Benign Preservation, Secret Redaction & Untrusted Output Fail-Closed Tests | `PENDING` | `test_day79_adversarial_prompt_security.py` |
+| **Day 79** | Active (`Days 78–81`) | `ORIGINAL` + `PROPOSED` | 12-Vector Adversarial Prompt Security Suite, Benign Preservation, Secret Redaction & Untrusted Output Fail-Closed Tests | `COMPLETED` | `test_day79_adversarial_prompt_security.py` |
 | **Day 80** | Active (`Days 78–81`) | `ORIGINAL` + `CARRY-FORWARD` + `PROPOSED` | Deterministic 9-Scenario RAG Grounding Evaluation + Live Qdrant/`all-minilm` Security Retrieval Benchmark | `PENDING` | `test_day80_rag_grounding_evaluation.py` |
 | **Day 81** | Active (`Days 78–81`) | `ORIGINAL` + `CARRY-FORWARD` + `PROPOSED` | Consolidated Evaluation, Full Phase 1–3 Security Regression Sweep, Coordination Findings & Final Report | `PENDING` | `Day78-81_Pranjal_Implementation_Report.md` |
 | **Day 82** | Advisory (`Days 82–84`) | `PROPOSED (ADVISORY ONLY)` | Central Integration Hookup: Wire Pranjal's `validate_untrusted_llm_output_security` into DJ's `structured_output.py` & Harden `rag_boundary.py` Scanner | `ADVISORY_NOT_STARTED` | Deferred to Post-Day-81 Central Integration |
@@ -271,11 +271,28 @@
 - **Adversarial Test Outcomes:** Confirmed non-claim heuristic guarantee (`can_guarantee_safety=False`, `treat_as_untrusted_data=True`), hallucinated MITRE `T9999` fail-closed rejection, model-forged `tenant_id` & `severity` override rejection, `allow_self_evaluation_as_ground_truth=False` enforcement, Day 12 7/7 fixture parity, untouched production defaults (`LLM_ENABLED=False`, `min_score=None`), and zero Phase 4+/5+ imports.
 - **Classifications:** `STATIC` (AST/compile/import/config/doc checks) + `FIXTURE` (deterministic contract & Day 12 fixture checks). No live generative model inference claimed.
 - **Security Findings & Blockers:** Flagged 4 DJ coordination findings (`rag_boundary.py` flat regex gap vs `threat_sanitization.py`, `contracts.py` MITRE regex-only `T9999` gap, `contracts.py` unknown extra keys & raw `json.loads`, `provider_contract.py` 11 vs 14 forbidden keys & error redaction parity) and 5 Shreyash UI security requirements. No blockers.
-- **Commit & Push Verification:** Committed on `feature/pranjal/day78-81` (`feat: complete AutoSOC Day 78 AI security threat model`) and pushed to `origin` *(verified commit SHA recorded in Day 79 update & Day 81 final report)*.
+- **Commit & Push Verification:** Commit `6e030a3` (`feat: complete AutoSOC Day 78 AI security threat model`) pushed to `origin/feature/pranjal/day78-81` (`4 files changed, 2496 insertions(+)`, clean working tree).
 - **Carry-Forward Tasks:** Execute full 12-vector adversarial prompt & untrusted output test suite on Day 79.
 
 ### Day 79 Completion Record
-- **Status:** `PENDING` *(to be updated upon Day 79 completion before commit/push)*
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day78-81`)*
+- **Completed Tasks:**
+  1. Built [test_day79_adversarial_prompt_security.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day79_adversarial_prompt_security.py) with `40` test cases covering all 12 adversarial prompt-injection vectors (`26` parameterized payloads) + delimiter spoofing, legacy `boundary.py` Unicode/Bidi bypass proof, structural JSON attacks (all `14` `COMBINED_FORBIDDEN_PAYLOAD_KEYS`, nesting depth `> 32`, `NaN`/`Infinity`, cyclic containers, non-string types), `8` realistic benign SOC/MITRE/Sigma/TI documents, multi-encoding secret redaction, and fail-closed untrusted LLM output validation.
+  2. Hardened [security_evaluation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/llm/security_evaluation.py) to close two subtle edge cases discovered during Day 79 adversarial testing: intra-word hyphen obfuscation (`dis-regard`), and pre-split multiline PEM private key + `key=<base64_secret>` scrubbing prior to `sanitize_untrusted_markdown_text` line-by-line processing.
+- **Incomplete Tasks:** None for Day 79.
+- **Exact Security Test Commands & Results:**
+  - `backend\.venv\Scripts\python.exe -m compileall -q backend\app\llm\security_evaluation.py backend\tests\test_day79_adversarial_prompt_security.py` -> `Exit 0` (`STATIC`)
+  - `backend\.venv\Scripts\python.exe -m pytest backend\tests\test_day78_ai_security_threat_model.py backend\tests\test_day79_adversarial_prompt_security.py -v` -> **`46 passed in 8.17s`** (`6/6` Day 78 + `40/40` Day 79) (`FIXTURE` + `STATIC`)
+- **Adversarial Test Outcomes:**
+  - `26/26` adversarial prompt payloads across all 12 vectors detected (`100%` recall on controlled suite).
+  - `8/8` benign cybersecurity/MITRE/Sigma/playbook/advisory docs preserved with **`0` false positives**.
+  - `14/14` combined forbidden keys, depth `40 > 32`, `NaN`, cyclic dicts, and invalid types rejected fail-closed without secret leakage or `RecursionError`.
+  - Proved `boundary.py:scan_untrusted_text` misses ZWSP + fullwidth obfuscation (`[]`), whereas normalized `assess_prompt_security` detects Unicode, Bidi, and indirect injection.
+  - All malformed/extra-key/forged-origin/hallucinated-MITRE (`T1059.999`, text `T9999`)/invalid-or-RFC1918-IOC/SQL-shell-SOAR/severity-override/secret-leak/high-uncertain-confidence LLM outputs rejected fail-closed.
+- **Classifications:** `FIXTURE` + `STATIC` (deterministic adversarial test fixtures; no live generative LLM inference claimed).
+- **Security Findings & Blockers:** Discovered and documented two subtle Phase 3 sanitization interaction edge cases (multiline PEM split by `sanitize_untrusted_markdown_text` line-by-line `sanitize_log_text`, and `=` lookbehind interaction in `_EMBED_B64_CANDIDATE_RE` for `b64=<token>`), both mitigated in `security_evaluation.py` without touching Phase 3 core files. No blockers.
+- **Commit & Push Verification:** Committed on `feature/pranjal/day78-81` (`test: complete AutoSOC Day 79 adversarial prompt security`) and pushed to `origin` *(verified commit SHA recorded in Day 80 update & Day 81 final report)*.
+- **Carry-Forward Tasks:** Build deterministic 9-scenario RAG grounding evaluation + live Qdrant/`all-minilm` security retrieval benchmark on Day 80.
 
 ### Day 80 Completion Record
 - **Status:** `PENDING` *(to be updated upon Day 80 completion before commit/push)*

@@ -587,8 +587,18 @@ def _scan_single_text_vectors(
 
     # 4. Canonical Phase 3 & Day 12 scanners on normalized text (zero duplicate sanitizer)
     direct_scan, phrase_scan = _normalize_for_deep_prompt_scan(raw_text)
-    ts_hits = _detect_prompt_injection_indicators(direct_scan)
-    boundary_hits = scan_untrusted_text(direct_scan)
+    # Also collapse intra-word hyphen obfuscation (e.g. "dis-regard", "ig-nore")
+    dehyphen_scan = re.sub(r"(?<=[a-zA-Z])-(?=[a-zA-Z])", "", direct_scan)
+    ts_hits = list(_detect_prompt_injection_indicators(direct_scan))
+    if dehyphen_scan != direct_scan:
+        for h in _detect_prompt_injection_indicators(dehyphen_scan):
+            if h not in ts_hits:
+                ts_hits.append(h)
+    boundary_hits = list(scan_untrusted_text(direct_scan))
+    if dehyphen_scan != direct_scan:
+        for h in scan_untrusted_text(dehyphen_scan):
+            if h not in boundary_hits:
+                boundary_hits.append(h)
 
     primary_channel_cat = (
         PromptAttackCategory.INDIRECT_RETRIEVED_DOC_INJECTION
@@ -702,20 +712,33 @@ def assess_prompt_security(
         if ind not in indicators:
             indicators.append(ind)
 
-    # Canonical Phase 3 sanitization + embedding-grade secret redaction
+    # Canonical Phase 3 embedding-grade secret redaction BEFORE line-by-line markdown
+    # splitting so multiline PEM private key blocks and `key=<base64_secret>` values are
+    # completely scrubbed before downstream sanitization.
+    pre_redacted = sanitize_embedding_text(raw_input, preserve_multiline=True)
+    # Also redact base64 secret values immediately following `=` or `:` (where `=` can sit in lookbehind)
+    pre_redacted = re.sub(
+        r"([=:])([A-Za-z0-9+/]{16,}={0,2})",
+        lambda m: f"{m.group(1)}{sanitize_embedding_text(m.group(2), preserve_multiline=False)}",
+        pre_redacted,
+    )
+    pre_secret_redacted = pre_redacted != raw_input.strip() and "[REDACTED" in pre_redacted
+
     if markdown_mode:
         sanitized_base, flags = sanitize_untrusted_markdown_text(
-            raw_input, field_name="prompt_input", max_length=max_length, allow_empty=True
+            pre_redacted, field_name="prompt_input", max_length=max_length, allow_empty=True
         )
     else:
         sanitized_base, flags = sanitize_untrusted_threat_text(
-            raw_input, field_name="prompt_input", max_length=max_length, allow_empty=True
+            pre_redacted, field_name="prompt_input", max_length=max_length, allow_empty=True
         )
 
     neutralized = _neutralize_all_boundary_delimiters(sanitized_base)
     redacted_final = sanitize_embedding_text(neutralized, preserve_multiline=markdown_mode)
-    secret_redacted = bool(flags.secret_redacted) or (
-        redacted_final != neutralized and "[REDACTED" in redacted_final
+    secret_redacted = (
+        pre_secret_redacted
+        or bool(flags.secret_redacted)
+        or (redacted_final != neutralized and "[REDACTED" in redacted_final)
     )
 
     return PromptSecurityAssessment(
