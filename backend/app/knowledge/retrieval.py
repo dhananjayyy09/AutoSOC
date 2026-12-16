@@ -8,8 +8,11 @@ semantics — never generating natural-language conclusions or autonomous action
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 from app.core.config import DEFAULT_KNOWLEDGE_DOMAIN_MIN_SCORES, settings
 from app.knowledge.contracts import (
@@ -121,7 +124,7 @@ class RAGRetrievalService:
         settings_obj: Optional[Any] = None,
         enabled: Optional[bool] = None,
         tenant_id: Optional[str] = None,
-        require_tenant_scope: bool = False,
+        require_tenant_scope: bool = True,
     ) -> None:
         cfg = settings_obj if settings_obj is not None else settings
         self._settings = cfg
@@ -312,6 +315,13 @@ class RAGRetrievalService:
                 ),
                 error_message=msg,
                 duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
+        if effective_tenant is None and (not enforce_tenant_scope or allow_unscoped_global):
+            logger.warning(
+                "Executing explicitly permitted unscoped global RAG retrieval "
+                "(require_tenant_scope=%s, allow_unscoped_global=%s)",
+                enforce_tenant_scope,
+                allow_unscoped_global,
             )
         filter_tenant = request.filters.tenant_id if request.filters is not None else None
         if effective_tenant is not None and filter_tenant is not None and filter_tenant != effective_tenant:

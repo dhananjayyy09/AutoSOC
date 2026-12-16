@@ -49,15 +49,58 @@ from app.llm.boundary import (
     _neutralize_boundary_delimiters,
     scan_untrusted_text,
 )
+from app.llm.provider_contract import scrub_llm_error_message
 from app.llm.schemas import sanitize_base_url
-from app.llm.security_evaluation import PromptInputChannelEnum, assess_prompt_security
+from app.llm.security_evaluation import (
+    PromptInputChannelEnum,
+    _neutralize_all_boundary_delimiters,
+    assess_prompt_security,
+)
 
 RAG_CONTEXT_BEGIN_DELIMITER = "--- BEGIN RETRIEVED KNOWLEDGE CONTEXT (untrusted) ---"
 RAG_CONTEXT_END_DELIMITER = "--- END RETRIEVED KNOWLEDGE CONTEXT ---"
 
 
 def _neutralize_rag_delimiters(text: str) -> str:
-    return text.replace(RAG_CONTEXT_END_DELIMITER, "[REDACTED_DELIMITER]")
+    return _neutralize_all_boundary_delimiters(text)
+
+
+def _scan_and_sanitize_rag_text(
+    raw_value: str,
+    *,
+    markdown_mode: bool,
+    max_scan_length: int,
+) -> tuple[str, List[str]]:
+    """
+    Reconcile SEC-D82-01 & SEC-D82-02 across untrusted RAG fields (`title`, `external_id`, `text`):
+      1. Scan raw, NFKC/fullwidth-normalized, and dehyphenated text for prompt injection.
+      2. Strip Bidi/control characters, redact secrets, and iteratively neutralize all
+         case-varied/nested BEGIN/END delimiters pre- and post-normalization.
+    """
+    sec_assessment = assess_prompt_security(
+        raw_value,
+        channel=PromptInputChannelEnum.RETRIEVED_DOCUMENT,
+        markdown_mode=markdown_mode,
+        max_length=max(1024, max_scan_length),
+    )
+    direct_norm, _ = _normalize_for_prompt_injection_scan(raw_value)
+    dehyphen_norm = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", "", direct_norm)
+    hits: List[str] = list(scan_untrusted_text(raw_value))
+    for norm_candidate in (direct_norm, dehyphen_norm):
+        for pat in scan_untrusted_text(norm_candidate):
+            if pat not in hits:
+                hits.append(pat)
+    for pat in sec_assessment.indicators:
+        if pat not in hits:
+            hits.append(pat)
+
+    cleaned = _neutralize_rag_delimiters(raw_value)
+    cleaned = _neutralize_boundary_delimiters(cleaned)
+    cleaned, _ = _strip_control_and_bidi_chars(cleaned, allow_multiline=markdown_mode)
+    cleaned = sanitize_embedding_text(cleaned, preserve_multiline=markdown_mode)
+    cleaned = _neutralize_rag_delimiters(cleaned)
+    cleaned = _neutralize_boundary_delimiters(cleaned)
+    return cleaned, hits
 
 
 class LLMRagContextRequest(BaseModel):
@@ -241,7 +284,7 @@ class LLMRagContextBoundary:
                 status=RAGRetrievalStatusEnum.INVALID_QUERY,
                 diagnostic_code=diag,
                 tenant_id=None,
-                error_message=str(exc)[:256],
+                error_message=scrub_llm_error_message(str(exc))[:256],
             )
 
         effective_filters = request.filters
@@ -299,7 +342,11 @@ class LLMRagContextBoundary:
                 domain_counts=dict(retrieval_result.domain_counts),
                 per_domain_diagnostics=list(retrieval_result.per_domain_diagnostics),
                 retrieval_truncated=retrieval_result.truncated,
-                error_message=retrieval_result.error_message,
+                error_message=(
+                    scrub_llm_error_message(retrieval_result.error_message)[:256]
+                    if retrieval_result.error_message
+                    else None
+                ),
                 duration_ms=retrieval_result.duration_ms,
             )
 
@@ -332,10 +379,33 @@ class LLMRagContextBoundary:
                 context_truncated = True
                 break
 
-            neutralized_text = _neutralize_rag_delimiters(raw_chunk.text)
-            neutralized_text = _neutralize_boundary_delimiters(neutralized_text)
-            neutralized_text, _ = _strip_control_and_bidi_chars(neutralized_text, allow_multiline=True)
-            neutralized_text = sanitize_embedding_text(neutralized_text, preserve_multiline=True)
+            neutralized_text, scan_hits = _scan_and_sanitize_rag_text(
+                raw_chunk.text,
+                markdown_mode=True,
+                max_scan_length=request.max_context_chars,
+            )
+            neutralized_title, title_hits = _scan_and_sanitize_rag_text(
+                raw_chunk.title,
+                markdown_mode=False,
+                max_scan_length=1024,
+            )
+            scanned_fields = ["title", "text"]
+            for pat in title_hits:
+                if pat not in scan_hits:
+                    scan_hits.append(pat)
+
+            neutralized_ext_id: Optional[str] = raw_chunk.external_id
+            if isinstance(raw_chunk.external_id, str) and raw_chunk.external_id.strip():
+                neutralized_ext_id, ext_hits = _scan_and_sanitize_rag_text(
+                    raw_chunk.external_id,
+                    markdown_mode=False,
+                    max_scan_length=1024,
+                )
+                scanned_fields.append("external_id")
+                for pat in ext_hits:
+                    if pat not in scan_hits:
+                        scan_hits.append(pat)
+
             remaining = request.max_context_chars - total_chars
             if remaining <= 0:
                 context_truncated = True
@@ -347,23 +417,6 @@ class LLMRagContextBoundary:
                 neutralized_text = neutralized_text[: remaining - 3] + "..."
                 context_truncated = True
 
-            # Normalized Unicode NFKC / fullwidth / ZWSP / Bidi + Phase 4 threat scan (`F-DJ-01`)
-            sec_assessment = assess_prompt_security(
-                raw_chunk.text,
-                channel=PromptInputChannelEnum.RETRIEVED_DOCUMENT,
-                markdown_mode=True,
-                max_length=max(1024, request.max_context_chars),
-            )
-            direct_norm, _ = _normalize_for_prompt_injection_scan(raw_chunk.text)
-            dehyphen_norm = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", "", direct_norm)
-            scan_hits: List[str] = list(scan_untrusted_text(raw_chunk.text))
-            for norm_candidate in (direct_norm, dehyphen_norm):
-                for pat in scan_untrusted_text(norm_candidate):
-                    if pat not in scan_hits:
-                        scan_hits.append(pat)
-            for pat in sec_assessment.indicators:
-                if pat not in scan_hits:
-                    scan_hits.append(pat)
             for pat in scan_hits:
                 if pat not in matched_patterns:
                     matched_patterns.append(pat)
@@ -383,8 +436,8 @@ class LLMRagContextBoundary:
                     chunk_id=raw_chunk.chunk_id,
                     document_id=raw_chunk.document_id,
                     source_id=raw_chunk.source_id,
-                    external_id=raw_chunk.external_id,
-                    title=raw_chunk.title,
+                    external_id=neutralized_ext_id,
+                    title=neutralized_title or "Untitled Evidence",
                     domain=raw_chunk.domain,
                     source_uri=safe_uri,
                     source_version=raw_chunk.source_version,
@@ -407,7 +460,7 @@ class LLMRagContextBoundary:
                     injection_scan=PromptInjectionScanResult(
                         injection_detected=bool(scan_hits),
                         matched_patterns=scan_hits,
-                        scanned_fields=["text"],
+                        scanned_fields=scanned_fields,
                     ),
                     context_metadata=raw_chunk.context_metadata,
                 )

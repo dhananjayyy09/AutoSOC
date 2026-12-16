@@ -2333,7 +2333,11 @@ async def _execute_readonly_rag_queries(
             )
         query_count += 1
         try:
-            result = await call_fn(request)
+            call_sig = inspect.signature(call_fn)
+            call_kwargs: Dict[str, Any] = {}
+            if tenant_id is not None and "tenant_id" in call_sig.parameters:
+                call_kwargs["tenant_id"] = tenant_id
+            result = await call_fn(request, **call_kwargs)
         except PersistenceUnavailableError as exc:
             msg = _scrub_secret_text(sanitize_log_text(str(exc), max_length=200))
             status_tok = "disabled" if "disabled" in msg.lower() else "unavailable"

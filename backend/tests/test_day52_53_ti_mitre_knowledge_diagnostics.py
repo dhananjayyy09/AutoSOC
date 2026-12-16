@@ -565,6 +565,7 @@ def test_day52_53_live_qdrant_diagnostics_and_mitre_roundtrip() -> None:
             embedding_adapter=embed_adapter,
             collection_config=cfg,
             enabled=True,
+            require_tenant_scope=False,
         )
 
         try:

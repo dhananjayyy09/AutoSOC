@@ -357,7 +357,7 @@ def test_day59_all_six_domains_validation_chunking_sql_dtos_and_live_qdrant() ->
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, tenant_id="tenant-alpha"
         )
         in_mem_repo = InMemoryKnowledgePersistenceRepository()
 
@@ -820,7 +820,7 @@ def test_day59_multi_tenant_isolation_and_conflicting_ioc_non_elevation() -> Non
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, tenant_id="tenant-alpha"
         )
         try:
             await ing.ingest_document(doc_alpha)
@@ -876,7 +876,7 @@ def test_day59_attack_catalog_bounds_and_req_output_004() -> None:
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, tenant_id="tenant-alpha"
         )
         try:
             await ing.ingest_document(_make_six_domain_corpus("tenant-alpha")[KnowledgeDomainEnum.MITRE_ATTACK.value])

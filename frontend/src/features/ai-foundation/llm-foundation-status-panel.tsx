@@ -10,6 +10,7 @@ import {
   Info,
   PauseCircle,
   RefreshCw,
+  SearchX,
   ServerOff,
   Settings2,
 } from "lucide-react"
@@ -25,10 +26,11 @@ import {
   AI_PROVIDER_STATUS_ENDPOINT,
   ApiError,
   fetchLlmProviderStatus,
+  resolveLlmProviderDisplayState,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type {
-  AiProviderOperationalState,
+  LlmProviderDisplayState,
   LlmProviderStatusFetchResult,
 } from "@/types"
 
@@ -48,13 +50,13 @@ interface StateMeta {
   Icon: React.ComponentType<{ className?: string }>
 }
 
-const LLM_STATE_META: Record<AiProviderOperationalState, StateMeta> = {
+const LLM_STATE_META: Record<LlmProviderDisplayState, StateMeta> = {
   ready: {
     label: "Ready",
     indicator: "online",
     badgeClass: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
     description:
-      "Local LLM runtime reachable per backend health check. Readiness does not imply automated incident analysis or autonomous action.",
+      "Local LLM runtime reachable per backend health check. Readiness does not prove live inference unless explicitly verified and does not imply automated incident analysis or autonomous action.",
     Icon: CheckCircle2,
   },
   disabled: {
@@ -78,6 +80,14 @@ const LLM_STATE_META: Record<AiProviderOperationalState, StateMeta> = {
     badgeClass: "border-amber-500/40 bg-amber-500/10 text-amber-300",
     description: "Configured LLM runtime is currently unreachable or degraded.",
     Icon: ServerOff,
+  },
+  model_not_found: {
+    label: "Model Not Found",
+    indicator: "warning",
+    badgeClass: "border-orange-500/40 bg-orange-500/10 text-orange-300",
+    description:
+      "Provider host responded, but the configured model is not available on the runtime.",
+    Icon: SearchX,
   },
   error: {
     label: "Error",
@@ -148,13 +158,17 @@ function mapStatusFailure(err: unknown): PanelErrorState {
     }
   }
   const classified = classifyApiFailure(err, "Unable to fetch LLM provider operational status.")
+  const resolvedStatus =
+    err instanceof ApiError ? err.status : (classified.httpStatus ?? null)
   return {
     title:
       classified.category === "timeout"
         ? "Provider Status Request Timed Out"
-        : "Unable to Check LLM Provider Status",
+        : resolvedStatus === 503
+          ? "LLM Service Unavailable (HTTP 503)"
+          : "Unable to Check LLM Provider Status",
     message: classified.userMessage,
-    httpStatus: classified.httpStatus ?? null,
+    httpStatus: resolvedStatus,
     correlationId: classified.correlationId,
   }
 }
@@ -188,7 +202,11 @@ export function LlmFoundationStatusPanel({
   }))
 
   const isMountedRef = React.useRef(true)
+  const latestScopeKeyRef = React.useRef(scopeKey)
   const onStatusChangeRef = React.useRef(onStatusChange)
+  React.useEffect(() => {
+    latestScopeKeyRef.current = scopeKey
+  }, [scopeKey])
   React.useEffect(() => {
     onStatusChangeRef.current = onStatusChange
   }, [onStatusChange])
@@ -218,7 +236,13 @@ export function LlmFoundationStatusPanel({
         : fetchLlmProviderStatus(endpoint, { signal: controller.signal })
     )
       .then((next) => {
-        if (controller.signal.aborted || !isMountedRef.current) return
+        if (
+          controller.signal.aborted ||
+          !isMountedRef.current ||
+          latestScopeKeyRef.current !== capturedScope
+        ) {
+          return
+        }
         setState({
           scopeKey: capturedScope,
           completedTick: capturedTick,
@@ -228,7 +252,13 @@ export function LlmFoundationStatusPanel({
         onStatusChangeRef.current?.(next)
       })
       .catch((err) => {
-        if (controller.signal.aborted || !isMountedRef.current) return
+        if (
+          controller.signal.aborted ||
+          !isMountedRef.current ||
+          latestScopeKeyRef.current !== capturedScope
+        ) {
+          return
+        }
         setState({
           scopeKey: capturedScope,
           completedTick: capturedTick,
@@ -242,6 +272,7 @@ export function LlmFoundationStatusPanel({
   }, [shouldFetch, scopeKey, refreshTick, endpoint, fetcher])
 
   const handleRefresh = () => {
+    if (isLoading) return
     setManualFetchStarted(true)
     setRefreshTick((t) => t + 1)
   }
@@ -252,7 +283,13 @@ export function LlmFoundationStatusPanel({
   const isLoading = shouldFetch && (!scoped || scoped.completedTick !== refreshTick)
 
   const snapshot = result?.supported ? result.data : undefined
-  const meta = snapshot ? LLM_STATE_META[snapshot.status] : null
+  const displayState = snapshot ? resolveLlmProviderDisplayState(snapshot) : null
+  const meta = displayState ? LLM_STATE_META[displayState] : null
+  const isEmbeddingOnlyOrNoCompletion = Boolean(
+    snapshot &&
+      (snapshot.model_metadata?.is_embedding_only === true ||
+        snapshot.model_supports_completion === false)
+  )
 
   return (
     <Card className="w-full" aria-label="AI foundation provider status">
@@ -308,7 +345,10 @@ export function LlmFoundationStatusPanel({
         )}
 
         {isLoading && (
-          <LoadingState text="Checking AI foundation provider status..." className="h-[150px]" />
+          <LoadingState
+            text="Checking AI foundation provider status..."
+            className="h-auto min-h-[150px] p-4 sm:p-6"
+          />
         )}
 
         {!isLoading && panelError && (
@@ -317,14 +357,18 @@ export function LlmFoundationStatusPanel({
               title={panelError.title}
               description={panelError.message}
               correlationId={panelError.correlationId}
-              onRetry={handleRefresh}
-              className="h-[150px]"
+              onRetry={
+                panelError.httpStatus === 401 || panelError.httpStatus === 403
+                  ? undefined
+                  : handleRefresh
+              }
+              className="h-auto min-h-[150px] p-4 sm:p-6"
             />
             {panelError.httpStatus === 401 && (
               <div className="flex justify-center">
                 <Link
                   href="/login?next=%2Fai-foundation"
-                  className="text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Sign In to Inspect AI Status
                 </Link>
@@ -355,27 +399,45 @@ export function LlmFoundationStatusPanel({
         {!isLoading && !panelError && result?.supported && snapshot && meta && (
           <div
             role="status"
+            aria-live="polite"
             aria-label={`LLM provider operational state: ${meta.label}`}
             className="space-y-3 rounded-md border bg-muted/20 p-3 text-xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Badge
                   variant="outline"
-                  className={cn("inline-flex items-center gap-1 text-[11px]", meta.badgeClass)}
+                  className={cn(
+                    "inline-flex max-w-full items-center gap-1 whitespace-normal break-words text-left text-[11px]",
+                    meta.badgeClass
+                  )}
                 >
                   <meta.Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{meta.label}</span>
                 </Badge>
-                <Badge variant="secondary" className="font-mono text-[11px]">
+                <Badge variant="secondary" className="max-w-full font-mono text-[11px]">
                   {snapshot.enabled ? "LLM Enabled" : "LLM Disabled"}
                 </Badge>
-                {snapshot.model_metadata?.is_embedding_only && (
+                {displayState === "ready" && (
                   <Badge
                     variant="outline"
-                    className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                    className={
+                      snapshot.inference_verified === true
+                        ? "max-w-full border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[11px]"
+                        : "max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                    }
                   >
-                    <AlertTriangle className="mr-1 h-3 w-3" aria-hidden="true" />
+                    {snapshot.inference_verified === true
+                      ? "Live Inference Verified"
+                      : "Metadata Ready · Inference Unverified"}
+                  </Badge>
+                )}
+                {isEmbeddingOnlyOrNoCompletion && (
+                  <Badge
+                    variant="outline"
+                    className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                  >
+                    <AlertTriangle className="mr-1 h-3 w-3 shrink-0" aria-hidden="true" />
                     Embedding-Only Model
                   </Badge>
                 )}
@@ -385,46 +447,70 @@ export function LlmFoundationStatusPanel({
 
             <p className="text-muted-foreground">{meta.description}</p>
 
+            {displayState === "ready" && snapshot.inference_verified !== true && (
+              <div
+                role="note"
+                className="flex items-start gap-2 rounded border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-[11px] text-amber-200"
+              >
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                <span>
+                  Provider reachability and model presence succeeded, but live generation inference has not been verified (<code className="font-mono">inference_verified={String(snapshot.inference_verified ?? false)}</code>).
+                </span>
+              </div>
+            )}
+
+            {isEmbeddingOnlyOrNoCompletion && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                <span>
+                  Embedding-only / non-completion models are not generation-capable and cannot run structured chat completions.
+                </span>
+              </div>
+            )}
+
             <dl className="grid grid-cols-1 gap-2 border-t pt-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
                 <dt className="text-[11px] text-muted-foreground">Provider</dt>
                 <dd className="font-mono text-foreground break-all">
                   {snapshot.provider || "—"}
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
                 <dt className="text-[11px] text-muted-foreground">Configured Model</dt>
                 <dd className="font-mono text-foreground break-all">
-                  {snapshot.model || "Unconfigured"}
+                  {snapshot.model || (snapshot.configured ? "Not reported" : "Not configured")}
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
                 <dt className="text-[11px] text-muted-foreground">Provider Base URL</dt>
                 <dd className="font-mono text-foreground break-all">
                   {snapshot.base_url || "Not exposed"}
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
-                <dt className="text-[11px] text-muted-foreground">Structured Output</dt>
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+                <dt className="text-[11px] text-muted-foreground">Provider Reachable</dt>
                 <dd className="font-mono">
                   <BoolStatusText
-                    value={snapshot.capabilities?.supports_structured_output}
-                    trueLabel="Supported"
-                    falseLabel="Unsupported"
+                    value={snapshot.provider_available}
+                    trueLabel="Reachable"
+                    falseLabel="Unreachable"
                   />
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
-                <dt className="text-[11px] text-muted-foreground">JSON Mode</dt>
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+                <dt className="text-[11px] text-muted-foreground">Model Present</dt>
                 <dd className="font-mono">
                   <BoolStatusText
-                    value={snapshot.capabilities?.supports_json_mode}
-                    trueLabel="Supported"
-                    falseLabel="Unsupported"
+                    value={snapshot.model_available}
+                    trueLabel="Present"
+                    falseLabel="Missing"
                   />
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
                 <dt className="text-[11px] text-muted-foreground">Completion Support</dt>
                 <dd className="font-mono">
                   <BoolStatusText
@@ -434,16 +520,35 @@ export function LlmFoundationStatusPanel({
                   />
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
-                <dt className="text-[11px] text-muted-foreground">Runtime / Declared Context</dt>
-                <dd className="font-mono text-foreground">
-                  {snapshot.runtime_context_tokens ?? "—"} /{" "}
-                  {snapshot.declared_context_tokens ??
-                    snapshot.model_metadata?.context_length ??
-                    "—"}
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+                <dt className="text-[11px] text-muted-foreground">Structured Output</dt>
+                <dd className="font-mono">
+                  {isEmbeddingOnlyOrNoCompletion ? (
+                    <span className="text-amber-300">Blocked (Embedding-Only)</span>
+                  ) : (
+                    <BoolStatusText
+                      value={snapshot.capabilities?.supports_structured_output}
+                      trueLabel="Supported"
+                      falseLabel="Unsupported"
+                    />
+                  )}
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+                <dt className="text-[11px] text-muted-foreground">JSON Mode</dt>
+                <dd className="font-mono">
+                  {isEmbeddingOnlyOrNoCompletion ? (
+                    <span className="text-amber-300">Blocked (Embedding-Only)</span>
+                  ) : (
+                    <BoolStatusText
+                      value={snapshot.capabilities?.supports_json_mode}
+                      trueLabel="Supported"
+                      falseLabel="Unsupported"
+                    />
+                  )}
+                </dd>
+              </div>
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
                 <dt className="text-[11px] text-muted-foreground">Inference Probe</dt>
                 <dd className="font-mono">
                   <BoolStatusText
@@ -453,7 +558,16 @@ export function LlmFoundationStatusPanel({
                   />
                 </dd>
               </div>
-              <div className="rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+                <dt className="text-[11px] text-muted-foreground">Runtime / Declared Context</dt>
+                <dd className="font-mono text-foreground">
+                  {snapshot.runtime_context_tokens ?? "—"} /{" "}
+                  {snapshot.declared_context_tokens ??
+                    snapshot.model_metadata?.context_length ??
+                    "—"}
+                </dd>
+              </div>
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5 sm:col-span-2">
                 <dt className="text-[11px] text-muted-foreground">Last Health Check</dt>
                 <dd className="font-mono text-foreground break-all">
                   {snapshot.checked_at || "Not reported"}
@@ -462,18 +576,33 @@ export function LlmFoundationStatusPanel({
             </dl>
 
             {snapshot.model_metadata && (
-              <div className="rounded border border-border/60 bg-background/40 px-2.5 py-2 text-[11px] text-muted-foreground">
-                <span className="font-medium text-foreground">Model Metadata: </span>
-                <span className="font-mono">
-                  {[
-                    snapshot.model_metadata.family,
-                    snapshot.model_metadata.parameter_size,
-                    snapshot.model_metadata.quantization_level,
-                    snapshot.model_metadata.format,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ") || snapshot.model_metadata.model_name}
-                </span>
+              <div className="space-y-1 rounded border border-border/60 bg-background/40 px-2.5 py-2 text-[11px] text-muted-foreground">
+                <div>
+                  <span className="font-medium text-foreground">Model Metadata: </span>
+                  <span className="font-mono break-words">
+                    {[
+                      snapshot.model_metadata.family,
+                      snapshot.model_metadata.parameter_size,
+                      snapshot.model_metadata.quantization_level,
+                      snapshot.model_metadata.format,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || snapshot.model_metadata.model_name}
+                  </span>
+                </div>
+                {(snapshot.model_metadata.capabilities.length > 0 ||
+                  snapshot.model_metadata.embedding_length !== null) && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px]">
+                    {snapshot.model_metadata.capabilities.length > 0 && (
+                      <span>
+                        capabilities: {snapshot.model_metadata.capabilities.join(", ")}
+                      </span>
+                    )}
+                    {snapshot.model_metadata.embedding_length !== null && (
+                      <span>embedding_length: {snapshot.model_metadata.embedding_length}</span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

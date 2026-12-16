@@ -471,6 +471,7 @@ def test_day57_live_qdrant_provenance_eligibility_and_ioc_ref_retrieval() -> Non
                 KNOWLEDGE_EMBEDDING_DIMENSION=384,
             ),
             enabled=True,
+            require_tenant_scope=False,
         )
         try:
             for d in [*docs, expired_doc, unknown_doc, revoked_doc]:

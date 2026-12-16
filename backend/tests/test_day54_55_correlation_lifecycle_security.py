@@ -1060,7 +1060,7 @@ def test_day55_live_isolated_qdrant_correlation_operational_vs_historical_and_cl
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
 
         # Ingest expired IOC linked to T1059.001

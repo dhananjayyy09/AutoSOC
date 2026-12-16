@@ -2,9 +2,8 @@
 
 - **Owner:** DJ *(Lead Architect, Backend, AI Infrastructure, LLM Integration & DevOps)*
 - **Phase / Roadmap Position:** Phase 4 — AI and LLM Foundation (`Week 12`, `Days 78–84` within the immutable 36-week / 11-phase AutoSOC roadmap)
-- **Active Execution Window:** Days 78–81 (`COMPLETED` on `feature/dj/day78-81`)
-- **Advisory Planning Window:** Days 82–84 (`PROPOSED — ADVISORY ONLY, NOT STARTED`)
-- **Starting Baseline Verified:** `develop` / `origin/develop` @ `31d89818ee180970738b98deda4806be951db47e` *(carrying accepted Phase 3 Day 75–77 central integration `4513623` and PO-approved `SCH-71-01` Migration `014` hardening `d93ed73`)*
+- **Active Execution Window:** Days 78–81 (`COMPLETED` on `feature/dj/day78-81`, integrated on `develop @ c6321fd`), Days 82–84 (`COMPLETED` on `feature/dj/day82-84`)
+- **Starting Baseline Verified:** `develop` / `origin/develop` @ `c6321fdd234c1344bd064e2796e31d662ed2204a` *(carrying accepted Day 78–81 central integration `06dec63`)* — historical Day 78–81 baseline was `31d89818ee180970738b98deda4806be951db47e`.
 - **Classification Legend:**
   - `ORIGINAL` — Directly grounded in original roadmap/Phase 4 AI & LLM objectives and Day 12 local LLM skeleton contracts (`LLM_ENABLED=False`, Ollama-first non-OpenAI design).
   - `PROPOSED` — Reconstructed day-by-day execution breakdown within the approved Week 12 scope (Days 78–81 executed; Days 82–84 advisory only).
@@ -21,9 +20,9 @@
 | **Day 79** | Local Ollama Inspection, `OllamaLLMProvider` Hardening & Metadata/Inference Separation | `PROPOSED` | `COMPLETED` |
 | **Day 80** | Structured-Output Validation Foundation & Phase 3 RAG Integration Boundary | `PROPOSED` | `COMPLETED` |
 | **Day 81** | Integration, Live Ollama/Qdrant/Full-Suite Regression Verification & Reporting | `PROPOSED` | `COMPLETED` |
-| **Day 82** | Read-Only Prompt Assembly & MITRE/Evidence Grounding Service *(Advisory Only)* | `PROPOSED` + `CARRY-FORWARD` | `NOT STARTED` *(Advisory)* |
-| **Day 83** | Security Adversarial Verification Alignment & Operator Diagnostics Endpoints *(Advisory Only)* | `PROPOSED` | `NOT STARTED` *(Advisory)* |
-| **Day 84** | Week 12 Central Integration Support, Calibration Baseline & Phase 4 Gate Review *(Advisory Only)* | `PROPOSED` | `NOT STARTED` *(Advisory)* |
+| **Day 82** | Runtime Readiness & Provider Contract Hardening *(PO Master Prompt — Runtime Audit, Capability vs Inference Separation, Embedding Rejection, Bounded Errors)* | `PROPOSED` | `COMPLETED` |
+| **Day 83** | Structured Output & RAG Boundary Reliability *(PO Master Prompt — Failure-Mode Matrix, MITRE KB, Delimiter/Secret Hardening, Tenant Enforcement)* | `PROPOSED` | `COMPLETED` |
+| **Day 84** | End-to-End Infrastructure Verification & Closeout *(PO Master Prompt — Docker Health, Live Ollama/Qdrant E2E, Full Backend 1,311/1,311 Regression, Carry-Forward Recommendations)* | `PROPOSED` + `CARRY-FORWARD` | `COMPLETED` |
 
 ---
 
@@ -182,60 +181,57 @@
 
 ---
 
-## 3. Subsequent Week 12 Advisory Plan (`Days 82–84 — NOT STARTED, DO NOT IMPLEMENT YET`)
+## 3. Week 12 Execution Window (`Days 82–84 — Runtime Hardening, Security Reliability & E2E Closeout`)
 
-> **Strict Boundary Notice:** Days 82–84 below are **PROPOSED / ADVISORY ONLY** for planning continuity within Week 12 (`Phase 4`) and **were not implemented** during Days 78–81.
+> **Governance Notice:** Per the Days 82–84 Master Prompt, Days 82–84 focus on hardening and verifying the Day 78–81 Phase 4 AI/LLM runtime foundation (`feature/dj/day82-84` branched from `develop @ c6321fdd234c1344bd064e2796e31d662ed2204a`) without mounting unapproved HTTP routes (`44` OpenAPI paths preserved), enabling `LLM_ENABLED`, changing RAG thresholds, or introducing Phase 5+ work.
 
-### Day 82 (Week 12, Day 5) — Read-Only Security Analysis Prompt Assembly & Evidence-Grounding Bridge `[PROPOSED — NOT STARTED]`
-- **Objective:** Connect `LLMRagContextBoundary` (`app/llm/rag_boundary.py`), `build_safe_llm_analysis_request` / `build_prompt_boundary_envelope` (`contracts.py` + `boundary.py`), and `LLMRuntimeService.generate_structured(..., LLMSecurityAnalysisOutput)` into an advisory, disabled-by-default prompt-assembly and grounding pipeline (zero autonomous triage/actions).
-- **Candidate Modules:** `backend/app/llm/contracts.py`, `backend/app/llm/boundary.py`, `backend/app/llm/rag_boundary.py`, `backend/app/mitre/knowledge.py`, new read-only `backend/app/llm/analysis_pipeline.py` *(proposed)*, `backend/tests/test_day82_analysis_grounding.py` *(proposed)*.
-- **Exact Implementation Tasks *(Proposed)*:**
-  1. Combine `LLMRagContextBundle.allowed_evidence_refs` safely into `LLMSecurityAnalysisRequest.allowed_evidence_refs` while keeping `TrustZoneEnum` delimiters non-collapsible.
-  2. Validate any candidate `LLMSecurityAnalysisOutput.mitre_references` against `MitreAttackKnowledgeBase` (`REQ-OUTPUT-004`).
-  3. Preserve `verify_ti_verdicts_unchanged` and require explicit uncertainty whenever evidence is missing/conflicting.
-- **Dependencies & Coordination:** Coordinate `RAG + TI + MITRE` evidence citation format with Pranjal; keep API surface read-only/advisory.
-- **Planned Verification Commands:**
-  ```powershell
-  $env:PYTHONPATH="backend"; .venv\Scripts\python.exe -m compileall -q backend\app backend\tests
-  $env:PYTHONPATH="backend"; .venv\Scripts\python.exe -m pytest backend\tests\test_llm_security_contracts.py backend\tests\test_day78_81_llm_provider_foundation.py -v --tb=short
-  ```
-- **Acceptance Criteria:** Zero authoritative verdict mutations; fabricated MITRE IDs or hallucinated RAG `evidence_ref_id` values fail closed; zero external calls when `LLM_ENABLED=False`.
-- **End-of-Day Git Procedure *(Proposed)*:** Stage DJ Day 82 files -> `git diff --cached --check` -> `git commit -m "feat: implement Day 82 grounded analysis pipeline"` -> `git push origin feature/dj/day78-81` *(or `feature/dj/day82-84` if opened for next sprint)*.
+### Day 82 (Week 12, Day 5) — Runtime Readiness & Provider Contract Hardening `[PROPOSED — COMPLETED]`
+- **Objective:** Audit provider-neutral contracts and `OllamaLLMProvider` / `LLMRuntimeService` after Day 78–81 central integration; distinguish metadata readiness from verified inference; block embedding-only models from completion; enforce redirect rejection and redacted/normalized errors; verify forbidden-key and schema-depth bounds.
+- **Files Modified / Added:**
+  - [`backend/app/llm/ollama_adapter.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/llm/ollama_adapter.py) — added `_KNOWN_EMBEDDING_ONLY_MODEL_TOKENS`, `_is_known_embedding_only_model`, `_classify_ollama_error_detail`, `self._metadata_cache`; fail-closed `HTTP 3xx` redirect rejection (`inspect_model_metadata`, `check_readiness`, `generate`); explicit embedding-only/non-completion rejection in `check_readiness(probe_metadata=True)` and `generate()` (`UNSUPPORTED_CAPABILITY`); `DeterministicFixtureLLMProvider.check_readiness(probe_inference=True)` fail-closed propagation.
+  - [`backend/app/llm/schemas.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/llm/schemas.py) — expanded `_FORBIDDEN_SCHEMA_KEYS` to all 17 canonical keys matching `FORBIDDEN_LLM_PAYLOAD_KEYS`, added iterative cycle/depth-bounded (`32`) scanning in `_contains_forbidden_keys`, and enforced `LLMProviderStatusResponse.validate_status_invariants` (`inference_verified=True` requires `provider_available` & `model_available`; `model_supports_completion=False` cannot report `READY`).
+  - [`backend/tests/test_day82_runtime_readiness_hardening.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/tests/test_day82_runtime_readiness_hardening.py) — 4 focused hardening tests (`[MOCKED]`/`[FIXTURE]`).
+- **Day 82 Verification Results:**
+  - `..\.venv\Scripts\python.exe -m compileall -q app main.py` -> Exit `0` `[STATIC]`
+  - `pytest tests/test_day82_runtime_readiness_hardening.py tests/test_day78_81_central_integration.py -v` -> **`9 passed, 1 skipped in 41.45s`** (`[MOCKED]`/`[FIXTURE]`/`[STATIC]`; live Qdrant reconciliation test skipped offline Docker)
+  - `pytest tests/test_day82_runtime_readiness_hardening.py tests/test_llm_foundation_day12.py tests/test_day78_81_llm_provider_foundation.py -v` -> **`19 passed in 85.82s`** (includes `[LIVE]` Ollama `llama3.2:1b` & `all-minilm:latest` verification in `test_day81_live_ollama_readiness_metadata_structured_gen_and_rag_boundary`; note an earlier unfiltered `-k "llm or ollama or provider or structured_output"` run hit an initial `30.0s` cold-load timeout on `llama3.2:1b` plus 2 Docker-offline Qdrant failures: `76 passed, 10 skipped, 3 failed`).
+- **End-of-Day Git Procedure:** Commit DJ Day 82 files (`feat(autosoc): complete Day 82 backend foundation`) -> push to `origin/feature/dj/day82-84`.
 
-### Day 83 (Week 12, Day 6) — Security Adversarial Testing Support & Operator Diagnostics Contract `[PROPOSED — NOT STARTED]`
-- **Objective:** Harden adversarial prompt-injection/oversized-payload/model-mismatch edge cases discovered during cross-developer QA and prepare sanitized diagnostics/status contract extensions for optional UI consumption (no unapproved autonomous endpoints).
-- **Candidate Modules:** `backend/app/api/v1/endpoints/llm.py`, `backend/app/llm/schemas.py`, `backend/app/llm/ollama_adapter.py`, `backend/app/core/rate_limit.py`.
-- **Exact Implementation Tasks *(Proposed)*:**
-  1. Align RBAC (`ANALYST_OR_HIGHER_ROLES`), tenant-scoped Redis rate limiting, and audit redaction if Project Owner authorizes an authenticated read-only probe endpoint or preview route.
-  2. Support Pranjal's adversarial fuzzing over structured JSON parser (`NaN`, deeply nested schema payloads, Unicode bidirectional override stripping, delimiter spoofing inside RAG chunks).
-  3. Document optional status DTO additions (`provider_available`, `model_available`, `model_supports_completion`, `inference_verified`) for Shreyash without altering existing `/api/v1/llm/status` compatibility.
-- **Dependencies & Coordination:** Pranjal adversarial validation sweep + Shreyash frontend status card contract check + PO sign-off before adding any mounted HTTP route.
-- **Planned Verification Commands:**
-  ```powershell
-  $env:PYTHONPATH="backend"; .venv\Scripts\python.exe -m pytest backend\tests\test_day69_70_security_audit.py backend\tests\test_day75_77_phase3_security_closeout.py backend\tests\test_day78_81_llm_provider_foundation.py -v --tb=short
-  ```
-- **Risks & Blockers:** Unapproved `/api/v1/llm/*` routes would trip OpenAPI route-count checks (`44`) unless centrally coordinated; small `llama3.2:1b` reasoning quality may justify PO review for an upgraded local model.
-- **End-of-Day Git Procedure *(Proposed)*:** Stage DJ Day 83 files -> `git diff --cached --check` -> `git commit -m "feat: harden Day 83 LLM diagnostics and adversarial guards"` -> `git push`.
+### Day 83 (Week 12, Day 6) — Structured Output & RAG Boundary Reliability `[PROPOSED — COMPLETED]`
+- **Objective:** Audit and harden structured-output schema/semantic validation (`structured_output.py`, `contracts.py`) and Phase 3 RAG integration boundaries (`rag_boundary.py`, `retrieval.py`), verify failure-mode coverage against malformed/non-finite/deep/forbidden/injected inputs and empty/unavailable/cross-tenant retrieval, and keep provisional HTTP routes unmounted.
+- **Files Modified / Added:**
+  - [`backend/app/llm/structured_output.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/llm/structured_output.py) — added `_safe_issue_field` (`fallback` for empty keys `""`, 128-char bound) and applied `scrub_llm_error_message(...)` uniformly to `StructuredFieldIssue.message` on forbidden/unexpected key paths (preventing unhandled `ValidationError` on `>256`-char or empty untrusted JSON keys).
+  - [`backend/app/llm/rag_boundary.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/llm/rag_boundary.py) — hardened `_neutralize_rag_delimiters` across both `BEGIN` and `END` delimiters and re-applied delimiter neutralization after `_strip_control_and_bidi_chars`/`sanitize_embedding_text` (blocking ZWSP/Bidi-obfuscated delimiter spoofs); scrubbed/bounded upstream `error_message` to `<=256` chars.
+  - [`backend/tests/test_day83_structured_output_and_rag_reliability.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/tests/test_day83_structured_output_and_rag_reliability.py) — 4 comprehensive failure-mode matrix tests (`[FIXTURE]` / `[MOCKED]` / `[STATIC]`).
+- **Day 83 Verification Results:**
+  - `..\.venv\Scripts\python.exe -m pytest tests/test_llm_security_contracts.py tests/test_day78_ai_security_threat_model.py tests/test_day79_adversarial_prompt_security.py tests/test_day83_structured_output_and_rag_reliability.py -v` -> **`56 passed in 65.78s`** (`[FIXTURE]`/`[MOCKED]`/`[STATIC]`)
+  - `..\.venv\Scripts\python.exe -m compileall -q app main.py` -> Exit `0` `[STATIC]`
+  - `..\.venv\Scripts\python.exe -m pytest tests/test_day78_81_central_integration.py -v` -> **`6 passed in 58.97s`** (includes `[LIVE]` Ollama `llama3.2:1b` + `all-minilm:latest` + Qdrant end-to-end verification after starting Docker Desktop)
+  - `..\.venv\Scripts\python.exe -m pytest tests -k "structured or rag_boundary or retrieval or tenant or security_evaluation" -q` -> **`92 passed, 1216 deselected in 909.56s (0:15:09)`** (`[LIVE]`/`[FIXTURE]`/`[MOCKED]`, zero skips/failures)
+- **End-of-Day Git Procedure:** Commit DJ Day 83 files (`feat(autosoc): complete Day 83 backend security hardening`) -> push to `origin/feature/dj/day82-84`.
 
-### Day 84 (Week 12, Day 7) — Week 12 Integration Readiness, Schema Carry-Forward & PO Gate Review `[PROPOSED + CARRY-FORWARD — NOT STARTED]`
-- **Objective:** Execute full clean-host Week 12 regression (`Phase 1–4`), reconcile DJ/Pranjal/Shreyash contracts, and present Project Owner decision packet for `Migration 013` / `Migration 015+` and next-week Phase 4 model/agent gating.
-- **Candidate Modules:** `docs/database/initial-data-model.md`, `backend/app/threat_intelligence/persistence.py`, `docs/security/weekly-plans/Week12_DJ_Daily_Plan.md`, `docs/security/integration/`.
-- **Exact Implementation Tasks *(Proposed)*:**
-  1. Run full backend + live Ollama + live Qdrant/Postgres/Redis/Kafka regression suite cleanly.
-  2. Prepare PO decision summary on carry-forward schema slots (`Migration 013` `users`/`audit_logs` per Decision `#6`; `Migration 015+` TI/Knowledge relational DDL).
-  3. Prepare Week 12 closeout handoff confirming zero unauthorized Phase 4+/Phase 5 leakage (`LangGraph`, `SHAP`, `Neo4j`, `SOAR`, `OpenAI` strictly absent until explicit week gates).
-- **Planned Verification Commands:**
-  ```powershell
-  $env:PYTHONPATH="backend"; .venv\Scripts\python.exe backend\verify.py
-  $env:PYTHONPATH="backend"; .venv\Scripts\python.exe -m pytest backend\tests --tb=short -q
-  ```
-- **End-of-Day Git Procedure *(Proposed)*:** Update Week 12 plan completion status -> commit Week 12 closeout report -> push feature branch for central Week 12 integration review.
+### Day 84 (Week 12, Day 7) — End-to-End Foundation Verification, Infrastructure Audit & Closeout `[PROPOSED + CARRY-FORWARD — COMPLETED]`
+- **Objective:** Verify Docker infrastructure (`Postgres`, `Redis`, `Qdrant`, `Kafka`) and local Ollama (`all-minilm:latest`, `nomic-embed-text:latest`, `llama3.2:1b`), execute live embedding/Qdrant/Ollama end-to-end checks, confirm full Phase 1–4 regression parity, inspect safe defaults/OpenAPI/migrations/DB/Qdrant cleanliness, and produce the closeout report and Project Owner carry-forward packet without beginning Days 85–87.
+- **Files Added / Updated:**
+  - [`backend/tests/test_day84_live_foundation_e2e_smoke.py`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/tests/test_day84_live_foundation_e2e_smoke.py) — 3 live & static closeout checks covering all 3 installed Ollama models (`llama3.2:1b` metadata/inference distinction, `all-minilm:latest` 384d match + completion block, `nomic-embed-text:latest` 768d mismatch + completion block), isolated Qdrant temp collection RAG + `RetrievalChunkContextMetadata` + `llama3.2:1b` smoke + cleanup verification, and safe defaults / `44` OpenAPI paths / `001–012`+`014` SQL migrations.
+  - [`docs/security/integration/Day82-84_DJ_Implementation_Report.md`](file:///c:/Users/ALG/Documents/vs%20code/pro/autosoc/docs/security/integration/Day82-84_DJ_Implementation_Report.md) — completed Days 82–84 closeout report.
+- **Day 84 Verification Results:**
+  - `docker compose ps` -> `autosoc_postgres`, `autosoc_redis`, `autosoc_qdrant`, `autosoc_zookeeper`, `autosoc_kafka` all `Up (healthy)` `[LIVE]`
+  - `cd backend; ..\.venv\Scripts\python.exe verify.py` -> Exit `0` (`Postgres: True` 154.94ms, `Redis: True` 1.4ms, `Qdrant: True` 12.12ms, `Kafka: True` 8.22ms) `[LIVE]`
+  - `ollama --version` / `ollama list` -> `0.40.22` (`all-minilm:latest`, `llama3.2:1b`, `nomic-embed-text:latest`) `[LIVE]`
+  - `..\.venv\Scripts\python.exe -m pytest tests/test_day84_live_foundation_e2e_smoke.py -v` -> **`3 passed in 105.28s`** `[LIVE]`/`[STATIC]`
+  - `..\.venv\Scripts\python.exe -m pytest tests -q --tb=short` *(full Phase 1–4 regression after final test addition)* -> **`1311 passed, 0 failed, 0 skipped in 2794.02s (0:46:34)`** `[LIVE]`/`[MOCKED]`/`[FIXTURE]`/`[STATIC]`
+  - Post-suite cleanliness & `compileall`: `compileall -q app main.py` Exit `0`, Qdrant `/collections` empty (`[]`), PostgreSQL clean (`autosoc_db`, `postgres`).
+- **End-of-Day Git Procedure:** Stage DJ Day 84 files -> `git diff --cached --check` -> `git commit -m "test(autosoc): complete Day 84 backend verification"` -> `git push origin feature/dj/day82-84`.
 
 ---
 
-## 4. Carry-Forward Work Summary (`CARRY-FORWARD`)
+## 4. Carry-Forward Work & Advisory Days 85–87 Packet (`CARRY-FORWARD — NOT STARTED`)
 
-1. **Decision `#6` / Migration `013` (`users` & `audit_logs`):** Slot `013` remains reserved pending Project Owner schema authorization.
-2. **Migration `015+` (`TI_PERSISTENCE_ENABLED=False`):** TI/Knowledge relational persistence DDL remains gated (`assess_phase3_migration_readiness` recognizes `014` for `SCH-71-01`).
-3. **Cross-Team Week 12 Validation:** Independent cybersecurity review (Pranjal) of structured-output/RAG-boundary contracts and optional UI alignment (Shreyash) on new `LLMProviderStatusResponse` metadata fields.
-4. **Local Model Selection for Day 82+ Investigation Tests:** Confirm with Project Owner whether to keep `llama3.2:1b` (`1.2B`) or pull a higher-capacity local Ollama model.
+> **Boundary Notice:** Items below are **advisory recommendations** for Project Owner planning into Week 13 (`Days 85–87`). **No Days 85–87 code or migrations were started.**
+
+1. **Decision `#6` / Migration `013` (`users` & `audit_logs`) & `SCH-71-01` Execution Approval:** Slot `013` remains reserved and unapplied; `Migration 014` SQL/tests exist per accepted `SCH-71-01` hardening without new unapproved DDL.
+2. **Migration `015+` (`TI_PERSISTENCE_ENABLED=False`):** TI/Knowledge relational persistence DDL remains disabled pending Project Owner authorization.
+3. **Provisional LLM HTTP Routes Gate (`POST /api/v1/llm/generate-structured`, `POST /api/v1/llm/context`):** Currently unmounted (`44` OpenAPI paths preserved). Recommend explicit PO approval of RBAC (`ANALYST_OR_HIGHER_ROLES`), tenant-scoped Redis rate limits, and audit scrubbing before mounting in Week 13.
+4. **Cold-Load Timeout & Local Model Selection (`llama3.2:1b`):** During Day 82 uncached cold load (`task-14312`), `llama3.2:1b` exceeded `30.0s` (`LLM_TIMEOUT_SECONDS=30.0`) before succeeding cleanly warm (`19/19` and `1311/1311` full pass). Recommend PO review of keep-alive / warmup policy or upgraded local Ollama reasoning model for Week 13+ investigation workflows.
+5. **Cross-Team Week 12 Final Integration & Shreyash UI Metadata Alignment:** Reconcile `feature/dj/day82-84` with Pranjal (`security adversarial sweep`) and Shreyash (`inference_verified` / `model_supports_completion` / `ChunkContextMetadata` UI states) in the central integration cycle.

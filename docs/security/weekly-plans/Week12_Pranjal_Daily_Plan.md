@@ -1,6 +1,6 @@
 # AutoSOC — Week 12 Daily Implementation Plan (Pranjal: AI & LLM Security Foundation, Prompt Defense, Output Trust Boundaries & RAG Grounding Evaluation)
 
-**Status:** `DAYS_78_81_COMPLETED | DAYS_82_84_ADVISORY_ONLY`
+**Status:** `WEEK_12_DAYS_78_84_COMPLETED`
 **Owner:** Pranjal *(Cybersecurity Pipeline, Detection Engineering, Threat Intelligence, IOC Analysis, MITRE ATT&CK Mapping, Adversarial Testing & Security Evaluation)*
 **Phase / Roadmap Position:** **Phase 4 — AI and LLM Foundation** *(Immutable 36-Week / 11-Phase Roadmap)* | **Week 12 (`Days 78–84`)**
 **Active Implementation Window:** **Days 78–81 (`PROPOSED` execution plan within official Phase 4 scope)**
@@ -50,9 +50,9 @@
 | **Day 79** | Active (`Days 78–81`) | `ORIGINAL` + `PROPOSED` | 12-Vector Adversarial Prompt Security Suite, Benign Preservation, Secret Redaction & Untrusted Output Fail-Closed Tests | `COMPLETED` | `test_day79_adversarial_prompt_security.py` |
 | **Day 80** | Active (`Days 78–81`) | `ORIGINAL` + `CARRY-FORWARD` + `PROPOSED` | Deterministic 9-Scenario RAG Grounding Evaluation + Live Qdrant/`all-minilm` Security Retrieval Benchmark | `COMPLETED` | `test_day80_rag_grounding_evaluation.py` |
 | **Day 81** | Active (`Days 78–81`) | `ORIGINAL` + `CARRY-FORWARD` + `PROPOSED` | Consolidated Evaluation, Full Phase 1–3 Security Regression Sweep, Coordination Findings & Final Report | `COMPLETED` | `Day78-81_Pranjal_Implementation_Report.md` |
-| **Day 82** | Advisory (`Days 82–84`) | `PROPOSED (ADVISORY ONLY)` | Central Integration Hookup: Wire Pranjal's `validate_untrusted_llm_output_security` into DJ's `structured_output.py` & Harden `rag_boundary.py` Scanner | `ADVISORY_NOT_STARTED` | Deferred to Post-Day-81 Central Integration |
-| **Day 83** | Advisory (`Days 82–84`) | `PROPOSED (ADVISORY ONLY)` | Controlled Live Local Ollama (`llama3.2:latest`) Adversarial Red-Team & Grounded Output Stress Benchmark (Feature-Flagged Isolation) | `ADVISORY_NOT_STARTED` | Deferred to Day 82–84 PO Approval |
-| **Day 84** | Advisory (`Days 82–84`) | `PROPOSED (ADVISORY ONLY)` | Week 12 Security Gate Closeout, Shreyash UI Untrusted-Advisory Rendering Audit & Week 13 Planning | `ADVISORY_NOT_STARTED` | Deferred to Day 82–84 PO Approval |
+| **Day 82** | Active (`Days 82–84`) | `ORIGINAL` + `PROPOSED` | Adversarial LLM Input/Output Security Expansion, Multi-Format Secret Scrubbing & Integrated Gate Verification | `COMPLETED` | `security_evaluation.py`, `test_day82_adversarial_llm_security_expansion.py`, `Day82_Pranjal_Implementation_Report.md` |
+| **Day 83** | Active (`Days 82–84`) | `ORIGINAL` + `CARRY-FORWARD` + `PROPOSED` | RAG Grounding, HTTP & Direct Python Tenant Isolation, Adversarial Docs & Live Isolated Qdrant/Ollama Ranking Benchmark | `COMPLETED` | `test_day83_rag_trust_and_tenant_validation.py`, `Day83_Pranjal_Implementation_Report.md` |
+| **Day 84** | Active (`Days 82–84`) | `ORIGINAL` + `CARRY-FORWARD` + `PROPOSED` | Combined Phase 1–4 Security Regression (`458 passed, 0 failed`), Provider Failure Modes, Live Ollama Capability & Security Gate Audit, Threat Model Closeout & Consolidated Day 82–84 Report | `COMPLETED` | `test_day84_security_regression_and_closeout.py`, `ai-llm-security-threat-model.md`, `Day82-84_Pranjal_Implementation_Report.md` |
 
 ---
 
@@ -332,3 +332,44 @@
 - **Security Findings & Blockers:** Consolidated `F-DJ-01` through `F-DJ-06` and `REQ-UI-01` through `REQ-UI-05` for Day 82 central integration. Zero blockers.
 - **Commit & Push Verification:** Final Day 81 commit (`test: complete AutoSOC Day 81 security evaluation regression`) pushed to `origin/feature/pranjal/day78-81` and verified via `git log -4 --oneline` and `git ls-remote origin refs/heads/feature/pranjal/day78-81`.
 - **Carry-Forward Tasks:** Central integration hookup (`F-DJ-01`–`F-DJ-06`), Shreyash frontend UI advisory-trust audit (`REQ-UI-01`–`REQ-UI-05`), and advisory Day 82–84 execution upon PO approval.
+
+### Day 82 Completion Record
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day82-84` off `develop @ c6321fd`)*
+- **Completed Tasks:**
+  1. Verified Git preflight (`develop @ c6321fd`, clean tree), Ollama (`0.40.22`, `INSTALLED_AND_AVAILABLE`: `llama3.2:latest` 3.2B completion/tools + `all-minilm:latest` 384d embedding; `llama3.2:1b` not installed locally), Docker `verify.py` (`4/4 OK`), Qdrant `[]`, and DJ's `origin/feature/dj/day82-84` read-only file map (zero overlap).
+  2. Hardened [security_evaluation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/llm/security_evaluation.py) with Cyrillic/Greek homoglyph scan pass, HTML entity & `\uXXXX`/`\xXX` escape decoding, pre-normalization Markdown blockquote/multiline collapse, `.env` word-boundary fix, fence-breakout & Base64 instruction smuggling checks, iterative case-insensitive delimiter neutralization, `assess_rag_context_bundle_security`, and `compute_retrieval_ranking_metrics`.
+  3. Added [test_day82_adversarial_llm_security_expansion.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day82_adversarial_llm_security_expansion.py) (`27` tests) and published [Day82_Pranjal_Implementation_Report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/Day82_Pranjal_Implementation_Report.md).
+- **Exact Security Test Commands & Results:**
+  - `cd backend; .\.venv\Scripts\python.exe -m compileall -q app main.py tests\test_day82_adversarial_llm_security_expansion.py` -> `Exit 0` (`STATIC`)
+  - `cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_day82_adversarial_llm_security_expansion.py -v` -> **`27 passed in 6.86s`** (`FIXTURE` + `STATIC`)
+  - `cd backend; .\.venv\Scripts\python.exe -m pytest tests -k "prompt or injection or sanitization or threat_model or security_evaluation" -q` -> **`85 passed, 1242 deselected in 314.72s`** (`FIXTURE` + `STATIC` + `LIVE` calibration)
+- **Findings Logged:** `SEC-D82-01` (HIGH: unscanned/unredacted `chunk.title` in `LLMRagContextBoundary`) & `SEC-D82-02` (MEDIUM: case-sensitive END-only `_neutralize_rag_delimiters` in `rag_boundary.py`). Zero false positives (`0/8`) on benign SOC/telemetry/Cyrillic inputs.
+- **Commit & Push:** Commit `be2ea94` (`test(autosoc): complete Day 82 adversarial security evaluation`) pushed to `origin/feature/pranjal/day82-84` (`4 files changed, 1171 insertions(+), 54 deletions(-)`, clean working tree).
+
+### Day 83 Completion Record
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day82-84`)*
+- **Completed Tasks:**
+  1. Implemented [test_day83_rag_trust_and_tenant_validation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day83_rag_trust_and_tenant_validation.py) validating HTTP (`POST /api/v1/knowledge/retrieve`) + direct Python (`LLMRagContextBoundary`, `RAGRetrievalService(require_tenant_scope=True)`, `ReadOnlyKnowledgeService.retrieve_chunks`) tenant enforcement across absent, blank, malformed, mismatched, and spoofed-header scenarios.
+  2. Verified adversarial retrieved documents (forged instructions, prompt delimiters, embedded secrets, misleading severity/containment directives, expired/revoked/untrusted chunks) remain strictly untrusted (`treat_as_untrusted_prompt_data=True`), secret-scrubbed, and unable to authorize actions or override severity.
+  3. Executed deterministic 16-case RAG grounding + live isolated temporary Qdrant collection (`day83_rag_trust_530ee39041`, deleted cleanly -> `/collections == []`) with Ollama `all-minilm:latest` (`384d`) under unmodified production thresholds (`KNOWLEDGE_DOMAIN_MIN_SCORES_ENABLED=True`, `min_score=None`): `P@1=0.80`, `P@3=0.80`, `R@3=0.56`, `MRR=0.80`, `relevant_retention=0.80`, `tail_retention=0.50`, `zero_rel_fp=0`, `cross_tenant_leaks=0`, `lifecycle_leaks=0`.
+  4. Published [Day83_Pranjal_Implementation_Report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/Day83_Pranjal_Implementation_Report.md).
+- **Exact Security Test Commands & Results:**
+  - `cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_day83_rag_trust_and_tenant_validation.py -v -s` -> **`5 passed in 68.28s`** (`FIXTURE` + `LIVE` Qdrant/Ollama retrieval + `STATIC`)
+  - `cd backend; .\.venv\Scripts\python.exe -m pytest tests -k "retrieval or rag or tenant or grounding or knowledge" -q` -> **`198 passed, 2 skipped, 1132 deselected in 831.41s`** (2 skips = `BLOCKED: llama3.2:1b not installed in Ollama`)
+- **Findings Logged:** `SEC-D83-01` (MEDIUM-HIGH: legacy default `RAGRetrievalService()` keeps `require_tenant_scope=False` for 61 historical Phase 3 unit tests) & `SEC-D83-02` (LOW: `RAGMetadataFilter._validate_safe_id` coerces blank whitespace `"   "` to `None` instead of `422`, mitigated by server-side `principal_tenant`).
+- **Commit & Push:** Commit `c17881a` (`test(autosoc): complete Day 83 RAG trust validation`) pushed to `origin/feature/pranjal/day82-84`.
+
+### Day 84 Completion Record
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day82-84`)*
+- **Completed Tasks:**
+  1. Implemented [test_day84_security_regression_and_closeout.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day84_security_regression_and_closeout.py) (`5` focused tests) verifying authoritative MITRE ATT&CK catalog enforcement (`14` tactics / `64` techniques across `contracts.py`, `structured_output.py`, and `security_evaluation.py`), all `8` mocked provider failure modes (`DISABLED`, `MODEL_NOT_FOUND`, `UNAVAILABLE`, `TIMEOUT`, `INVALID_JSON`, truncated `finish_reason="length"`, `RESPONSE_TOO_LARGE`, secret-scrubbed `PROVIDER_ERROR`), live Ollama capability & embedding-only (`all-minilm:latest`, `384d`) generation blocking, strictly separated bounded live generative security-gate validation (`llama3.2:latest`), and static Phase 4 governance boundaries (`44` OpenAPI paths, provisional POST `404`, `LLM_ENABLED=False`, `KNOWLEDGE_RAG_ENABLED=False`, `13` SQL migrations untouched, zero Phase 5+ imports).
+  2. Updated [ai-llm-security-threat-model.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/ai-llm-security-threat-model.md) with Section 7 (**Days 82–84 Threat Model Review & Security Findings Ledger**: `SEC-D82-01`, `SEC-D82-02`, `SEC-D83-01`, `SEC-D83-02`, `SEC-D84-01`, `ENV-D84-01`).
+  3. Executed the full Day 84 combined Phase 1–4 security regression (`458 passed, 0 failed, 2 skipped`) and verified post-regression infrastructure hygiene (`verify.py` `4/4 OK`, Qdrant `[]`, Postgres `['autosoc_db', 'postgres']`, zero non-Pranjal files modified).
+  4. Published consolidated [Day82-84_Pranjal_Implementation_Report.md](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/docs/security/integration/Day82-84_Pranjal_Implementation_Report.md) with explicit `LIVE`/`MOCKED`/`FIXTURE`/`STATIC`/`BLOCKED` evidence separation and advisory-only Days 85–87 recommendations.
+- **Exact Security Test Commands & Results:**
+  - `cd backend; .\.venv\Scripts\python.exe -m compileall -q app main.py tests\test_day84_security_regression_and_closeout.py` -> `Exit 0` (`STATIC`)
+  - `cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_day84_security_regression_and_closeout.py -v -s` -> **`5 passed in 54.98s`** (`FIXTURE` + `MOCKED` + `LIVE` embedding + `LIVE` generative + `STATIC`)
+  - `cd backend; .\.venv\Scripts\python.exe -m compileall -q app main.py` + `.\.venv\Scripts\python.exe -m pytest tests -k "llm or rag or retrieval or tenant or mitre or security or sanitization" -q` -> **`COMPILEALL_OK` + `458 passed, 0 failed, 2 skipped, 877 deselected in 1603.18s (26m 43s)`** *(2 skips = `BLOCKED: llama3.2:1b not installed in Ollama`)*
+  - `.\backend\.venv\Scripts\python.exe backend\verify.py` -> **`4/4 OK`** (`Postgres 177.15ms`, `Redis 3.31ms`, `Qdrant 21.01ms`, `Kafka 9.64ms`), Qdrant `[]`, Postgres `['autosoc_db', 'postgres']` (`LIVE`)
+- **Findings Logged:** `SEC-D84-01` (MEDIUM: `develop @ c6321fd` direct `.generate()` on `all-minilm:latest`, mitigated on DJ's `origin/feature/dj/day82-84` @ `462ad0c`) & `ENV-D84-01` (INFO: local host has `llama3.2:latest` + `all-minilm:latest`, `llama3.2:1b` absent; bounded live `llama3.2:latest` test confirmed fail-closed `semantic_validation_failed` rejection on semantic drift).
+- **Commit & Push:** Committed (`security(autosoc): complete Day 84 security regression`) and pushed to `origin/feature/pranjal/day82-84`.

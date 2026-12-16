@@ -1135,6 +1135,7 @@ def test_day62_evaluation_corpus_metrics_and_fixture_separation() -> None:
                 embedding_adapter=DeterministicFixtureEmbeddingAdapter(vector_size=768),
                 collection_config=cfg,
                 enabled=True,
+                tenant_id="tenant_alpha",
             )
             mismatch_res = await rag_mismatch.retrieve(RAGQueryRequest(query="powershell", top_k=3))
             assert mismatch_res.status == RAGRetrievalStatusEnum.ERROR

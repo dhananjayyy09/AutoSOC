@@ -777,7 +777,7 @@ class RAGMetadataFilter(BaseModel):
             raise ValueError("Filter boolean flags must be strict booleans")
         return value
 
-    @field_validator("source_id", "tenant_id")
+    @field_validator("source_id")
     @classmethod
     def _validate_safe_id(cls, value: Optional[str]) -> Optional[str]:
         if value is None or not value.strip():
@@ -786,6 +786,16 @@ class RAGMetadataFilter(BaseModel):
         if not _SAFE_ID_RE.fullmatch(cleaned):
             raise ValueError("Filter identifier must match ^[a-z0-9][a-z0-9._:-]{1,63}$")
         return cleaned
+
+    @field_validator("tenant_id")
+    @classmethod
+    def _validate_tenant_id_filter(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        try:
+            return validate_strict_tenant_id(value, allow_none=False)
+        except KnowledgeValidationError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("document_id")
     @classmethod
