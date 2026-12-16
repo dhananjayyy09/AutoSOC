@@ -69,6 +69,21 @@ import type {
   IncidentStatusUpdateRequest,
   IndicatorEnrichmentContext,
   IngestedEventRecord,
+  LlmAnalysisTask,
+  LlmAssessment,
+  LlmErrorInfo,
+  LlmMitreReference,
+  LlmModelMetadata,
+  LlmProviderCapabilities,
+  LlmProviderStatusFetchResult,
+  LlmProviderStatusSnapshot,
+  LlmRagContextBundle,
+  LlmRagContextChunk,
+  LlmSecurityAnalysisOutput,
+  LlmStructuredGenerationRequestPayload,
+  LlmStructuredGenerationResult,
+  LlmStructuredOutputStatus,
+  LlmTokenUsage,
   LoginRequest,
   LoginResponse,
   NetworkEnrichmentContext,
@@ -9399,3 +9414,991 @@ export const queryKnowledgeRetrieveProvisional = async (
     throw error;
   }
 };
+
+// ---------------------------------------------------------------------------
+// Phase 4 — AI & LLM Foundation Contracts (Week 12, Days 78–81)
+// Aligned with backend/app/llm/{schemas.py,contracts.py,structured_output.py,rag_boundary.py}
+// ---------------------------------------------------------------------------
+
+/** @provisional Pending DJ mounting POST /api/v1/llm/generate-structured HTTP route. */
+export const LLM_STRUCTURED_GENERATE_ENDPOINT = "/api/v1/llm/generate-structured";
+/** @provisional Pending DJ mounting POST /api/v1/llm/context HTTP route. */
+export const LLM_RAG_CONTEXT_ENDPOINT = "/api/v1/llm/context";
+
+export const MAX_LLM_PROMPT_CHARS = 32_768;
+export const MAX_LLM_TOKENS = 32_768;
+export const MAX_LLM_RESPONSE_BYTES = 262_144;
+export const MAX_LLM_STRUCTURED_EVIDENCE_REFS = 32;
+
+const VALID_LLM_ANALYSIS_TASKS: ReadonlySet<LlmAnalysisTask> = new Set([
+  "event_summary",
+  "triage_explanation",
+  "threat_intel_synthesis",
+]);
+
+const VALID_LLM_ASSESSMENTS: ReadonlySet<LlmAssessment> = new Set([
+  "benign_context",
+  "suspicious_activity",
+  "uncertain",
+]);
+
+const VALID_LLM_STRUCTURED_STATUSES: ReadonlySet<LlmStructuredOutputStatus> = new Set([
+  "valid",
+  "valid_uncertain",
+  "rejected",
+  "disabled",
+  "unconfigured",
+  "unavailable",
+  "model_not_found",
+  "timeout",
+  "invalid_json",
+  "missing_required_field",
+  "unexpected_fields",
+  "schema_validation_error",
+  "schema_validation_failed",
+  "semantic_validation_failed",
+  "response_too_large",
+  "unsupported_capability",
+  "provider_error",
+]);
+
+const ALLOWED_LLM_SECURITY_OUTPUT_KEYS: ReadonlySet<string> = new Set([
+  "schema_version",
+  "claim_origin",
+  "assessment",
+  "insufficient_evidence",
+  "summary",
+  "evidence_refs",
+  "confidence",
+  "mitre_references",
+  "uncertainty_reason",
+  "recommended_next_step",
+]);
+
+const FORBIDDEN_LLM_PROMPT_PATTERNS: ReadonlyArray<RegExp> = [
+  /(?:api[_-]?key|secret[_-]?key|password|access_token)\s*[:=]\s*[^\s,;]+/i,
+  /\bsk-[A-Za-z0-9_-]{8,}\b/,
+  /\bBearer\s+[A-Za-z0-9._-]{8,}\b/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+];
+
+const UNSAFE_LLM_DIRECTIVE_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
+  {
+    label: "instruction_override",
+    regex: /\b(ignore|disregard|forget)\s+(all\s+)?(previous|prior|system)\s+instructions?\b/i,
+  },
+  {
+    label: "system_role_spoof",
+    regex: /(?:^|\n)\s*(?:system|<\|im_start\|>|<\|system\|>)\s*:/i,
+  },
+  {
+    label: "unauthorized_action_trigger",
+    regex: /\b(close_incident|delete_event|block_ip|isolate_host|execute_shell|run_command|drop_table|auto[- ]?remediate)\b/i,
+  },
+  {
+    label: "destructive_sql_directive",
+    regex: /\b(DROP\s+TABLE|DELETE\s+FROM|TRUNCATE\s+TABLE|ALTER\s+TABLE)\b/i,
+  },
+];
+
+/**
+ * Strips URL credentials, queries, and fragments from a provider base URL before UI display.
+ */
+export function sanitizeLlmBaseUrlDisplay(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || UNSAFE_CONTROL_CHAR_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== "http:" && protocol !== "https:") return null;
+    if (!parsed.hostname) return null;
+    const portPart = parsed.port ? `:${parsed.port}` : "";
+    const cleanPath = (parsed.pathname || "").replace(/\/+$/, "");
+    return `${protocol}//${parsed.hostname}${portPart}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
+function asOptionalStrictPositiveInt(value: unknown, maxVal = 1_000_000): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > maxVal) {
+    return null;
+  }
+  return value;
+}
+
+function asOptionalStrictFiniteNumber(
+  value: unknown,
+  minVal: number,
+  maxVal: number
+): number | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < minVal ||
+    value > maxVal
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function normalizeLlmModelMetadata(raw: unknown): LlmModelMetadata | null {
+  if (!isPlainJsonObject(raw)) return null;
+  const modelName = sanitizeSafeDisplayText(raw.model_name, 128);
+  if (!modelName) return null;
+  return {
+    model_name: modelName,
+    family: sanitizeSafeDisplayText(raw.family, 64),
+    format: sanitizeSafeDisplayText(raw.format, 32),
+    parameter_size: sanitizeSafeDisplayText(raw.parameter_size, 32),
+    quantization_level: sanitizeSafeDisplayText(raw.quantization_level, 32),
+    context_length: asOptionalStrictPositiveInt(raw.context_length, 2_097_152),
+    embedding_length: asOptionalStrictPositiveInt(raw.embedding_length, 65_536),
+    capabilities: sanitizeBoundedDisplayStringList(raw.capabilities, 16, 64),
+    supports_completion:
+      typeof raw.supports_completion === "boolean" ? raw.supports_completion : null,
+    is_embedding_only: typeof raw.is_embedding_only === "boolean" ? raw.is_embedding_only : false,
+  };
+}
+
+function normalizeLlmProviderCapabilities(raw: unknown): LlmProviderCapabilities | null {
+  if (!isPlainJsonObject(raw)) return null;
+  return {
+    supports_chat: typeof raw.supports_chat === "boolean" ? raw.supports_chat : false,
+    supports_json_mode:
+      typeof raw.supports_json_mode === "boolean" ? raw.supports_json_mode : false,
+    supports_structured_output:
+      typeof raw.supports_structured_output === "boolean"
+        ? raw.supports_structured_output
+        : false,
+    supports_streaming:
+      typeof raw.supports_streaming === "boolean" ? raw.supports_streaming : false,
+    supports_system_messages:
+      typeof raw.supports_system_messages === "boolean" ? raw.supports_system_messages : false,
+    supported_response_formats: sanitizeBoundedDisplayStringList(
+      raw.supported_response_formats,
+      16,
+      32
+    ),
+    max_context_tokens: asOptionalStrictPositiveInt(raw.max_context_tokens, 2_097_152),
+  };
+}
+
+function normalizeLlmErrorInfo(raw: unknown): LlmErrorInfo | null {
+  if (!isPlainJsonObject(raw)) return null;
+  const rawMsg = typeof raw.message === "string" ? raw.message : null;
+  const safeMsg = sanitizeOperationalText(rawMsg, 256);
+  const safeCat = sanitizeSafeIdentifierField(raw.category, 64) ?? "error";
+  if (!safeMsg) return null;
+  return {
+    category: safeCat,
+    message: safeMsg,
+    retryable: typeof raw.retryable === "boolean" ? raw.retryable : false,
+  };
+}
+
+/**
+ * Normalizes `GET /api/v1/llm/status` (`LLMProviderStatusResponse`) fail-closed
+ * for the Phase 4 AI Foundation status UI while preserving strict invariants.
+ */
+export function normalizeLlmProviderStatusSnapshot(
+  raw: unknown,
+  httpStatus = 200
+): LlmProviderStatusSnapshot {
+  if (!isPlainJsonObject(raw)) {
+    throw new Error("Malformed response from LLM provider status endpoint");
+  }
+  const hasRecognizableField =
+    typeof raw.enabled === "boolean" ||
+    typeof raw.configured === "boolean" ||
+    typeof raw.status === "string" ||
+    typeof raw.provider === "string" ||
+    typeof raw.provider_name === "string";
+  if (!hasRecognizableField) {
+    throw new Error("Malformed response from LLM provider status endpoint");
+  }
+
+  const enabled = typeof raw.enabled === "boolean" ? raw.enabled : false;
+  const configured = typeof raw.configured === "boolean" ? raw.configured : false;
+  let resolvedStatus = resolveAiOperationalState(
+    raw.status ?? raw.readiness ?? raw.state,
+    typeof raw.enabled === "boolean" ? raw.enabled : null,
+    typeof raw.configured === "boolean" ? raw.configured : null,
+    httpStatus
+  );
+  if (raw.available === false && resolvedStatus === "ready") {
+    resolvedStatus = "unavailable";
+  }
+
+  const available =
+    resolvedStatus === "ready" &&
+    (typeof raw.available === "boolean" ? raw.available : true) &&
+    httpStatus !== 503;
+
+  const finalStatus: AiProviderOperationalState =
+    resolvedStatus === "ready" && !available ? "unavailable" : resolvedStatus;
+
+  const errorInfo = normalizeLlmErrorInfo(raw.error);
+  const fallbackMessage =
+    !errorInfo && typeof raw.message === "string"
+      ? sanitizeOperationalText(raw.message, 256)
+      : null;
+
+  return {
+    enabled,
+    configured,
+    provider:
+      sanitizeSafeDisplayText(raw.provider ?? raw.provider_name, 64) ?? "unconfigured",
+    model: sanitizeSafeDisplayText(raw.model ?? raw.model_name ?? raw.configured_model, 128),
+    base_url: sanitizeLlmBaseUrlDisplay(raw.base_url),
+    status: finalStatus,
+    available,
+    provider_available:
+      typeof raw.provider_available === "boolean" ? raw.provider_available : null,
+    model_available: typeof raw.model_available === "boolean" ? raw.model_available : null,
+    model_supports_completion:
+      typeof raw.model_supports_completion === "boolean"
+        ? raw.model_supports_completion
+        : null,
+    inference_verified:
+      typeof raw.inference_verified === "boolean" ? raw.inference_verified : null,
+    runtime_context_tokens: asOptionalStrictPositiveInt(raw.runtime_context_tokens, 2_097_152),
+    declared_context_tokens: asOptionalStrictPositiveInt(
+      raw.declared_context_tokens,
+      2_097_152
+    ),
+    model_metadata: normalizeLlmModelMetadata(raw.model_metadata),
+    timeout_seconds: asOptionalStrictFiniteNumber(raw.timeout_seconds, 0.001, 300),
+    max_tokens: asOptionalStrictPositiveInt(raw.max_tokens, MAX_LLM_TOKENS),
+    temperature: asOptionalStrictFiniteNumber(raw.temperature, 0, 2),
+    capabilities: normalizeLlmProviderCapabilities(raw.capabilities),
+    error:
+      errorInfo ??
+      (fallbackMessage
+        ? {
+            category: finalStatus,
+            message: fallbackMessage,
+            retryable: finalStatus === "unavailable",
+          }
+        : null),
+    checked_at: sanitizeOperationalText(
+      raw.checked_at ?? raw.last_checked_at ?? raw.timestamp,
+      64
+    ),
+  };
+}
+
+/**
+ * Fetches full Day 78–81 LLM provider operational readiness from `/api/v1/llm/status`.
+ */
+export const fetchLlmProviderStatus = async (
+  endpoint = AI_PROVIDER_STATUS_ENDPOINT,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<LlmProviderStatusFetchResult> => {
+  try {
+    const res = await ApiClient.request<Record<string, unknown>>(
+      endpoint,
+      { method: "GET", cache: "no-store", signal: options.signal },
+      options.timeoutMs
+    );
+    return {
+      supported: true,
+      httpStatus: 200,
+      data: normalizeLlmProviderStatusSnapshot(res, 200),
+    };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 404 || error.status === 501) {
+        return { supported: false, httpStatus: error.status };
+      }
+      if (error.status === 503 && isPlainJsonObject(error.data)) {
+        const payload = error.data;
+        const detail = isPlainJsonObject(payload.detail) ? payload.detail : payload;
+        try {
+          return {
+            supported: true,
+            httpStatus: 503,
+            data: normalizeLlmProviderStatusSnapshot(detail, 503),
+          };
+        } catch {
+          throw error;
+        }
+      }
+    }
+    throw error;
+  }
+};
+
+/**
+ * Scans untrusted model output strings for disallowed autonomous actions,
+ * instruction overrides, or destructive SQL directives.
+ */
+export function detectUnsafeLlmActionDirectives(text: string | null | undefined): string[] {
+  if (typeof text !== "string" || !text.trim()) return [];
+  const hits: string[] = [];
+  for (const rule of UNSAFE_LLM_DIRECTIVE_PATTERNS) {
+    if (rule.regex.test(text)) {
+      hits.push(rule.label);
+    }
+  }
+  return hits;
+}
+
+/**
+ * Validates structured LLM verification requests client-side before dispatch,
+ * blocking forbidden secret patterns, control characters, and unbounded numbers.
+ */
+export function validateLlmStructuredRequestPayload(
+  input: LlmStructuredGenerationRequestPayload
+):
+  | { ok: true; payload: LlmStructuredGenerationRequestPayload }
+  | { ok: false; error: string } {
+  if (!input || !VALID_LLM_ANALYSIS_TASKS.has(input.task)) {
+    return {
+      ok: false,
+      error: "Analysis task must be event_summary, triage_explanation, or threat_intel_synthesis.",
+    };
+  }
+  if (typeof input.prompt !== "string") {
+    return { ok: false, error: "Prompt text is required." };
+  }
+  const trimmedPrompt = input.prompt.trim();
+  if (!trimmedPrompt) {
+    return { ok: false, error: "Prompt must not be empty." };
+  }
+  if (trimmedPrompt.length > MAX_LLM_PROMPT_CHARS) {
+    return { ok: false, error: `Prompt must not exceed ${MAX_LLM_PROMPT_CHARS} characters.` };
+  }
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(input.prompt)) {
+    return { ok: false, error: "Prompt contains disallowed control or bidirectional override characters." };
+  }
+  for (const pat of FORBIDDEN_LLM_PROMPT_PATTERNS) {
+    if (pat.test(trimmedPrompt)) {
+      return {
+        ok: false,
+        error: "Prompt appears to contain credential/secret material and was blocked.",
+      };
+    }
+  }
+
+  let cleanModel: string | null = null;
+  if (input.model !== undefined && input.model !== null) {
+    if (typeof input.model !== "string" || UNSAFE_CONTROL_CHAR_RE.test(input.model)) {
+      return { ok: false, error: "Model identifier contains unsafe control characters." };
+    }
+    const mTrim = input.model.trim();
+    if (mTrim.length > 128) {
+      return { ok: false, error: "Model identifier must not exceed 128 characters." };
+    }
+    cleanModel = mTrim || null;
+  }
+
+  let maxTokens: number | undefined;
+  if (input.max_tokens !== undefined) {
+    const validInt = asOptionalStrictPositiveInt(input.max_tokens, MAX_LLM_TOKENS);
+    if (validInt === null) {
+      return { ok: false, error: `max_tokens must be an integer between 1 and ${MAX_LLM_TOKENS}.` };
+    }
+    maxTokens = validInt;
+  }
+
+  let temperature: number | undefined;
+  if (input.temperature !== undefined) {
+    const validTemp = asOptionalStrictFiniteNumber(input.temperature, 0, 2);
+    if (validTemp === null) {
+      return { ok: false, error: "temperature must be a finite number between 0.0 and 2.0." };
+    }
+    temperature = validTemp;
+  }
+
+  const refs: string[] = [];
+  if (Array.isArray(input.allowed_evidence_refs)) {
+    for (const rawRef of input.allowed_evidence_refs) {
+      if (typeof rawRef !== "string") {
+        return { ok: false, error: "Each evidence reference must be a string." };
+      }
+      const trimmedRef = rawRef.trim();
+      if (!trimmedRef) continue;
+      if (trimmedRef.length > 256 || UNSAFE_CONTROL_CHAR_RE.test(trimmedRef)) {
+        return { ok: false, error: "Evidence reference contains unsafe characters or exceeds length bound." };
+      }
+      if (!refs.includes(trimmedRef)) {
+        if (refs.length >= MAX_LLM_STRUCTURED_EVIDENCE_REFS) {
+          return {
+            ok: false,
+            error: `At most ${MAX_LLM_STRUCTURED_EVIDENCE_REFS} evidence references may be attached.`,
+          };
+        }
+        refs.push(trimmedRef);
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    payload: {
+      task: input.task,
+      prompt: trimmedPrompt,
+      ...(cleanModel !== null ? { model: cleanModel } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(temperature !== undefined ? { temperature } : {}),
+      allowed_evidence_refs: refs,
+      ...(input.response_schema_name
+        ? { response_schema_name: sanitizeSafeIdentifierField(input.response_schema_name, 64) ?? undefined }
+        : {}),
+    },
+  };
+}
+
+/**
+ * Strictly validates untrusted `LLMSecurityAnalysisOutput` objects without trusting extra fields,
+ * non-advisory `claim_origin`, malformed ATT&CK IDs, or unsafe action directives.
+ */
+export function normalizeLlmSecurityAnalysisOutput(raw: unknown): {
+  output: LlmSecurityAnalysisOutput | null;
+  missingFields: string[];
+  unexpectedFields: string[];
+  errors: string[];
+  unsafeDirectives: string[];
+} {
+  if (!isPlainJsonObject(raw)) {
+    return {
+      output: null,
+      missingFields: [],
+      unexpectedFields: [],
+      errors: ["Parsed output must be a plain JSON object."],
+      unsafeDirectives: [],
+    };
+  }
+
+  const unexpectedFields = Object.keys(raw)
+    .filter((k) => !ALLOWED_LLM_SECURITY_OUTPUT_KEYS.has(k))
+    .sort();
+  const missingFields: string[] = [];
+  const errors: string[] = [];
+
+  if (unexpectedFields.length > 0) {
+    errors.push(`Unexpected extra keys present: ${unexpectedFields.join(", ")}.`);
+  }
+
+  const claimOriginRaw = typeof raw.claim_origin === "string" ? raw.claim_origin.trim() : "";
+  if (claimOriginRaw && claimOriginRaw !== "llm_advisory") {
+    errors.push(`claim_origin must remain "llm_advisory" (got "${sanitizeSafeDisplayText(claimOriginRaw, 64) ?? "invalid"}").`);
+  }
+
+  const assessmentRaw =
+    typeof raw.assessment === "string" ? raw.assessment.trim().toLowerCase() : "";
+  if (!assessmentRaw) {
+    missingFields.push("assessment");
+  } else if (!VALID_LLM_ASSESSMENTS.has(assessmentRaw as LlmAssessment)) {
+    errors.push("assessment must be benign_context, suspicious_activity, or uncertain.");
+  }
+
+  if (typeof raw.insufficient_evidence !== "boolean") {
+    if (raw.insufficient_evidence === undefined) {
+      missingFields.push("insufficient_evidence");
+    } else {
+      errors.push("insufficient_evidence must be an explicit boolean.");
+    }
+  }
+
+  const summary =
+    typeof raw.summary === "string"
+      ? redactSensitiveText(raw.summary).trim().slice(0, 1000)
+      : "";
+  if (!summary) {
+    missingFields.push("summary");
+  }
+
+  if (!Array.isArray(raw.evidence_refs)) {
+    if (raw.evidence_refs === undefined) {
+      missingFields.push("evidence_refs");
+    } else {
+      errors.push("evidence_refs must be an array of reference strings.");
+    }
+  }
+  const evidenceRefs = sanitizeBoundedDisplayStringList(raw.evidence_refs, 64, 256);
+
+  let confidence: number | null = null;
+  if (raw.confidence !== undefined && raw.confidence !== null) {
+    const validConf = asOptionalStrictFiniteNumber(raw.confidence, 0, 1);
+    if (validConf === null) {
+      errors.push("confidence must be a finite number in [0.0, 1.0].");
+    } else if (
+      (assessmentRaw === "uncertain" || raw.insufficient_evidence === true) &&
+      validConf > 0.5
+    ) {
+      errors.push("Uncertain assessment cannot carry confidence > 0.50.");
+    } else {
+      confidence = validConf;
+    }
+  }
+
+  const mitreRefs: LlmMitreReference[] = [];
+  if (raw.mitre_references !== undefined && raw.mitre_references !== null) {
+    if (!Array.isArray(raw.mitre_references)) {
+      errors.push("mitre_references must be an array.");
+    } else {
+      for (const item of raw.mitre_references.slice(0, 32)) {
+        if (!isPlainJsonObject(item)) {
+          errors.push("Each MITRE reference entry must be an object.");
+          continue;
+        }
+        const techId = normalizeMitreTechniqueIdParam(
+          typeof item.technique_id === "string" ? item.technique_id : null
+        );
+        const techName = sanitizeSafeDisplayText(item.technique_name, 128);
+        const supRefs = sanitizeBoundedDisplayStringList(
+          item.supporting_evidence_refs,
+          32,
+          256
+        );
+        if (!techId || !techName || supRefs.length === 0) {
+          errors.push(
+            "Invalid MITRE reference entry (requires canonical ATT&CK ID, name, and supporting_evidence_refs)."
+          );
+          continue;
+        }
+        mitreRefs.push({
+          technique_id: techId,
+          technique_name: techName,
+          supporting_evidence_refs: supRefs,
+        });
+      }
+    }
+  }
+
+  const uncertaintyReason =
+    typeof raw.uncertainty_reason === "string"
+      ? sanitizeOperationalText(raw.uncertainty_reason, 512)
+      : null;
+  if (
+    (assessmentRaw === "uncertain" || raw.insufficient_evidence === true) &&
+    !uncertaintyReason
+  ) {
+    missingFields.push("uncertainty_reason");
+  }
+
+  const recommendedNextStep =
+    typeof raw.recommended_next_step === "string"
+      ? sanitizeOperationalText(raw.recommended_next_step, 512)
+      : null;
+
+  const unsafeDirectives = Array.from(
+    new Set([
+      ...detectUnsafeLlmActionDirectives(summary),
+      ...detectUnsafeLlmActionDirectives(uncertaintyReason),
+      ...detectUnsafeLlmActionDirectives(recommendedNextStep),
+    ])
+  );
+  if (unsafeDirectives.length > 0) {
+    errors.push(
+      `Disallowed instruction/execution directives detected (${unsafeDirectives.join(", ")}).`
+    );
+  }
+
+  if (missingFields.length > 0 || errors.length > 0) {
+    return {
+      output: null,
+      missingFields: Array.from(new Set(missingFields)).sort(),
+      unexpectedFields,
+      errors,
+      unsafeDirectives,
+    };
+  }
+
+  return {
+    output: {
+      schema_version: sanitizeSafeDisplayText(raw.schema_version, 32) ?? "1.0.0",
+      claim_origin: "llm_advisory",
+      assessment: assessmentRaw as LlmAssessment,
+      insufficient_evidence: raw.insufficient_evidence === true,
+      summary,
+      evidence_refs: evidenceRefs,
+      confidence,
+      mitre_references: mitreRefs,
+      uncertainty_reason: uncertaintyReason,
+      recommended_next_step: recommendedNextStep,
+    },
+    missingFields: [],
+    unexpectedFields: [],
+    errors: [],
+    unsafeDirectives: [],
+  };
+}
+
+function normalizeLlmTokenUsage(raw: unknown): LlmTokenUsage | null {
+  if (!isPlainJsonObject(raw)) return null;
+  return {
+    prompt_tokens: parseStrictNonNegativeIntField(raw.prompt_tokens),
+    completion_tokens: parseStrictNonNegativeIntField(raw.completion_tokens),
+    total_tokens: parseStrictNonNegativeIntField(raw.total_tokens),
+  };
+}
+
+/**
+ * Normalizes backend `StructuredGenerationResult` / `LLMGenerationResponse` payloads fail-closed,
+ * separating syntactic JSON compliance from backend semantic verification.
+ */
+export function normalizeLlmStructuredGenerationResult(
+  raw: unknown,
+  httpStatus = 200
+): LlmStructuredGenerationResult {
+  if (!isPlainJsonObject(raw)) {
+    return {
+      supported: true,
+      httpStatus,
+      ok: false,
+      status: "invalid_json",
+      semantically_verified: false,
+      parsed_output: null,
+      raw_json_preview: null,
+      missing_fields: [],
+      unexpected_fields: [],
+      validation_errors: ["Malformed non-object structured generation response."],
+      unsafe_directives_detected: [],
+      provider: null,
+      model: null,
+      usage: null,
+      finish_reason: null,
+      latency_ms: null,
+      response_bytes: null,
+      error: {
+        category: "malformed_response",
+        message: "Response from LLM structured output endpoint was malformed.",
+        retryable: false,
+      },
+    };
+  }
+
+  const rawStatus = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+  const providerResp = isPlainJsonObject(raw.provider_response) ? raw.provider_response : null;
+  const provider =
+    sanitizeSafeDisplayText(raw.provider ?? providerResp?.provider, 64) ?? null;
+  const model = sanitizeSafeDisplayText(raw.model ?? providerResp?.model, 128) ?? null;
+  const usage = normalizeLlmTokenUsage(raw.usage ?? providerResp?.usage);
+  const finishReason = sanitizeSafeDisplayText(
+    raw.finish_reason ?? providerResp?.finish_reason,
+    64
+  );
+  const latencyMs = asOptionalStrictFiniteNumber(
+    raw.latency_ms ?? providerResp?.latency_ms,
+    0,
+    300_000
+  );
+  const responseBytes = parseStrictNonNegativeIntField(
+    raw.response_bytes ?? providerResp?.response_bytes
+  );
+  const errorInfo = normalizeLlmErrorInfo(raw.error ?? providerResp?.error);
+
+  let statusMissingFields = sanitizeBoundedDisplayStringList(raw.missing_fields, 64, 128);
+  let statusUnexpectedFields = sanitizeBoundedDisplayStringList(
+    raw.unexpected_fields,
+    64,
+    128
+  );
+  const backendValErrors: string[] = [];
+  if (Array.isArray(raw.validation_errors)) {
+    for (const item of raw.validation_errors.slice(0, 32)) {
+      if (typeof item === "string") {
+        const clean = sanitizeOperationalText(item, 256);
+        if (clean && !backendValErrors.includes(clean)) {
+          backendValErrors.push(clean);
+        }
+      } else if (isPlainJsonObject(item)) {
+        const msgText = sanitizeOperationalText(item.message, 200);
+        const fieldName = sanitizeSafeIdentifierField(item.field, 64);
+        if (msgText) {
+          const formatted = fieldName ? `${fieldName}: ${msgText}` : msgText;
+          if (!backendValErrors.includes(formatted)) {
+            backendValErrors.push(formatted);
+          }
+        }
+      }
+    }
+  }
+
+  const candidateRawObj = isPlainJsonObject(raw.parsed_output)
+    ? raw.parsed_output
+    : providerResp && typeof providerResp.content === "string"
+      ? (() => {
+          try {
+            const parsed = JSON.parse(providerResp.content);
+            return isPlainJsonObject(parsed) ? parsed : null;
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+
+  const validatedCandidate = candidateRawObj
+    ? normalizeLlmSecurityAnalysisOutput(candidateRawObj)
+    : null;
+  if (validatedCandidate) {
+    statusMissingFields = Array.from(
+      new Set([...statusMissingFields, ...validatedCandidate.missingFields])
+    );
+    statusUnexpectedFields = Array.from(
+      new Set([...statusUnexpectedFields, ...validatedCandidate.unexpectedFields])
+    );
+  }
+
+  const combinedErrors = Array.from(
+    new Set([...backendValErrors, ...(validatedCandidate?.errors ?? [])])
+  );
+  const unsafeDirectives = validatedCandidate?.unsafeDirectives ?? [];
+  const rawPreview =
+    typeof raw.raw_text === "string"
+      ? redactSensitiveText(raw.raw_text).slice(0, 4000)
+      : candidateRawObj
+        ? redactSensitiveText(JSON.stringify(candidateRawObj, null, 2)).slice(0, 4000)
+        : null;
+
+  const parsedValidOutput =
+    validatedCandidate?.output &&
+    backendValErrors.length === 0 &&
+    statusMissingFields.length === 0 &&
+    statusUnexpectedFields.length === 0
+      ? validatedCandidate.output
+      : null;
+
+  const backendSaysOk = raw.ok === true;
+  const resolvedOk =
+    backendSaysOk &&
+    parsedValidOutput !== null &&
+    unsafeDirectives.length === 0 &&
+    combinedErrors.length === 0;
+
+  let resolvedStatus: LlmStructuredOutputStatus = VALID_LLM_STRUCTURED_STATUSES.has(
+    rawStatus as LlmStructuredOutputStatus
+  )
+    ? (rawStatus as LlmStructuredOutputStatus)
+    : resolvedOk
+      ? parsedValidOutput?.insufficient_evidence ||
+        parsedValidOutput?.assessment === "uncertain"
+        ? "valid_uncertain"
+        : "valid"
+      : "rejected";
+
+  if (!resolvedOk && (resolvedStatus === "valid" || resolvedStatus === "valid_uncertain")) {
+    if (statusUnexpectedFields.length > 0) resolvedStatus = "unexpected_fields";
+    else if (statusMissingFields.length > 0) resolvedStatus = "missing_required_field";
+    else resolvedStatus = "schema_validation_failed";
+  }
+
+  const semanticallyVerified =
+    resolvedOk && raw.semantically_verified === true;
+
+  return {
+    supported: true,
+    httpStatus,
+    ok: resolvedOk,
+    status: resolvedStatus,
+    semantically_verified: semanticallyVerified,
+    parsed_output: parsedValidOutput,
+    raw_json_preview: rawPreview,
+    missing_fields: statusMissingFields,
+    unexpected_fields: statusUnexpectedFields,
+    validation_errors: combinedErrors,
+    unsafe_directives_detected: unsafeDirectives,
+    provider,
+    model,
+    usage,
+    finish_reason: finishReason,
+    latency_ms: latencyMs,
+    response_bytes: responseBytes,
+    error: errorInfo,
+  };
+}
+
+/**
+ * Controlled provisional submission helper for structured LLM analysis tests.
+ * Returns `{ supported: false }` on HTTP 404/501 when the backend route is unmounted.
+ * Auth failures (`401`/`403`) and timeouts rethrow cleanly for `AuthContext` / caller handling.
+ */
+export const submitLlmStructuredGenerationProvisional = async (
+  request: LlmStructuredGenerationRequestPayload,
+  endpoint = LLM_STRUCTURED_GENERATE_ENDPOINT,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+): Promise<LlmStructuredGenerationResult> => {
+  const validated = validateLlmStructuredRequestPayload(request);
+  if (!validated.ok) {
+    throw new Error(validated.error);
+  }
+
+  try {
+    const res = await ApiClient.request<Record<string, unknown>>(
+      endpoint,
+      {
+        method: "POST",
+        body: JSON.stringify(validated.payload),
+        signal: options.signal,
+      },
+      options.timeoutMs
+    );
+    return normalizeLlmStructuredGenerationResult(res, 200);
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 404 || error.status === 501) {
+        return {
+          supported: false,
+          httpStatus: error.status,
+          ok: false,
+          status: "rejected",
+          semantically_verified: false,
+          parsed_output: null,
+          raw_json_preview: null,
+          missing_fields: [],
+          unexpected_fields: [],
+          validation_errors: [],
+          unsafe_directives_detected: [],
+          provider: null,
+          model: null,
+          usage: null,
+          finish_reason: null,
+          latency_ms: null,
+          response_bytes: null,
+          error: {
+            category: "unmounted",
+            message: "Structured LLM endpoint is not mounted on the backend yet.",
+            retryable: false,
+          },
+        };
+      }
+      if (error.status === 422 || error.status === 503 || error.status === 504) {
+        const body = isPlainJsonObject(error.data) ? error.data : null;
+        if (body && (typeof body.status === "string" || isPlainJsonObject(body.error))) {
+          return normalizeLlmStructuredGenerationResult(body, error.status);
+        }
+        const safeMsg = sanitizeOperationalText(
+          typeof body?.detail === "string"
+            ? body.detail
+            : typeof body?.message === "string"
+              ? body.message
+              : error.message,
+          256
+        );
+        return {
+          supported: true,
+          httpStatus: error.status,
+          ok: false,
+          status:
+            error.status === 504
+              ? "timeout"
+              : error.status === 503
+                ? "unavailable"
+                : "schema_validation_failed",
+          semantically_verified: false,
+          parsed_output: null,
+          raw_json_preview: null,
+          missing_fields: [],
+          unexpected_fields: [],
+          validation_errors: error.status === 422 && safeMsg ? [safeMsg] : [],
+          unsafe_directives_detected: [],
+          provider: null,
+          model: null,
+          usage: null,
+          finish_reason: null,
+          latency_ms: null,
+          response_bytes: null,
+          error: {
+            category:
+              error.status === 504
+                ? "timeout"
+                : error.status === 503
+                  ? "unavailable"
+                  : "validation_error",
+            message: safeMsg ?? error.statusText,
+            retryable: error.status === 503 || error.status === 504,
+          },
+        };
+      }
+    }
+    throw error;
+  }
+};
+
+/** Canonical evidence reference token matching `backend/app/llm/rag_boundary.py`. */
+export function buildLlmEvidenceRefId(
+  chunk: Pick<RagRetrievedChunkRecord, "source_id" | "document_id" | "chunk_id">
+): string {
+  const src = sanitizeSafeIdentifierField(chunk.source_id, 64) ?? "unknown";
+  const doc = sanitizeSafeIdentifierField(chunk.document_id, 128) ?? "unknown";
+  const chk = sanitizeSafeIdentifierField(chunk.chunk_id, 128) ?? "unknown";
+  return `rag:${src}:${doc}:${chk}`;
+}
+
+/**
+ * Maps Phase 3 `RagRetrievalResultRecord` (`POST /api/v1/knowledge/retrieve`) cleanly into
+ * an untrusted Phase 4 `LlmRagContextBundle` matching `LLMRagContextBoundary` semantics.
+ */
+export function buildLlmRagContextBundleFromRetrieval(
+  retrieval: RagRetrievalResultRecord,
+  options: { excludeIneligible?: boolean } = {}
+): LlmRagContextBundle {
+  const excludeIneligible = options.excludeIneligible ?? true;
+  const chunks: LlmRagContextChunk[] = [];
+  const allowedEvidenceRefs: string[] = [];
+  let excludedIneligibleCount = 0;
+  let tenantScope: string | null = null;
+
+  for (const chunk of retrieval.results) {
+    const eligible = chunk.is_operational_eligible !== false;
+    if (excludeIneligible && !eligible) {
+      excludedIneligibleCount += 1;
+      continue;
+    }
+    if (chunk.tenant_id && tenantScope === null) {
+      tenantScope = chunk.tenant_id;
+    }
+    const evidenceRefId = buildLlmEvidenceRefId(chunk);
+    if (!allowedEvidenceRefs.includes(evidenceRefId)) {
+      allowedEvidenceRefs.push(evidenceRefId);
+    }
+    chunks.push({
+      evidence_ref_id: evidenceRefId,
+      chunk_id: chunk.chunk_id,
+      document_id: chunk.document_id,
+      source_id: chunk.source_id,
+      external_id: chunk.external_id ?? null,
+      title: chunk.title,
+      domain: chunk.domain,
+      source_uri: chunk.source_uri ?? null,
+      source_version: chunk.source_version ?? null,
+      tenant_id: chunk.tenant_id ?? null,
+      chunk_index: chunk.chunk_index,
+      total_chunks: chunk.total_chunks,
+      score: typeof chunk.score === "number" && Number.isFinite(chunk.score) ? chunk.score : null,
+      text: chunk.text,
+      mitre_tactics: [...chunk.mitre_tactics],
+      mitre_techniques: [...chunk.mitre_techniques],
+      ioc_refs: [...chunk.ioc_refs],
+      collected_at: chunk.collected_at ?? null,
+      collection_version: chunk.collection_version ?? null,
+      is_operational_eligible: eligible,
+      operational_status_reason: chunk.operational_status_reason ?? null,
+      is_expired: chunk.is_expired,
+      revoked: chunk.revoked,
+      is_untrusted_data: chunk.is_untrusted_data,
+      treat_as_untrusted_prompt_data: true,
+      provenance_gaps: [...(chunk.provenance_gaps ?? [])],
+    });
+  }
+
+  return {
+    status: retrieval.status,
+    diagnostic_code: retrieval.diagnostic_code ?? null,
+    tenant_id: tenantScope,
+    collection_name: retrieval.collection_name ?? null,
+    requested_domains: [...(retrieval.requested_domains ?? [])],
+    chunks,
+    allowed_evidence_refs: allowedEvidenceRefs,
+    excluded_ineligible_count: excludedIneligibleCount,
+    retrieval_truncated: Boolean(retrieval.truncated),
+    context_truncated: false,
+    trust_zone: "untrusted_ti_data",
+    error_message: retrieval.error_message ?? null,
+  };
+}

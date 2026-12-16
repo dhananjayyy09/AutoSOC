@@ -1,0 +1,547 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  Copy,
+  Info,
+  Search,
+  ShieldAlert,
+} from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { EmptyState } from "@/components/ui/empty-state"
+import { ErrorState } from "@/components/ui/error-state"
+import { LoadingState } from "@/components/ui/loading-state"
+import { useAuth } from "@/features/auth"
+import { classifyApiFailure } from "@/hooks/error-classification"
+import {
+  ApiError,
+  KNOWLEDGE_RETRIEVE_ENDPOINT,
+  MAX_RAG_QUERY_LENGTH,
+  MAX_RAG_TOP_K_CEILING,
+  VALID_KNOWLEDGE_DOMAINS,
+  buildLlmRagContextBundleFromRetrieval,
+  hasUnsafeControlChars,
+  queryKnowledgeRetrieveProvisional,
+  validateRagQueryRequest,
+} from "@/lib/api"
+import type {
+  KnowledgeDomain,
+  LlmRagContextBundle,
+  RagQueryRequestPayload,
+  RagRetrievalResponse,
+} from "@/types"
+
+interface RagContextPanelProps {
+  endpoint?: string
+  fetcher?: (payload: RagQueryRequestPayload) => Promise<RagRetrievalResponse>
+  onAttachEvidenceRefs?: (refs: string[]) => void
+}
+
+const DOMAIN_LABELS: Record<KnowledgeDomain, string> = {
+  threat_playbook: "Threat Playbook",
+  mitre_attack: "MITRE ATT&CK",
+  ioc_context: "IOC Context",
+  incident_postmortem: "Incident Postmortem",
+  detection_guidance: "Detection Guidance",
+  vendor_advisory: "Vendor Advisory",
+}
+
+interface ScopedRagState {
+  scopeKey: string
+  isLoading: boolean
+  validationError: string | null
+  requestError: { title: string; message: string; httpStatus: number | null; correlationId?: string } | null
+  unmounted: boolean
+  bundle: LlmRagContextBundle | null
+}
+
+function emptyRagState(scopeKey: string): ScopedRagState {
+  return {
+    scopeKey,
+    isLoading: false,
+    validationError: null,
+    requestError: null,
+    unmounted: false,
+    bundle: null,
+  }
+}
+
+export function RagContextPanel({
+  endpoint = KNOWLEDGE_RETRIEVE_ENDPOINT,
+  fetcher,
+  onAttachEvidenceRefs,
+}: RagContextPanelProps) {
+  const { user, status: authStatus } = useAuth()
+  const scopeKey = `${authStatus}:${user?.user_id ?? "anon"}:${user?.tenant_id ?? "none"}`
+
+  const [prevScopeKey, setPrevScopeKey] = React.useState(scopeKey)
+  const [queryInput, setQueryInput] = React.useState("")
+  const [topKInput, setTopKInput] = React.useState("5")
+  const [selectedDomains, setSelectedDomains] = React.useState<KnowledgeDomain[]>([])
+  const [excludeIneligible, setExcludeIneligible] = React.useState(true)
+  const [copiedRef, setCopiedRef] = React.useState<string | null>(null)
+  const [state, setState] = React.useState<ScopedRagState>(() => emptyRagState(scopeKey))
+
+  if (scopeKey !== prevScopeKey) {
+    const hadAuthSession = prevScopeKey.startsWith("authenticated:")
+    setPrevScopeKey(scopeKey)
+    if (hadAuthSession) {
+      setQueryInput("")
+      setSelectedDomains([])
+      setExcludeIneligible(true)
+      setCopiedRef(null)
+      setState(emptyRagState(scopeKey))
+    }
+  }
+
+  const isMountedRef = React.useRef(true)
+  const activeAbortRef = React.useRef<AbortController | null>(null)
+  const reqSeqRef = React.useRef(0)
+
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      activeAbortRef.current?.abort()
+    }
+  }, [])
+
+  const scoped = state.scopeKey === scopeKey ? state : emptyRagState(scopeKey)
+
+  const handleToggleDomain = (domain: KnowledgeDomain) => {
+    setSelectedDomains((prev) =>
+      prev.includes(domain) ? prev.filter((d) => d !== domain) : [...prev, domain]
+    )
+  }
+
+  const handleCopyRef = async (refId: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(refId)
+        if (isMountedRef.current) setCopiedRef(refId)
+      } catch {
+        // Non-blocking fallback when clipboard permission unavailable in test/headless browser
+        if (isMountedRef.current) setCopiedRef(refId)
+      }
+    } else {
+      setCopiedRef(refId)
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    if (scoped.isLoading) return
+
+    const trimmedQuery = queryInput.trim()
+    if (!trimmedQuery) {
+      setState({ ...emptyRagState(scopeKey), validationError: "Enter a semantic search query." })
+      return
+    }
+    if (trimmedQuery.length > MAX_RAG_QUERY_LENGTH || hasUnsafeControlChars(queryInput)) {
+      setState({
+        ...emptyRagState(scopeKey),
+        validationError: `Query must be 1–${MAX_RAG_QUERY_LENGTH} safe characters.`,
+      })
+      return
+    }
+
+    const parsedTopK = Number(topKInput)
+    if (!Number.isInteger(parsedTopK) || parsedTopK < 1 || parsedTopK > MAX_RAG_TOP_K_CEILING) {
+      setState({
+        ...emptyRagState(scopeKey),
+        validationError: `top_k must be an integer between 1 and ${MAX_RAG_TOP_K_CEILING}.`,
+      })
+      return
+    }
+
+    const filtersPayload = {
+      ...(selectedDomains.length === 1 ? { domain: selectedDomains[0] } : {}),
+      ...(selectedDomains.length > 1 ? { domains: selectedDomains } : {}),
+      exclude_expired: excludeIneligible,
+      exclude_revoked: excludeIneligible,
+      exclude_untrusted: excludeIneligible,
+    }
+    const payload: RagQueryRequestPayload = {
+      query: trimmedQuery,
+      top_k: parsedTopK,
+      filters: filtersPayload,
+    }
+    const validation = validateRagQueryRequest(payload)
+    if (!validation.valid) {
+      setState({
+        ...emptyRagState(scopeKey),
+        validationError: validation.errors.join("; ") || "Invalid retrieval query.",
+      })
+      return
+    }
+    const safePayload = validation.sanitized
+
+    activeAbortRef.current?.abort()
+    const controller = new AbortController()
+    activeAbortRef.current = controller
+    const seq = ++reqSeqRef.current
+    const capturedScope = scopeKey
+
+    setState({ ...emptyRagState(capturedScope), isLoading: true })
+
+    try {
+      const response = fetcher
+        ? await fetcher(safePayload)
+        : await queryKnowledgeRetrieveProvisional(safePayload, { signal: controller.signal })
+      if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) {
+        return
+      }
+      if (!response.supported) {
+        setState({ ...emptyRagState(capturedScope), unmounted: true })
+        return
+      }
+      if (!response.result) {
+        setState({
+          ...emptyRagState(capturedScope),
+          requestError: {
+            title: "Retrieval Response Unavailable",
+            message: "Knowledge retrieval returned no normalized payload.",
+            httpStatus: response.httpStatus ?? null,
+            correlationId: response.correlationId ?? undefined,
+          },
+        })
+        return
+      }
+      const bundle = buildLlmRagContextBundleFromRetrieval(response.result, {
+        excludeIneligible,
+      })
+      setState({ ...emptyRagState(capturedScope), bundle })
+    } catch (err) {
+      if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) {
+        return
+      }
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        setState({
+          ...emptyRagState(capturedScope),
+          requestError: {
+            title: err.status === 401 ? "Authentication Required" : "Access Denied",
+            message:
+              err.status === 401
+                ? "Sign in to retrieve tenant-scoped knowledge context (HTTP 401)."
+                : "Your role does not permit knowledge retrieval (HTTP 403).",
+            httpStatus: err.status,
+            correlationId: err.correlationId,
+          },
+        })
+        return
+      }
+      const classified = classifyApiFailure(err, "Unable to retrieve knowledge context.")
+      setState({
+        ...emptyRagState(capturedScope),
+        requestError: {
+          title:
+            classified.category === "timeout"
+              ? "Retrieval Timed Out"
+              : "Knowledge Retrieval Failed",
+          message: classified.userMessage,
+          httpStatus: classified.httpStatus ?? null,
+          correlationId: classified.correlationId,
+        },
+      })
+    }
+  }
+
+  return (
+    <Card
+      className="w-full border-amber-500/30"
+      aria-label="Read-only RAG retrieval context"
+    >
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <BookOpen className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              <span>Retrieved Knowledge Context (Read-Only)</span>
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Fetches grounded excerpts via <code className="font-mono text-[11px]">{endpoint}</code>. Visually separated from AI output and treated strictly as untrusted data.
+            </CardDescription>
+          </div>
+          <Badge
+            variant="outline"
+            className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+          >
+            Untrusted Evidence Zone
+          </Badge>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3" noValidate>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="space-y-1 sm:col-span-3">
+              <label htmlFor="rag-ctx-query" className="block text-xs font-medium">
+                Retrieval Query
+              </label>
+              <input
+                id="rag-ctx-query"
+                type="text"
+                value={queryInput}
+                onChange={(e) => setQueryInput(e.target.value)}
+                placeholder="e.g. sshd failed authentication triage playbook"
+                maxLength={MAX_RAG_QUERY_LENGTH}
+                disabled={scoped.isLoading}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="rag-ctx-topk" className="block text-xs font-medium">
+                Top K (1–{MAX_RAG_TOP_K_CEILING})
+              </label>
+              <input
+                id="rag-ctx-topk"
+                type="number"
+                min={1}
+                max={MAX_RAG_TOP_K_CEILING}
+                value={topKInput}
+                onChange={(e) => setTopKInput(e.target.value)}
+                disabled={scoped.isLoading}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              />
+            </div>
+          </div>
+
+          <fieldset className="space-y-1.5">
+            <legend className="text-xs font-medium text-muted-foreground">
+              Knowledge Domains (optional multi-domain scope)
+            </legend>
+            <div className="flex flex-wrap gap-2">
+              {Array.from(VALID_KNOWLEDGE_DOMAINS).map((dom) => (
+                <label
+                  key={dom}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded border bg-muted/20 px-2 py-1 text-xs"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedDomains.includes(dom)}
+                    onChange={() => handleToggleDomain(dom)}
+                    disabled={scoped.isLoading}
+                    className="h-3.5 w-3.5 rounded border-input"
+                  />
+                  <span>{DOMAIN_LABELS[dom]}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={excludeIneligible}
+                onChange={(e) => setExcludeIneligible(e.target.checked)}
+                disabled={scoped.isLoading}
+                className="h-3.5 w-3.5 rounded border-input"
+              />
+              <span>Exclude expired, revoked, and untrusted-only records</span>
+            </label>
+
+            <Button
+              type="submit"
+              size="sm"
+              disabled={scoped.isLoading}
+              aria-busy={scoped.isLoading}
+              className="text-xs"
+            >
+              <Search className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              {scoped.isLoading ? "Retrieving..." : "Retrieve Grounded Context"}
+            </Button>
+          </div>
+        </form>
+
+        {scoped.validationError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{scoped.validationError}</span>
+          </div>
+        )}
+
+        {scoped.isLoading && (
+          <LoadingState text="Retrieving grounded knowledge context..." className="h-[150px]" />
+        )}
+
+        {!scoped.isLoading && scoped.unmounted && (
+          <div
+            role="status"
+            aria-label="Knowledge retrieval endpoint unmounted"
+            className="flex items-start gap-2 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <span>
+              Knowledge retrieval endpoint (<code className="font-mono">{endpoint}</code>) is not mounted on the backend yet.
+            </span>
+          </div>
+        )}
+
+        {!scoped.isLoading && scoped.requestError && (
+          <div className="space-y-2">
+            <ErrorState
+              title={scoped.requestError.title}
+              description={scoped.requestError.message}
+              correlationId={scoped.requestError.correlationId}
+              className="h-[140px]"
+            />
+            {scoped.requestError.httpStatus === 401 && (
+              <div className="flex justify-center">
+                <Link
+                  href="/login?next=%2Fai-foundation"
+                  className="text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Sign In to Retrieve Knowledge Context
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
+
+        {!scoped.isLoading && !scoped.requestError && scoped.bundle && (
+          <div className="space-y-3" role="region" aria-label="Retrieved RAG evidence context">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  status: {scoped.bundle.status}
+                </Badge>
+                {scoped.bundle.tenant_id && (
+                  <Badge variant="outline" className="font-mono text-[11px]">
+                    tenant: {scoped.bundle.tenant_id}
+                  </Badge>
+                )}
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  chunks: {scoped.bundle.chunks.length}
+                </span>
+                {scoped.bundle.excluded_ineligible_count > 0 && (
+                  <span className="font-mono text-[11px] text-amber-300">
+                    filtered ineligible: {scoped.bundle.excluded_ineligible_count}
+                  </span>
+                )}
+              </div>
+
+              {onAttachEvidenceRefs && scoped.bundle.allowed_evidence_refs.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onAttachEvidenceRefs(scoped.bundle!.allowed_evidence_refs)}
+                  className="h-7 text-xs"
+                >
+                  Attach {scoped.bundle.allowed_evidence_refs.length} Citation Ref(s)
+                </Button>
+              )}
+            </div>
+
+            {scoped.bundle.status !== "success" && scoped.bundle.status !== "empty" && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+              >
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                <div className="space-y-0.5">
+                  <p className="font-medium">
+                    Retrieval unavailable or disabled ({scoped.bundle.status})
+                  </p>
+                  <p>{scoped.bundle.error_message || "Backend retrieval did not execute."}</p>
+                </div>
+              </div>
+            )}
+
+            {scoped.bundle.status === "empty" ||
+            (scoped.bundle.status === "success" && scoped.bundle.chunks.length === 0) ? (
+              <EmptyState
+                title="No matching knowledge chunks"
+                description="Backend retrieval returned zero matching chunks for the current query and filter scope."
+                className="h-[140px]"
+              />
+            ) : null}
+
+            {scoped.bundle.chunks.length > 0 && (
+              <ul className="space-y-2.5" aria-label="Retrieved knowledge chunks">
+                {scoped.bundle.chunks.map((chunk) => (
+                  <li
+                    key={`${chunk.evidence_ref_id}-${chunk.chunk_index}`}
+                    className="space-y-2 rounded-md border border-amber-500/30 bg-background/60 p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-foreground break-words">
+                          {chunk.title}
+                        </p>
+                        <div className="flex flex-wrap gap-2 font-mono text-[11px] text-muted-foreground">
+                          <span>doc: {chunk.document_id}</span>
+                          <span>chunk: {chunk.chunk_id}</span>
+                          <span>domain: {chunk.domain}</span>
+                          {chunk.score !== null && <span>score: {chunk.score.toFixed(3)}</span>}
+                          {chunk.tenant_id && <span>tenant: {chunk.tenant_id}</span>}
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void handleCopyRef(chunk.evidence_ref_id)}
+                        aria-label={`Copy citation reference ${chunk.evidence_ref_id}`}
+                        className="h-7 px-2 font-mono text-[11px]"
+                      >
+                        {copiedRef === chunk.evidence_ref_id ? (
+                          <>
+                            <Check className="mr-1 h-3 w-3 text-emerald-400" aria-hidden="true" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="mr-1 h-3 w-3" aria-hidden="true" />
+                            Copy Ref
+                          </>
+                        )}
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {chunk.evidence_ref_id}
+                      </Badge>
+                      {chunk.source_version && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          v{chunk.source_version}
+                        </Badge>
+                      )}
+                      <Badge
+                        variant="outline"
+                        className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                      >
+                        Untrusted Excerpt
+                      </Badge>
+                      {!chunk.is_operational_eligible && (
+                        <Badge variant="destructive" className="text-[10px]">
+                          Ineligible ({chunk.operational_status_reason || "filtered"})
+                        </Badge>
+                      )}
+                    </div>
+
+                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border/70 bg-muted/20 p-2 font-mono text-[11px] text-foreground">
+                      {chunk.text}
+                    </pre>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}

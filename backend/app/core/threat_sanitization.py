@@ -445,8 +445,12 @@ def sanitize_untrusted_markdown_text(
         )
         script_subs += 1
 
-    safe_lines: List[str] = []
     secret_redacted = False
+    neutralized, pem_subs = _EMBED_PEM_UNCLOSED_RE.subn("[REDACTED PRIVATE KEY]", neutralized)
+    if pem_subs > 0:
+        secret_redacted = True
+
+    safe_lines: List[str] = []
     for raw_line in neutralized.split("\n"):
         collapsed_line = _HORIZ_WHITESPACE_RUN_RE.sub(" ", raw_line).strip()
         if not collapsed_line:
@@ -625,6 +629,7 @@ def safe_json_loads(
 def find_forbidden_knowledge_key(
     obj: Any,
     *,
+    forbidden_keys: FrozenSet[str] = FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS,
     max_depth: int = MAX_FORBIDDEN_KEY_SCAN_DEPTH,
 ) -> Optional[str]:
     """
@@ -634,7 +639,7 @@ def find_forbidden_knowledge_key(
     `"__excessive_nesting_depth__"` if `max_depth` is exceeded, or None when clean.
     """
     return _scan_containers_for_forbidden_keys_or_depth(
-        obj, forbidden_keys=FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS, max_depth=max_depth
+        obj, forbidden_keys=forbidden_keys, max_depth=max_depth
     )
 
 
@@ -914,6 +919,15 @@ def sanitize_embedding_text(value: str, *, preserve_multiline: bool = True) -> s
             lambda m: "[REDACTED]"
             if _decode_candidate_b64_secret(m.group(1), redact_sensitive_text)
             else m.group(1),
+            line_scrubbed,
+        )
+        line_scrubbed = re.sub(
+            r"([=:])([A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9_-]{16,}={0,2})(?![A-Za-z0-9+/=_-])",
+            lambda m: (
+                f"{m.group(1)}[REDACTED]"
+                if _decode_candidate_b64_secret(m.group(2), redact_sensitive_text)
+                else m.group(0)
+            ),
             line_scrubbed,
         )
         scrubbed_lines.append(line_scrubbed)

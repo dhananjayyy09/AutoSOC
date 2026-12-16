@@ -21,8 +21,19 @@ import math
 import re
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
-from app.events.schemas import BaseModel, Field, SourceTypeEnum
+from app.core.threat_sanitization import (
+    MAX_FORBIDDEN_KEY_SCAN_DEPTH,
+    MAX_PHASE3_JSON_DEPTH,
+    find_forbidden_knowledge_key,
+    safe_json_loads,
+    sanitize_embedding_text,
+    validate_json_nesting_depth,
+)
+from app.events.schemas import BaseModel, ConfigDict, Field, SourceTypeEnum
 from app.events.validation import ValidationErrorCategory, ValidationIssue
+from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS
+from app.mitre.contracts import normalize_mitre_technique_id
+from app.mitre.knowledge import MitreAttackKnowledgeBase
 try:
     from app.threat_intelligence.schemas import (
         EnrichmentStatusEnum,
@@ -222,6 +233,8 @@ class LLMSecurityAnalysisRequest(BaseModel):
 class LLMMitreReference(BaseModel):
     """MITRE ATT&CK technique reference permitted only when tied to valid evidence refs."""
 
+    model_config = ConfigDict(extra="forbid")
+
     technique_id: str = Field(description="ATT&CK ID (e.g. T1059 or T1059.001)")
     technique_name: str = Field(description="Human-readable ATT&CK technique name")
     supporting_evidence_refs: List[str] = Field(
@@ -232,6 +245,8 @@ class LLMMitreReference(BaseModel):
 
 class LLMSecurityAnalysisOutput(BaseModel):
     """Strict structured output contract required from future LLM analysis."""
+
+    model_config = ConfigDict(extra="forbid")
 
     schema_version: str = Field(default="1.0.0")
     claim_origin: str = Field(
@@ -282,6 +297,16 @@ class LLMOutputValidationResult(BaseModel):
     warnings: List[ValidationIssue] = Field(default_factory=list)
 
 
+_DEFAULT_MITRE_KB: Optional[MitreAttackKnowledgeBase] = None
+
+
+def _get_default_mitre_kb() -> MitreAttackKnowledgeBase:
+    global _DEFAULT_MITRE_KB
+    if _DEFAULT_MITRE_KB is None:
+        _DEFAULT_MITRE_KB = MitreAttackKnowledgeBase()
+    return _DEFAULT_MITRE_KB
+
+
 def _redact_and_bound_text(text: Optional[str], max_len: int) -> Optional[str]:
     if text is None or not isinstance(text, str):
         return None
@@ -289,6 +314,12 @@ def _redact_and_bound_text(text: Optional[str], max_len: int) -> Optional[str]:
     if not cleaned:
         return None
     redacted = _SECRET_INLINE_RE.sub(r"\1=[REDACTED]", cleaned)
+    redacted = sanitize_embedding_text(redacted, preserve_multiline=False)
+    redacted = re.sub(
+        r"([=:])([A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9_-]{16,}={0,2})(?![A-Za-z0-9+/=_-])",
+        lambda m: f"{m.group(1)}{sanitize_embedding_text(m.group(2), preserve_multiline=False)}",
+        redacted,
+    )
     if len(redacted) > max_len:
         return redacted[: max_len - 3] + "..."
     return redacted
@@ -515,6 +546,9 @@ def _contains_forbidden_output_directives(text: Optional[str]) -> Optional[str]:
 def validate_llm_analysis_output(
     raw_output: Any,
     request: LLMSecurityAnalysisRequest,
+    *,
+    mitre_kb: Optional[MitreAttackKnowledgeBase] = None,
+    allow_unlisted_mitre: bool = False,
 ) -> LLMOutputValidationResult:
     """
     Strictly validate an untrusted LLM JSON string or dictionary against
@@ -553,15 +587,29 @@ def validate_llm_analysis_output(
                 "llm_output",
                 "LLM output string is empty",
             )
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError:
+        if len(stripped.encode("utf-8", errors="replace")) > 65_536:
             return _reject(
                 ValidationErrorCategory.MALFORMED_PAYLOAD,
                 "llm_output",
-                "LLM output is not valid JSON",
+                "LLM output string exceeds maximum 65536 byte bound",
+            )
+        try:
+            parsed = safe_json_loads(stripped, max_depth=MAX_PHASE3_JSON_DEPTH)
+        except (json.JSONDecodeError, ValueError) as exc:
+            return _reject(
+                ValidationErrorCategory.MALFORMED_PAYLOAD,
+                "llm_output",
+                f"LLM output JSON rejected: {str(exc)[:140]}",
             )
     elif isinstance(raw_output, dict):
+        try:
+            validate_json_nesting_depth(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH)
+        except ValueError as exc:
+            return _reject(
+                ValidationErrorCategory.MALFORMED_PAYLOAD,
+                "llm_output",
+                f"LLM output dictionary rejected: {str(exc)[:140]}",
+            )
         parsed = dict(raw_output)
     else:
         return _reject(
@@ -575,6 +623,27 @@ def validate_llm_analysis_output(
             ValidationErrorCategory.INVALID_SCHEMA_TYPE,
             "llm_output",
             "LLM output JSON root must be an object",
+        )
+
+    forbidden_nested_key = find_forbidden_knowledge_key(
+        parsed,
+        forbidden_keys=FORBIDDEN_LLM_PAYLOAD_KEYS,
+        max_depth=MAX_FORBIDDEN_KEY_SCAN_DEPTH,
+    )
+    if forbidden_nested_key is not None:
+        return _reject(
+            ValidationErrorCategory.MALFORMED_PAYLOAD,
+            "forbidden_payload_key",
+            f"Rejected LLM output containing forbidden key '{forbidden_nested_key}'",
+        )
+
+    allowed_output_keys = frozenset(LLMSecurityAnalysisOutput.model_fields.keys())
+    unexpected_keys = sorted(str(k) for k in parsed.keys() if str(k) not in allowed_output_keys)
+    if unexpected_keys:
+        return _reject(
+            ValidationErrorCategory.INVALID_SCHEMA_TYPE,
+            "unexpected_fields",
+            f"Unexpected field(s) in LLM security output: {', '.join(unexpected_keys[:8])}",
         )
 
     # Check claim_origin cannot masquerade as authoritative TI
@@ -716,6 +785,7 @@ def validate_llm_analysis_output(
             "mitre_references",
             "'mitre_references' must be an array",
         )
+    kb = mitre_kb or _get_default_mitre_kb()
     mitre_refs: List[LLMMitreReference] = []
     for item in raw_mitre:
         if not isinstance(item, dict):
@@ -733,6 +803,28 @@ def validate_llm_analysis_output(
                 "mitre_references.technique_id",
                 "Invalid MITRE ATT&CK technique_id format (expected T#### or T####.###)",
             )
+        try:
+            canonical_tid = normalize_mitre_technique_id(tech_id.strip())
+        except ValueError:
+            return _reject(
+                ValidationErrorCategory.INVALID_IDENTIFIER,
+                "mitre_references.technique_id",
+                "Invalid MITRE ATT&CK technique_id format (expected T#### or T####.###)",
+            )
+        if not allow_unlisted_mitre:
+            kb_record = kb.get_technique(canonical_tid)
+            if kb_record is None:
+                return _reject(
+                    ValidationErrorCategory.INVALID_IDENTIFIER,
+                    "mitre_references.technique_id",
+                    f"MITRE ATT&CK technique '{canonical_tid}' does not exist in authoritative catalog",
+                )
+            if kb_record.revoked:
+                return _reject(
+                    ValidationErrorCategory.INVALID_IDENTIFIER,
+                    "mitre_references.technique_id",
+                    f"MITRE ATT&CK technique '{canonical_tid}' is revoked in authoritative catalog",
+                )
         if not isinstance(tech_name, str) or not tech_name.strip():
             return _reject(
                 ValidationErrorCategory.MISSING_REQUIRED_FIELD,
@@ -754,7 +846,7 @@ def validate_llm_analysis_output(
                 )
         mitre_refs.append(
             LLMMitreReference(
-                technique_id=tech_id.strip(),
+                technique_id=canonical_tid,
                 technique_name=_redact_and_bound_text(tech_name, 128) or "",
                 supporting_evidence_refs=[s.strip() for s in sup_refs],
             )

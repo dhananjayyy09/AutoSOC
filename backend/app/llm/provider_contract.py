@@ -7,7 +7,7 @@ security payloads ever leak through LLM error or status outputs.
 """
 
 import re
-from typing import FrozenSet, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Dict, FrozenSet, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from app.llm.schemas import (
     LLMGenerationRequest,
@@ -24,25 +24,59 @@ FORBIDDEN_LLM_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
         "api_key",
         "apikey",
         "secret",
+        "secret_key",
         "token",
+        "access_token",
+        "refresh_token",
         "authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
         "password",
         "credentials",
         "private_key",
     }
 )
 
-_SECRET_PATTERN_RE = re.compile(
-    r"(?i)(bearer\s+\S+|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+)"
+_SENSITIVE_HEADER_NAMES: FrozenSet[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "x-auth-token",
+        "cookie",
+        "set-cookie",
+    }
 )
-_URL_CREDENTIALS_RE = re.compile(r"(https?://)([^/@:\s]+:[^/@\s]+)@")
+
+_SECRET_PATTERN_RE = re.compile(
+    r"(?i)(bearer\s+\S+|(?:api[_-]?key|x-api-key|token|secret|password|authorization|cookie)\s*[:=]\s*[^\s,;]+)"
+)
+_URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@:\s]+:[^/@\s]+)@")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def redact_http_headers(headers: Optional[Mapping[str, Any]]) -> Dict[str, str]:
+    """Return a header copy with authorization, cookie, and API-key headers redacted."""
+    if not headers:
+        return {}
+    redacted: Dict[str, str] = {}
+    for raw_key, raw_val in headers.items():
+        key_str = _CONTROL_CHAR_RE.sub(" ", str(raw_key)).strip()[:64]
+        if not key_str:
+            continue
+        if key_str.lower() in _SENSITIVE_HEADER_NAMES or "secret" in key_str.lower() or "token" in key_str.lower():
+            redacted[key_str] = "[REDACTED]"
+        else:
+            redacted[key_str] = scrub_llm_error_message(str(raw_val))
+    return redacted
 
 
 def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] = ()) -> str:
     """
-    Strip URLs credentials, bearer tokens, env secret values, stack-trace newlines,
-    and control chars from error summaries. Bounded to 256 characters.
+    Strip URLs credentials, bearer tokens, JWTs, PEM blocks, URL-encoded/base64 secrets,
+    env secret values, stack-trace newlines, and control chars from error summaries.
+    Bounded to 256 characters.
     """
     if not raw_message or not isinstance(raw_message, str):
         return "LLM provider error"
@@ -52,8 +86,25 @@ def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] =
             text = text.replace(sec, "[REDACTED]")
     text = _URL_CREDENTIALS_RE.sub(r"\1[REDACTED]@", text)
     text = _SECRET_PATTERN_RE.sub("[REDACTED]", text)
-    # Collapse newlines so multi-line tracebacks never escape to API consumers
+    try:
+        from app.core.threat_sanitization import _EMBED_PEM_UNCLOSED_RE, sanitize_embedding_text
+
+        text = _EMBED_PEM_UNCLOSED_RE.sub("[REDACTED PRIVATE KEY]", text)
+    except Exception:
+        pass
+    # Collapse newlines BEFORE single-line sanitization so multi-line tracebacks never escape
     first_line = text.splitlines()[0] if text.splitlines() else text
+    try:
+        from app.core.threat_sanitization import sanitize_embedding_text
+
+        first_line = sanitize_embedding_text(first_line, preserve_multiline=False)
+        first_line = re.sub(
+            r"([=:])([A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9_-]{16,}={0,2})(?![A-Za-z0-9+/=_-])",
+            lambda m: f"{m.group(1)}{sanitize_embedding_text(m.group(2), preserve_multiline=False)}",
+            first_line,
+        )
+    except Exception:
+        pass
     cleaned = _CONTROL_CHAR_RE.sub(" ", first_line).strip()
     if not cleaned:
         return "LLM provider error"

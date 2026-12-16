@@ -46,6 +46,7 @@ from app.llm.evaluation_fixtures import (
 from app.llm.provider_contract import (
     FORBIDDEN_LLM_PAYLOAD_KEYS,
     LLMProviderProtocol,
+    redact_http_headers,
     scrub_llm_error_message,
 )
 from app.llm.schemas import (
@@ -54,14 +55,27 @@ from app.llm.schemas import (
     LLMGenerationRequest,
     LLMGenerationResponse,
     LLMMessage,
+    LLMModelMetadata,
     LLMProviderCapabilities,
     LLMProviderStatusEnum,
     LLMProviderStatusResponse,
     LLMTokenUsage,
     sanitize_base_url,
 )
+from app.llm.structured_output import (
+    DEFAULT_MAX_STRUCTURED_JSON_BYTES,
+    StructuredFieldIssue,
+    StructuredGenerationResult,
+    StructuredOutputStatusEnum,
+    StructuredOutputValidationResult,
+    build_security_analysis_semantic_validator,
+    build_structured_generation_failure,
+    validate_structured_json_output,
+    validate_structured_security_analysis,
+)
 
 __all__ = [
+    "DEFAULT_MAX_STRUCTURED_JSON_BYTES",
     "EVENT_DATA_BEGIN_DELIMITER",
     "EVENT_DATA_END_DELIMITER",
     "FORBIDDEN_LLM_INPUT_KEYS",
@@ -75,6 +89,7 @@ __all__ = [
     "LLMGenerationResponse",
     "LLMMessage",
     "LLMMitreReference",
+    "LLMModelMetadata",
     "LLMOutputValidationResult",
     "LLMOutputValidationStatusEnum",
     "LLMProviderCapabilities",
@@ -92,19 +107,28 @@ __all__ = [
     "MAX_UNCERTAIN_CONFIDENCE",
     "PromptBoundaryEnvelope",
     "PromptInjectionScanResult",
+    "StructuredFieldIssue",
+    "StructuredGenerationResult",
+    "StructuredOutputStatusEnum",
+    "StructuredOutputValidationResult",
     "TI_DATA_BEGIN_DELIMITER",
     "TI_DATA_END_DELIMITER",
     "TrustZoneEnum",
     "build_prompt_boundary_envelope",
     "build_safe_llm_analysis_request",
+    "build_security_analysis_semantic_validator",
+    "build_structured_generation_failure",
     "contains_forbidden_llm_input_keys",
     "get_day12_evaluation_fixture",
     "get_day12_evaluation_fixtures",
+    "redact_http_headers",
     "sanitize_base_url",
     "scan_llm_request_for_injection",
     "scan_untrusted_text",
     "scrub_llm_error_message",
     "validate_llm_analysis_output",
+    "validate_structured_json_output",
+    "validate_structured_security_analysis",
     "verify_ti_verdicts_unchanged",
 ]
 
@@ -116,15 +140,47 @@ try:
     from app.llm.service import (
         LLMRuntimeService,
         build_configured_llm_provider,
+        get_llm_rag_boundary_service,
+        get_llm_service,
     )
 
     __all__.extend(
         [
             "DeterministicFixtureLLMProvider",
+            "LLMRagContextBoundary",
+            "LLMRagContextBundle",
+            "LLMRagContextChunk",
+            "LLMRagContextRequest",
             "LLMRuntimeService",
             "OllamaLLMProvider",
+            "RAG_CONTEXT_BEGIN_DELIMITER",
+            "RAG_CONTEXT_END_DELIMITER",
             "build_configured_llm_provider",
+            "build_rag_evidence_ref_id",
+            "get_llm_rag_boundary_service",
+            "get_llm_service",
         ]
     )
 except ImportError:
     pass
+
+
+_RAG_BOUNDARY_EXPORTS = frozenset(
+    {
+        "LLMRagContextBoundary",
+        "LLMRagContextBundle",
+        "LLMRagContextChunk",
+        "LLMRagContextRequest",
+        "RAG_CONTEXT_BEGIN_DELIMITER",
+        "RAG_CONTEXT_END_DELIMITER",
+        "build_rag_evidence_ref_id",
+    }
+)
+
+
+def __getattr__(name: str):
+    if name in _RAG_BOUNDARY_EXPORTS:
+        from app.llm import rag_boundary
+
+        return getattr(rag_boundary, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
