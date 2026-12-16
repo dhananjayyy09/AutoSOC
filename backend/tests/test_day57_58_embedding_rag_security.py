@@ -518,7 +518,7 @@ def test_day57_corpus_trust_lifecycle_conflicts_and_dto_preservation() -> None:
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
 
         # Ingest all controlled documents
@@ -747,6 +747,7 @@ def test_day57_forbidden_payload_keys_nesting_bidi_and_secret_redaction(
             embedding_adapter=DeterministicFixtureEmbeddingAdapter(vector_size=64),
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         )
         with caplog.at_level(logging.DEBUG):
             out = await rag.retrieve(RAGQueryRequest(query="T1059", top_k=5))
@@ -805,7 +806,7 @@ def test_day57_retrieval_filters_and_live_qdrant_isolation() -> None:
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
 
         try:
@@ -1133,7 +1134,7 @@ def test_day58_provenance_grounding_and_readonly_no_llm_guarantee() -> None:
             assert (await ing.ingest_document(doc)).status == KnowledgeIngestStatusEnum.INGESTED
 
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
 
         det = DetectionResult(
@@ -1258,6 +1259,7 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
             embedding_adapter=unavail_adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         ).retrieve(RAGQueryRequest(query="T1059"))
         assert res_unavail.status == RAGRetrievalStatusEnum.UNAVAILABLE
 
@@ -1272,6 +1274,7 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
             embedding_adapter=to_adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         ).retrieve(RAGQueryRequest(query="T1059"))
         assert res_embed_to.status == RAGRetrievalStatusEnum.TIMEOUT
 
@@ -1282,6 +1285,7 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
             embedding_adapter=dim_bad_adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         ).retrieve(RAGQueryRequest(query="T1059"))
         assert res_dim.status == RAGRetrievalStatusEnum.ERROR
         assert "768" in (res_dim.error_message or "")
@@ -1298,6 +1302,7 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
             embedding_adapter=runtime_dim_adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         ).retrieve(RAGQueryRequest(query="T1059"))
         assert res_rdim.status == RAGRetrievalStatusEnum.ERROR
 
@@ -1307,6 +1312,7 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
             embedding_adapter=good_adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         ).retrieve(RAGQueryRequest(query="T1059"))
         assert res_qunavail.status == RAGRetrievalStatusEnum.UNAVAILABLE
 
@@ -1319,6 +1325,7 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
             embedding_adapter=good_adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         ).retrieve(RAGQueryRequest(query="T1059"))
         assert res_qto.status == RAGRetrievalStatusEnum.TIMEOUT
 
@@ -1352,6 +1359,7 @@ def test_day58_controlled_failure_boundaries_and_status_honesty() -> None:
             embedding_adapter=good_adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         ).retrieve(RAGQueryRequest(query="T1059"))
         assert res_no_attr.status == RAGRetrievalStatusEnum.ERROR
         assert res_no_attr.results == []
@@ -1490,7 +1498,7 @@ def test_day58_integration_dimension_mismatch_and_case_insensitive_ioc_ref_live_
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
         cve_doc = KnowledgeDocumentInput(
             metadata=KnowledgeDocumentMetadata(

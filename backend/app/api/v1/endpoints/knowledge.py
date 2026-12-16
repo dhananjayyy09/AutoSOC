@@ -605,7 +605,11 @@ def build_unmounted_knowledge_router(
             _forbid_missing_principal_tenant(request, _principal)
 
         try:
-            result = await service.retrieve_chunks(payload, tenant_id=principal_tenant)
+            svc_sig = inspect.signature(service.retrieve_chunks)
+            ret_kwargs: Dict[str, Any] = {"tenant_id": principal_tenant}
+            if principal_tenant is None and "allow_unscoped_global" in svc_sig.parameters:
+                ret_kwargs["allow_unscoped_global"] = True
+            result = await service.retrieve_chunks(payload, **ret_kwargs)
         except Exception as exc:
             return map_service_exception_response(request, exc, context="knowledge.retrieve")
 

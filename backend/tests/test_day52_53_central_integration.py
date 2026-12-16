@@ -145,6 +145,7 @@ def test_central_forbidden_key_policy_shared_across_ingestion_retrieval_and_audi
             embedding_adapter=adapter,
             collection_config=cfg,
             enabled=True,
+            require_tenant_scope=False,
         )
 
         for key in sorted(FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS):
@@ -388,7 +389,7 @@ def test_central_cross_module_staged_pipeline_mitre_playbook_and_live_qdrant_e2e
             enabled=True,
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
 
         # Disabled default check: feature flag False makes StagedTIIngestionPipeline skip safely

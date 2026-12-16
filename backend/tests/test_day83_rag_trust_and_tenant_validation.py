@@ -196,14 +196,18 @@ def test_day83_http_knowledge_retrieve_tenant_enforcement_and_spoof_resistance()
             )
             assert r_bad_f.status_code == 422, f"Bad filter tenant {bad_filter_t!r} returned {r_bad_f.status_code}"
 
-        # Finding SEC-D83-02 observation: blank whitespace filters.tenant_id="   " is coerced to None by
-        # RAGMetadataFilter._validate_safe_id, but server-side principal_tenant remains enforced (503 when RAG disabled)
-        r_blank_f = client.post(
+        # SEC-D83-02 reconciled: blank/whitespace and '..' filters.tenant_id fail closed with HTTP 422 (null stays valid)
+        for bad_blank_t in ("   ", "", "bad..tenant"):
+            r_blank_f = client.post(
+                "/api/v1/knowledge/retrieve",
+                json={"query": "LSASS credential dumping", "top_k": 3, "filters": {"tenant_id": bad_blank_t}},
+            )
+            assert r_blank_f.status_code == 422, f"Expected 422 for filters.tenant_id={bad_blank_t!r}, got {r_blank_f.status_code}"
+        r_null_f = client.post(
             "/api/v1/knowledge/retrieve",
-            json={"query": "LSASS credential dumping", "top_k": 3, "filters": {"tenant_id": "   "}},
+            json={"query": "LSASS credential dumping", "top_k": 3, "filters": {"tenant_id": None}},
         )
-        assert r_blank_f.status_code in (200, 422, 503)
-        assert "tenant_beta" not in r_blank_f.text.lower()
+        assert r_null_f.status_code in (200, 503)
 
         # Spoofed X-Tenant-Id header is NEVER trusted (when KNOWLEDGE_RAG_ENABLED=False, passes auth/tenant gate -> 503)
         r_spoof_hdr = client.post(
@@ -343,11 +347,25 @@ def test_day83_direct_python_retrieval_services_tenant_boundaries_and_residual_f
     assert r_ro_none.status == RAGRetrievalStatusEnum.INVALID_QUERY
     assert r_ro_none.diagnostic_code == "tenant_scope_required"
 
-    # 7. Residual Finding SEC-D83-01 verification (documented honestly):
-    # Legacy default RAGRetrievalService() keeps require_tenant_scope=False for Phase 3 unit tests,
-    # whereas LLMRagContextBoundary enforces require_tenant_scope=True by default.
-    legacy_default_rag = RAGRetrievalService(enabled=True)
-    assert legacy_default_rag._require_tenant_scope is False
+    # 7. SEC-D83-01 reconciled: RAGRetrievalService and ReadOnlyKnowledgeService both fail closed
+    # with require_tenant_scope=True by default; global unscoped access requires explicit opt-in.
+    default_rag = RAGRetrievalService(enabled=True)
+    assert default_rag._require_tenant_scope is True
+    r_default_unscoped = asyncio.run(default_rag.retrieve(RAGQueryRequest(query="LSASS", top_k=3)))
+    assert r_default_unscoped.status == RAGRetrievalStatusEnum.INVALID_QUERY
+    assert r_default_unscoped.diagnostic_code == "tenant_scope_required"
+
+    default_ro = ReadOnlyKnowledgeService(
+        repository=InMemoryKnowledgePersistenceRepository(),
+        rag_enabled=True,
+    )
+    assert default_ro._require_tenant_scope is True
+    r_ro_default_none = asyncio.run(default_ro.retrieve_chunks(RAGQueryRequest(query="LSASS", top_k=3)))
+    assert r_ro_default_none.status == RAGRetrievalStatusEnum.INVALID_QUERY
+    assert r_ro_default_none.diagnostic_code == "tenant_scope_required"
+
+    explicit_global_rag = RAGRetrievalService(enabled=True, require_tenant_scope=False)
+    assert explicit_global_rag._require_tenant_scope is False
     assert boundary._require_tenant_scope is True
 
 

@@ -734,7 +734,7 @@ def test_adversarial_poisoning_all_6_vectors_persist_untrusted_across_all_7_stag
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
 
         for d in docs:
@@ -878,7 +878,7 @@ def test_forbidden_telemetry_and_secret_redaction_across_all_5_surfaces(caplog):
             await store.search_chunks(cfg, [0.1] * 64)
         assert "SuperSecretBearer98765" not in str(exc_info.value)
         adapter = DeterministicFixtureEmbeddingAdapter(vector_size=64)
-        rag = RAGRetrievalService(store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True)
+        rag = RAGRetrievalService(store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, tenant_id="default")
         res = await rag.retrieve(RAGQueryRequest(query="secret test", top_k=3))
         assert res.status == RAGRetrievalStatusEnum.ERROR
         assert res.results == []
@@ -1004,7 +1004,7 @@ def test_live_qdrant_isolated_playbook_ioc_mitre_security_and_cleanup():
             store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
         )
         rag = RAGRetrievalService(
-            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True
+            store=store, embedding_adapter=adapter, collection_config=cfg, enabled=True, require_tenant_scope=False
         )
 
         # Active & expired IOC documents

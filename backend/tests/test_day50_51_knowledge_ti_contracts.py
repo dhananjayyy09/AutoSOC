@@ -384,6 +384,7 @@ def test_day51_qdrant_timeout_unavailable_empty_topk_mismatch_and_duplicates() -
             embedding_adapter=adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         )
         res_down = await rag_down.retrieve(RAGQueryRequest(query="T1059.001 powershell", top_k=3))
         assert res_down.status == RAGRetrievalStatusEnum.UNAVAILABLE
@@ -406,6 +407,7 @@ def test_day51_qdrant_timeout_unavailable_empty_topk_mismatch_and_duplicates() -
             embedding_adapter=adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         )
         res_slow = await rag_slow.retrieve(
             RAGQueryRequest(query="powershell", top_k=2, timeout_seconds=0.1)
@@ -443,6 +445,7 @@ def test_day51_qdrant_timeout_unavailable_empty_topk_mismatch_and_duplicates() -
             embedding_adapter=adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         )
         res_empty = await rag_empty.retrieve(
             RAGQueryRequest(
@@ -479,6 +482,7 @@ def test_day51_qdrant_timeout_unavailable_empty_topk_mismatch_and_duplicates() -
             collection_config=cfg,
             settings_obj=capped_settings,
             enabled=True,
+            tenant_id="default",
         )
         res_over_max = await rag_capped.retrieve(RAGQueryRequest(query="powershell", top_k=10))
         assert res_over_max.status == RAGRetrievalStatusEnum.INVALID_QUERY
@@ -598,6 +602,7 @@ def test_day51_live_qdrant_collection_upsert_filter_and_cleanup() -> None:
             embedding_adapter=adapter,
             collection_config=cfg,
             enabled=True,
+            tenant_id="default",
         )
 
         try:

@@ -838,6 +838,7 @@ def test_day80_live_qdrant_ollama_72doc_plus_adversarial_rag_grounding_and_isola
                 settings_obj=cfg,
                 enabled=True,
                 tenant_id=None,
+                require_tenant_scope=False,
             )
             blank_tenant_res = await unscoped_rag.retrieve(
                 RAGQueryRequest(query="LSASS credential dumping", top_k=3),

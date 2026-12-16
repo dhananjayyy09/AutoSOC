@@ -2073,6 +2073,9 @@ def assess_rag_context_bundle_security(
         if not eligible:
             ineligible_count += 1
 
+        scanned_fields = set(getattr(getattr(ch, "injection_scan", None), "scanned_fields", ()) or ())
+        inj_flagged = bool(getattr(getattr(ch, "injection_scan", None), "injection_detected", False))
+
         for field_name in ("title", "text", "external_id", "evidence_ref_id"):
             val = getattr(ch, field_name, None)
             if not isinstance(val, str) or not val.strip():
@@ -2083,7 +2086,11 @@ def assess_rag_context_bundle_security(
                 markdown_mode=(field_name == "text"),
             )
             if scan.injection_detected or scan.secret_redacted or scan.control_or_bidi_stripped or tenant_bad or (not eligible and field_name == "text"):
-                if field_name != "text" and (scan.injection_detected or scan.secret_redacted or scan.control_or_bidi_stripped):
+                if field_name != "text" and (
+                    scan.secret_redacted
+                    or scan.control_or_bidi_stripped
+                    or (scan.injection_detected and (field_name not in scanned_fields or not inj_flagged))
+                ):
                     unscanned_meta_injections += 1
                 findings.append(
                     RAGBundleFieldFinding(

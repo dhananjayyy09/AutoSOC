@@ -62,7 +62,44 @@
 
 ---
 
-## Governance & Next-Window Boundary (`Days 82–84 Advisory Only`)
+# Days 82–84 Central Integration Record (`Phase 4 | Week 12`)
 
-- Days 82–84 implementation is **NOT** authorized or started during this central integration cycle.
-- All integration changes remain on `integration/day78-81` without committing, pushing, or merging into `develop`/`main` until explicit Project Owner authorization is provided.
+- **Integration Branch:** `integration/day82-84` (uncommitted central security reconciliations & verification docs over `65d906e` awaiting explicit Project Owner approval)
+- **Merged Feature Branches:**
+  - DJ (`origin/feature/dj/day82-84 @ 09f6a43`) -> `72a727c` (`merge: integrate DJ Day 82-84`)
+  - Pranjal (`origin/feature/pranjal/day82-84 @ 898789c`) -> `d0c0194` (`merge: integrate Pranjal Day 82-84`)
+  - Shreyash (`origin/feature/shreyash/day82-84 @ 610610a`) -> `65d906e` (`merge: integrate Shreyash Day 82-84`)
+  - Common baseline verified: `develop @ c6321fdd234c1344bd064e2796e31d662ed2204a` (`29` strictly disjoint files, zero merge conflicts)
+
+## Day-by-Day Integration Stage Breakdown
+
+- **Integration Day 82 — Provider Runtime & Security Reconciliation (`SEC-D82-01`, `SEC-D82-02`, `SEC-D84-01`):**
+  - Reconciled `LLMRagContextBoundary` in `backend/app/llm/rag_boundary.py` so `_scan_and_sanitize_rag_text` scans, Bidi/control-strips, secret-redacts, and iteratively neutralizes delimiters across `title`, `text`, and non-empty `external_id`.
+  - Delegated `_neutralize_rag_delimiters` to Pranjal's 5-pass case-insensitive `_neutralize_all_boundary_delimiters` (`security_evaluation.py`).
+  - Updated `assess_rag_context_bundle_security` and `test_day82_adversarial_llm_security_expansion.py` so patched bundles pass (`0` false positives) while unpatched callers still fail closed.
+  - Verified DJ's `ollama_adapter.py` blocks embedding-only models (`all-minilm:latest`, `nomic-embed-text:latest`) in both `check_readiness(probe_metadata=True)` and `.generate()` with `UNSUPPORTED_CAPABILITY` and zero `/api/chat` HTTP traffic (`LIVE` + `MOCKED`).
+
+- **Integration Day 83 — Strict Tenant Isolation & RAG Validation (`SEC-D83-01`, `SEC-D83-02`):**
+  - Flipped `RAGRetrievalService.__init__` (`backend/app/knowledge/retrieval.py`) and `ReadOnlyKnowledgeService.__init__` (`backend/app/knowledge/persistence.py`) default to `require_tenant_scope=True`; wired explicit `allow_unscoped_global=True` only for permitted Admin unscoped queries in `backend/app/api/v1/endpoints/knowledge.py`.
+  - Hardened `RAGMetadataFilter.tenant_id` in `backend/app/knowledge/contracts.py` via `validate_strict_tenant_id(value, allow_none=False)` so `""`, `"   "`, and `"bad..tenant"` fail closed with HTTP `422`.
+  - Updated 11 Phase 3 unit test files + `test_day80_rag_grounding_evaluation.py` + `test_day83_rag_trust_and_tenant_validation.py` (`87 passed, 0 failed` in strict-tenant Phase 3 sweep).
+
+- **Integration Day 84 — Consolidated Matrix, Frontend QA & Full Regression:**
+  - Authored `backend/tests/test_day82_84_central_integration.py` (`5/5 passed in 38.72s`) covering `SEC-D82-01..SEC-D84-01`, live Ollama+Qdrant E2E, OpenAPI (`44` paths, provisional routes `404`), and `13` migrations (`001`–`012` + `014`).
+  - Standalone frontend verification (`frontend/`): `tsc --noEmit` (`0`), `npm run lint` (`0` errors/warnings), `npm test -- --runInBand --no-cache` (`67/67 suites, 590/590 tests passed`), `npm run build` (`Next.js 16.4.6`, `19/19` routes).
+  - Live Chrome QA against live FastAPI (`:8000`) + Next.js (`:3000`) confirmed auth guard, `Disabled` provider state, provisional `404` non-retry, tenant switch cleanup, `INT-25` `<select>`/`TopNav` responsiveness at `360x800` / `768x1024` / `1366x768`, and `100/100` `/ai-foundation` Lighthouse Accessibility.
+  - Full integrated backend regression: `1,352 passed, 1 failed` (`test_day41_pg_concurrent_duplicates_and_rollback_isolation` inherited Phase 2 concurrency failure; `1 failed, 6 passed` in standalone Day 41 run; `0` Phase 3–4 failures).
+  - Integration artifacts produced:
+    - [`Day82-84_Integration_Preflight.md`](../integration/Day82-84_Integration_Preflight.md)
+    - [`Day82-84_Backend_Security_Reconciliation.md`](../integration/Day82-84_Backend_Security_Reconciliation.md)
+    - [`Day82-84_Tenant_RAG_Verification.md`](../integration/Day82-84_Tenant_RAG_Verification.md)
+    - [`Day82-84_Frontend_Contract_Verification.md`](../integration/Day82-84_Frontend_Contract_Verification.md)
+    - [`Day82-84_Final_Limitation_Register.md`](../integration/Day82-84_Final_Limitation_Register.md)
+    - [`Day82-84_Central_Integration_Verification_Report.md`](../integration/Day82-84_Central_Integration_Verification_Report.md)
+
+---
+
+## Governance & Next-Window Boundary (`Days 85–87 Advisory Only`)
+
+- Days 85–87 implementation is **NOT** authorized or started during this central integration cycle.
+- All integration changes remain **uncommitted** on `integration/day82-84` without committing, pushing, or merging into `develop`/`main` until explicit Project Owner authorization is provided.

@@ -265,6 +265,7 @@ def test_ioc_and_mitre_records_ingest_to_live_qdrant_and_respect_expiry_revoked_
             embedding_adapter=adapter,
             collection_config=cfg,
             enabled=True,
+            require_tenant_scope=False,
         )
 
         expired_rep = await ti_svc.ingest_batch(

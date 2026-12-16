@@ -1555,8 +1555,10 @@ class ReadOnlyKnowledgeService:
         settings: Optional[Settings] = None,
         tenant_id: Optional[str] = None,
         probe_embedding_status: bool = False,
+        require_tenant_scope: bool = True,
     ) -> None:
         self._settings = settings or Settings()
+        self._require_tenant_scope = bool(require_tenant_scope)
         try:
             self._tenant_id = validate_strict_tenant_id(tenant_id, allow_none=True)
         except KnowledgeValidationError as exc:
@@ -1579,6 +1581,7 @@ class ReadOnlyKnowledgeService:
                 settings_obj=self._settings,
                 enabled=rag_enabled,
                 tenant_id=self._tenant_id,
+                require_tenant_scope=self._require_tenant_scope,
             )
         self._repository = repository
         self._rag_enabled_override = rag_enabled
@@ -2062,12 +2065,17 @@ class ReadOnlyKnowledgeService:
                 "Knowledge RAG retrieval is disabled (KNOWLEDGE_RAG_ENABLED=false)"
             )
         norm_tenant = self._resolve_scoped_tenant(tenant_id)
+        enforce_scope = (
+            self._require_tenant_scope
+            if require_tenant_scope is None
+            else bool(require_tenant_scope)
+        )
         retrieve_sig = inspect.signature(self._retrieval_service.retrieve)
         kwargs: Dict[str, Any] = {}
         if norm_tenant is not None:
             kwargs["tenant_id"] = norm_tenant
-        if require_tenant_scope is not None and "require_tenant_scope" in retrieve_sig.parameters:
-            kwargs["require_tenant_scope"] = require_tenant_scope
+        if "require_tenant_scope" in retrieve_sig.parameters:
+            kwargs["require_tenant_scope"] = enforce_scope
         if allow_unscoped_global and "allow_unscoped_global" in retrieve_sig.parameters:
             kwargs["allow_unscoped_global"] = allow_unscoped_global
         return await self._retrieval_service.retrieve(request, **kwargs)

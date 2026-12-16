@@ -580,6 +580,7 @@ def test_day59_multi_domain_calibration_min_score_and_filter_contract() -> None:
             embedding_adapter=_DeterministicFakeEmbeddingAdapter(),
             collection_config=_collection_cfg(),
             enabled=True,
+            tenant_id="tenant-alpha",
         )
 
         # Verify each of the 6 domains cleanly isolates its domain
