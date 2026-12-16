@@ -68,8 +68,10 @@ from app.llm.structured_output import (
     StructuredGenerationResult,
     StructuredOutputStatusEnum,
     StructuredOutputValidationResult,
+    build_security_analysis_semantic_validator,
     build_structured_generation_failure,
     validate_structured_json_output,
+    validate_structured_security_analysis,
 )
 
 __all__ = [
@@ -114,6 +116,7 @@ __all__ = [
     "TrustZoneEnum",
     "build_prompt_boundary_envelope",
     "build_safe_llm_analysis_request",
+    "build_security_analysis_semantic_validator",
     "build_structured_generation_failure",
     "contains_forbidden_llm_input_keys",
     "get_day12_evaluation_fixture",
@@ -125,6 +128,7 @@ __all__ = [
     "scrub_llm_error_message",
     "validate_llm_analysis_output",
     "validate_structured_json_output",
+    "validate_structured_security_analysis",
     "verify_ti_verdicts_unchanged",
 ]
 

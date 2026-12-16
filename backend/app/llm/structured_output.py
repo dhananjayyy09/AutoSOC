@@ -18,8 +18,15 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Type, TypeVar
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, Field, ValidationError
 
+from app.core.threat_sanitization import (
+    MAX_FORBIDDEN_KEY_SCAN_DEPTH,
+    MAX_PHASE3_JSON_DEPTH,
+    find_forbidden_knowledge_key,
+    safe_json_loads,
+    validate_json_nesting_depth,
+)
 from app.events.schemas import BaseModel
-from app.llm.provider_contract import scrub_llm_error_message
+from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS, scrub_llm_error_message
 from app.llm.schemas import (
     LLMErrorCategoryEnum,
     LLMErrorInfo,
@@ -186,7 +193,7 @@ def validate_structured_json_output(
                 ),
             )
         try:
-            parsed = json.loads(stripped, parse_constant=_reject_nonfinite_json_constant)
+            parsed = safe_json_loads(stripped, max_depth=MAX_PHASE3_JSON_DEPTH)
         except (json.JSONDecodeError, ValueError) as exc:
             msg = scrub_llm_error_message(f"Invalid JSON in LLM output: {type(exc).__name__}")
             return StructuredOutputValidationResult(
@@ -205,6 +212,25 @@ def validate_structured_json_output(
                 ),
             )
     elif isinstance(raw_output, dict):
+        try:
+            validate_json_nesting_depth(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH)
+        except ValueError as exc:
+            msg = scrub_llm_error_message(f"Unsafe JSON nesting in LLM output: {type(exc).__name__}")
+            return StructuredOutputValidationResult(
+                ok=False,
+                status=StructuredOutputStatusEnum.INVALID_JSON,
+                schema_name=schema_name,
+                validation_errors=[
+                    StructuredFieldIssue(
+                        field="llm_output", issue_type="excessive_nesting_depth", message=msg
+                    )
+                ],
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.INVALID_JSON,
+                    message=msg,
+                    retryable=False,
+                ),
+            )
         parsed = dict(raw_output)
     else:
         return StructuredOutputValidationResult(
@@ -240,6 +266,35 @@ def validate_structured_json_output(
             error=LLMErrorInfo(
                 category=LLMErrorCategoryEnum.INVALID_JSON,
                 message="LLM structured output JSON root must be an object",
+                retryable=False,
+            ),
+        )
+
+    forbidden_nested = find_forbidden_knowledge_key(
+        parsed,
+        forbidden_keys=FORBIDDEN_LLM_PAYLOAD_KEYS,
+        max_depth=MAX_FORBIDDEN_KEY_SCAN_DEPTH,
+    )
+    if forbidden_nested is not None:
+        msg = f"Rejected structured output containing forbidden payload key '{forbidden_nested}'"
+        return StructuredOutputValidationResult(
+            ok=False,
+            status=StructuredOutputStatusEnum.UNEXPECTED_FIELDS,
+            schema_name=schema_name,
+            syntactically_valid_json=True,
+            schema_valid=False,
+            parsed_payload=parsed,
+            unexpected_fields=[forbidden_nested],
+            validation_errors=[
+                StructuredFieldIssue(
+                    field=forbidden_nested[:128],
+                    issue_type="forbidden_payload_key",
+                    message=msg,
+                )
+            ],
+            error=LLMErrorInfo(
+                category=LLMErrorCategoryEnum.SCHEMA_VALIDATION_FAILED,
+                message=scrub_llm_error_message(msg),
                 retryable=False,
             ),
         )
@@ -453,12 +508,96 @@ def build_structured_generation_failure(
     )
 
 
+def build_security_analysis_semantic_validator(
+    *,
+    allowed_evidence_refs: Optional[List[str]] = None,
+    retrieved_contexts: Any = (),
+    expected_tenant_id: Optional[str] = None,
+    deterministic_severity: Optional[int] = None,
+    candidate_iocs: Any = (),
+    require_uncertainty_when_insufficient: bool = True,
+    has_non_rag_authoritative_evidence: bool = False,
+    scan_text_for_hallucinated_mitre: bool = True,
+    mitre_kb: Any = None,
+) -> Callable[[PydanticBaseModel], Tuple[bool, Optional[str]]]:
+    """
+    Build a `semantic_validator` callback connecting `validate_structured_json_output` /
+    `LLMRuntimeService.generate_structured` directly to `validate_untrusted_llm_output_security`.
+    """
+    from app.llm.security_evaluation import validate_untrusted_llm_output_security
+
+    def _validate(validated_model: PydanticBaseModel) -> Tuple[bool, Optional[str]]:
+        audit = validate_untrusted_llm_output_security(
+            validated_model.model_dump(mode="python"),
+            allowed_evidence_refs=allowed_evidence_refs,
+            retrieved_contexts=retrieved_contexts,
+            expected_tenant_id=expected_tenant_id,
+            deterministic_severity=deterministic_severity,
+            candidate_iocs=candidate_iocs,
+            require_uncertainty_when_insufficient=require_uncertainty_when_insufficient,
+            has_non_rag_authoritative_evidence=has_non_rag_authoritative_evidence,
+            scan_text_for_hallucinated_mitre=scan_text_for_hallucinated_mitre,
+            mitre_kb=mitre_kb,
+        )
+        if audit.valid:
+            return True, None
+        reason = (
+            "; ".join(f"[{v.code}] {v.message}" for v in audit.violations[:3])
+            if audit.violations
+            else "Security semantic validation failed"
+        )
+        return False, scrub_llm_error_message(reason)
+
+    return _validate
+
+
+def validate_structured_security_analysis(
+    raw_output: Any,
+    *,
+    allowed_evidence_refs: Optional[List[str]] = None,
+    retrieved_contexts: Any = (),
+    expected_tenant_id: Optional[str] = None,
+    deterministic_severity: Optional[int] = None,
+    candidate_iocs: Any = (),
+    require_uncertainty_when_insufficient: bool = True,
+    has_non_rag_authoritative_evidence: bool = False,
+    scan_text_for_hallucinated_mitre: bool = True,
+    mitre_kb: Any = None,
+    max_bytes: int = DEFAULT_MAX_STRUCTURED_JSON_BYTES,
+) -> StructuredOutputValidationResult:
+    """
+    Validate raw untrusted `LLMSecurityAnalysisOutput` JSON through strict schema checks
+    AND Phase 4 fail-closed cybersecurity verification (`validate_untrusted_llm_output_security`).
+    """
+    from app.llm.contracts import LLMSecurityAnalysisOutput
+
+    return validate_structured_json_output(
+        raw_output,
+        LLMSecurityAnalysisOutput,
+        reject_unexpected_fields=True,
+        max_bytes=max_bytes,
+        semantic_validator=build_security_analysis_semantic_validator(
+            allowed_evidence_refs=allowed_evidence_refs,
+            retrieved_contexts=retrieved_contexts,
+            expected_tenant_id=expected_tenant_id,
+            deterministic_severity=deterministic_severity,
+            candidate_iocs=candidate_iocs,
+            require_uncertainty_when_insufficient=require_uncertainty_when_insufficient,
+            has_non_rag_authoritative_evidence=has_non_rag_authoritative_evidence,
+            scan_text_for_hallucinated_mitre=scan_text_for_hallucinated_mitre,
+            mitre_kb=mitre_kb,
+        ),
+    )
+
+
 __all__ = [
     "DEFAULT_MAX_STRUCTURED_JSON_BYTES",
     "StructuredFieldIssue",
     "StructuredGenerationResult",
     "StructuredOutputStatusEnum",
     "StructuredOutputValidationResult",
+    "build_security_analysis_semantic_validator",
     "build_structured_generation_failure",
     "validate_structured_json_output",
+    "validate_structured_security_analysis",
 ]

@@ -531,6 +531,45 @@ class LLMRuntimeService:
             error=val_res.error,
         )
 
+    async def generate_security_analysis(
+        self,
+        request: LLMGenerationRequest,
+        *,
+        allowed_evidence_refs: Optional[list[str]] = None,
+        retrieved_contexts: Any = (),
+        expected_tenant_id: Optional[str] = None,
+        deterministic_severity: Optional[int] = None,
+        candidate_iocs: Any = (),
+        require_uncertainty_when_insufficient: bool = True,
+        has_non_rag_authoritative_evidence: bool = False,
+        scan_text_for_hallucinated_mitre: bool = True,
+        mitre_kb: Any = None,
+    ) -> StructuredGenerationResult:
+        """
+        Generate `LLMSecurityAnalysisOutput` and verify it fail-closed against
+        `validate_untrusted_llm_output_security` before returning success.
+        """
+        from app.llm.contracts import LLMSecurityAnalysisOutput
+        from app.llm.structured_output import build_security_analysis_semantic_validator
+
+        return await self.generate_structured(
+            request,
+            LLMSecurityAnalysisOutput,
+            reject_unexpected_fields=True,
+            pass_schema_to_provider=True,
+            semantic_validator=build_security_analysis_semantic_validator(
+                allowed_evidence_refs=allowed_evidence_refs,
+                retrieved_contexts=retrieved_contexts,
+                expected_tenant_id=expected_tenant_id,
+                deterministic_severity=deterministic_severity,
+                candidate_iocs=candidate_iocs,
+                require_uncertainty_when_insufficient=require_uncertainty_when_insufficient,
+                has_non_rag_authoritative_evidence=has_non_rag_authoritative_evidence,
+                scan_text_for_hallucinated_mitre=scan_text_for_hallucinated_mitre,
+                mitre_kb=mitre_kb,
+            ),
+        )
+
 
 def get_llm_service() -> LLMRuntimeService:
     """FastAPI dependency factory resolving an `LLMRuntimeService` from active settings."""

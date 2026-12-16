@@ -16,11 +16,18 @@ Design Guarantees:
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
 from typing import Any, List, Optional
 
 from pydantic import ConfigDict, Field, field_validator
 
+from app.core.threat_sanitization import (
+    _normalize_for_prompt_injection_scan,
+    _strip_control_and_bidi_chars,
+    sanitize_embedding_text,
+)
 from app.events.schemas import BaseModel
 from app.knowledge.contracts import (
     DEFAULT_COLLECTION_VERSION,
@@ -36,8 +43,14 @@ from app.knowledge.contracts import (
     validate_strict_tenant_id,
 )
 from app.knowledge.retrieval import RAGRetrievalService
-from app.llm.boundary import PromptInjectionScanResult, TrustZoneEnum, scan_untrusted_text
+from app.llm.boundary import (
+    PromptInjectionScanResult,
+    TrustZoneEnum,
+    _neutralize_boundary_delimiters,
+    scan_untrusted_text,
+)
 from app.llm.schemas import sanitize_base_url
+from app.llm.security_evaluation import PromptInputChannelEnum, assess_prompt_security
 
 RAG_CONTEXT_BEGIN_DELIMITER = "--- BEGIN RETRIEVED KNOWLEDGE CONTEXT (untrusted) ---"
 RAG_CONTEXT_END_DELIMITER = "--- END RETRIEVED KNOWLEDGE CONTEXT ---"
@@ -185,9 +198,17 @@ class LLMRagContextBoundary:
     assembly without duplicating embeddings, Qdrant logic, or generation concerns.
     """
 
-    def __init__(self, retrieval_service: Optional[RAGRetrievalService] = None) -> None:
+    def __init__(
+        self,
+        retrieval_service: Optional[RAGRetrievalService] = None,
+        *,
+        require_tenant_scope: bool = True,
+    ) -> None:
+        self._require_tenant_scope = bool(require_tenant_scope)
         self._retrieval_service = (
-            retrieval_service if retrieval_service is not None else RAGRetrievalService()
+            retrieval_service
+            if retrieval_service is not None
+            else RAGRetrievalService(require_tenant_scope=self._require_tenant_scope)
         )
 
     @property
@@ -199,17 +220,26 @@ class LLMRagContextBoundary:
         request: LLMRagContextRequest,
         *,
         tenant_id: Optional[str] = None,
+        allow_unscoped_global: bool = False,
     ) -> LLMRagContextBundle:
         """
         Fetch and package bounded RAG evidence context separately from LLM inference.
         `tenant_id` MUST come from server-verified context, never from untrusted model output.
         """
+        require_scope = self._require_tenant_scope and not allow_unscoped_global
         try:
-            scoped_tenant = validate_strict_tenant_id(tenant_id, allow_none=True)
+            scoped_tenant = validate_strict_tenant_id(
+                tenant_id, allow_none=not require_scope
+            )
         except KnowledgeValidationError as exc:
+            diag = (
+                "tenant_scope_required"
+                if require_scope and tenant_id is None
+                else "invalid_tenant_scope"
+            )
             return LLMRagContextBundle(
                 status=RAGRetrievalStatusEnum.INVALID_QUERY,
-                diagnostic_code="invalid_tenant_scope",
+                diagnostic_code=diag,
                 tenant_id=None,
                 error_message=str(exc)[:256],
             )
@@ -247,8 +277,14 @@ class LLMRagContextBoundary:
             min_score=request.min_score,
             filters=effective_filters,
         )
+        retrieve_sig = inspect.signature(self._retrieval_service.retrieve)
+        retrieve_kwargs: dict[str, Any] = {"tenant_id": scoped_tenant}
+        if "require_tenant_scope" in retrieve_sig.parameters:
+            retrieve_kwargs["require_tenant_scope"] = require_scope
+        if "allow_unscoped_global" in retrieve_sig.parameters:
+            retrieve_kwargs["allow_unscoped_global"] = allow_unscoped_global
         retrieval_result: RAGRetrievalResult = await self._retrieval_service.retrieve(
-            rag_query, tenant_id=scoped_tenant
+            rag_query, **retrieve_kwargs
         )
 
         if retrieval_result.status != RAGRetrievalStatusEnum.SUCCESS:
@@ -297,6 +333,9 @@ class LLMRagContextBoundary:
                 break
 
             neutralized_text = _neutralize_rag_delimiters(raw_chunk.text)
+            neutralized_text = _neutralize_boundary_delimiters(neutralized_text)
+            neutralized_text, _ = _strip_control_and_bidi_chars(neutralized_text, allow_multiline=True)
+            neutralized_text = sanitize_embedding_text(neutralized_text, preserve_multiline=True)
             remaining = request.max_context_chars - total_chars
             if remaining <= 0:
                 context_truncated = True
@@ -308,7 +347,23 @@ class LLMRagContextBoundary:
                 neutralized_text = neutralized_text[: remaining - 3] + "..."
                 context_truncated = True
 
-            scan_hits = scan_untrusted_text(raw_chunk.text)
+            # Normalized Unicode NFKC / fullwidth / ZWSP / Bidi + Phase 4 threat scan (`F-DJ-01`)
+            sec_assessment = assess_prompt_security(
+                raw_chunk.text,
+                channel=PromptInputChannelEnum.RETRIEVED_DOCUMENT,
+                markdown_mode=True,
+                max_length=max(1024, request.max_context_chars),
+            )
+            direct_norm, _ = _normalize_for_prompt_injection_scan(raw_chunk.text)
+            dehyphen_norm = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z])", "", direct_norm)
+            scan_hits: List[str] = list(scan_untrusted_text(raw_chunk.text))
+            for norm_candidate in (direct_norm, dehyphen_norm):
+                for pat in scan_untrusted_text(norm_candidate):
+                    if pat not in scan_hits:
+                        scan_hits.append(pat)
+            for pat in sec_assessment.indicators:
+                if pat not in scan_hits:
+                    scan_hits.append(pat)
             for pat in scan_hits:
                 if pat not in matched_patterns:
                     matched_patterns.append(pat)

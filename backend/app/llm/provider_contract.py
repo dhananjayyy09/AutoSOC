@@ -24,7 +24,10 @@ FORBIDDEN_LLM_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
         "api_key",
         "apikey",
         "secret",
+        "secret_key",
         "token",
+        "access_token",
+        "refresh_token",
         "authorization",
         "cookie",
         "set-cookie",
@@ -71,8 +74,9 @@ def redact_http_headers(headers: Optional[Mapping[str, Any]]) -> Dict[str, str]:
 
 def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] = ()) -> str:
     """
-    Strip URLs credentials, bearer tokens, env secret values, stack-trace newlines,
-    and control chars from error summaries. Bounded to 256 characters.
+    Strip URLs credentials, bearer tokens, JWTs, PEM blocks, URL-encoded/base64 secrets,
+    env secret values, stack-trace newlines, and control chars from error summaries.
+    Bounded to 256 characters.
     """
     if not raw_message or not isinstance(raw_message, str):
         return "LLM provider error"
@@ -82,8 +86,25 @@ def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] =
             text = text.replace(sec, "[REDACTED]")
     text = _URL_CREDENTIALS_RE.sub(r"\1[REDACTED]@", text)
     text = _SECRET_PATTERN_RE.sub("[REDACTED]", text)
-    # Collapse newlines so multi-line tracebacks never escape to API consumers
+    try:
+        from app.core.threat_sanitization import _EMBED_PEM_UNCLOSED_RE, sanitize_embedding_text
+
+        text = _EMBED_PEM_UNCLOSED_RE.sub("[REDACTED PRIVATE KEY]", text)
+    except Exception:
+        pass
+    # Collapse newlines BEFORE single-line sanitization so multi-line tracebacks never escape
     first_line = text.splitlines()[0] if text.splitlines() else text
+    try:
+        from app.core.threat_sanitization import sanitize_embedding_text
+
+        first_line = sanitize_embedding_text(first_line, preserve_multiline=False)
+        first_line = re.sub(
+            r"([=:])([A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9_-]{16,}={0,2})(?![A-Za-z0-9+/=_-])",
+            lambda m: f"{m.group(1)}{sanitize_embedding_text(m.group(2), preserve_multiline=False)}",
+            first_line,
+        )
+    except Exception:
+        pass
     cleaned = _CONTROL_CHAR_RE.sub(" ", first_line).strip()
     if not cleaned:
         return "LLM provider error"

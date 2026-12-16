@@ -514,6 +514,11 @@ export function RagContextPanel({
                       <Badge variant="outline" className="font-mono text-[10px]">
                         {chunk.evidence_ref_id}
                       </Badge>
+                      {chunk.source_version && (
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          v{chunk.source_version}
+                        </Badge>
+                      )}
                       <Badge
                         variant="outline"
                         className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"

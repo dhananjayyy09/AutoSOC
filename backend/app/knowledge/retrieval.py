@@ -121,11 +121,13 @@ class RAGRetrievalService:
         settings_obj: Optional[Any] = None,
         enabled: Optional[bool] = None,
         tenant_id: Optional[str] = None,
+        require_tenant_scope: bool = False,
     ) -> None:
         cfg = settings_obj if settings_obj is not None else settings
         self._settings = cfg
         self._enabled_override = enabled
         self._tenant_id = validate_strict_tenant_id(tenant_id, allow_none=True)
+        self._require_tenant_scope = bool(require_tenant_scope)
         self._store = store if store is not None else QdrantKnowledgeStore()
         self._explicit_adapter = embedding_adapter
         self._collection_config = collection_config or QdrantCollectionConfig(
@@ -154,6 +156,8 @@ class RAGRetrievalService:
         request: RAGQueryRequest,
         *,
         tenant_id: Optional[str] = None,
+        require_tenant_scope: Optional[bool] = None,
+        allow_unscoped_global: bool = False,
     ) -> RAGRetrievalResult:
         """Execute one bounded RAG lookup returning attributed evidence chunks only."""
         start = time.perf_counter()
@@ -285,6 +289,30 @@ class RAGRetrievalService:
             )
 
         effective_tenant = scoped_arg if scoped_arg is not None else self._tenant_id
+        enforce_tenant_scope = (
+            self._require_tenant_scope
+            if require_tenant_scope is None
+            else bool(require_tenant_scope)
+        )
+        if enforce_tenant_scope and not allow_unscoped_global and effective_tenant is None:
+            msg = "Tenant isolation scope is required for strict RAG retrieval"
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.INVALID_QUERY,
+                diagnostic_code="tenant_scope_required",
+                collection_name=self._collection_config.collection_name,
+                query_length=len(request.query),
+                top_k_requested=effective_top_k,
+                result_count=0,
+                results=[],
+                requested_domains=requested_domains,
+                per_domain_diagnostics=_domain_diags(
+                    RAGRetrievalStatusEnum.INVALID_QUERY,
+                    "tenant_scope_required",
+                    message=msg,
+                ),
+                error_message=msg,
+                duration_ms=round((time.perf_counter() - start) * 1000.0, 3),
+            )
         filter_tenant = request.filters.tenant_id if request.filters is not None else None
         if effective_tenant is not None and filter_tenant is not None and filter_tenant != effective_tenant:
             msg = "Filter tenant_id conflicts with enforced tenant isolation scope"

@@ -9449,10 +9449,12 @@ const VALID_LLM_STRUCTURED_STATUSES: ReadonlySet<LlmStructuredOutputStatus> = ne
   "disabled",
   "unconfigured",
   "unavailable",
+  "model_not_found",
   "timeout",
   "invalid_json",
   "missing_required_field",
   "unexpected_fields",
+  "schema_validation_error",
   "schema_validation_failed",
   "semantic_validation_failed",
   "response_too_large",
@@ -9924,6 +9926,11 @@ export function normalizeLlmSecurityAnalysisOutput(raw: unknown): {
     const validConf = asOptionalStrictFiniteNumber(raw.confidence, 0, 1);
     if (validConf === null) {
       errors.push("confidence must be a finite number in [0.0, 1.0].");
+    } else if (
+      (assessmentRaw === "uncertain" || raw.insufficient_evidence === true) &&
+      validConf > 0.5
+    ) {
+      errors.push("Uncertain assessment cannot carry confidence > 0.50.");
     } else {
       confidence = validConf;
     }
@@ -10092,7 +10099,26 @@ export function normalizeLlmStructuredGenerationResult(
     64,
     128
   );
-  const backendValErrors = sanitizeBoundedDisplayStringList(raw.validation_errors, 32, 256);
+  const backendValErrors: string[] = [];
+  if (Array.isArray(raw.validation_errors)) {
+    for (const item of raw.validation_errors.slice(0, 32)) {
+      if (typeof item === "string") {
+        const clean = sanitizeOperationalText(item, 256);
+        if (clean && !backendValErrors.includes(clean)) {
+          backendValErrors.push(clean);
+        }
+      } else if (isPlainJsonObject(item)) {
+        const msgText = sanitizeOperationalText(item.message, 200);
+        const fieldName = sanitizeSafeIdentifierField(item.field, 64);
+        if (msgText) {
+          const formatted = fieldName ? `${fieldName}: ${msgText}` : msgText;
+          if (!backendValErrors.includes(formatted)) {
+            backendValErrors.push(formatted);
+          }
+        }
+      }
+    }
+  }
 
   const candidateRawObj = isPlainJsonObject(raw.parsed_output)
     ? raw.parsed_output

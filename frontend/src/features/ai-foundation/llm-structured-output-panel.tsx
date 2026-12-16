@@ -235,9 +235,17 @@ export function LlmStructuredOutputPanel({
               Controlled <code className="font-mono text-[11px]">LLMSecurityAnalysisOutput</code> request validator targeting provisional <code className="font-mono text-[11px]">{endpoint}</code>. Model responses remain untrusted advisory output—never verified security truth and never auto-executed.
             </CardDescription>
           </div>
-          <Badge variant="outline" className="font-mono text-[11px]">
-            claim_origin: llm_advisory
-          </Badge>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge
+              variant="outline"
+              className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+            >
+              AI Advisory (Untrusted)
+            </Badge>
+            <Badge variant="outline" className="font-mono text-[11px]">
+              claim_origin: llm_advisory
+            </Badge>
+          </div>
         </div>
       </CardHeader>
 

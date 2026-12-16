@@ -64,10 +64,11 @@ def test_day78_non_duplicative_control_reuse_and_no_future_phase_imports() -> No
     ):
         assert required_import in src
 
-    # Combined forbidden keys must be a strict superset of both canonical key sets
+    # Combined forbidden keys must equal the reconciled 17-key union of knowledge + LLM sets
     assert FORBIDDEN_KNOWLEDGE_PAYLOAD_KEYS.issubset(COMBINED_FORBIDDEN_PAYLOAD_KEYS)
     assert FORBIDDEN_LLM_PAYLOAD_KEYS.issubset(COMBINED_FORBIDDEN_PAYLOAD_KEYS)
-    assert len(COMBINED_FORBIDDEN_PAYLOAD_KEYS) == 14
+    assert FORBIDDEN_LLM_PAYLOAD_KEYS == COMBINED_FORBIDDEN_PAYLOAD_KEYS
+    assert len(COMBINED_FORBIDDEN_PAYLOAD_KEYS) == 17
 
     # Must NOT import or activate prohibited Phase 4+/5+ frameworks
     lowered = src.lower()

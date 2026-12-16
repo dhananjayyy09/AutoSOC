@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import hashlib
+import inspect
 import logging
 import re
 from pathlib import Path
@@ -2049,16 +2050,27 @@ class ReadOnlyKnowledgeService:
         return dto
 
     async def retrieve_chunks(
-        self, request: RAGQueryRequest, *, tenant_id: Optional[str] = None
+        self,
+        request: RAGQueryRequest,
+        *,
+        tenant_id: Optional[str] = None,
+        require_tenant_scope: Optional[bool] = None,
+        allow_unscoped_global: bool = False,
     ) -> RAGRetrievalResult:
         if not self.rag_enabled:
             raise PersistenceUnavailableError(
                 "Knowledge RAG retrieval is disabled (KNOWLEDGE_RAG_ENABLED=false)"
             )
         norm_tenant = self._resolve_scoped_tenant(tenant_id)
+        retrieve_sig = inspect.signature(self._retrieval_service.retrieve)
+        kwargs: Dict[str, Any] = {}
         if norm_tenant is not None:
-            return await self._retrieval_service.retrieve(request, tenant_id=norm_tenant)
-        return await self._retrieval_service.retrieve(request)
+            kwargs["tenant_id"] = norm_tenant
+        if require_tenant_scope is not None and "require_tenant_scope" in retrieve_sig.parameters:
+            kwargs["require_tenant_scope"] = require_tenant_scope
+        if allow_unscoped_global and "allow_unscoped_global" in retrieve_sig.parameters:
+            kwargs["allow_unscoped_global"] = allow_unscoped_global
+        return await self._retrieval_service.retrieve(request, **kwargs)
 
 
 __all__ = [
