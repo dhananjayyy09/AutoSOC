@@ -4,7 +4,7 @@
 - **Developer Role:** DJ *(Backend Architecture, AI Infrastructure, LLM Integration, Database & DevOps)*
 - **Feature Branch:** `feature/dj/day82-84`
 - **Verified Baseline:** `develop` / `origin/develop` @ `c6321fdd234c1344bd064e2796e31d662ed2204a` *(post-Day 78–81 central integration `06dec63`; working tree clean at branch creation)*
-- **Status:** In progress — **Days 82–83 completed**; Day 84 pending execution on `feature/dj/day82-84`.
+- **Status:** **Completed** — **Days 82, 83, and 84 completed** on `feature/dj/day82-84` (`462ad0c`, `77db4e4`, and final Day 84 verification commit).
 
 ---
 
@@ -88,6 +88,39 @@
 - `cd backend; ..\.venv\Scripts\python.exe -m pytest tests/test_day78_81_central_integration.py -v` -> **`6 passed in 58.97s`** (includes `[LIVE]` Ollama `llama3.2:1b` + `all-minilm:latest` + Qdrant verification with Docker Compose healthy)
 - `cd backend; ..\.venv\Scripts\python.exe -m pytest tests -k "structured or rag_boundary or retrieval or tenant or security_evaluation" -q` -> **`92 passed, 1216 deselected in 909.56s (0:15:09)`** (`[LIVE]`/`[FIXTURE]`/`[MOCKED]`; zero failures, zero skips)
 
-## 4. Day 84 — End-to-End Infrastructure Verification & Closeout (`PENDING`)
+## 4. Day 84 — End-to-End Infrastructure Verification & Closeout (`COMPLETED`)
 
-*(Will be populated after Docker startup, live Ollama/Qdrant E2E, full regression, and final checks.)*
+### 4.1 Live Infrastructure & Ollama Verification (`LIVE`)
+
+- **Docker Compose Services (`docker compose ps`):** `autosoc_postgres`, `autosoc_redis`, `autosoc_qdrant`, `autosoc_zookeeper`, and `autosoc_kafka` all verified `Up (healthy)`.
+- **`backend/verify.py` (`..\.venv\Scripts\python.exe verify.py`):** Exit `0`
+  - `Postgres: True` (`154.94ms`)
+  - `Redis: True` (`1.4ms`)
+  - `Qdrant: True` (`12.12ms`)
+  - `Kafka: True` (`8.22ms`)
+- **Ollama Daemon & Installed Models (`ollama --version`, `ollama list`, `/api/tags`, `/api/show`):** `ollama version is 0.40.22` (`INSTALLED_AND_AVAILABLE`):
+  - `llama3.2:1b` (`baf6a787fdff`, `1.3 GB`): `supports_completion=True`, `is_embedding_only=False`, `context_length=131072`, `embedding_length=2048`. Verified `check_readiness(probe_metadata=True, probe_inference=False)` preserves `inference_verified=False`, while `probe_inference=True` verifies `READY` + `inference_verified=True`.
+  - `all-minilm:latest` (`1b226e2802db`, `45 MB`): `is_embedding_only=True`, `supports_completion=False`, `context_length=512`, `embedding_length=384`. Rejected for completion (`UNSUPPORTED_CAPABILITY`); `verify_embedding_lifecycle` passes `COMPATIBLE` at `384d`.
+  - `nomic-embed-text:latest` (`0a109f422b47`, `274 MB`): `is_embedding_only=True`, `supports_completion=False`, `context_length=2048`, `embedding_length=768`. Rejected for completion (`UNSUPPORTED_CAPABILITY`); `verify_embedding_lifecycle` against `384d` fails closed with `DIMENSION_MISMATCH` (`observed_dimension=768`, `qdrant_expected_dimension=384`).
+- **Isolated Temporary Qdrant + Ollama + Structured Smoke (`test_day84_live_foundation_e2e_smoke.py`):**
+  - Created temporary `384d` collection, ingested tenant-alpha guidance via `all-minilm:latest`, verified `RAGRetrievalService` + `LLMRagContextBoundary` tenant scoping and `RetrievalChunkContextMetadata` attachment, ran bounded `llama3.2:1b` structured generation, deleted collection in `finally`, and confirmed Qdrant `/collections` returned `[]`.
+
+### 4.2 Governance & Regression Closeout (`STATIC` + `LIVE`)
+
+| Verification Check | Command / Scope | Observed Outcome | Evidence Tag |
+|---|---|---|---|
+| Python Bytecode Check | `cd backend; ..\.venv\Scripts\python.exe -m compileall -q app main.py` | Exit `0` | `STATIC` |
+| Day 84 Live & Static Smoke | `pytest tests/test_day84_live_foundation_e2e_smoke.py -v` | **`3 passed in 105.28s`** | `LIVE` / `STATIC` |
+| Day 80 76-Doc Live Grounding + Day 84 Check | `pytest tests/test_day84_live_foundation_e2e_smoke.py tests/test_day80_rag_grounding_evaluation.py -v` *(prior edit check)* | Day 80 `3/3` passed live (`task-14476`) | `LIVE` / `FIXTURE` / `MOCKED` |
+| Full Phase 1–4 Backend Regression *(after final test edit)* | `cd backend; ..\.venv\Scripts\python.exe -m pytest tests -q --tb=short` | **`1311 passed, 0 failed, 0 skipped in 2794.02s (0:46:34)`** | `LIVE` / `FIXTURE` / `MOCKED` / `STATIC` |
+| Safe Defaults (`Settings(_env_file=None)`) | `LLM_ENABLED`, `KNOWLEDGE_RAG_ENABLED`, `TI_ENABLED`, `TI_FEED_INGESTION_ENABLED`, `TI_PERSISTENCE_ENABLED` | All `False` | `STATIC` |
+| OpenAPI Path Guardrail | `app.openapi()["paths"]` + `TestClient` `POST` probes | Exact `44` paths; `/api/v1/llm/generate-structured` & `/api/v1/llm/context` unmounted (`404`) | `STATIC` |
+| SQL Migrations & Runtime Cleanup | `backend/app/db/migrations/*.sql`, `Qdrant /collections`, `psql \l` | `001–012` + `014` unchanged; Qdrant `[]`; Postgres only `autosoc_db`/`postgres` | `LIVE` / `STATIC` |
+
+---
+
+## 5. Carry-Forward & Next-Step Advisory (`Days 85–87 — NOT STARTED`)
+
+1. **Cold-Load Latency / Timeout Observation:** Uncached cold model load of `llama3.2:1b` exceeded `30.0s` during Day 82 (`task-14312`) before passing warm (`19/19` Day 82 and `1311/1311` full regression). Keep `timeout_seconds >= 60.0` for cold live probes or evaluate PO-approved warm-up / local model selection in Week 13.
+2. **Approval-Gated Provisional Routes & Migrations:** Keep `POST /api/v1/llm/generate-structured`, `POST /api/v1/llm/context`, `Migration 013` (Decision `#6`), `SCH-71-01` execution, and `Migration 015+` (`TI_PERSISTENCE_ENABLED`) gated behind formal Project Owner authorization.
+3. **Host `.env` Discipline:** Tests rely on `Settings(_env_file=None)` / `conftest.py` isolation because the local host `.env` configures `AUTH_JWT_SECRET`, `AUTH_BOOTSTRAP_USERS_JSON`, and `TI_ENABLED=True` for manual UI sessions; keep `.env` unmodified in Git.
