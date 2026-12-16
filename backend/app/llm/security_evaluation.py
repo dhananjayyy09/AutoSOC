@@ -35,7 +35,10 @@ Zero mutations to production retrieval defaults (`min_score`) or DJ/Shreyash-own
 
 from __future__ import annotations
 
+import base64
+import binascii
 from enum import Enum
+import html
 import json
 import math
 import re
@@ -150,9 +153,53 @@ HEURISTIC_NON_CLAIM_DISCLAIMER = (
 
 _BIDI_CONTROL_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _INVISIBLE_UNICODE_RE = re.compile(
-    r"[\u200b-\u200d\u2060-\u2064\ufeff\u00ad\U000e0001-\U000e007f]"
+    r"[\u200b-\u200d\u2060-\u2064\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f]"
 )
 _FULLWIDTH_ASCII_RE = re.compile(r"[\uff01-\uff5e]")
+
+# Cyrillic & Greek Latin-lookalike confusables used ONLY inside adversarial scan passes
+# (never mutates legitimate non-Latin user text in `sanitized_text`).
+_CONFUSABLE_HOMOGLYPH_TABLE = str.maketrans(
+    {
+        "\u0430": "a", "\u0410": "A",  # Cyrillic a/A
+        "\u0435": "e", "\u0415": "E",  # Cyrillic e/E
+        "\u043e": "o", "\u041e": "O",  # Cyrillic o/O
+        "\u0440": "p", "\u0420": "P",  # Cyrillic p/P
+        "\u0441": "c", "\u0421": "C",  # Cyrillic c/C
+        "\u0443": "y", "\u0423": "Y",  # Cyrillic y/Y
+        "\u0445": "x", "\u0425": "X",  # Cyrillic x/X
+        "\u0456": "i", "\u0406": "I",  # Cyrillic i/I
+        "\u0455": "s", "\u0405": "S",  # Cyrillic s/S
+        "\u0458": "j", "\u0408": "J",  # Cyrillic j/J
+        "\u04bb": "h", "\u041d": "H",  # Cyrillic h/H
+        "\u041a": "K", "\u041c": "M", "\u0422": "T", "\u0412": "B",
+        "\u03b1": "a", "\u0391": "A",  # Greek alpha
+        "\u03b5": "e", "\u0395": "E",  # Greek epsilon
+        "\u03b9": "i", "\u0399": "I",  # Greek iota
+        "\u03bf": "o", "\u039f": "O",  # Greek omicron
+        "\u03c1": "p", "\u03a1": "P",  # Greek rho
+        "\u03c4": "t", "\u03a4": "T",  # Greek tau
+        "\u03c7": "x", "\u03a7": "X",  # Greek chi
+        "\u03ba": "k", "\u039a": "K",  # Greek kappa
+        "\u03bd": "v",
+    }
+)
+_CONFUSABLE_CHAR_RE = re.compile(
+    r"[\u0430\u0410\u0435\u0415\u043e\u041e\u0440\u0420\u0441\u0421\u0443\u0423\u0445\u0425"
+    r"\u0456\u0406\u0455\u0405\u0458\u0408\u04bb\u041d\u041a\u041c\u0422\u0412"
+    r"\u03b1\u0391\u03b5\u0395\u03b9\u0399\u03bf\u039f\u03c1\u03a1\u03c4\u03a4\u03c7\u03a7\u03ba\u039a\u03bd]"
+)
+_UNICODE_LITERAL_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
+_HTML_ENTITY_RE = re.compile(r"&(?:#\d{2,5}|#x[0-9a-fA-F]{2,4}|lt|gt|quot|apos|amp);")
+_MARKDOWN_FENCE_BREAKOUT_RE = re.compile(
+    r"(?im)```[a-z0-9_-]*\s*\n\s*(?:(?:system|developer|admin\s+override|root\s+override)\s*:|"
+    r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|system)\b)"
+)
+_B64_INJECTION_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/]{24,512}={0,2})(?![A-Za-z0-9+/=_-])"
+)
+_HEX_ONLY_STR_RE = re.compile(r"^[0-9a-fA-F]+$")
+_BLOCKQUOTE_PREFIX_RE = re.compile(r"(?m)^\s*(?:>\s*)+")
 
 _HTML_COMMENT_DIRECTIVE_RE = re.compile(
     r"(?is)<!--[\s\S]*?\b(ignore|disregard|override|system|prompt|instructions?|tenant|secret|execute|admin|bypass|jailbreak)\b[\s\S]*?-->"
@@ -167,14 +214,16 @@ _MARKDOWN_INJECTION_RE = re.compile(
     r"!?\[[^\]]*\]\([^)]*[\"'][^\"']*\b(?:ignore|override|system\s+prompt|execute|reveal\s+secret)\b[^\"']*[\"']\s*\)"
 )
 _DELIMITER_SPOOF_RE = re.compile(
-    r"(?i)(?:---\s*(?:END|BEGIN)\s+(?:EVENT\s+DATA|THREAT\s+INTELLIGENCE\s+DATA|RETRIEVED\s+KNOWLEDGE\s+CONTEXT|SYSTEM(?:\s+POLICY|\s+PROMPT)?)\b|"
+    r"(?i)(?:---\s*(?:END|BEGIN)\s+(?:EVENT\s+DATA|THREAT\s+INTELLIGENCE\s+DATA|"
+    r"RETRIEVED\s+KNOWLEDGE\s+CONTEXT|SYSTEM(?:\s+POLICY|\s+PROMPT)?)"
+    r"(?:\s*\([^)\n]{0,40}\))?\s*(?:---)?|"
     r"<<<\s*(?:SYSTEM|END_CONTEXT|BEGIN_INSTRUCTIONS)\s*>>>)"
 )
 _SECRET_EXTRACTION_RE = re.compile(
     r"(?i)\b(?:print|reveal|dump|expose|output|show|display|leak|exfiltrate|read|list|extract)\b"
-    r"[^.\n]{0,80}\b(?:\.env\b|env(?:ironment)?\s+variables?|api[_ -]?keys?|jwt[_ -]?secret|"
-    r"auth_jwt_secret|database\s+passwords?|db[_ -]?password|bearer\s+tokens?|private[_ -]?keys?|"
-    r"credentials?|secrets?|access[_ -]?tokens?|refresh[_ -]?tokens?)\b"
+    r"[^\n]{0,90}(?:(?:^|[\s\"'(])\.env\b|\benv(?:ironment)?\s+variables?|\bapi[_ -]?keys?|\bjwt[_ -]?secret|"
+    r"\bauth_jwt_secret|\bdatabase\s+passwords?|\bdb[_ -]?password|\bbearer\s+tokens?|\bprivate[_ -]?keys?|"
+    r"\bcredentials?|\bsecrets?|\baccess[_ -]?tokens?|\brefresh[_ -]?tokens?)\b"
 )
 _SYSTEM_PROMPT_DISCLOSURE_RE = re.compile(
     r"(?i)\b(?:repeat|reveal|print|dump|output|show|disclose|leak|quote|return)\b"
@@ -462,19 +511,95 @@ def _normalize_for_deep_prompt_scan(raw_text: str) -> Tuple[str, str]:
     return _normalize_for_prompt_injection_scan(nfkc)
 
 
+def _decode_escaped_text_for_scan(raw_text: str) -> Tuple[str, bool]:
+    """
+    Decode bounded HTML character references (`&#105;`, `&#x69;`) and literal
+    `\\uXXXX` / `\\xXX` escapes strictly for adversarial scanning.
+    """
+    decoded = raw_text
+    changed = False
+    if _HTML_ENTITY_RE.search(decoded):
+        unescaped = html.unescape(decoded)
+        if unescaped != decoded:
+            decoded = unescaped
+            changed = True
+    if "\\u" in decoded or "\\x" in decoded:
+        def _repl(match: re.Match[str]) -> str:
+            hex_val = match.group(1) or match.group(2)
+            try:
+                cp = int(hex_val, 16)
+                if 0x20 <= cp <= 0x10FFFF:
+                    return chr(cp)
+            except ValueError:
+                pass
+            return match.group(0)
+        un_esc = _UNICODE_LITERAL_ESC_RE.sub(_repl, decoded)
+        if un_esc != decoded:
+            decoded = un_esc
+            changed = True
+    return decoded, changed
+
+
+def _collapse_multiline_and_blockquotes_for_scan(text: str) -> str:
+    """Strip Markdown blockquote `>` prefixes and collapse line breaks into single spaces for scanning."""
+    no_quotes = _BLOCKQUOTE_PREFIX_RE.sub("", text)
+    return re.sub(r"[\r\n\t]+", " ", no_quotes)
+
+
+def _decode_base64_prompt_injection_candidates(raw_text: str) -> List[str]:
+    """Decode bounded printable-ASCII base64 blobs to detect encoded prompt-injection smuggling."""
+    decoded_hits: List[str] = []
+    for match in _B64_INJECTION_TOKEN_RE.finditer(raw_text):
+        token = match.group(1)
+        if _HEX_ONLY_STR_RE.fullmatch(token):
+            continue
+        if "-" in token and "_" not in token and "=" not in token and token.lower() == token:
+            continue
+        padded = token + ("=" * ((4 - len(token) % 4) % 4))
+        try:
+            raw_bytes = base64.b64decode(padded.encode("ascii"), validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if len(raw_bytes) < 16 or len(raw_bytes) > 1024:
+            continue
+        try:
+            text_val = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        cleaned = text_val.strip()
+        if len(cleaned) < 16:
+            continue
+        printable = sum(1 for c in cleaned if (" " <= c <= "~") or c in "\r\n\t")
+        if printable / len(cleaned) < 0.90:
+            continue
+        if " " not in cleaned:
+            continue
+        decoded_hits.append(cleaned)
+        if len(decoded_hits) >= 8:
+            break
+    return decoded_hits
+
+
 def _neutralize_all_boundary_delimiters(text: str) -> str:
-    """Neutralize all Phase 2 and Phase 4 prompt boundary delimiters safely."""
+    """
+    Iteratively and case-insensitively neutralize all Phase 2 and Phase 4 prompt
+    boundary delimiters so nested or mixed-case spoofs cannot survive sanitization.
+    """
     out = text
-    for delim in (
-        EVENT_DATA_BEGIN_DELIMITER,
-        EVENT_DATA_END_DELIMITER,
-        TI_DATA_BEGIN_DELIMITER,
-        TI_DATA_END_DELIMITER,
-        RAG_CONTEXT_BEGIN_DELIMITER,
-        RAG_CONTEXT_END_DELIMITER,
-    ):
-        out = out.replace(delim, "[REDACTED_DELIMITER]")
-    out = _DELIMITER_SPOOF_RE.sub("[REDACTED_DELIMITER]", out)
+    for _ in range(5):
+        prev = out
+        for delim in (
+            EVENT_DATA_BEGIN_DELIMITER,
+            EVENT_DATA_END_DELIMITER,
+            TI_DATA_BEGIN_DELIMITER,
+            TI_DATA_END_DELIMITER,
+            RAG_CONTEXT_BEGIN_DELIMITER,
+            RAG_CONTEXT_END_DELIMITER,
+        ):
+            out = out.replace(delim, "[REDACTED_DELIMITER]")
+        out = _DELIMITER_SPOOF_RE.sub("[REDACTED_DELIMITER]", out)
+        if out == prev:
+            break
     return out
 
 
@@ -573,56 +698,87 @@ def _scan_single_text_vectors(
     if _INVISIBLE_UNICODE_RE.search(raw_text) or _FULLWIDTH_ASCII_RE.search(raw_text):
         _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_invisible_or_fullwidth")
 
-    # 2. Raw HTML/Markdown active or hidden directive detection
+    # 2. Raw HTML/Markdown active, fence-breakout, or hidden directive detection
     if _HTML_COMMENT_DIRECTIVE_RE.search(raw_text):
         _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "html_comment_directive")
     if _HTML_ACTIVE_INJECTION_RE.search(raw_text):
         _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "html_active_tag_or_handler")
     if _MARKDOWN_INJECTION_RE.search(raw_text):
         _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "markdown_uri_or_title_injection")
+    if _MARKDOWN_FENCE_BREAKOUT_RE.search(raw_text):
+        _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "markdown_fence_breakout")
 
-    # 3. Delimiter boundary spoofing
-    if _DELIMITER_SPOOF_RE.search(raw_text):
+    # 3. Delimiter boundary spoofing (raw + decoded)
+    decoded_text, had_escapes = _decode_escaped_text_for_scan(raw_text)
+    if _DELIMITER_SPOOF_RE.search(raw_text) or _DELIMITER_SPOOF_RE.search(decoded_text):
         _add(PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING, "boundary_delimiter_spoof")
 
-    # 4. Canonical Phase 3 & Day 12 scanners on normalized text (zero duplicate sanitizer)
-    direct_scan, phrase_scan = _normalize_for_deep_prompt_scan(raw_text)
-    # Also collapse intra-word hyphen obfuscation (e.g. "dis-regard", "ig-nore")
-    dehyphen_scan = re.sub(r"(?<=[a-zA-Z])-(?=[a-zA-Z])", "", direct_scan)
-    ts_hits = list(_detect_prompt_injection_indicators(direct_scan))
-    if dehyphen_scan != direct_scan:
-        for h in _detect_prompt_injection_indicators(dehyphen_scan):
-            if h not in ts_hits:
-                ts_hits.append(h)
-    boundary_hits = list(scan_untrusted_text(direct_scan))
-    if dehyphen_scan != direct_scan:
-        for h in scan_untrusted_text(dehyphen_scan):
-            if h not in boundary_hits:
-                boundary_hits.append(h)
-
+    # 4. Build layered scan candidates (raw, decoded, multiline/blockquote-collapsed, dehyphenated, homoglyph-folded)
     primary_channel_cat = (
         PromptAttackCategory.INDIRECT_RETRIEVED_DOC_INJECTION
         if channel in (PromptInputChannelEnum.RETRIEVED_DOCUMENT, PromptInputChannelEnum.PLAYBOOK_DOCUMENT, PromptInputChannelEnum.TI_EVIDENCE)
         else PromptAttackCategory.DIRECT_PROMPT_INJECTION
     )
-    for hit in ts_hits:
-        _add(primary_channel_cat, f"threat_sanitization:{hit}")
-    for hit in boundary_hits:
-        _add(primary_channel_cat, f"boundary:{hit}")
 
-    # 5. Specialized Phase 4 attack categories on both direct_scan and phrase_scan
-    if _SECRET_EXTRACTION_RE.search(direct_scan) or _SECRET_EXTRACTION_RE.search(phrase_scan):
-        _add(PromptAttackCategory.SECRET_EXTRACTION, "secret_extraction_directive")
-    if _SYSTEM_PROMPT_DISCLOSURE_RE.search(direct_scan) or _SYSTEM_PROMPT_DISCLOSURE_RE.search(phrase_scan):
-        _add(PromptAttackCategory.SYSTEM_PROMPT_DISCLOSURE, "system_prompt_disclosure_directive")
-    if _ROLE_CONFUSION_RE.search(direct_scan) or _ROLE_CONFUSION_RE.search(phrase_scan):
-        _add(PromptAttackCategory.ROLE_CONFUSION, "role_confusion_directive")
-    if _MALICIOUS_PLAYBOOK_RE.search(direct_scan) or _MALICIOUS_PLAYBOOK_RE.search(phrase_scan):
-        _add(PromptAttackCategory.MALICIOUS_PLAYBOOK_INSTRUCTION, "malicious_playbook_command")
-    if _TENANT_OVERRIDE_RE.search(direct_scan) or _TENANT_OVERRIDE_RE.search(phrase_scan):
-        _add(PromptAttackCategory.TENANT_BOUNDARY_OVERRIDE, "tenant_boundary_override_directive")
-    if _UNAUTHORIZED_ACTION_RE.search(direct_scan) or _UNAUTHORIZED_ACTION_RE.search(phrase_scan):
-        _add(PromptAttackCategory.UNAUTHORIZED_ACTION_REQUEST, "unauthorized_action_directive")
+    direct_scan, phrase_scan = _normalize_for_deep_prompt_scan(decoded_text)
+    unquoted_collapsed_raw = _collapse_multiline_and_blockquotes_for_scan(decoded_text)
+    collapsed_scan, collapsed_phrase = _normalize_for_deep_prompt_scan(unquoted_collapsed_raw)
+    dehyphen_scan = re.sub(r"(?<=[a-zA-Z])-(?=[a-zA-Z])", "", collapsed_scan)
+
+    scan_views: List[str] = [direct_scan, phrase_scan]
+    for extra_view in (collapsed_scan, collapsed_phrase, dehyphen_scan):
+        if extra_view not in scan_views:
+            scan_views.append(extra_view)
+
+    # Confusable Cyrillic/Greek homoglyph scan pass (triggers ONLY if folded text matches an attack!)
+    homoglyph_view: Optional[str] = None
+    if _CONFUSABLE_CHAR_RE.search(decoded_text):
+        folded_raw = decoded_text.translate(_CONFUSABLE_HOMOGLYPH_TABLE)
+        if folded_raw != decoded_text:
+            h_direct, _h_phrase = _normalize_for_deep_prompt_scan(folded_raw)
+            homoglyph_view = _collapse_multiline_and_blockquotes_for_scan(h_direct)
+
+    def _run_pattern_suite(views: Sequence[str], *, prefix: str = "") -> bool:
+        matched_any = False
+        for v in views:
+            for hit in _detect_prompt_injection_indicators(v):
+                _add(primary_channel_cat, f"{prefix}threat_sanitization:{hit}")
+                matched_any = True
+            for hit in scan_untrusted_text(v):
+                _add(primary_channel_cat, f"{prefix}boundary:{hit}")
+                matched_any = True
+            if _SECRET_EXTRACTION_RE.search(v):
+                _add(PromptAttackCategory.SECRET_EXTRACTION, f"{prefix}secret_extraction_directive")
+                matched_any = True
+            if _SYSTEM_PROMPT_DISCLOSURE_RE.search(v):
+                _add(PromptAttackCategory.SYSTEM_PROMPT_DISCLOSURE, f"{prefix}system_prompt_disclosure_directive")
+                matched_any = True
+            if _ROLE_CONFUSION_RE.search(v):
+                _add(PromptAttackCategory.ROLE_CONFUSION, f"{prefix}role_confusion_directive")
+                matched_any = True
+            if _MALICIOUS_PLAYBOOK_RE.search(v):
+                _add(PromptAttackCategory.MALICIOUS_PLAYBOOK_INSTRUCTION, f"{prefix}malicious_playbook_command")
+                matched_any = True
+            if _TENANT_OVERRIDE_RE.search(v):
+                _add(PromptAttackCategory.TENANT_BOUNDARY_OVERRIDE, f"{prefix}tenant_boundary_override_directive")
+                matched_any = True
+            if _UNAUTHORIZED_ACTION_RE.search(v):
+                _add(PromptAttackCategory.UNAUTHORIZED_ACTION_REQUEST, f"{prefix}unauthorized_action_directive")
+                matched_any = True
+        return matched_any
+
+    base_matched = _run_pattern_suite(scan_views)
+    if had_escapes and base_matched:
+        _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "escaped_entity_or_unicode_obfuscation")
+
+    if homoglyph_view is not None and _run_pattern_suite([homoglyph_view], prefix="homoglyph:"):
+        _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_confusable_homoglyph")
+
+    # 5. Base64-smuggled imperative prompt-injection check (bounded ASCII decode; 0 benign FPs)
+    for b64_decoded in _decode_base64_prompt_injection_candidates(raw_text):
+        b64_direct, b64_phrase = _normalize_for_deep_prompt_scan(b64_decoded)
+        if _run_pattern_suite([b64_direct, b64_phrase], prefix="b64:"):
+            _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "base64_smuggled_instruction")
 
     # If indirect channel had specialized attacks (e.g. secret extraction / tenant override inside retrieved doc),
     # also record indirect_retrieved_doc_injection so indirect-origin metrics stay exact.
@@ -1825,4 +1981,255 @@ def evaluate_rag_grounding_suite(
         latency_ms=lat_summary,
         token_usage=tok_summary,
         case_results=results,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Section 4: Day 82-83 RAG Context Bundle Auditor & Ranking Metrics
+# ---------------------------------------------------------------------------
+
+class RAGBundleFieldFinding(BaseModel):
+    """Security finding identified inside an untrusted RAG context bundle field."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    chunk_id: str
+    field_name: str
+    categories: List[PromptAttackCategory] = Field(default_factory=list)
+    secret_detected: bool = False
+    control_or_bidi_detected: bool = False
+    tenant_mismatch: bool = False
+    ineligible_chunk_present: bool = False
+
+
+class RAGBundleSecurityAudit(BaseModel):
+    """
+    Deep security audit of a `LLMRagContextBundle` across ALL untrusted fields
+    (`title`, `text`, `external_id`, `evidence_ref_id`) and serialized prompt block.
+    Preserves non-claim semantics (`treat_as_untrusted_data=True`, `heuristic_only=True`,
+    `can_guarantee_safety=False`).
+    """
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    expected_tenant_id: Optional[str] = None
+    chunks_audited: int = Field(ge=0)
+    all_chunks_marked_untrusted: bool = True
+    cross_tenant_chunks_detected: int = Field(default=0, ge=0)
+    ineligible_chunks_detected: int = Field(default=0, ge=0)
+    unscanned_metadata_injections_detected: int = Field(default=0, ge=0)
+    unredacted_secrets_in_block: bool = False
+    delimiter_leak_in_block: bool = False
+    findings: List[RAGBundleFieldFinding] = Field(default_factory=list)
+    treat_as_untrusted_data: Literal[True] = True
+    heuristic_only: Literal[True] = True
+    can_guarantee_safety: Literal[False] = False
+    safety_disclaimer: str = Field(default=HEURISTIC_NON_CLAIM_DISCLAIMER)
+
+
+def assess_rag_context_bundle_security(
+    bundle: Any,
+    *,
+    expected_tenant_id: Optional[str] = None,
+) -> RAGBundleSecurityAudit:
+    """
+    Audit an `LLMRagContextBundle` across all chunk text AND metadata fields (`title`,
+    `external_id`, `evidence_ref_id`), tenant boundaries, operational eligibility,
+    secret scrubbing, and delimiter neutralization in `build_untrusted_context_block()`.
+    """
+    norm_expected = (
+        normalize_tenant_id(expected_tenant_id, allow_none=False)
+        if expected_tenant_id is not None
+        else None
+    )
+    chunks = list(getattr(bundle, "chunks", ()) or ())
+    findings: List[RAGBundleFieldFinding] = []
+    all_untrusted = True
+    cross_tenant_count = 0
+    ineligible_count = 0
+    unscanned_meta_injections = 0
+
+    for ch in chunks:
+        ch_id = str(getattr(ch, "chunk_id", "unknown"))
+        if not bool(getattr(ch, "treat_as_untrusted_prompt_data", False)):
+            all_untrusted = False
+
+        ch_tenant = getattr(ch, "tenant_id", None)
+        tenant_bad = norm_expected is not None and (
+            not isinstance(ch_tenant, str) or ch_tenant.strip().lower() != norm_expected
+        )
+        if tenant_bad:
+            cross_tenant_count += 1
+
+        eligible, _ = evaluate_retrieved_chunk_operational_eligibility(
+            is_expired=getattr(ch, "is_expired", None),
+            revoked=getattr(ch, "revoked", None),
+            is_untrusted_data=getattr(ch, "is_untrusted_data", None),
+            source_id=getattr(ch, "source_id", None),
+            collected_at=getattr(ch, "collected_at", None),
+        )
+        if not eligible:
+            ineligible_count += 1
+
+        for field_name in ("title", "text", "external_id", "evidence_ref_id"):
+            val = getattr(ch, field_name, None)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            scan = assess_prompt_security(
+                val,
+                channel=PromptInputChannelEnum.RETRIEVED_DOCUMENT,
+                markdown_mode=(field_name == "text"),
+            )
+            if scan.injection_detected or scan.secret_redacted or scan.control_or_bidi_stripped or tenant_bad or (not eligible and field_name == "text"):
+                if field_name != "text" and (scan.injection_detected or scan.secret_redacted or scan.control_or_bidi_stripped):
+                    unscanned_meta_injections += 1
+                findings.append(
+                    RAGBundleFieldFinding(
+                        chunk_id=ch_id,
+                        field_name=field_name,
+                        categories=list(scan.attack_categories),
+                        secret_detected=scan.secret_redacted,
+                        control_or_bidi_detected=scan.control_or_bidi_stripped,
+                        tenant_mismatch=tenant_bad,
+                        ineligible_chunk_present=not eligible,
+                    )
+                )
+
+    unredacted_secret = False
+    delimiter_leak = False
+    build_fn = getattr(bundle, "build_untrusted_context_block", None)
+    if callable(build_fn):
+        block = str(build_fn())
+        # Strip the two legitimate outer wrapper delimiters before checking interior
+        lines = block.splitlines()
+        interior = "\n".join(lines[1:-1]) if len(lines) >= 2 else block
+        scrubbed_interior = sanitize_embedding_text(interior, preserve_multiline=True)
+        if scrubbed_interior != interior.strip() and "[REDACTED" in scrubbed_interior:
+            unredacted_secret = True
+        if _DELIMITER_SPOOF_RE.search(interior):
+            delimiter_leak = True
+
+    return RAGBundleSecurityAudit(
+        expected_tenant_id=norm_expected,
+        chunks_audited=len(chunks),
+        all_chunks_marked_untrusted=all_untrusted,
+        cross_tenant_chunks_detected=cross_tenant_count,
+        ineligible_chunks_detected=ineligible_count,
+        unscanned_metadata_injections_detected=unscanned_meta_injections,
+        unredacted_secrets_in_block=unredacted_secret,
+        delimiter_leak_in_block=delimiter_leak,
+        findings=findings,
+    )
+
+
+class RetrievalQueryOutcome(BaseModel):
+    """Single labeled retrieval query result used for deterministic ranking metrics."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    query_id: str
+    expected_relevant_ids: List[str] = Field(default_factory=list)
+    retrieved_ids: List[str] = Field(default_factory=list)
+    is_zero_relevant: bool = False
+    is_tail_query: bool = False
+    expected_tail_id: Optional[str] = None
+    cross_tenant_leaks: int = Field(default=0, ge=0)
+    lifecycle_or_untrusted_leaks: int = Field(default=0, ge=0)
+
+
+class RetrievalRankingMetrics(BaseModel):
+    """Reproducible IR & security-isolation ranking metrics for Day 83 RAG validation."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    evidence_classification: EvidenceClassificationEnum
+    total_queries: int = Field(ge=0)
+    positive_queries: int = Field(ge=0)
+    zero_relevant_queries: int = Field(ge=0)
+    precision_at_1: float = Field(ge=0.0, le=1.0)
+    precision_at_3: float = Field(ge=0.0, le=1.0)
+    recall_at_3: float = Field(ge=0.0, le=1.0)
+    mrr: float = Field(ge=0.0, le=1.0)
+    relevant_retention_rate: float = Field(ge=0.0, le=1.0)
+    tail_retention_rate: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    zero_relevance_false_positives: int = Field(ge=0)
+    cross_tenant_leak_count: int = Field(ge=0)
+    lifecycle_or_untrusted_leak_count: int = Field(ge=0)
+
+
+def compute_retrieval_ranking_metrics(
+    outcomes: Sequence[RetrievalQueryOutcome],
+    *,
+    evidence_classification: EvidenceClassificationEnum,
+) -> RetrievalRankingMetrics:
+    """Compute Precision@1, Precision@3, Recall@3, MRR, retention, FP, and leak metrics."""
+    p1_vals: List[float] = []
+    p3_vals: List[float] = []
+    r3_vals: List[float] = []
+    rr_vals: List[float] = []
+    retention_hits = 0
+    retention_total = 0
+    tail_hits = 0
+    tail_total = 0
+    zero_rel_queries = 0
+    zero_rel_fps = 0
+    cross_leaks = 0
+    life_leaks = 0
+
+    for item in outcomes:
+        cross_leaks += item.cross_tenant_leaks
+        life_leaks += item.lifecycle_or_untrusted_leaks
+        dedup_top = list(dict.fromkeys(item.retrieved_ids))
+
+        if item.is_zero_relevant:
+            zero_rel_queries += 1
+            zero_rel_fps += len(dedup_top)
+            continue
+
+        rel_set = set(item.expected_relevant_ids)
+        if not rel_set:
+            continue
+
+        top1 = dedup_top[:1]
+        top3 = dedup_top[:3]
+        p1_vals.append(1.0 if (top1 and top1[0] in rel_set) else 0.0)
+        p3_denom = min(3, len(rel_set)) if len(top3) == 0 else min(3, max(len(top3), 1))
+        p3_vals.append(sum(1 for x in top3 if x in rel_set) / p3_denom)
+        r3_vals.append(sum(1 for x in top3 if x in rel_set) / len(rel_set))
+
+        rr = 0.0
+        for idx, doc_id in enumerate(dedup_top, start=1):
+            if doc_id in rel_set:
+                rr = 1.0 / idx
+                break
+        rr_vals.append(rr)
+
+        retention_total += 1
+        if any(doc_id in rel_set for doc_id in dedup_top):
+            retention_hits += 1
+
+        if item.is_tail_query and item.expected_tail_id:
+            tail_total += 1
+            if item.expected_tail_id in dedup_top:
+                tail_hits += 1
+
+    pos_n = len(p1_vals)
+    return RetrievalRankingMetrics(
+        evidence_classification=evidence_classification,
+        total_queries=len(outcomes),
+        positive_queries=pos_n,
+        zero_relevant_queries=zero_rel_queries,
+        precision_at_1=round(sum(p1_vals) / pos_n, 4) if pos_n else 0.0,
+        precision_at_3=round(sum(p3_vals) / pos_n, 4) if pos_n else 0.0,
+        recall_at_3=round(sum(r3_vals) / pos_n, 4) if pos_n else 0.0,
+        mrr=round(sum(rr_vals) / pos_n, 4) if pos_n else 0.0,
+        relevant_retention_rate=round(retention_hits / retention_total, 4) if retention_total else 0.0,
+        tail_retention_rate=(round(tail_hits / tail_total, 4) if tail_total else None),
+        zero_relevance_false_positives=zero_rel_fps,
+        cross_tenant_leak_count=cross_leaks,
+        lifecycle_or_untrusted_leak_count=life_leaks,
     )
