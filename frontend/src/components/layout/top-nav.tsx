@@ -25,7 +25,7 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
   }
 
   return (
-    <header className="flex h-16 items-center justify-between border-b bg-background px-4 lg:px-6">
+    <header className="flex min-h-16 items-center justify-between gap-2 border-b bg-background px-3 py-2 sm:px-4 lg:px-6">
       <div className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
         {onOpenMobileMenu && (
           <Button
@@ -33,7 +33,7 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
             variant="ghost"
             size="icon"
             onClick={onOpenMobileMenu}
-            className="lg:hidden"
+            className="shrink-0 lg:hidden"
             aria-label="Open navigation menu"
             aria-expanded={mobileMenuOpen}
             aria-controls="mobile-navigation-drawer"
@@ -58,20 +58,20 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
             onChange={(e) => setQuickQuery(e.target.value.slice(0, MAX_SEARCH_LENGTH))}
             aria-label="Global quick search to event explorer"
             placeholder="Search events, hosts, domains, or IPs..."
-            className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-4 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-4 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         </form>
       </div>
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         {user ? (
-          <div className="inline-flex min-w-0 items-center gap-1.5">
+          <div className="inline-flex min-w-0 flex-wrap items-center justify-end gap-1.5">
             <Badge variant="outline" className="capitalize whitespace-nowrap">
               {user.role.replace(/_/g, " ")}
             </Badge>
             {user.tenant_id && (
               <Badge
                 variant="outline"
-                className="max-w-[130px] truncate font-mono text-[11px] text-muted-foreground sm:max-w-none"
+                className="max-w-full whitespace-normal break-words text-left font-mono text-[11px] leading-tight text-muted-foreground sm:whitespace-nowrap"
                 title={`tenant: ${user.tenant_id}`}
               >
                 tenant: {user.tenant_id}
@@ -89,7 +89,7 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
         <Link
           href="/alerts"
           aria-label="Open alerts queue"
-          className="relative inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Bell className="h-5 w-5" aria-hidden="true" />
           <span className="sr-only">Alerts notifications</span>
