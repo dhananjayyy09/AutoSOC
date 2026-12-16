@@ -18,9 +18,28 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from app.events.schemas import BaseModel
 
 _MAX_RESPONSE_SCHEMA_BYTES = 65_536
+_MAX_SCHEMA_NESTING_DEPTH = 32
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _FORBIDDEN_SCHEMA_KEYS = frozenset(
-    {"api_key", "apikey", "secret", "token", "authorization", "password", "credentials", "private_key"}
+    {
+        "raw_event",
+        "raw_payload",
+        "raw_envelope",
+        "api_key",
+        "apikey",
+        "secret",
+        "secret_key",
+        "token",
+        "access_token",
+        "refresh_token",
+        "authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "password",
+        "credentials",
+        "private_key",
+    }
 )
 
 
@@ -47,13 +66,31 @@ def _reject_bool_or_float_int(value: Any, *, field_name: str, allow_none: bool =
     return int(value)
 
 
-def _contains_forbidden_keys(obj: Any) -> bool:
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if str(k).strip().lower() in _FORBIDDEN_SCHEMA_KEYS or _contains_forbidden_keys(v):
+def _contains_forbidden_keys(obj: Any, *, max_depth: int = _MAX_SCHEMA_NESTING_DEPTH) -> bool:
+    stack: list[tuple[Any, int]] = [(obj, 0)]
+    seen_ids: set[int] = set()
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            return True
+        if isinstance(current, dict):
+            obj_id = id(current)
+            if obj_id in seen_ids:
                 return True
-    elif isinstance(obj, list):
-        return any(_contains_forbidden_keys(item) for item in obj)
+            seen_ids.add(obj_id)
+            for k, v in current.items():
+                if str(k).strip().lower() in _FORBIDDEN_SCHEMA_KEYS:
+                    return True
+                if isinstance(v, (dict, list)):
+                    stack.append((v, depth + 1))
+        elif isinstance(current, list):
+            obj_id = id(current)
+            if obj_id in seen_ids:
+                return True
+            seen_ids.add(obj_id)
+            for item in current:
+                if isinstance(item, (dict, list)):
+                    stack.append((item, depth + 1))
     return False
 
 
@@ -305,4 +342,8 @@ class LLMProviderStatusResponse(BaseModel):
             raise ValueError("available=True is only valid when status=='ready'")
         if self.status == LLMProviderStatusEnum.READY and not self.available:
             raise ValueError("status=='ready' requires available=True")
+        if self.inference_verified and not self.available:
+            raise ValueError("inference_verified=True requires available=True")
+        if self.available and self.model_supports_completion is False:
+            raise ValueError("available=True is invalid when model_supports_completion is False")
         return self

@@ -122,6 +122,14 @@ class StructuredGenerationResult(BaseModel):
     error: Optional[LLMErrorInfo] = None
 
 
+def _safe_issue_field(raw_field: str, *, fallback: str = "field") -> str:
+    cleaned = raw_field.strip() if isinstance(raw_field, str) else ""
+    if not cleaned:
+        return fallback
+    scrubbed = scrub_llm_error_message(cleaned)[:128].strip()
+    return scrubbed or fallback
+
+
 def _expected_field_names(output_model: Type[PydanticBaseModel]) -> Tuple[set[str], set[str]]:
     """Return (accepted_keys_including_aliases, required_keys)."""
     accepted: set[str] = set()
@@ -276,7 +284,10 @@ def validate_structured_json_output(
         max_depth=MAX_FORBIDDEN_KEY_SCAN_DEPTH,
     )
     if forbidden_nested is not None:
-        msg = f"Rejected structured output containing forbidden payload key '{forbidden_nested}'"
+        safe_key = _safe_issue_field(forbidden_nested, fallback="forbidden_key")
+        msg = scrub_llm_error_message(
+            f"Rejected structured output containing forbidden payload key '{safe_key}'"
+        )
         return StructuredOutputValidationResult(
             ok=False,
             status=StructuredOutputStatusEnum.UNEXPECTED_FIELDS,
@@ -284,17 +295,17 @@ def validate_structured_json_output(
             syntactically_valid_json=True,
             schema_valid=False,
             parsed_payload=parsed,
-            unexpected_fields=[forbidden_nested],
+            unexpected_fields=[safe_key],
             validation_errors=[
                 StructuredFieldIssue(
-                    field=forbidden_nested[:128],
+                    field=safe_key,
                     issue_type="forbidden_payload_key",
                     message=msg,
                 )
             ],
             error=LLMErrorInfo(
                 category=LLMErrorCategoryEnum.SCHEMA_VALIDATION_FAILED,
-                message=scrub_llm_error_message(msg),
+                message=msg,
                 retryable=False,
             ),
         )
@@ -313,7 +324,12 @@ def validate_structured_json_output(
     )
 
     if reject_unexpected_fields and unexpected_fields:
-        msg = f"Unexpected field(s) not permitted by {schema_name}: {', '.join(unexpected_fields[:8])}"
+        safe_unexpected = [
+            _safe_issue_field(uf, fallback="<empty_key>") for uf in unexpected_fields
+        ]
+        msg = scrub_llm_error_message(
+            f"Unexpected field(s) not permitted by {schema_name}: {', '.join(safe_unexpected[:8])}"
+        )
         return StructuredOutputValidationResult(
             ok=False,
             status=StructuredOutputStatusEnum.UNEXPECTED_FIELDS,
@@ -325,15 +341,17 @@ def validate_structured_json_output(
             unexpected_fields=unexpected_fields,
             validation_errors=[
                 StructuredFieldIssue(
-                    field=uf[:128],
+                    field=suf,
                     issue_type="unexpected_field",
-                    message=f"Unexpected field '{uf}' rejected by strict schema policy",
+                    message=scrub_llm_error_message(
+                        f"Unexpected field '{suf}' rejected by strict schema policy"
+                    ),
                 )
-                for uf in unexpected_fields[:16]
+                for suf in safe_unexpected[:16]
             ],
             error=LLMErrorInfo(
                 category=LLMErrorCategoryEnum.SCHEMA_VALIDATION_FAILED,
-                message=scrub_llm_error_message(msg),
+                message=msg,
                 retryable=False,
             ),
         )

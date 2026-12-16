@@ -34,6 +34,49 @@ logger = logging.getLogger("autosoc")
 
 _DEFAULT_MAX_RESPONSE_BYTES = 262_144
 
+_KNOWN_EMBEDDING_ONLY_MODEL_TOKENS: Tuple[str, ...] = (
+    "all-minilm",
+    "nomic-embed",
+    "mxbai-embed",
+    "snowflake-arctic-embed",
+    "bge-small",
+    "bge-base",
+    "bge-large",
+    "bge-m3",
+    "paraphrase-multilingual",
+    "text-embedding-",
+)
+
+
+def _is_known_embedding_only_model(model_name: str) -> bool:
+    norm = (model_name or "").strip().lower()
+    if not norm:
+        return False
+    base = norm.split(":", 1)[0]
+    return any(
+        tok in base or base.endswith("-embed") or base.endswith("-embedding")
+        for tok in _KNOWN_EMBEDDING_ONLY_MODEL_TOKENS
+    )
+
+
+def _classify_ollama_error_detail(
+    status_code: int, raw_text: Optional[str], *, fallback_msg: str
+) -> Tuple[LLMErrorCategoryEnum, str]:
+    detail_lower = (raw_text or "").strip().lower()
+    if status_code == 404 or "not found" in detail_lower:
+        return LLMErrorCategoryEnum.MODEL_NOT_FOUND, scrub_llm_error_message(raw_text or fallback_msg)
+    if (
+        "does not support chat" in detail_lower
+        or "does not support generate" in detail_lower
+        or "does not support completion" in detail_lower
+        or "embedding model" in detail_lower
+        or "embeddings only" in detail_lower
+    ):
+        return LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY, scrub_llm_error_message(
+            raw_text or fallback_msg
+        )
+    return LLMErrorCategoryEnum.PROVIDER_ERROR, scrub_llm_error_message(fallback_msg)
+
 
 def _match_ollama_model(configured_model: str, raw_models: Sequence[Any]) -> bool:
     """Return True if configured_model matches an installed Ollama model entry."""
@@ -147,6 +190,7 @@ class OllamaLLMProvider:
         self._max_response_bytes = max(1024, min(4_194_304, int(max_response_bytes)))
         self._keep_alive = keep_alive.strip() if isinstance(keep_alive, str) and keep_alive.strip() else None
         self._num_ctx = _safe_positive_int(num_ctx)
+        self._metadata_cache: Dict[str, LLMModelMetadata] = {}
         self._capabilities = LLMProviderCapabilities(
             supports_chat=True,
             supports_json_mode=True,
@@ -225,6 +269,12 @@ class OllamaLLMProvider:
                 retryable=True,
             )
 
+        if 300 <= resp.status_code < 400:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                message=f"Ollama /api/show unexpected HTTP redirect ({resp.status_code})",
+                retryable=False,
+            )
         if resp.status_code == 404:
             return None, LLMErrorInfo(
                 category=LLMErrorCategoryEnum.MODEL_NOT_FOUND,
@@ -261,7 +311,9 @@ class OllamaLLMProvider:
                 message="Ollama /api/show returned malformed JSON payload",
                 retryable=False,
             )
-        return _parse_ollama_show_metadata(target_model, payload), None
+        meta = _parse_ollama_show_metadata(target_model, payload)
+        self._metadata_cache[target_model.lower()] = meta
+        return meta, None
 
     async def verify_inference(
         self,
@@ -405,6 +457,30 @@ class OllamaLLMProvider:
                     category=LLMErrorCategoryEnum.UNAVAILABLE,
                     message=f"Ollama returned HTTP {resp.status_code}",
                     retryable=True,
+                ),
+                checked_at=now,
+            )
+
+        if 300 <= resp.status_code < 400:
+            return LLMProviderStatusResponse(
+                enabled=True,
+                configured=True,
+                provider=self.provider_id,
+                model=self._model,
+                base_url=self._base_url,
+                status=LLMProviderStatusEnum.ERROR,
+                available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
+                timeout_seconds=effective_timeout,
+                max_tokens=self._max_tokens,
+                temperature=self._temperature,
+                capabilities=self._capabilities,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                    message=f"Ollama readiness check unexpected HTTP redirect ({resp.status_code})",
+                    retryable=False,
                 ),
                 checked_at=now,
             )
@@ -557,7 +633,7 @@ class OllamaLLMProvider:
                 effective_caps = self._capabilities.model_copy(
                     update={"max_context_tokens": max_ctx}
                 )
-                if model_meta.is_embedding_only:
+                if model_meta.is_embedding_only or model_meta.supports_completion is False:
                     return LLMProviderStatusResponse(
                         enabled=True,
                         configured=True,
@@ -677,6 +753,25 @@ class OllamaLLMProvider:
                 ),
             )
 
+        cached_meta = self._metadata_cache.get(target_model.lower())
+        if (
+            (cached_meta is not None and (cached_meta.is_embedding_only or cached_meta.supports_completion is False))
+            or _is_known_embedding_only_model(target_model)
+        ):
+            return LLMGenerationResponse(
+                provider=self.provider_id,
+                model=target_model,
+                ok=False,
+                structured_output_requested=structured_requested,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                    message=scrub_llm_error_message(
+                        f"Model '{target_model}' is an embedding-only model and cannot be used for completion"
+                    ),
+                    retryable=False,
+                ),
+            )
+
         effective_max_tokens = (
             int(request.max_tokens)
             if request.max_tokens is not None
@@ -763,7 +858,7 @@ class OllamaLLMProvider:
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
         resp_bytes = len(resp.content) if isinstance(resp.content, (bytes, bytearray)) else None
 
-        if resp.status_code == 404:
+        if 300 <= resp.status_code < 400:
             return LLMGenerationResponse(
                 provider=self.provider_id,
                 model=target_model,
@@ -772,10 +867,8 @@ class OllamaLLMProvider:
                 response_bytes=resp_bytes,
                 structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
-                    category=LLMErrorCategoryEnum.MODEL_NOT_FOUND,
-                    message=scrub_llm_error_message(
-                        f"Model '{target_model}' not found on Ollama server"
-                    ),
+                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                    message=f"Ollama unexpected HTTP redirect ({resp.status_code})",
                     retryable=False,
                 ),
             )
@@ -796,6 +889,34 @@ class OllamaLLMProvider:
             )
 
         if resp.status_code >= 400:
+            if resp.status_code == 404:
+                return LLMGenerationResponse(
+                    provider=self.provider_id,
+                    model=target_model,
+                    ok=False,
+                    latency_ms=elapsed_ms,
+                    response_bytes=resp_bytes,
+                    structured_output_requested=structured_requested,
+                    error=LLMErrorInfo(
+                        category=LLMErrorCategoryEnum.MODEL_NOT_FOUND,
+                        message=scrub_llm_error_message(
+                            f"Model '{target_model}' not found on Ollama server"
+                        ),
+                        retryable=False,
+                    ),
+                )
+            err_detail: Optional[str] = None
+            try:
+                err_body = resp.json()
+                if isinstance(err_body, dict) and isinstance(err_body.get("error"), str):
+                    err_detail = err_body["error"]
+            except ValueError:
+                err_detail = None
+            cat_4xx, msg_4xx = _classify_ollama_error_detail(
+                resp.status_code,
+                err_detail,
+                fallback_msg=f"Ollama rejected request with HTTP {resp.status_code}",
+            )
             return LLMGenerationResponse(
                 provider=self.provider_id,
                 model=target_model,
@@ -804,8 +925,8 @@ class OllamaLLMProvider:
                 response_bytes=resp_bytes,
                 structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
-                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
-                    message=f"Ollama rejected request with HTTP {resp.status_code}",
+                    category=cat_4xx,
+                    message=msg_4xx,
                     retryable=False,
                 ),
             )
@@ -847,7 +968,7 @@ class OllamaLLMProvider:
 
         if isinstance(data.get("error"), str) and data["error"].strip():
             err_text = data["error"].strip()
-            is_missing_model = "not found" in err_text.lower()
+            cat_err, msg_err = _classify_ollama_error_detail(200, err_text, fallback_msg=err_text)
             return LLMGenerationResponse(
                 provider=self.provider_id,
                 model=target_model,
@@ -856,12 +977,8 @@ class OllamaLLMProvider:
                 response_bytes=resp_bytes,
                 structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
-                    category=(
-                        LLMErrorCategoryEnum.MODEL_NOT_FOUND
-                        if is_missing_model
-                        else LLMErrorCategoryEnum.PROVIDER_ERROR
-                    ),
-                    message=scrub_llm_error_message(err_text),
+                    category=cat_err,
+                    message=msg_err,
                     retryable=False,
                 ),
             )
@@ -1105,7 +1222,38 @@ class DeterministicFixtureLLMProvider:
         inference_verified = False
         if probe_inference:
             inf_res = await self.verify_inference(model=self._model, timeout_seconds=effective_timeout)
-            inference_verified = inf_res.ok
+            if not inf_res.ok:
+                inf_err = inf_res.error or LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                    message="Fixture inference verification failed",
+                    retryable=False,
+                )
+                return LLMProviderStatusResponse(
+                    enabled=True,
+                    configured=True,
+                    provider=self.provider_id,
+                    model=self._model,
+                    base_url=None,
+                    status=(
+                        LLMProviderStatusEnum.UNAVAILABLE
+                        if inf_err.category in (LLMErrorCategoryEnum.TIMEOUT, LLMErrorCategoryEnum.UNAVAILABLE)
+                        else LLMProviderStatusEnum.ERROR
+                    ),
+                    available=False,
+                    provider_available=True,
+                    model_available=True,
+                    model_supports_completion=True,
+                    inference_verified=False,
+                    runtime_context_tokens=4096,
+                    declared_context_tokens=4096 if model_meta is not None else None,
+                    model_metadata=model_meta,
+                    timeout_seconds=effective_timeout,
+                    max_tokens=self._max_tokens,
+                    temperature=self._temperature,
+                    capabilities=self._capabilities,
+                    error=inf_err,
+                )
+            inference_verified = True
         return LLMProviderStatusResponse(
             enabled=True,
             configured=True,
