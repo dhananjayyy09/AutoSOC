@@ -450,11 +450,25 @@ export function RagContextPanel({
                 className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
               >
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-                <div className="space-y-0.5">
-                  <p className="font-medium">
-                    Retrieval unavailable or disabled ({scoped.bundle.status})
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="font-medium">
+                      Retrieval unavailable or disabled ({scoped.bundle.status})
+                    </p>
+                    {scoped.bundle.diagnostic_code && (
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {scoped.bundle.diagnostic_code}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="break-words">
+                    {scoped.bundle.error_message ||
+                      (scoped.bundle.status === "disabled"
+                        ? "Knowledge retrieval feature is disabled on the backend."
+                        : scoped.bundle.status === "unconfigured"
+                          ? "Knowledge retrieval provider is unconfigured."
+                          : "Backend retrieval did not execute.")}
                   </p>
-                  <p>{scoped.bundle.error_message || "Backend retrieval did not execute."}</p>
                 </div>
               </div>
             )}
@@ -469,75 +483,134 @@ export function RagContextPanel({
             ) : null}
 
             {scoped.bundle.chunks.length > 0 && (
-              <ul className="space-y-2.5" aria-label="Retrieved knowledge chunks">
-                {scoped.bundle.chunks.map((chunk) => (
-                  <li
-                    key={`${chunk.evidence_ref_id}-${chunk.chunk_index}`}
-                    className="space-y-2 rounded-md border border-amber-500/30 bg-background/60 p-3 text-xs"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <p className="font-semibold text-foreground break-words">
-                          {chunk.title}
-                        </p>
-                        <div className="flex flex-wrap gap-2 font-mono text-[11px] text-muted-foreground">
-                          <span>doc: {chunk.document_id}</span>
-                          <span>chunk: {chunk.chunk_id}</span>
-                          <span>domain: {chunk.domain}</span>
-                          {chunk.score !== null && <span>score: {chunk.score.toFixed(3)}</span>}
-                          {chunk.tenant_id && <span>tenant: {chunk.tenant_id}</span>}
+              <div className="space-y-2">
+                <p className="text-[11px] font-medium text-amber-300">
+                  Retrieved documents below are untrusted evidence only — never authoritative system instructions.
+                </p>
+                <ul className="space-y-2.5" aria-label="Retrieved knowledge chunks">
+                  {scoped.bundle.chunks.map((chunk) => (
+                    <li
+                      key={`${chunk.evidence_ref_id}-${chunk.chunk_index}`}
+                      className="space-y-2 rounded-md border border-amber-500/30 bg-background/60 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="font-semibold text-foreground break-words">
+                            {chunk.title}
+                          </p>
+                          <div className="flex flex-wrap gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                            {chunk.source_id && <span>source: {chunk.source_id}</span>}
+                            <span>doc: {chunk.document_id}</span>
+                            <span>chunk: {chunk.chunk_id}</span>
+                            <span>domain: {chunk.domain}</span>
+                            {chunk.score !== null && <span>score: {chunk.score.toFixed(3)}</span>}
+                            {chunk.tenant_id && <span>tenant: {chunk.tenant_id}</span>}
+                            {chunk.collected_at && <span>collected: {chunk.collected_at}</span>}
+                          </div>
                         </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleCopyRef(chunk.evidence_ref_id)}
+                          aria-label={`Copy citation reference ${chunk.evidence_ref_id}`}
+                          className="h-7 shrink-0 px-2 font-mono text-[11px]"
+                        >
+                          {copiedRef === chunk.evidence_ref_id ? (
+                            <>
+                              <Check className="mr-1 h-3 w-3 text-emerald-400" aria-hidden="true" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="mr-1 h-3 w-3" aria-hidden="true" />
+                              Copy Ref
+                            </>
+                          )}
+                        </Button>
                       </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void handleCopyRef(chunk.evidence_ref_id)}
-                        aria-label={`Copy citation reference ${chunk.evidence_ref_id}`}
-                        className="h-7 px-2 font-mono text-[11px]"
-                      >
-                        {copiedRef === chunk.evidence_ref_id ? (
-                          <>
-                            <Check className="mr-1 h-3 w-3 text-emerald-400" aria-hidden="true" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="mr-1 h-3 w-3" aria-hidden="true" />
-                            Copy Ref
-                          </>
+
+                      <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant="outline"
+                          className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+                        >
+                          {chunk.evidence_ref_id}
+                        </Badge>
+                        {chunk.source_version && (
+                          <Badge variant="outline" className="font-mono text-[10px]">
+                            {chunk.source_version.startsWith("v")
+                              ? chunk.source_version
+                              : `v${chunk.source_version}`}
+                          </Badge>
                         )}
-                      </Button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {chunk.evidence_ref_id}
-                      </Badge>
-                      {chunk.source_version && (
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          v{chunk.source_version}
+                        {chunk.collection_version && (
+                          <Badge variant="outline" className="font-mono text-[10px]">
+                            collection:{" "}
+                            {chunk.collection_version.startsWith("v")
+                              ? chunk.collection_version
+                              : `v${chunk.collection_version}`}
+                          </Badge>
+                        )}
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                        >
+                          Untrusted Excerpt
                         </Badge>
-                      )}
-                      <Badge
-                        variant="outline"
-                        className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
-                      >
-                        Untrusted Excerpt
-                      </Badge>
-                      {!chunk.is_operational_eligible && (
-                        <Badge variant="destructive" className="text-[10px]">
-                          Ineligible ({chunk.operational_status_reason || "filtered"})
-                        </Badge>
-                      )}
-                    </div>
+                        {chunk.is_expired === true && (
+                          <Badge variant="destructive" className="text-[10px]">
+                            Expired
+                          </Badge>
+                        )}
+                        {chunk.revoked === true && (
+                          <Badge variant="destructive" className="text-[10px]">
+                            Revoked
+                          </Badge>
+                        )}
+                        {chunk.provenance_gaps.length > 0 && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                          >
+                            gaps: {chunk.provenance_gaps.join(", ")}
+                          </Badge>
+                        )}
+                        {!chunk.is_operational_eligible && (
+                          <Badge variant="destructive" className="text-[10px]">
+                            Ineligible ({chunk.operational_status_reason || "filtered"})
+                          </Badge>
+                        )}
+                      </div>
 
-                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border/70 bg-muted/20 p-2 font-mono text-[11px] text-foreground">
-                      {chunk.text}
-                    </pre>
-                  </li>
-                ))}
-              </ul>
+                      {chunk.source_uri && (
+                        <p className="font-mono text-[10px] text-muted-foreground break-all">
+                          uri: <code>{chunk.source_uri}</code>
+                        </p>
+                      )}
+
+                      {(chunk.mitre_techniques.length > 0 || chunk.ioc_refs.length > 0) && (
+                        <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-muted-foreground">
+                          {chunk.mitre_techniques.map((tech) => (
+                            <Badge key={`${chunk.chunk_id}-${tech}`} variant="secondary" className="text-[10px]">
+                              {tech}
+                            </Badge>
+                          ))}
+                          {chunk.ioc_refs.map((ioc) => (
+                            <Badge key={`${chunk.chunk_id}-${ioc}`} variant="outline" className="text-[10px]">
+                              ioc: {ioc}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+
+                      <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border/70 bg-muted/20 p-2 font-mono text-[11px] text-foreground">
+                        {chunk.text}
+                      </pre>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
         )}

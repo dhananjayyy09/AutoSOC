@@ -2665,6 +2665,13 @@ export interface LlmStructuredGenerationRequestPayload {
   response_schema_name?: string;
 }
 
+/** Backend `StructuredFieldIssue` validation failure item. */
+export interface LlmStructuredFieldIssue {
+  field: string;
+  issue_type: string;
+  message: string;
+}
+
 /** Normalized result for provisional structured LLM verification calls. */
 export interface LlmStructuredGenerationResult {
   supported: boolean;
@@ -2677,6 +2684,7 @@ export interface LlmStructuredGenerationResult {
   missing_fields: string[];
   unexpected_fields: string[];
   validation_errors: string[];
+  validation_error_details?: LlmStructuredFieldIssue[];
   unsafe_directives_detected: string[];
   provider: string | null;
   model: string | null;

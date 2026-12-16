@@ -81,6 +81,7 @@ import type {
   LlmRagContextBundle,
   LlmRagContextChunk,
   LlmSecurityAnalysisOutput,
+  LlmStructuredFieldIssue,
   LlmStructuredGenerationRequestPayload,
   LlmStructuredGenerationResult,
   LlmStructuredOutputStatus,
@@ -9337,15 +9338,23 @@ export const queryKnowledgeRetrieveProvisional = async (
         };
       }
       const errBody = isPlainJsonObject(error.data) ? error.data : null;
+      const errDetailObj = errBody && isPlainJsonObject(errBody.detail) ? errBody.detail : null;
       const rawDetail =
         typeof errBody?.detail === "string"
           ? errBody.detail
-          : typeof errBody?.message === "string"
-            ? errBody.message
-            : error.statusText || error.message;
+          : typeof errDetailObj?.message === "string"
+            ? errDetailObj.message
+            : typeof errDetailObj?.error_message === "string"
+              ? errDetailObj.error_message
+              : typeof errBody?.message === "string"
+                ? errBody.message
+                : error.statusText || error.message;
       const safeDetail = sanitizeSafeDisplayText(rawDetail, 256);
       const safeErrorCode = errBody
-        ? sanitizeSafeIdentifierField(errBody.error_code, 64) ?? null
+        ? sanitizeSafeIdentifierField(
+            errDetailObj?.diagnostic_code ?? errDetailObj?.error_code ?? errBody.error_code,
+            64
+          ) ?? null
         : null;
       const baseMeta = {
         collection_name: null,
@@ -10133,6 +10142,7 @@ export function normalizeLlmStructuredGenerationResult(
     128
   );
   const backendValErrors: string[] = [];
+  const backendValDetails: LlmStructuredFieldIssue[] = [];
   if (Array.isArray(raw.validation_errors)) {
     for (const item of raw.validation_errors.slice(0, 32)) {
       if (typeof item === "string") {
@@ -10141,13 +10151,19 @@ export function normalizeLlmStructuredGenerationResult(
           backendValErrors.push(clean);
         }
       } else if (isPlainJsonObject(item)) {
-        const msgText = sanitizeOperationalText(item.message, 200);
-        const fieldName = sanitizeSafeIdentifierField(item.field, 64);
+        const msgText = sanitizeOperationalText(item.message, 256);
+        const fieldName = sanitizeSafeIdentifierField(item.field, 128);
+        const issueType = sanitizeSafeIdentifierField(item.issue_type, 64) ?? "validation_error";
         if (msgText) {
           const formatted = fieldName ? `${fieldName}: ${msgText}` : msgText;
           if (!backendValErrors.includes(formatted)) {
             backendValErrors.push(formatted);
           }
+          backendValDetails.push({
+            field: fieldName ?? "payload",
+            issue_type: issueType,
+            message: msgText,
+          });
         }
       }
     }
@@ -10235,6 +10251,7 @@ export function normalizeLlmStructuredGenerationResult(
     missing_fields: statusMissingFields,
     unexpected_fields: statusUnexpectedFields,
     validation_errors: combinedErrors,
+    ...(backendValDetails.length > 0 ? { validation_error_details: backendValDetails } : {}),
     unsafe_directives_detected: unsafeDirectives,
     provider,
     model,
@@ -10301,28 +10318,42 @@ export const submitLlmStructuredGenerationProvisional = async (
         };
       }
       if (error.status === 422 || error.status === 503 || error.status === 504) {
-        const body = isPlainJsonObject(error.data) ? error.data : null;
-        if (body && (typeof body.status === "string" || isPlainJsonObject(body.error))) {
+        const rawObj = isPlainJsonObject(error.data) ? error.data : null;
+        const body = rawObj && isPlainJsonObject(rawObj.detail) ? rawObj.detail : rawObj;
+        if (
+          body &&
+          (typeof body.status === "string" ||
+            isPlainJsonObject(body.error) ||
+            Array.isArray(body.validation_errors))
+        ) {
           return normalizeLlmStructuredGenerationResult(body, error.status);
         }
-        const safeMsg = sanitizeOperationalText(
-          typeof body?.detail === "string"
-            ? body.detail
+        const rawText =
+          typeof rawObj?.detail === "string"
+            ? rawObj.detail
             : typeof body?.message === "string"
               ? body.message
-              : error.message,
-          256
-        );
+              : typeof body?.detail === "string"
+                ? body.detail
+                : error.message;
+        const safeMsg = sanitizeOperationalText(rawText, 256);
+        const classified503Status =
+          error.status === 503 ? classifyUnavailableDetailStatus(safeMsg) : null;
+        const mappedStatus: LlmStructuredOutputStatus =
+          error.status === 504
+            ? "timeout"
+            : classified503Status === "disabled"
+              ? "disabled"
+              : classified503Status === "unconfigured"
+                ? "unconfigured"
+                : error.status === 503
+                  ? "unavailable"
+                  : "schema_validation_error";
         return {
           supported: true,
           httpStatus: error.status,
           ok: false,
-          status:
-            error.status === 504
-              ? "timeout"
-              : error.status === 503
-                ? "unavailable"
-                : "schema_validation_failed",
+          status: mappedStatus,
           semantically_verified: false,
           parsed_output: null,
           raw_json_preview: null,
@@ -10340,11 +10371,15 @@ export const submitLlmStructuredGenerationProvisional = async (
             category:
               error.status === 504
                 ? "timeout"
-                : error.status === 503
-                  ? "unavailable"
-                  : "validation_error",
+                : mappedStatus === "disabled"
+                  ? "disabled"
+                  : mappedStatus === "unconfigured"
+                    ? "unconfigured"
+                    : error.status === 503
+                      ? "unavailable"
+                      : "validation_error",
             message: safeMsg ?? error.statusText,
-            retryable: error.status === 503 || error.status === 504,
+            retryable: error.status === 504 || mappedStatus === "unavailable",
           },
         };
       }

@@ -32,7 +32,66 @@ import type {
   LlmProviderStatusSnapshot,
   LlmStructuredGenerationRequestPayload,
   LlmStructuredGenerationResult,
+  LlmStructuredOutputStatus,
 } from "@/types"
+
+function getStructuredOutcomeBannerMeta(status: LlmStructuredOutputStatus): {
+  title: string
+  containerClass: string
+  textClass: string
+} {
+  switch (status) {
+    case "model_not_found":
+      return {
+        title: "Configured Model Not Found",
+        containerClass: "border-orange-500/40 bg-orange-500/10",
+        textClass: "text-orange-200",
+      }
+    case "disabled":
+      return {
+        title: "LLM Feature Disabled",
+        containerClass: "border-slate-500/40 bg-slate-500/10",
+        textClass: "text-slate-200",
+      }
+    case "unconfigured":
+      return {
+        title: "LLM Provider Unconfigured",
+        containerClass: "border-slate-500/40 bg-slate-500/10",
+        textClass: "text-slate-200",
+      }
+    case "unavailable":
+      return {
+        title: "LLM Provider Unavailable (HTTP 503)",
+        containerClass: "border-amber-500/40 bg-amber-500/10",
+        textClass: "text-amber-200",
+      }
+    case "timeout":
+      return {
+        title: "LLM Generation Timed Out",
+        containerClass: "border-amber-500/40 bg-amber-500/10",
+        textClass: "text-amber-200",
+      }
+    case "unsupported_capability":
+      return {
+        title: "Unsupported Model Capability",
+        containerClass: "border-amber-500/40 bg-amber-500/10",
+        textClass: "text-amber-200",
+      }
+    case "response_too_large":
+    case "provider_error":
+      return {
+        title: "Provider Execution Failure",
+        containerClass: "border-destructive/40 bg-destructive/10",
+        textClass: "text-destructive",
+      }
+    default:
+      return {
+        title: "Schema / Validation Rejection",
+        containerClass: "border-destructive/40 bg-destructive/10",
+        textClass: "text-destructive",
+      }
+  }
+}
 
 interface LlmStructuredOutputPanelProps {
   endpoint?: string
@@ -222,27 +281,34 @@ export function LlmStructuredOutputPanel({
     }
   }
 
+  const outcomeBanner = scoped.result ? getStructuredOutcomeBannerMeta(scoped.result.status) : null
+  const isModelEmbeddingBlocked = Boolean(
+    providerSnapshot &&
+      (providerSnapshot.model_metadata?.is_embedding_only === true ||
+        providerSnapshot.model_supports_completion === false)
+  )
+
   return (
     <Card className="w-full border-primary/30" aria-label="Structured LLM output verification">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-1">
+          <div className="min-w-0 flex-1 space-y-1">
             <CardTitle className="flex items-center gap-2 text-base">
-              <FileJson className="h-4 w-4 text-primary" aria-hidden="true" />
+              <FileJson className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
               <span>Structured Output Contract Bench</span>
             </CardTitle>
             <CardDescription className="text-xs">
               Controlled <code className="font-mono text-[11px]">LLMSecurityAnalysisOutput</code> request validator targeting provisional <code className="font-mono text-[11px]">{endpoint}</code>. Model responses remain untrusted advisory output—never verified security truth and never auto-executed.
             </CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
             <Badge
               variant="outline"
-              className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+              className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
             >
               AI Advisory (Untrusted)
             </Badge>
-            <Badge variant="outline" className="font-mono text-[11px]">
+            <Badge variant="outline" className="max-w-full font-mono text-[11px]">
               claim_origin: llm_advisory
             </Badge>
           </div>
@@ -258,6 +324,17 @@ export function LlmStructuredOutputPanel({
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <span>
               Backend reports LLM provider currently disabled (<code className="font-mono">status: {providerSnapshot.status}</code>). Submissions will fail closed or report unmounted until enabled on the server.
+            </span>
+          </div>
+        )}
+        {providerSnapshot?.enabled && isModelEmbeddingBlocked && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>
+              Active backend model (<code className="font-mono">{providerSnapshot.model ?? "unconfigured"}</code>) is embedding-only and cannot generate structured chat completions unless a valid completion model is used.
             </span>
           </div>
         )}
@@ -513,35 +590,63 @@ export function LlmStructuredOutputPanel({
 
             {(!scoped.result.ok ||
               scoped.result.validation_errors.length > 0 ||
+              (scoped.result.validation_error_details?.length ?? 0) > 0 ||
               scoped.result.missing_fields.length > 0 ||
               scoped.result.unexpected_fields.length > 0 ||
               scoped.result.error) && (
               <div
                 role="alert"
-                className="space-y-1.5 rounded border border-destructive/40 bg-destructive/10 p-2.5 text-destructive"
+                className={`space-y-1.5 rounded border p-2.5 ${outcomeBanner?.containerClass ?? "border-destructive/40 bg-destructive/10"} ${outcomeBanner?.textClass ?? "text-destructive"}`}
               >
-                <p className="font-semibold">Schema / Validation Rejection</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold">
+                    {outcomeBanner?.title ?? "Schema / Validation Rejection"}
+                  </p>
+                  {scoped.result.httpStatus !== 200 && (
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      HTTP {scoped.result.httpStatus}
+                    </Badge>
+                  )}
+                </div>
                 {scoped.result.error && (
-                  <p className="font-mono text-[11px]">
+                  <p className="font-mono text-[11px] break-words">
                     [{scoped.result.error.category}] {scoped.result.error.message}
                   </p>
                 )}
                 {scoped.result.missing_fields.length > 0 && (
-                  <p className="font-mono text-[11px]">
+                  <p className="font-mono text-[11px] break-words">
                     Missing fields: {scoped.result.missing_fields.join(", ")}
                   </p>
                 )}
                 {scoped.result.unexpected_fields.length > 0 && (
-                  <p className="font-mono text-[11px]">
+                  <p className="font-mono text-[11px] break-words">
                     Unexpected extra fields: {scoped.result.unexpected_fields.join(", ")}
                   </p>
                 )}
-                {scoped.result.validation_errors.length > 0 && (
-                  <ul className="ml-4 list-disc space-y-0.5 text-[11px]">
-                    {scoped.result.validation_errors.map((errMsg, idx) => (
-                      <li key={`val-err-${idx}`}>{errMsg}</li>
+                {scoped.result.validation_error_details &&
+                scoped.result.validation_error_details.length > 0 ? (
+                  <ul className="space-y-1 text-[11px]" aria-label="Backend structured field issues">
+                    {scoped.result.validation_error_details.map((issue, idx) => (
+                      <li
+                        key={`field-issue-${idx}`}
+                        className="flex flex-wrap items-center gap-1.5 rounded border border-destructive/20 bg-background/40 px-2 py-1"
+                      >
+                        <code className="font-mono font-semibold">{issue.field}</code>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {issue.issue_type}
+                        </Badge>
+                        <span className="break-words">{issue.message}</span>
+                      </li>
                     ))}
                   </ul>
+                ) : (
+                  scoped.result.validation_errors.length > 0 && (
+                    <ul className="ml-4 list-disc space-y-0.5 text-[11px]">
+                      {scoped.result.validation_errors.map((errMsg, idx) => (
+                        <li key={`val-err-${idx}`}>{errMsg}</li>
+                      ))}
+                    </ul>
+                  )
                 )}
               </div>
             )}

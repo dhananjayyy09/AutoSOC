@@ -122,11 +122,17 @@
   ```
 - **End-of-Day Git Procedure:** `git commit -m "feat(autosoc): complete Day 82 AI dashboard improvements"` & `git push -u origin feature/shreyash/day82-84`.
 
-#### Day 83 — Structured-Output & RAG Trust Presentation `[IN_PROGRESS]`
+#### Day 83 — Structured-Output & RAG Trust Presentation `[COMPLETED]`
 - **Objective:** Align backend `StructuredFieldIssue` DTO rendering (`field`, `issue_type`, `message`), keep `AI Advisory (Untrusted)` and `Untrusted Evidence Zone` demarcation + full source/collection/timestamp/gap provenance, handle `model_not_found`, `schema_validation_error`, disabled feature, unavailable provider, HTTP `404` & `503` cleanly without silent retries or unsafe HTML.
+- **Relevant Files:**
+  - `frontend/src/types/index.ts` (`LlmStructuredFieldIssue`, `validation_error_details`)
+  - `frontend/src/lib/api.ts` (FastAPI `detail` unwrapping on `503`/`422` & RAG errors; structured `StructuredFieldIssue` DTO extraction)
+  - `frontend/src/features/ai-foundation/llm-structured-output-panel.tsx`
+  - `frontend/src/features/ai-foundation/rag-context-panel.tsx`
+  - `frontend/src/__tests__/day83-ai-trust-validation-states.test.tsx` *(new)*
 - **End-of-Day Git Procedure:** `git commit -m "feat(autosoc): complete Day 83 AI trust presentation"` & `git push origin feature/shreyash/day82-84`.
 
-#### Day 84 — Tenant Lifecycle, Responsive, Accessibility & Final Regression `[PLANNED]`
+#### Day 84 — Tenant Lifecycle, Responsive, Accessibility & Final Regression `[IN_PROGRESS]`
 - **Objective:** Guard against delayed stale cross-tenant responses (`alpha` -> `beta`), eliminate `INT-25` select/pill visual truncation at `360x800`, `768x1024`, and `1366x768`, complete full build/Jest/live browser verification, and finalize `Day82-84_Shreyash_Implementation_Report.md`.
 - **End-of-Day Git Procedure:** `git commit -m "test(autosoc): complete Day 84 frontend regression"` & `git push origin feature/shreyash/day82-84`.
 
@@ -179,5 +185,14 @@
   - `npx tsc --noEmit`: Exit `0` (`STATIC`)
   - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
   - `npm test -- --runInBand`: **`65/65` suites, `586/586` tests passed**, `0` snapshots (`110.395 s`, `MOCKED`)
-- **Commit / Push Verification:** Committed on `feature/shreyash/day82-84` (`feat(autosoc): complete Day 82 AI dashboard improvements`) and pushed via `git push -u origin feature/shreyash/day82-84`.
+- **Commit / Push Verification:** `a28e45a` committed on `feature/shreyash/day82-84` (`feat(autosoc): complete Day 82 AI dashboard improvements`) and pushed cleanly via `git push -u origin feature/shreyash/day82-84`.
 - **Blockers / Carry-Forward:** Proceeding to Day 83 structured validation DTO & RAG trust/provenance hardening.
+
+### Day 83 Completion Record (`[COMPLETED]`)
+- **Completed Tasks:** Added `LlmStructuredFieldIssue` (`field`, `issue_type`, `message`) preservation via `validation_error_details` inside `normalizeLlmStructuredGenerationResult`, unwrapped FastAPI nested `detail` envelopes on `HTTP 503`/`422` structured and RAG failures (`disabled` vs `unavailable` vs `qdrant_unavailable`), distinguished outcome alerts across `model_not_found`, `schema_validation_error`, `disabled`, `unavailable`, `timeout`, and unmounted `404` (zero auto-submit/retry), surfaced full RAG provenance (`source_id`, `source_version`, `collection_version`, `collected_at`, passive inert `source_uri`, `provenance_gaps`), preserved `AI Advisory (Untrusted)` + untrusted demarcation, and added [`day83-ai-trust-validation-states.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day83-ai-trust-validation-states.test.tsx).
+- **Commands & Results (`STATIC` + `MOCKED`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
+  - `npm test -- --runInBand`: **`66/66` suites, `589/589` tests passed**, `0` snapshots (`113.624 s`, `MOCKED`)
+- **Commit / Push Verification:** Committed on `feature/shreyash/day82-84` (`feat(autosoc): complete Day 83 AI trust presentation`) and pushed to `origin/feature/shreyash/day82-84`.
+- **Blockers / Carry-Forward:** Proceeding to Day 84 stale-response cross-tenant guards, `INT-25` responsive/select/pill visual fixes (`360x800`, `768x1024`, `1366x768`), production build, live Edge CDP QA, and final implementation report.
