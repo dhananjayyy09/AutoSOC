@@ -101,8 +101,16 @@ export function RagContextPanel({
   }
 
   const isMountedRef = React.useRef(true)
+  const latestScopeKeyRef = React.useRef(scopeKey)
   const activeAbortRef = React.useRef<AbortController | null>(null)
   const reqSeqRef = React.useRef(0)
+
+  React.useEffect(() => {
+    latestScopeKeyRef.current = scopeKey
+    return () => {
+      activeAbortRef.current?.abort()
+    }
+  }, [scopeKey])
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -194,7 +202,12 @@ export function RagContextPanel({
       const response = fetcher
         ? await fetcher(safePayload)
         : await queryKnowledgeRetrieveProvisional(safePayload, { signal: controller.signal })
-      if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) {
+      if (
+        controller.signal.aborted ||
+        !isMountedRef.current ||
+        reqSeqRef.current !== seq ||
+        latestScopeKeyRef.current !== capturedScope
+      ) {
         return
       }
       if (!response.supported) {
@@ -218,7 +231,12 @@ export function RagContextPanel({
       })
       setState({ ...emptyRagState(capturedScope), bundle })
     } catch (err) {
-      if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) {
+      if (
+        controller.signal.aborted ||
+        !isMountedRef.current ||
+        reqSeqRef.current !== seq ||
+        latestScopeKeyRef.current !== capturedScope
+      ) {
         return
       }
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -328,7 +346,7 @@ export function RagContextPanel({
                     checked={selectedDomains.includes(dom)}
                     onChange={() => handleToggleDomain(dom)}
                     disabled={scoped.isLoading}
-                    className="h-3.5 w-3.5 rounded border-input"
+                    className="h-3.5 w-3.5 rounded border-input focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
                   <span>{DOMAIN_LABELS[dom]}</span>
                 </label>
@@ -343,7 +361,7 @@ export function RagContextPanel({
                 checked={excludeIneligible}
                 onChange={(e) => setExcludeIneligible(e.target.checked)}
                 disabled={scoped.isLoading}
-                className="h-3.5 w-3.5 rounded border-input"
+                className="h-3.5 w-3.5 rounded border-input focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
               <span>Exclude expired, revoked, and untrusted-only records</span>
             </label>
@@ -372,7 +390,10 @@ export function RagContextPanel({
         )}
 
         {scoped.isLoading && (
-          <LoadingState text="Retrieving grounded knowledge context..." className="h-[150px]" />
+          <LoadingState
+            text="Retrieving grounded knowledge context..."
+            className="h-auto min-h-[150px] p-4 sm:p-6"
+          />
         )}
 
         {!scoped.isLoading && scoped.unmounted && (
@@ -394,13 +415,13 @@ export function RagContextPanel({
               title={scoped.requestError.title}
               description={scoped.requestError.message}
               correlationId={scoped.requestError.correlationId}
-              className="h-[140px]"
+              className="h-auto min-h-[140px] p-4 sm:p-6"
             />
             {scoped.requestError.httpStatus === 401 && (
               <div className="flex justify-center">
                 <Link
                   href="/login?next=%2Fai-foundation"
-                  className="text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Sign In to Retrieve Knowledge Context
                 </Link>
@@ -478,7 +499,7 @@ export function RagContextPanel({
               <EmptyState
                 title="No matching knowledge chunks"
                 description="Backend retrieval returned zero matching chunks for the current query and filter scope."
-                className="h-[140px]"
+                className="h-auto min-h-[140px] p-4 sm:p-6"
               />
             ) : null}
 
@@ -571,13 +592,16 @@ export function RagContextPanel({
                         {chunk.provenance_gaps.length > 0 && (
                           <Badge
                             variant="outline"
-                            className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                            className="max-w-full whitespace-normal break-words border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
                           >
                             gaps: {chunk.provenance_gaps.join(", ")}
                           </Badge>
                         )}
                         {!chunk.is_operational_eligible && (
-                          <Badge variant="destructive" className="text-[10px]">
+                          <Badge
+                            variant="destructive"
+                            className="max-w-full whitespace-normal break-words text-[10px]"
+                          >
                             Ineligible ({chunk.operational_status_reason || "filtered"})
                           </Badge>
                         )}

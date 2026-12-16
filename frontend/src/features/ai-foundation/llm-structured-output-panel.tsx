@@ -173,8 +173,16 @@ export function LlmStructuredOutputPanel({
   }
 
   const isMountedRef = React.useRef(true)
+  const latestScopeKeyRef = React.useRef(scopeKey)
   const activeAbortRef = React.useRef<AbortController | null>(null)
   const reqSeqRef = React.useRef(0)
+
+  React.useEffect(() => {
+    latestScopeKeyRef.current = scopeKey
+    return () => {
+      activeAbortRef.current?.abort()
+    }
+  }, [scopeKey])
 
   React.useEffect(() => {
     isMountedRef.current = true
@@ -239,12 +247,22 @@ export function LlmStructuredOutputPanel({
         : await submitLlmStructuredGenerationProvisional(validated.payload, endpoint, {
             signal: controller.signal,
           })
-      if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) {
+      if (
+        controller.signal.aborted ||
+        !isMountedRef.current ||
+        reqSeqRef.current !== seq ||
+        latestScopeKeyRef.current !== capturedScope
+      ) {
         return
       }
       setState({ ...emptyStructuredState(capturedScope), result })
     } catch (err) {
-      if (controller.signal.aborted || !isMountedRef.current || reqSeqRef.current !== seq) {
+      if (
+        controller.signal.aborted ||
+        !isMountedRef.current ||
+        reqSeqRef.current !== seq ||
+        latestScopeKeyRef.current !== capturedScope
+      ) {
         return
       }
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -340,7 +358,7 @@ export function LlmStructuredOutputPanel({
         )}
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3" noValidate>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label htmlFor="llm-structured-task" className="block text-xs font-medium">
                 Analysis Task
@@ -466,7 +484,7 @@ export function LlmStructuredOutputPanel({
         {scoped.isLoading && (
           <LoadingState
             text="Running controlled structured-output request..."
-            className="h-[150px]"
+            className="h-auto min-h-[150px] p-4 sm:p-6"
           />
         )}
 
@@ -476,13 +494,13 @@ export function LlmStructuredOutputPanel({
               title={scoped.transportError.title}
               description={scoped.transportError.message}
               correlationId={scoped.transportError.correlationId}
-              className="h-[140px]"
+              className="h-auto min-h-[140px] p-4 sm:p-6"
             />
             {scoped.transportError.httpStatus === 401 && (
               <div className="flex justify-center">
                 <Link
                   href="/login?next=%2Fai-foundation"
-                  className="text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Sign In to Test Structured Generation
                 </Link>
@@ -516,10 +534,10 @@ export function LlmStructuredOutputPanel({
             className="space-y-3 rounded-md border bg-muted/20 p-3 text-xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Badge
                   variant={scoped.result.ok ? "outline" : "destructive"}
-                  className="font-mono text-[11px]"
+                  className="max-w-full whitespace-normal break-words text-left font-mono text-[11px]"
                 >
                   status: {scoped.result.status}
                 </Badge>
@@ -527,8 +545,8 @@ export function LlmStructuredOutputPanel({
                   variant="outline"
                   className={
                     scoped.result.semantically_verified
-                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[11px]"
-                      : "border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                      ? "max-w-full whitespace-normal break-words text-left border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[11px]"
+                      : "max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
                   }
                 >
                   {scoped.result.semantically_verified
@@ -700,7 +718,11 @@ export function LlmStructuredOutputPanel({
                   <span className="text-[11px] text-muted-foreground">Cited Evidence Refs:</span>
                   {scoped.result.parsed_output.evidence_refs.length > 0 ? (
                     scoped.result.parsed_output.evidence_refs.map((refId) => (
-                      <Badge key={refId} variant="outline" className="font-mono text-[10px]">
+                      <Badge
+                        key={refId}
+                        variant="outline"
+                        className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+                      >
                         {refId}
                       </Badge>
                     ))
@@ -716,7 +738,7 @@ export function LlmStructuredOutputPanel({
                       <Badge
                         key={m.technique_id}
                         variant="secondary"
-                        className="font-mono text-[10px]"
+                        className="max-w-full whitespace-normal break-words text-left font-mono text-[10px]"
                       >
                         {m.technique_id} — {m.technique_name}
                       </Badge>
@@ -728,7 +750,7 @@ export function LlmStructuredOutputPanel({
 
             {scoped.result.raw_json_preview && (
               <details className="rounded border border-border/60 bg-background/40 p-2">
-                <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground">
+                <summary className="cursor-pointer rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   Validated JSON Payload Preview
                 </summary>
                 <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">

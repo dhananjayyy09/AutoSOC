@@ -132,8 +132,15 @@
   - `frontend/src/__tests__/day83-ai-trust-validation-states.test.tsx` *(new)*
 - **End-of-Day Git Procedure:** `git commit -m "feat(autosoc): complete Day 83 AI trust presentation"` & `git push origin feature/shreyash/day82-84`.
 
-#### Day 84 — Tenant Lifecycle, Responsive, Accessibility & Final Regression `[IN_PROGRESS]`
+#### Day 84 — Tenant Lifecycle, Responsive, Accessibility & Final Regression `[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`
 - **Objective:** Guard against delayed stale cross-tenant responses (`alpha` -> `beta`), eliminate `INT-25` select/pill visual truncation at `360x800`, `768x1024`, and `1366x768`, complete full build/Jest/live browser verification, and finalize `Day82-84_Shreyash_Implementation_Report.md`.
+- **Relevant Files:**
+  - `frontend/src/features/ai-foundation/rag-context-panel.tsx` (stale scope abort + `latestScopeKeyRef` guard, focus rings, pill wrapping)
+  - `frontend/src/features/ai-foundation/llm-structured-output-panel.tsx` (stale scope abort + `latestScopeKeyRef` guard, `sm:grid-cols-2` select width fix, summary focus ring, pill wrapping)
+  - `frontend/src/components/layout/top-nav.tsx` (`max-w-[130px] truncate` removed -> clean wrapping/non-clipped tenant badge at `360px`)
+  - `frontend/src/__tests__/day84-ai-lifecycle-responsive-a11y.test.tsx` *(new)*
+  - `docs/security/integration/Day82-84_Shreyash_Implementation_Report.md`
+  - `docs/security/weekly-plans/Week12_Shreyash_Daily_Plan.md`
 - **End-of-Day Git Procedure:** `git commit -m "test(autosoc): complete Day 84 frontend regression"` & `git push origin feature/shreyash/day82-84`.
 
 ---
@@ -194,5 +201,16 @@
   - `npx tsc --noEmit`: Exit `0` (`STATIC`)
   - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
   - `npm test -- --runInBand`: **`66/66` suites, `589/589` tests passed**, `0` snapshots (`113.624 s`, `MOCKED`)
-- **Commit / Push Verification:** Committed on `feature/shreyash/day82-84` (`feat(autosoc): complete Day 83 AI trust presentation`) and pushed to `origin/feature/shreyash/day82-84`.
+- **Commit / Push Verification:** `1a750b8` committed on `feature/shreyash/day82-84` (`feat(autosoc): complete Day 83 AI trust presentation`) and pushed cleanly to `origin/feature/shreyash/day82-84`.
 - **Blockers / Carry-Forward:** Proceeding to Day 84 stale-response cross-tenant guards, `INT-25` responsive/select/pill visual fixes (`360x800`, `768x1024`, `1366x768`), production build, live Edge CDP QA, and final implementation report.
+
+### Day 84 Completion Record (`[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`)
+- **Completed Tasks:** Added `latestScopeKeyRef` + `[scopeKey]` `AbortController` cleanup across [`rag-context-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/rag-context-panel.tsx) and [`llm-structured-output-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-structured-output-panel.tsx) dropping delayed cross-tenant Alpha responses across `alpha -> beta` switches, resolved `INT-25` select crowding (`sm:grid-cols-2`) and `360px` tenant pill truncation in [`top-nav.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/components/layout/top-nav.tsx), added checkbox/summary focus rings, added [`day84-ai-lifecycle-responsive-a11y.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day84-ai-lifecycle-responsive-a11y.test.tsx), passed full regression + Next.js build + live/simulated Edge CDP verification, and finalized [`Day82-84_Shreyash_Implementation_Report.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/integration/Day82-84_Shreyash_Implementation_Report.md).
+- **Commands & Results (`STATIC` + `MOCKED` + `LIVE`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
+  - `npm test -- --runInBand --no-cache`: **`67/67` suites, `590/590` tests passed**, `0` snapshots (`112.941 s`, `MOCKED`)
+  - `npm run build`: Exit `0` (`Next.js 16.4.6` Turbopack, `19/19` static routes including `/ai-foundation`, `STATIC`)
+  - Headless Microsoft Edge CDP (`task-3388`, `LIVE_BROWSER_LIVE_API` + `LIVE_BROWSER_SIMULATED_API`): `0` console/page errors, `0` direct `:11434` calls, `0` Web Storage/cookie tokens, `0` spoofed headers, `overflowX: false`, `badgeOverflowCount: 0`, `selectWidth` `278` (`360x800`), `329` (`768x1024`), `221` (`1366x768`), live `404`/`503` handling, logout & Beta switch (`hasStaleAlpha: false`), and simulated `model_not_found`, `Blocked (Embedding-Only)`, `Metadata Ready · Inference Unverified`, DTO `less_than_equal`, `v16.1` provenance, and `Syntactic JSON Only — Untrusted Advisory`.
+- **Commit / Push Verification:** Committed on `feature/shreyash/day82-84` (`test(autosoc): complete Day 84 frontend regression`) and pushed to `origin/feature/shreyash/day82-84`.
+- **Blockers / Carry-Forward:** `POST /api/v1/llm/generate-structured` & `POST /api/v1/llm/context` remain unmounted (`HTTP 404`) and default feature flags (`LLM_ENABLED=False`, `KNOWLEDGE_RAG_ENABLED=False`) remain preserved pending Week 13 / `Days 85–87` authorization.
