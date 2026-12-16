@@ -2,8 +2,8 @@
 
 - **Document Classification:** `PROPOSED` Phase 4 Week 12 Frontend Plan aligned with the `ORIGINAL` 36-Week / 11-Phase AutoSOC Roadmap (`Phase 4: Weeks 12–16`)
 - **Owner:** Shreyash *(Frontend Engineering, SOC Dashboard, Next.js Architecture, API Integration & Browser QA)*
-- **Roadmap Window:** Week 12 (`Days 78–84`) | Active Execution Window: **Days 78–81** | Planned Subsequent Window (Advisory Only): **Days 82–84**
-- **Verified Feature Branch:** `feature/shreyash/day78-81` (branched cleanly from `develop` / `origin/develop` @ `31d89818ee180970738b98deda4806be951db47e`)
+- **Roadmap Window:** Week 12 (`Days 78–84`) | Completed Phase 4 Baseline: **Days 78–81** | Active Execution Window: **Days 82–84**
+- **Verified Feature Branch:** `feature/shreyash/day82-84` (branched cleanly from integrated `develop` / `origin/develop` @ `c6321fd`)
 - **Prior Week Plan (Untouched):** [`Week11_Shreyash_Daily_Plan.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/weekly-plans/Week11_Shreyash_Daily_Plan.md)
 - **Coordinated Upstream Backend/Security Context:**
   - `develop @ 31d8981`: Exposes `44` OpenAPI paths (`GET /api/v1/llm/status` mounted in `backend/app/api/v1/endpoints/llm.py`; `POST /api/v1/knowledge/retrieve` mounted; Phase 3 Closeout accepted).
@@ -105,10 +105,30 @@
 
 ---
 
-### Days 82–84 — Planned Advisory Week 12 Remainder *(DO NOT IMPLEMENT NOW — ADVISORY ONLY)*
-- **Day 82 (`PROPOSED`):** Wire live HTTP structured-generation & grounded RAG-context submission once DJ mounts and approves `POST /api/v1/llm/*` routes behind analyst/senior_analyst RBAC and server-derived `tenant_id`.
-- **Day 83 (`PROPOSED`):** Build side-by-side advisory triage preview card within alert/incident read-only inspection drawers, displaying verified MITRE ATT&CK links (`MitreAttackKnowledgeBase`-backed only) and evidence citation highlighters (`evidence_refs` -> source chunk popover).
-- **Day 84 (`PROPOSED`):** Week 12 central integration QA alongside DJ's mounted LLM endpoints and Pranjal's adversarial security evaluation suite, full live Ollama + Qdrant + PostgreSQL browser E2E, and Week 12 closeout sign-off.
+### Days 82–84 — Runtime Integration, Trust Presentation & Regression Verification
+
+#### Day 82 — AI Foundation Dashboard Usability & Runtime Status `[COMPLETED]`
+- **Tag:** `PROPOSED` (authorized Days 82–84 continuation from `develop @ c6321fd`)
+- **Objective:** Ensure `disabled`, `ready`, `unavailable`, `model_not_found`, and `error` states are visually and semantically distinct, separate provider metadata readiness from live inference success, prevent embedding-only models from appearing generation-capable, and harden bounded manual retries.
+- **Relevant Files:**
+  - `frontend/src/types/index.ts` (`LlmProviderDisplayState`)
+  - `frontend/src/lib/api.ts` (`resolveLlmProviderDisplayState`, fail-closed embedding-only guard in `normalizeLlmProviderStatusSnapshot`)
+  - `frontend/src/features/ai-foundation/llm-foundation-status-panel.tsx`
+  - `frontend/src/__tests__/day82-ai-dashboard-runtime-status.test.tsx` *(new)*
+  - `docs/security/integration/Day82-84_Shreyash_Implementation_Report.md` *(new)*
+- **Commands:**
+  ```powershell
+  cd frontend; npx tsc --noEmit; npm run lint; npm test -- --runInBand
+  ```
+- **End-of-Day Git Procedure:** `git commit -m "feat(autosoc): complete Day 82 AI dashboard improvements"` & `git push -u origin feature/shreyash/day82-84`.
+
+#### Day 83 — Structured-Output & RAG Trust Presentation `[IN_PROGRESS]`
+- **Objective:** Align backend `StructuredFieldIssue` DTO rendering (`field`, `issue_type`, `message`), keep `AI Advisory (Untrusted)` and `Untrusted Evidence Zone` demarcation + full source/collection/timestamp/gap provenance, handle `model_not_found`, `schema_validation_error`, disabled feature, unavailable provider, HTTP `404` & `503` cleanly without silent retries or unsafe HTML.
+- **End-of-Day Git Procedure:** `git commit -m "feat(autosoc): complete Day 83 AI trust presentation"` & `git push origin feature/shreyash/day82-84`.
+
+#### Day 84 — Tenant Lifecycle, Responsive, Accessibility & Final Regression `[PLANNED]`
+- **Objective:** Guard against delayed stale cross-tenant responses (`alpha` -> `beta`), eliminate `INT-25` select/pill visual truncation at `360x800`, `768x1024`, and `1366x768`, complete full build/Jest/live browser verification, and finalize `Day82-84_Shreyash_Implementation_Report.md`.
+- **End-of-Day Git Procedure:** `git commit -m "test(autosoc): complete Day 84 frontend regression"` & `git push origin feature/shreyash/day82-84`.
 
 ---
 
@@ -152,3 +172,12 @@
   - Host Ollama probe (`LIVE`): `ollama 0.40.21` running with `all-minilm:latest` (embedding-only; zero local completion models pulled).
 - **Commit / Push Verification:** Committed cleanly (`feat: complete AutoSOC Day 81 AI frontend regression`) and pushed to `origin/feature/shreyash/day78-81`.
 - **Blockers / Carry-Forward:** `POST /api/v1/llm/generate-structured` and `POST /api/v1/llm/context` remain unmounted (`HTTP 404`) on `develop @ 31d8981` and `LLM_ENABLED=False` by default; carried cleanly to `Days 82–84` (`PROPOSED` advisory only).
+
+### Day 82 Completion Record (`[COMPLETED]`)
+- **Completed Tasks:** Added `LlmProviderDisplayState` and `resolveLlmProviderDisplayState` distinguishing `model_not_found` cleanly from generic `error`, `unavailable`, `disabled`, `unconfigured`, and `ready`; separated `Metadata Ready · Inference Unverified` vs `Live Inference Verified` pills plus explicit `Provider Reachable` / `Model Present` / `Completion Support` / `Live Inference Probe` cells; blocked embedding-only models fail-closed from displaying Structured Output or JSON Mode as generation-capable; omitted retry actions on `401`/`403` while classifying plain `HTTP 503` cleanly; added [`day82-ai-dashboard-runtime-status.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day82-ai-dashboard-runtime-status.test.tsx).
+- **Commands & Results (`STATIC` + `MOCKED`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
+  - `npm test -- --runInBand`: **`65/65` suites, `586/586` tests passed**, `0` snapshots (`110.395 s`, `MOCKED`)
+- **Commit / Push Verification:** Committed on `feature/shreyash/day82-84` (`feat(autosoc): complete Day 82 AI dashboard improvements`) and pushed via `git push -u origin feature/shreyash/day82-84`.
+- **Blockers / Carry-Forward:** Proceeding to Day 83 structured validation DTO & RAG trust/provenance hardening.

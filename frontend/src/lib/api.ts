@@ -75,6 +75,7 @@ import type {
   LlmMitreReference,
   LlmModelMetadata,
   LlmProviderCapabilities,
+  LlmProviderDisplayState,
   LlmProviderStatusFetchResult,
   LlmProviderStatusSnapshot,
   LlmRagContextBundle,
@@ -9622,6 +9623,14 @@ export function normalizeLlmProviderStatusSnapshot(
 
   const enabled = typeof raw.enabled === "boolean" ? raw.enabled : false;
   const configured = typeof raw.configured === "boolean" ? raw.configured : false;
+  const modelMetadata = normalizeLlmModelMetadata(raw.model_metadata);
+  const modelSupportsCompletion =
+    typeof raw.model_supports_completion === "boolean"
+      ? raw.model_supports_completion
+      : modelMetadata?.supports_completion ?? null;
+  const embeddingOnlyBlocked =
+    modelMetadata?.is_embedding_only === true || modelSupportsCompletion === false;
+
   let resolvedStatus = resolveAiOperationalState(
     raw.status ?? raw.readiness ?? raw.state,
     typeof raw.enabled === "boolean" ? raw.enabled : null,
@@ -9631,9 +9640,13 @@ export function normalizeLlmProviderStatusSnapshot(
   if (raw.available === false && resolvedStatus === "ready") {
     resolvedStatus = "unavailable";
   }
+  if (embeddingOnlyBlocked && resolvedStatus === "ready") {
+    resolvedStatus = "error";
+  }
 
   const available =
     resolvedStatus === "ready" &&
+    !embeddingOnlyBlocked &&
     (typeof raw.available === "boolean" ? raw.available : true) &&
     httpStatus !== 503;
 
@@ -9658,10 +9671,7 @@ export function normalizeLlmProviderStatusSnapshot(
     provider_available:
       typeof raw.provider_available === "boolean" ? raw.provider_available : null,
     model_available: typeof raw.model_available === "boolean" ? raw.model_available : null,
-    model_supports_completion:
-      typeof raw.model_supports_completion === "boolean"
-        ? raw.model_supports_completion
-        : null,
+    model_supports_completion: modelSupportsCompletion,
     inference_verified:
       typeof raw.inference_verified === "boolean" ? raw.inference_verified : null,
     runtime_context_tokens: asOptionalStrictPositiveInt(raw.runtime_context_tokens, 2_097_152),
@@ -9669,7 +9679,7 @@ export function normalizeLlmProviderStatusSnapshot(
       raw.declared_context_tokens,
       2_097_152
     ),
-    model_metadata: normalizeLlmModelMetadata(raw.model_metadata),
+    model_metadata: modelMetadata,
     timeout_seconds: asOptionalStrictFiniteNumber(raw.timeout_seconds, 0.001, 300),
     max_tokens: asOptionalStrictPositiveInt(raw.max_tokens, MAX_LLM_TOKENS),
     temperature: asOptionalStrictFiniteNumber(raw.temperature, 0, 2),
@@ -9688,6 +9698,29 @@ export function normalizeLlmProviderStatusSnapshot(
       64
     ),
   };
+}
+
+/**
+ * Resolves the UI display status key so `model_not_found` is visually and
+ * semantically distinct from generic `error`, `unavailable`, `disabled`, and `ready`.
+ */
+export function resolveLlmProviderDisplayState(
+  snapshot: Pick<
+    LlmProviderStatusSnapshot,
+    "enabled" | "configured" | "status" | "provider_available" | "model_available" | "error"
+  >
+): LlmProviderDisplayState {
+  if (!snapshot.enabled || snapshot.status === "disabled") return "disabled";
+  if (!snapshot.configured || snapshot.status === "unconfigured") return "unconfigured";
+  if (snapshot.status === "ready") return "ready";
+  if (snapshot.status === "unavailable") return "unavailable";
+  if (
+    snapshot.error?.category === "model_not_found" ||
+    (snapshot.provider_available === true && snapshot.model_available === false)
+  ) {
+    return "model_not_found";
+  }
+  return "error";
 }
 
 /**

@@ -2582,6 +2582,11 @@ export interface LlmProviderStatusSnapshot {
   checked_at: string | null;
 }
 
+/** UI display operational taxonomy separating missing models from generic errors. */
+export type LlmProviderDisplayState =
+  | AiProviderOperationalState
+  | "model_not_found";
+
 /** Envelope separating unsupported endpoints (`404`/`501`) from structured provider snapshots. */
 export interface LlmProviderStatusFetchResult {
   supported: boolean;
