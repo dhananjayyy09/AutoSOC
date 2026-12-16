@@ -49,6 +49,7 @@ from app.llm.boundary import (
     _neutralize_boundary_delimiters,
     scan_untrusted_text,
 )
+from app.llm.provider_contract import scrub_llm_error_message
 from app.llm.schemas import sanitize_base_url
 from app.llm.security_evaluation import PromptInputChannelEnum, assess_prompt_security
 
@@ -57,7 +58,8 @@ RAG_CONTEXT_END_DELIMITER = "--- END RETRIEVED KNOWLEDGE CONTEXT ---"
 
 
 def _neutralize_rag_delimiters(text: str) -> str:
-    return text.replace(RAG_CONTEXT_END_DELIMITER, "[REDACTED_DELIMITER]")
+    cleaned = text.replace(RAG_CONTEXT_BEGIN_DELIMITER, "[REDACTED_DELIMITER]")
+    return cleaned.replace(RAG_CONTEXT_END_DELIMITER, "[REDACTED_DELIMITER]")
 
 
 class LLMRagContextRequest(BaseModel):
@@ -241,7 +243,7 @@ class LLMRagContextBoundary:
                 status=RAGRetrievalStatusEnum.INVALID_QUERY,
                 diagnostic_code=diag,
                 tenant_id=None,
-                error_message=str(exc)[:256],
+                error_message=scrub_llm_error_message(str(exc))[:256],
             )
 
         effective_filters = request.filters
@@ -299,7 +301,11 @@ class LLMRagContextBoundary:
                 domain_counts=dict(retrieval_result.domain_counts),
                 per_domain_diagnostics=list(retrieval_result.per_domain_diagnostics),
                 retrieval_truncated=retrieval_result.truncated,
-                error_message=retrieval_result.error_message,
+                error_message=(
+                    scrub_llm_error_message(retrieval_result.error_message)[:256]
+                    if retrieval_result.error_message
+                    else None
+                ),
                 duration_ms=retrieval_result.duration_ms,
             )
 
@@ -336,6 +342,8 @@ class LLMRagContextBoundary:
             neutralized_text = _neutralize_boundary_delimiters(neutralized_text)
             neutralized_text, _ = _strip_control_and_bidi_chars(neutralized_text, allow_multiline=True)
             neutralized_text = sanitize_embedding_text(neutralized_text, preserve_multiline=True)
+            neutralized_text = _neutralize_rag_delimiters(neutralized_text)
+            neutralized_text = _neutralize_boundary_delimiters(neutralized_text)
             remaining = request.max_context_chars - total_chars
             if remaining <= 0:
                 context_truncated = True

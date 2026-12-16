@@ -4,7 +4,7 @@
 - **Developer Role:** DJ *(Backend Architecture, AI Infrastructure, LLM Integration, Database & DevOps)*
 - **Feature Branch:** `feature/dj/day82-84`
 - **Verified Baseline:** `develop` / `origin/develop` @ `c6321fdd234c1344bd064e2796e31d662ed2204a` *(post-Day 78–81 central integration `06dec63`; working tree clean at branch creation)*
-- **Status:** In progress — **Day 82 completed**; Days 83–84 pending execution on `feature/dj/day82-84`.
+- **Status:** In progress — **Days 82–83 completed**; Day 84 pending execution on `feature/dj/day82-84`.
 
 ---
 
@@ -46,9 +46,47 @@
 
 ---
 
-## 3. Day 83 — Structured Output & RAG Boundary Reliability (`PENDING`)
+## 3. Day 83 — Structured Output & RAG Boundary Reliability (`COMPLETED`)
 
-*(Will be populated upon completion of Day 83 verification and hardening.)*
+### 3.1 Audit & Hardening Applied
+
+1. **Untrusted Key Bound & Redaction Hardening (`backend/app/llm/structured_output.py`):**
+   - Added `_safe_issue_field(raw_field, fallback=...)` and applied `scrub_llm_error_message(...)` uniformly to `StructuredFieldIssue.message` for forbidden and unexpected JSON keys.
+   - Prevents unhandled `pydantic.ValidationError` when an untrusted model outputs an empty string key (`""`) or an oversized (`>256`-char) key containing secrets (`postgresql://user:pass@host/...`).
+2. **Pre/Post-Sanitization Delimiter Neutralization & Error Scrubbing (`backend/app/llm/rag_boundary.py`):**
+   - Extended `_neutralize_rag_delimiters(...)` to strip both `RAG_CONTEXT_BEGIN_DELIMITER` and `RAG_CONTEXT_END_DELIMITER`, and re-applied `_neutralize_rag_delimiters` and `_neutralize_boundary_delimiters` **after** `_strip_control_and_bidi_chars` + `sanitize_embedding_text` so zero-width/Bidi-obfuscated delimiter tags cannot reform after normalization.
+   - Applied `scrub_llm_error_message(...)[:256]` to `LLMRagContextBundle.error_message` on query/upstream failure returns so long or credential-containing upstream errors never violate the `256`-char bound or expose secrets.
+3. **Provisional Route & Threshold Guardrails Preserved:**
+   - Verified `44` OpenAPI paths (`POST /api/v1/llm/generate-structured` and `POST /api/v1/llm/context` unmounted, returning `404`), `LLM_ENABLED=False`, and unchanged Phase 3 calibrated retrieval thresholds.
+
+### 3.2 Day 83 Failure-Mode Matrix
+
+| Failure / Attack Scenario | Module / Boundary Tested | Verified Fail-Closed Behavior | Evidence Tag |
+|---|---|---|---|
+| Truncated / empty / fenced JSON | `validate_structured_json_output`, `validate_llm_analysis_output` | Rejected with `INVALID_JSON` / `MALFORMED_PAYLOAD`; `syntactically_valid_json=False` | `FIXTURE` |
+| Non-finite JSON (`NaN`, `Infinity`, `-Infinity`) | `safe_json_loads` in `structured_output.py` & `contracts.py` | Rejected with `INVALID_JSON` / `MALFORMED_PAYLOAD` | `FIXTURE` |
+| Non-object JSON roots (`[...]`, `123`, `"x"`, `true`) | `validate_structured_json_output`, `validate_llm_analysis_output` | Rejected (`non_object_root` -> `INVALID_JSON`) | `FIXTURE` |
+| Oversized response (`>262_144` / `>65_536` bytes) | `validate_structured_json_output`, `validate_llm_analysis_output` | Rejected with `RESPONSE_TOO_LARGE` / `MALFORMED_PAYLOAD` | `FIXTURE` |
+| Deep JSON nesting (`>32` levels) | `validate_json_nesting_depth` / `safe_json_loads` | Rejected cleanly without recursion exhaustion (`INVALID_JSON`) | `FIXTURE` |
+| Nested 17 forbidden keys (`tenant_id`, `auto_contain`, `password_hash`, etc.) | `find_forbidden_knowledge_key` + `FORBIDDEN_LLM_PAYLOAD_KEYS` | Rejected at any depth as `UNEXPECTED_FIELDS` | `FIXTURE` |
+| Empty key `""` or `>256`-char secret-bearing unexpected key | `_safe_issue_field` + `scrub_llm_error_message` | Returns sanitized `UNEXPECTED_FIELDS` (`secret` scrubbed, `<=256` chars, no unhandled exception) | `FIXTURE` |
+| Syntactically valid JSON without semantic verification | `validate_structured_json_output(..., semantic_validator=None)` | `syntactically_valid_json=True`, `schema_valid=True`, `semantically_verified=False` | `FIXTURE` |
+| Fabricated MITRE IDs (`T9999`, `T1078.999`, malformed `T12`) | `MitreAttackKnowledgeBase` via `validate_llm_analysis_output` & `validate_structured_security_analysis` | Rejected (`SEMANTIC_VALIDATION_FAILED` / `INVALID_IDENTIFIER`) | `FIXTURE` |
+| Spoofed `claim_origin` / instruction override / ungrounded `evidence_refs` | `contracts.py` & `security_evaluation.py` | Rejected; `authoritative_ti_verdicts_preserved=True` | `FIXTURE` |
+| Disabled RAG (`KNOWLEDGE_RAG_ENABLED=False`) | `RAGRetrievalService.retrieve` + `LLMRagContextBoundary` | Returns `DISABLED`; zero store or embedding calls | `MOCKED` |
+| Missing, invalid (`../escape`), or conflicting `filters.tenant_id` | `RAGRetrievalService.retrieve` + `LLMRagContextBoundary.retrieve_context` | Fails closed (`INVALID_QUERY`: `tenant_scope_required` / `invalid_tenant_scope` / `tenant_scope_conflict`) | `MOCKED` |
+| Cross-tenant leaked chunk from vector store | `RAGRetrievalService.retrieve` + `LLMRagContextBoundary.retrieve_context` | Aborts fail-closed (`ERROR` / `INVALID_QUERY`), returns `chunks=[]` | `MOCKED` |
+| Empty retrieval result | `RAGRetrievalService.retrieve` + `LLMRagContextBoundary` | Returns `RAGRetrievalStatusEnum.EMPTY` cleanly (`chunks=[]`) | `MOCKED` |
+| Unavailable storage with >256-char credential URL error | `KnowledgeStorageUnavailableError` + `LLMRagContextBoundary` | Returns `UNAVAILABLE`, scrubs credentials, bounds `error_message <= 256` | `MOCKED` |
+| Injected retrieved chunk with ZWSP/Bidi-obfuscated `BEGIN`/`END` delimiters & tenant/playbook hijack | `LLMRagContextBoundary.retrieve_context` + `build_untrusted_context_block` | Flags `injection_detected=True`, strips ZWSP/Bidi & spoofed delimiters (`[REDACTED_DELIMITER]`), downstream override fails semantic gate | `MOCKED` |
+| Provisional HTTP endpoints (`POST /api/v1/llm/generate-structured`, `/api/v1/llm/context`) | `app.openapi()` & `TestClient(app)` | Unmounted (`44` OpenAPI routes; `POST` returns `404`) | `STATIC` |
+
+### 3.3 Day 83 Verification Results
+
+- `cd backend; ..\.venv\Scripts\python.exe -m compileall -q app main.py` -> Exit `0` `[STATIC]`
+- `cd backend; ..\.venv\Scripts\python.exe -m pytest tests/test_llm_security_contracts.py tests/test_day78_ai_security_threat_model.py tests/test_day79_adversarial_prompt_security.py tests/test_day83_structured_output_and_rag_reliability.py -v` -> **`56 passed in 65.78s`** (`[FIXTURE]`/`[MOCKED]`/`[STATIC]`)
+- `cd backend; ..\.venv\Scripts\python.exe -m pytest tests/test_day78_81_central_integration.py -v` -> **`6 passed in 58.97s`** (includes `[LIVE]` Ollama `llama3.2:1b` + `all-minilm:latest` + Qdrant verification with Docker Compose healthy)
+- `cd backend; ..\.venv\Scripts\python.exe -m pytest tests -k "structured or rag_boundary or retrieval or tenant or security_evaluation" -q` -> **`92 passed, 1216 deselected in 909.56s (0:15:09)`** (`[LIVE]`/`[FIXTURE]`/`[MOCKED]`; zero failures, zero skips)
 
 ## 4. Day 84 — End-to-End Infrastructure Verification & Closeout (`PENDING`)
 
