@@ -7,7 +7,7 @@ security payloads ever leak through LLM error or status outputs.
 """
 
 import re
-from typing import FrozenSet, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Dict, FrozenSet, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from app.llm.schemas import (
     LLMGenerationRequest,
@@ -26,17 +26,47 @@ FORBIDDEN_LLM_PAYLOAD_KEYS: FrozenSet[str] = frozenset(
         "secret",
         "token",
         "authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
         "password",
         "credentials",
         "private_key",
     }
 )
 
-_SECRET_PATTERN_RE = re.compile(
-    r"(?i)(bearer\s+\S+|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;]+)"
+_SENSITIVE_HEADER_NAMES: FrozenSet[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "x-auth-token",
+        "cookie",
+        "set-cookie",
+    }
 )
-_URL_CREDENTIALS_RE = re.compile(r"(https?://)([^/@:\s]+:[^/@\s]+)@")
+
+_SECRET_PATTERN_RE = re.compile(
+    r"(?i)(bearer\s+\S+|(?:api[_-]?key|x-api-key|token|secret|password|authorization|cookie)\s*[:=]\s*[^\s,;]+)"
+)
+_URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@:\s]+:[^/@\s]+)@")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def redact_http_headers(headers: Optional[Mapping[str, Any]]) -> Dict[str, str]:
+    """Return a header copy with authorization, cookie, and API-key headers redacted."""
+    if not headers:
+        return {}
+    redacted: Dict[str, str] = {}
+    for raw_key, raw_val in headers.items():
+        key_str = _CONTROL_CHAR_RE.sub(" ", str(raw_key)).strip()[:64]
+        if not key_str:
+            continue
+        if key_str.lower() in _SENSITIVE_HEADER_NAMES or "secret" in key_str.lower() or "token" in key_str.lower():
+            redacted[key_str] = "[REDACTED]"
+        else:
+            redacted[key_str] = scrub_llm_error_message(str(raw_val))
+    return redacted
 
 
 def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] = ()) -> str:

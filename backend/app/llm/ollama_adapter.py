@@ -1,14 +1,16 @@
 """
-AutoSOC - Ollama & Fixture LLM Provider Adapters (Day 12)
+AutoSOC - Ollama & Fixture LLM Provider Adapters (Day 12 / Phase 4 Days 78-81)
 
 Implements `OllamaLLMProvider` targeting local Ollama REST endpoints (`/api/tags`,
-`/api/chat`) over `httpx.AsyncClient` with strict timeout bounds, malformed
-payload rejection, model-not-found handling, and secret/trace scrubbing.
-Also includes `DeterministicFixtureLLMProvider` for zero-network tests.
+`/api/show`, `/api/chat`) over `httpx.AsyncClient` with strict timeout bounds,
+response byte limits, malformed payload rejection, model capability inspection,
+and secret/prompt/trace scrubbing. Also includes `DeterministicFixtureLLMProvider`.
 """
 
+import asyncio
+import logging
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -18,6 +20,8 @@ from app.llm.schemas import (
     LLMErrorInfo,
     LLMGenerationRequest,
     LLMGenerationResponse,
+    LLMMessage,
+    LLMModelMetadata,
     LLMProviderCapabilities,
     LLMProviderStatusEnum,
     LLMProviderStatusResponse,
@@ -25,6 +29,10 @@ from app.llm.schemas import (
     sanitize_base_url,
     utc_now_iso,
 )
+
+logger = logging.getLogger("autosoc")
+
+_DEFAULT_MAX_RESPONSE_BYTES = 262_144
 
 
 def _match_ollama_model(configured_model: str, raw_models: Sequence[Any]) -> bool:
@@ -45,10 +53,77 @@ def _match_ollama_model(configured_model: str, raw_models: Sequence[Any]) -> boo
     return False
 
 
+def _safe_positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _ns_to_ms(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return round(float(value) / 1_000_000.0, 2)
+
+
+def _parse_ollama_show_metadata(model_name: str, payload: Dict[str, Any]) -> LLMModelMetadata:
+    details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
+    model_info = payload.get("model_info") if isinstance(payload.get("model_info"), dict) else {}
+
+    family_raw = details.get("family")
+    family = str(family_raw).strip()[:64] if isinstance(family_raw, str) and family_raw.strip() else None
+
+    fmt_raw = details.get("format")
+    fmt = str(fmt_raw).strip()[:32] if isinstance(fmt_raw, str) and fmt_raw.strip() else None
+
+    param_raw = details.get("parameter_size")
+    parameter_size = str(param_raw).strip()[:32] if isinstance(param_raw, str) and param_raw.strip() else None
+
+    quant_raw = details.get("quantization_level")
+    quantization_level = str(quant_raw).strip()[:32] if isinstance(quant_raw, str) and quant_raw.strip() else None
+
+    context_length = _safe_positive_int(details.get("context_length"))
+    embedding_length = _safe_positive_int(details.get("embedding_length"))
+
+    for key, val in model_info.items():
+        if not isinstance(key, str):
+            continue
+        if context_length is None and key.endswith(".context_length"):
+            context_length = _safe_positive_int(val)
+        elif embedding_length is None and key.endswith(".embedding_length"):
+            embedding_length = _safe_positive_int(val)
+
+    raw_caps = payload.get("capabilities")
+    caps: List[str] = []
+    if isinstance(raw_caps, list):
+        for item in raw_caps[:16]:
+            if isinstance(item, str) and item.strip():
+                caps.append(item.strip().lower()[:32])
+
+    supports_completion: Optional[bool] = None
+    is_embedding_only = False
+    if caps:
+        supports_completion = "completion" in caps
+        is_embedding_only = "embedding" in caps and "completion" not in caps
+
+    return LLMModelMetadata(
+        model_name=model_name[:128],
+        family=family,
+        format=fmt,
+        parameter_size=parameter_size,
+        quantization_level=quantization_level,
+        context_length=context_length,
+        embedding_length=embedding_length,
+        capabilities=caps,
+        supports_completion=supports_completion,
+        is_embedding_only=is_embedding_only,
+    )
+
+
 class OllamaLLMProvider:
     """
     Provider-neutral adapter for a local Ollama server.
-    Makes no network calls until `check_readiness()` or `generate()` is invoked.
+    Makes no network calls until `check_readiness()`, `inspect_model_metadata()`,
+    `verify_inference()`, or `generate()` is invoked.
     """
 
     def __init__(
@@ -59,6 +134,9 @@ class OllamaLLMProvider:
         timeout_seconds: float = 30.0,
         max_tokens: int = 512,
         temperature: float = 0.1,
+        max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
+        keep_alive: Optional[str] = None,
+        num_ctx: Optional[int] = None,
     ) -> None:
         self._raw_base_url = base_url
         self._base_url = sanitize_base_url(base_url)
@@ -66,11 +144,17 @@ class OllamaLLMProvider:
         self._timeout_seconds = max(0.1, min(300.0, float(timeout_seconds)))
         self._max_tokens = max(1, min(32768, int(max_tokens)))
         self._temperature = max(0.0, min(2.0, float(temperature)))
+        self._max_response_bytes = max(1024, min(4_194_304, int(max_response_bytes)))
+        self._keep_alive = keep_alive.strip() if isinstance(keep_alive, str) and keep_alive.strip() else None
+        self._num_ctx = _safe_positive_int(num_ctx)
         self._capabilities = LLMProviderCapabilities(
             supports_chat=True,
             supports_json_mode=True,
+            supports_structured_output=True,
             supports_streaming=False,
-            max_context_tokens=None,
+            supports_system_messages=True,
+            supported_response_formats=["text", "json", "json_schema"],
+            max_context_tokens=self._num_ctx,
         )
 
     @property
@@ -86,14 +170,128 @@ class OllamaLLMProvider:
         return self._base_url
 
     @property
+    def max_response_bytes(self) -> int:
+        return self._max_response_bytes
+
+    @property
     def capabilities(self) -> LLMProviderCapabilities:
         return self._capabilities
 
     def is_configured(self) -> bool:
         return bool(self._base_url and self._model)
 
+    async def inspect_model_metadata(
+        self,
+        *,
+        model: Optional[str] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> Tuple[Optional[LLMModelMetadata], Optional[LLMErrorInfo]]:
+        """Query Ollama `/api/show` cleanly without mutating or pulling models."""
+        target_model = (model or self._model).strip()
+        effective_timeout = (
+            max(0.1, min(300.0, float(timeout_seconds)))
+            if timeout_seconds is not None
+            else self._timeout_seconds
+        )
+        if not self._base_url or not target_model:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.UNCONFIGURED,
+                message="Ollama base URL and model name must be configured",
+                retryable=False,
+            )
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=effective_timeout, follow_redirects=False
+            ) as client:
+                resp = await client.post(
+                    f"{self._base_url}/api/show",
+                    json={"model": target_model},
+                )
+        except asyncio.CancelledError:
+            raise
+        except httpx.TimeoutException:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.TIMEOUT,
+                message=f"Ollama /api/show timed out after {effective_timeout:.1f}s",
+                retryable=True,
+            )
+        except (httpx.HTTPError, OSError) as exc:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.UNAVAILABLE,
+                message=scrub_llm_error_message(
+                    f"Ollama server unreachable: {type(exc).__name__}"
+                ),
+                retryable=True,
+            )
+
+        if resp.status_code == 404:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.MODEL_NOT_FOUND,
+                message=scrub_llm_error_message(
+                    f"Model '{target_model}' not found on Ollama server"
+                ),
+                retryable=False,
+            )
+        if resp.status_code >= 500:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.UNAVAILABLE,
+                message=f"Ollama /api/show returned HTTP {resp.status_code}",
+                retryable=True,
+            )
+        if resp.status_code >= 400:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                message=f"Ollama /api/show failed with HTTP {resp.status_code}",
+                retryable=False,
+            )
+        if len(resp.content) > self._max_response_bytes:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.RESPONSE_TOO_LARGE,
+                message=f"Ollama /api/show exceeded max response size ({self._max_response_bytes} bytes)",
+                retryable=False,
+            )
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.MALFORMED_RESPONSE,
+                message="Ollama /api/show returned malformed JSON payload",
+                retryable=False,
+            )
+        return _parse_ollama_show_metadata(target_model, payload), None
+
+    async def verify_inference(
+        self,
+        *,
+        model: Optional[str] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> LLMGenerationResponse:
+        """
+        Explicit opt-in inference verification sending one minimal bounded request
+        to distinguish daemon availability from live text generation capability.
+        """
+        probe_req = LLMGenerationRequest(
+            messages=[
+                LLMMessage(role="system", content="Respond only with valid JSON matching {\"ok\": true}."),
+                LLMMessage(role="user", content="ping"),
+            ],
+            model=(model.strip() if model and model.strip() else None),
+            max_tokens=16,
+            temperature=0.0,
+            timeout_seconds=timeout_seconds,
+            json_mode=True,
+        )
+        return await self.generate(probe_req)
+
     async def check_readiness(
-        self, *, timeout_seconds: Optional[float] = None
+        self,
+        *,
+        timeout_seconds: Optional[float] = None,
+        probe_metadata: bool = False,
+        probe_inference: bool = False,
     ) -> LLMProviderStatusResponse:
         effective_timeout = (
             max(0.1, min(300.0, float(timeout_seconds)))
@@ -116,6 +314,9 @@ class OllamaLLMProvider:
                 base_url=self._base_url,
                 status=LLMProviderStatusEnum.UNCONFIGURED,
                 available=False,
+                provider_available=False,
+                model_available=False,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -133,6 +334,8 @@ class OllamaLLMProvider:
                 timeout=effective_timeout, follow_redirects=False
             ) as client:
                 resp = await client.get(f"{self._base_url}/api/tags")
+        except asyncio.CancelledError:
+            raise
         except httpx.TimeoutException:
             return LLMProviderStatusResponse(
                 enabled=True,
@@ -142,6 +345,9 @@ class OllamaLLMProvider:
                 base_url=self._base_url,
                 status=LLMProviderStatusEnum.UNAVAILABLE,
                 available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -162,6 +368,9 @@ class OllamaLLMProvider:
                 base_url=self._base_url,
                 status=LLMProviderStatusEnum.UNAVAILABLE,
                 available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -185,6 +394,9 @@ class OllamaLLMProvider:
                 base_url=self._base_url,
                 status=LLMProviderStatusEnum.UNAVAILABLE,
                 available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -206,6 +418,9 @@ class OllamaLLMProvider:
                 base_url=self._base_url,
                 status=LLMProviderStatusEnum.ERROR,
                 available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -213,6 +428,30 @@ class OllamaLLMProvider:
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.PROVIDER_ERROR,
                     message=f"Ollama readiness check failed with HTTP {resp.status_code}",
+                    retryable=False,
+                ),
+                checked_at=now,
+            )
+
+        if len(resp.content) > self._max_response_bytes:
+            return LLMProviderStatusResponse(
+                enabled=True,
+                configured=True,
+                provider=self.provider_id,
+                model=self._model,
+                base_url=self._base_url,
+                status=LLMProviderStatusEnum.ERROR,
+                available=False,
+                provider_available=True,
+                model_available=None,
+                inference_verified=False,
+                timeout_seconds=effective_timeout,
+                max_tokens=self._max_tokens,
+                temperature=self._temperature,
+                capabilities=self._capabilities,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.RESPONSE_TOO_LARGE,
+                    message="Ollama /api/tags exceeded max allowed response bytes",
                     retryable=False,
                 ),
                 checked_at=now,
@@ -232,6 +471,9 @@ class OllamaLLMProvider:
                 base_url=self._base_url,
                 status=LLMProviderStatusEnum.ERROR,
                 available=False,
+                provider_available=True,
+                model_available=None,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -253,6 +495,9 @@ class OllamaLLMProvider:
                 base_url=self._base_url,
                 status=LLMProviderStatusEnum.ERROR,
                 available=False,
+                provider_available=True,
+                model_available=False,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -267,6 +512,121 @@ class OllamaLLMProvider:
                 checked_at=now,
             )
 
+        model_meta: Optional[LLMModelMetadata] = None
+        declared_ctx: Optional[int] = None
+        model_supports_completion: Optional[bool] = None
+        effective_caps = self._capabilities
+
+        if probe_metadata:
+            model_meta, meta_err = await self.inspect_model_metadata(
+                model=self._model, timeout_seconds=effective_timeout
+            )
+            if meta_err is not None:
+                st_enum = (
+                    LLMProviderStatusEnum.UNAVAILABLE
+                    if meta_err.category in (LLMErrorCategoryEnum.TIMEOUT, LLMErrorCategoryEnum.UNAVAILABLE)
+                    else LLMProviderStatusEnum.ERROR
+                )
+                return LLMProviderStatusResponse(
+                    enabled=True,
+                    configured=True,
+                    provider=self.provider_id,
+                    model=self._model,
+                    base_url=self._base_url,
+                    status=st_enum,
+                    available=False,
+                    provider_available=True,
+                    model_available=False if meta_err.category == LLMErrorCategoryEnum.MODEL_NOT_FOUND else True,
+                    inference_verified=False,
+                    runtime_context_tokens=self._num_ctx,
+                    timeout_seconds=effective_timeout,
+                    max_tokens=self._max_tokens,
+                    temperature=self._temperature,
+                    capabilities=effective_caps,
+                    error=meta_err,
+                    checked_at=now,
+                )
+            if model_meta is not None:
+                declared_ctx = model_meta.context_length
+                model_supports_completion = model_meta.supports_completion
+                max_ctx = (
+                    min(declared_ctx, self._num_ctx)
+                    if declared_ctx is not None and self._num_ctx is not None
+                    else (self._num_ctx or declared_ctx)
+                )
+                effective_caps = self._capabilities.model_copy(
+                    update={"max_context_tokens": max_ctx}
+                )
+                if model_meta.is_embedding_only:
+                    return LLMProviderStatusResponse(
+                        enabled=True,
+                        configured=True,
+                        provider=self.provider_id,
+                        model=self._model,
+                        base_url=self._base_url,
+                        status=LLMProviderStatusEnum.ERROR,
+                        available=False,
+                        provider_available=True,
+                        model_available=True,
+                        model_supports_completion=False,
+                        inference_verified=False,
+                        runtime_context_tokens=self._num_ctx,
+                        declared_context_tokens=declared_ctx,
+                        model_metadata=model_meta,
+                        timeout_seconds=effective_timeout,
+                        max_tokens=self._max_tokens,
+                        temperature=self._temperature,
+                        capabilities=effective_caps,
+                        error=LLMErrorInfo(
+                            category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                            message=scrub_llm_error_message(
+                                f"Configured model '{self._model}' supports embeddings only and not chat completion"
+                            ),
+                            retryable=False,
+                        ),
+                        checked_at=now,
+                    )
+
+        inference_verified = False
+        if probe_inference:
+            inf_res = await self.verify_inference(
+                model=self._model, timeout_seconds=effective_timeout
+            )
+            if not inf_res.ok:
+                inf_err = inf_res.error or LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                    message="Ollama inference verification failed",
+                    retryable=False,
+                )
+                st_enum = (
+                    LLMProviderStatusEnum.UNAVAILABLE
+                    if inf_err.category in (LLMErrorCategoryEnum.TIMEOUT, LLMErrorCategoryEnum.UNAVAILABLE)
+                    else LLMProviderStatusEnum.ERROR
+                )
+                return LLMProviderStatusResponse(
+                    enabled=True,
+                    configured=True,
+                    provider=self.provider_id,
+                    model=self._model,
+                    base_url=self._base_url,
+                    status=st_enum,
+                    available=False,
+                    provider_available=True,
+                    model_available=True,
+                    model_supports_completion=model_supports_completion,
+                    inference_verified=False,
+                    runtime_context_tokens=self._num_ctx,
+                    declared_context_tokens=declared_ctx,
+                    model_metadata=model_meta,
+                    timeout_seconds=effective_timeout,
+                    max_tokens=self._max_tokens,
+                    temperature=self._temperature,
+                    capabilities=effective_caps,
+                    error=inf_err,
+                    checked_at=now,
+                )
+            inference_verified = True
+
         return LLMProviderStatusResponse(
             enabled=True,
             configured=True,
@@ -275,10 +635,17 @@ class OllamaLLMProvider:
             base_url=self._base_url,
             status=LLMProviderStatusEnum.READY,
             available=True,
+            provider_available=True,
+            model_available=True,
+            model_supports_completion=model_supports_completion,
+            inference_verified=inference_verified,
+            runtime_context_tokens=self._num_ctx,
+            declared_context_tokens=declared_ctx,
+            model_metadata=model_meta,
             timeout_seconds=effective_timeout,
             max_tokens=self._max_tokens,
             temperature=self._temperature,
-            capabilities=self._capabilities,
+            capabilities=effective_caps,
             error=None,
             checked_at=now,
         )
@@ -290,12 +657,19 @@ class OllamaLLMProvider:
             if request.timeout_seconds is not None
             else self._timeout_seconds
         )
+        effective_max_bytes = (
+            min(int(request.max_response_bytes), self._max_response_bytes)
+            if request.max_response_bytes is not None
+            else self._max_response_bytes
+        )
+        structured_requested = bool(request.json_mode or request.response_schema is not None)
 
         if not self._base_url or not target_model:
             return LLMGenerationResponse(
                 provider=self.provider_id,
                 model=target_model,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.UNCONFIGURED,
                     message="Ollama base URL and model name must be configured",
@@ -313,16 +687,26 @@ class OllamaLLMProvider:
             if request.temperature is not None
             else self._temperature
         )
+        options: Dict[str, Any] = {
+            "temperature": effective_temperature,
+            "num_predict": effective_max_tokens,
+        }
+        if request.stop_sequences:
+            options["stop"] = list(request.stop_sequences)
+        if self._num_ctx is not None:
+            options["num_ctx"] = self._num_ctx
+
         body: Dict[str, Any] = {
             "model": target_model,
             "stream": False,
             "messages": [{"role": m.role, "content": m.content} for m in request.messages],
-            "options": {
-                "temperature": effective_temperature,
-                "num_predict": effective_max_tokens,
-            },
+            "options": options,
         }
-        if request.json_mode:
+        if self._keep_alive is not None:
+            body["keep_alive"] = self._keep_alive
+        if request.response_schema is not None:
+            body["format"] = request.response_schema
+        elif request.json_mode:
             body["format"] = "json"
 
         start = time.perf_counter()
@@ -331,12 +715,22 @@ class OllamaLLMProvider:
                 timeout=effective_timeout, follow_redirects=False
             ) as client:
                 resp = await client.post(f"{self._base_url}/api/chat", json=body)
+        except asyncio.CancelledError:
+            raise
         except httpx.TimeoutException:
+            elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+            logger.warning(
+                "Ollama generate timeout provider=%s model=%s timeout_s=%.1f",
+                self.provider_id,
+                scrub_llm_error_message(target_model),
+                effective_timeout,
+            )
             return LLMGenerationResponse(
                 provider=self.provider_id,
                 model=target_model,
                 ok=False,
-                latency_ms=round((time.perf_counter() - start) * 1000, 2),
+                latency_ms=elapsed_ms,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.TIMEOUT,
                     message=f"Ollama request timed out after {effective_timeout:.1f}s",
@@ -344,11 +738,19 @@ class OllamaLLMProvider:
                 ),
             )
         except (httpx.HTTPError, OSError) as exc:
+            elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+            logger.warning(
+                "Ollama generate unavailable provider=%s model=%s error_type=%s",
+                self.provider_id,
+                scrub_llm_error_message(target_model),
+                type(exc).__name__,
+            )
             return LLMGenerationResponse(
                 provider=self.provider_id,
                 model=target_model,
                 ok=False,
-                latency_ms=round((time.perf_counter() - start) * 1000, 2),
+                latency_ms=elapsed_ms,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.UNAVAILABLE,
                     message=scrub_llm_error_message(
@@ -359,6 +761,7 @@ class OllamaLLMProvider:
             )
 
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+        resp_bytes = len(resp.content) if isinstance(resp.content, (bytes, bytearray)) else None
 
         if resp.status_code == 404:
             return LLMGenerationResponse(
@@ -366,6 +769,8 @@ class OllamaLLMProvider:
                 model=target_model,
                 ok=False,
                 latency_ms=elapsed_ms,
+                response_bytes=resp_bytes,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.MODEL_NOT_FOUND,
                     message=scrub_llm_error_message(
@@ -381,6 +786,8 @@ class OllamaLLMProvider:
                 model=target_model,
                 ok=False,
                 latency_ms=elapsed_ms,
+                response_bytes=resp_bytes,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.UNAVAILABLE,
                     message=f"Ollama server HTTP {resp.status_code}",
@@ -394,9 +801,26 @@ class OllamaLLMProvider:
                 model=target_model,
                 ok=False,
                 latency_ms=elapsed_ms,
+                response_bytes=resp_bytes,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.PROVIDER_ERROR,
                     message=f"Ollama rejected request with HTTP {resp.status_code}",
+                    retryable=False,
+                ),
+            )
+
+        if resp_bytes is not None and resp_bytes > effective_max_bytes:
+            return LLMGenerationResponse(
+                provider=self.provider_id,
+                model=target_model,
+                ok=False,
+                latency_ms=elapsed_ms,
+                response_bytes=resp_bytes,
+                structured_output_requested=structured_requested,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.RESPONSE_TOO_LARGE,
+                    message=f"Ollama response exceeded {effective_max_bytes} byte limit",
                     retryable=False,
                 ),
             )
@@ -412,6 +836,8 @@ class OllamaLLMProvider:
                 model=target_model,
                 ok=False,
                 latency_ms=elapsed_ms,
+                response_bytes=resp_bytes,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.MALFORMED_RESPONSE,
                     message="Ollama /api/chat returned non-object JSON payload",
@@ -427,6 +853,8 @@ class OllamaLLMProvider:
                 model=target_model,
                 ok=False,
                 latency_ms=elapsed_ms,
+                response_bytes=resp_bytes,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=(
                         LLMErrorCategoryEnum.MODEL_NOT_FOUND
@@ -446,6 +874,8 @@ class OllamaLLMProvider:
                 model=target_model,
                 ok=False,
                 latency_ms=elapsed_ms,
+                response_bytes=resp_bytes,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.MALFORMED_RESPONSE,
                     message="Ollama response missing non-empty 'message.content'",
@@ -486,6 +916,17 @@ class OllamaLLMProvider:
             else target_model
         )
 
+        meta: Dict[str, Any] = {}
+        for src_k, dst_k in (
+            ("total_duration", "total_duration_ms"),
+            ("load_duration", "load_duration_ms"),
+            ("prompt_eval_duration", "prompt_eval_duration_ms"),
+            ("eval_duration", "eval_duration_ms"),
+        ):
+            ms_val = _ns_to_ms(data.get(src_k))
+            if ms_val is not None:
+                meta[dst_k] = ms_val
+
         return LLMGenerationResponse(
             provider=self.provider_id,
             model=reported_model,
@@ -494,6 +935,9 @@ class OllamaLLMProvider:
             usage=usage,
             finish_reason=finish_reason,
             latency_ms=elapsed_ms,
+            response_bytes=resp_bytes,
+            structured_output_requested=structured_requested,
+            metadata=meta,
             error=None,
         )
 
@@ -514,6 +958,8 @@ class DeterministicFixtureLLMProvider:
         timeout_seconds: float = 10.0,
         max_tokens: int = 512,
         temperature: float = 0.0,
+        max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
+        supports_structured_output: bool = True,
     ) -> None:
         self._model = model.strip()
         self._ready = ready
@@ -522,10 +968,14 @@ class DeterministicFixtureLLMProvider:
         self._timeout_seconds = timeout_seconds
         self._max_tokens = max_tokens
         self._temperature = temperature
+        self._max_response_bytes = max(1024, min(4_194_304, int(max_response_bytes)))
         self._capabilities = LLMProviderCapabilities(
             supports_chat=True,
             supports_json_mode=True,
+            supports_structured_output=supports_structured_output,
             supports_streaming=False,
+            supports_system_messages=True,
+            supported_response_formats=["text", "json", "json_schema"] if supports_structured_output else ["text", "json"],
             max_context_tokens=4096,
         )
         self.calls: List[LLMGenerationRequest] = []
@@ -545,8 +995,56 @@ class DeterministicFixtureLLMProvider:
     def is_configured(self) -> bool:
         return bool(self._model)
 
+    async def inspect_model_metadata(
+        self,
+        *,
+        model: Optional[str] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> Tuple[Optional[LLMModelMetadata], Optional[LLMErrorInfo]]:
+        _ = timeout_seconds
+        target_model = (model or self._model).strip()
+        if not target_model:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.UNCONFIGURED,
+                message="Fixture LLM provider model is empty",
+                retryable=False,
+            )
+        return (
+            LLMModelMetadata(
+                model_name=target_model,
+                family="fixture",
+                format="synthetic",
+                context_length=4096,
+                capabilities=["completion"],
+                supports_completion=True,
+                is_embedding_only=False,
+            ),
+            None,
+        )
+
+    async def verify_inference(
+        self,
+        *,
+        model: Optional[str] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> LLMGenerationResponse:
+        return await self.generate(
+            LLMGenerationRequest(
+                messages=[LLMMessage(role="user", content="ping")],
+                model=(model.strip() if model and model.strip() else None),
+                max_tokens=16,
+                temperature=0.0,
+                timeout_seconds=timeout_seconds,
+                json_mode=True,
+            )
+        )
+
     async def check_readiness(
-        self, *, timeout_seconds: Optional[float] = None
+        self,
+        *,
+        timeout_seconds: Optional[float] = None,
+        probe_metadata: bool = False,
+        probe_inference: bool = False,
     ) -> LLMProviderStatusResponse:
         effective_timeout = (
             float(timeout_seconds) if timeout_seconds is not None else self._timeout_seconds
@@ -560,6 +1058,9 @@ class DeterministicFixtureLLMProvider:
                 base_url=None,
                 status=LLMProviderStatusEnum.UNCONFIGURED,
                 available=False,
+                provider_available=False,
+                model_available=False,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -585,6 +1086,9 @@ class DeterministicFixtureLLMProvider:
                 base_url=None,
                 status=st,
                 available=False,
+                provider_available=cat not in (LLMErrorCategoryEnum.UNAVAILABLE, LLMErrorCategoryEnum.TIMEOUT),
+                model_available=cat != LLMErrorCategoryEnum.MODEL_NOT_FOUND,
+                inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
@@ -595,6 +1099,13 @@ class DeterministicFixtureLLMProvider:
                     retryable=cat in (LLMErrorCategoryEnum.UNAVAILABLE, LLMErrorCategoryEnum.TIMEOUT),
                 ),
             )
+        model_meta: Optional[LLMModelMetadata] = None
+        if probe_metadata:
+            model_meta, _ = await self.inspect_model_metadata(model=self._model)
+        inference_verified = False
+        if probe_inference:
+            inf_res = await self.verify_inference(model=self._model, timeout_seconds=effective_timeout)
+            inference_verified = inf_res.ok
         return LLMProviderStatusResponse(
             enabled=True,
             configured=True,
@@ -603,6 +1114,13 @@ class DeterministicFixtureLLMProvider:
             base_url=None,
             status=LLMProviderStatusEnum.READY,
             available=True,
+            provider_available=True,
+            model_available=True,
+            model_supports_completion=True,
+            inference_verified=inference_verified,
+            runtime_context_tokens=4096,
+            declared_context_tokens=4096 if model_meta is not None else None,
+            model_metadata=model_meta,
             timeout_seconds=effective_timeout,
             max_tokens=self._max_tokens,
             temperature=self._temperature,
@@ -612,11 +1130,13 @@ class DeterministicFixtureLLMProvider:
 
     async def generate(self, request: LLMGenerationRequest) -> LLMGenerationResponse:
         self.calls.append(request)
+        structured_requested = bool(request.json_mode or request.response_schema is not None)
         if not self.is_configured():
             return LLMGenerationResponse(
                 provider=self.provider_id,
                 model=self._model,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.UNCONFIGURED,
                     message="Fixture LLM provider model is empty",
@@ -629,10 +1149,30 @@ class DeterministicFixtureLLMProvider:
                 provider=self.provider_id,
                 model=self._model,
                 ok=False,
+                structured_output_requested=structured_requested,
                 error=LLMErrorInfo(
                     category=cat,
                     message=f"Fixture LLM simulated failure ({cat.value})",
                     retryable=cat in (LLMErrorCategoryEnum.UNAVAILABLE, LLMErrorCategoryEnum.TIMEOUT),
+                ),
+            )
+        effective_max_bytes = (
+            min(int(request.max_response_bytes), self._max_response_bytes)
+            if request.max_response_bytes is not None
+            else self._max_response_bytes
+        )
+        encoded = self._fixed_response.encode("utf-8", errors="replace")
+        if len(encoded) > effective_max_bytes:
+            return LLMGenerationResponse(
+                provider=self.provider_id,
+                model=request.model or self._model,
+                ok=False,
+                response_bytes=len(encoded),
+                structured_output_requested=structured_requested,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.RESPONSE_TOO_LARGE,
+                    message=f"Fixture response exceeded {effective_max_bytes} byte limit",
+                    retryable=False,
                 ),
             )
         return LLMGenerationResponse(
@@ -643,5 +1183,7 @@ class DeterministicFixtureLLMProvider:
             usage=LLMTokenUsage(prompt_tokens=12, completion_tokens=8, total_tokens=20),
             finish_reason="stop",
             latency_ms=1.0,
+            response_bytes=len(encoded),
+            structured_output_requested=structured_requested,
             error=None,
         )
