@@ -2582,10 +2582,13 @@ export interface LlmProviderStatusSnapshot {
   checked_at: string | null;
 }
 
-/** UI display operational taxonomy separating missing models from generic errors. */
+/** UI display operational taxonomy separating missing models, metadata-only readiness, and unsupported capabilities. */
 export type LlmProviderDisplayState =
   | AiProviderOperationalState
-  | "model_not_found";
+  | "model_not_found"
+  | "metadata_available"
+  | "live_inference_verified"
+  | "unsupported_capability";
 
 /** Envelope separating unsupported endpoints (`404`/`501`) from structured provider snapshots. */
 export interface LlmProviderStatusFetchResult {

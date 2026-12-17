@@ -122,7 +122,7 @@ describe("Day 82 AI Foundation Runtime Status & Capability Usability", () => {
     expect(screen.getByText("Missing")).toBeInTheDocument()
     view1.unmount()
 
-    // 2. ready with metadata checked but inference_verified=false (not equated to live inference)
+    // 2. metadata available with inference_verified=false (never labeled Ready solely from metadata)
     reqSpy.mockResolvedValueOnce({
       enabled: true,
       configured: true,
@@ -137,9 +137,11 @@ describe("Day 82 AI Foundation Runtime Status & Capability Usability", () => {
     })
     const view2 = render(<LlmFoundationStatusPanel />)
     await waitFor(() =>
-      expect(screen.getByText("Metadata Ready · Inference Unverified")).toBeInTheDocument()
+      expect(screen.getByText("Metadata Available")).toBeInTheDocument()
     )
-    expect(screen.getByText(/live generation inference has not been verified/i)).toBeInTheDocument()
+    expect(screen.getByText("Inference Unverified")).toBeInTheDocument()
+    expect(screen.queryByText("Ready")).not.toBeInTheDocument()
+    expect(screen.getByText(/Metadata is available, not verified live inference/i)).toBeInTheDocument()
     expect(screen.getByText("Not Verified")).toBeInTheDocument()
     expect(screen.queryByText("Live Inference Verified")).not.toBeInTheDocument()
     view2.unmount()
