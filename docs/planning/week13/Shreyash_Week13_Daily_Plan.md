@@ -81,7 +81,7 @@
 
 ---
 
-### Day 88 — Frontend Integration, `/login` A11y Fix & Regression Closeout `[IN_PROGRESS]`
+### Day 88 — Frontend Integration, `/login` A11y Fix & Regression Closeout `[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`
 - **Classification:** `PROPOSED`
 - **Objective:** Resolve open Day 82–84 minor accessibility item `FE-D84-02` (`<main id="main-content">` landmark on `/login`), execute full TypeScript, ESLint, Jest (`--no-cache`), Next.js production build, live/simulated Edge CDP browser QA (mobile `360x800`, tablet `768x1024`, desktop `1366x768`), verify host Ollama status and clean Git hygiene, and publish `Day85-88_Shreyash_Implementation_Report.md`.
 - **Target Files:**
@@ -132,5 +132,16 @@
   - `npx tsc --noEmit`: Exit `0` (`STATIC`)
   - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
   - `npm test -- --runInBand`: **`70/70` suites, `600/600` tests passed**, `0` snapshots (`160.872 s`, `MOCKED`)
-- **Commit / Push Verification:** Committed on `feature/shreyash/day85-88` (`feat(frontend): harden Day 87 RAG retrieval state`) and pushed to `origin/feature/shreyash/day85-88`.
+- **Commit / Push Verification:** `ecbd877` committed cleanly on `feature/shreyash/day85-88` (`feat(frontend): harden Day 87 RAG retrieval state`) and pushed to `origin/feature/shreyash/day85-88`.
 - **Blockers / Carry-Forward:** Proceeding to Day 88 integration regression, `/login` `<main>` landmark fix (`FE-D84-02`), Next.js production build, Edge CDP QA, and closeout report.
+
+### Day 88 Completion Record (`[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`)
+- **Completed Tasks:** Wrapped [`login/page.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/app/login/page.tsx) container and `<Suspense>` fallback in `<main id="main-content" tabIndex={-1}>` resolving minor Day 82–84 landmark defect `FE-D84-02`; added [`day88-integration-closeout-a11y.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day88-integration-closeout-a11y.test.tsx); executed full post-final-edit static/uncached Jest/Next.js build gate (`task-3672`); executed live + simulated Microsoft Edge CDP browser verification (`task-3690`) against live FastAPI `:8000` and built Next.js `:3000` with clean listener teardown; completed [`Day85-88_Shreyash_Implementation_Report.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/integration/Day85-88_Shreyash_Implementation_Report.md).
+- **Commands & Results (`STATIC` + `MOCKED` + `LIVE_BROWSER_LIVE_API` + `LIVE_BROWSER_SIMULATED_API`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
+  - `npm test -- --runInBand --no-cache`: **`71/71` suites, `602/602` tests passed**, `0` snapshots (`157.035 s`, `MOCKED`)
+  - `npm run build`: Exit `0` (`Next.js 16.4.6 Turbopack`, `19/19` static routes prerendered in `1106ms`, `STATIC`)
+  - Edge CDP Harness (`task-3690`, Exit `0`, `51s`): `LIVE_BROWSER_LIVE_API` verified `hasMainLandmark: true` on `/login` (`1366x768` & `360x800`), unauthenticated `/ai-foundation` redirect, `tenant-alpha` login & in-memory token lifecycle (`localStorage=0`, `sessionStorage=0`, `cookie=0`), live disabled LLM state, live provisional `404`, live RAG `503` disabled without fake `chunks:` count, logout + `tenant-beta` isolation, `0` direct `:11434` browser calls, `0` client spoof headers; `LIVE_BROWSER_SIMULATED_API` verified `Model Not Found`, `422` DTO `less_than_equal`, `Unsupported Capability` + `Embedding Only (Non-Generative)`, `Metadata Available` without any `Ready` pill, explicit RAG `Cancel Request` & cleared state, RAG provenance + `Untrusted Model Output` separation, `Live Inference Verified`, `0` horizontal overflow & `0` badge overflows across `360x800` / `768x1024` / `1366x768`, and `0` console/page errors; `POST_CHECK_PORTS:` empty.
+- **Documented Limitations:** `POST /api/v1/llm/generate-structured` & `POST /api/v1/llm/context` remain `@provisional` (`HTTP 404`), `LLM_ENABLED=False` & `KNOWLEDGE_RAG_ENABLED=False` defaults remain preserved, local Windows Ollama holds only `all-minilm:latest` (embedding-only), and Day 89–91 remain `ADVISORY ONLY` (unimplemented).
+- **Commit / Push Verification:** Committed on `feature/shreyash/day85-88` (`test(frontend): complete Day 88 regression and closeout`) and pushed to `origin/feature/shreyash/day85-88`.

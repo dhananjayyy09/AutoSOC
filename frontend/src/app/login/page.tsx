@@ -112,7 +112,11 @@ function LoginFormContent() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-background p-4">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="flex min-h-screen flex-col items-center justify-center bg-background p-4 focus:outline-none"
+    >
       <div className="mb-8 flex items-center gap-2 text-primary">
         <Activity className="h-10 w-10" aria-hidden="true" />
         <span className="text-3xl font-bold tracking-tight">AutoSOC</span>
@@ -268,14 +272,18 @@ function LoginFormContent() {
       <div className="mt-8">
         <HealthCheck />
       </div>
-    </div>
+    </main>
   )
 }
 
 export default function LoginPage() {
   return (
     <AuthProvider skipInitialCheck>
-      <React.Suspense fallback={<div className="min-h-screen bg-background" />}>
+      <React.Suspense
+        fallback={
+          <main id="main-content" tabIndex={-1} className="min-h-screen bg-background focus:outline-none" />
+        }
+      >
         <LoginFormContent />
       </React.Suspense>
     </AuthProvider>
