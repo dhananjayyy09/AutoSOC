@@ -47,7 +47,7 @@
 
 ---
 
-### Day 86 — Structured-Output Presentation `[IN_PROGRESS]`
+### Day 86 — Structured-Output Presentation `[COMPLETED]`
 - **Classification:** `PROPOSED`
 - **Objective:** Harden `LlmStructuredOutputPanel` and structured response normalization for explicit empty/loading/timeout/validation-error states, malformed/incomplete payloads, escaped untrusted text, and unambiguous visual separation between untrusted model output and verified evidence/request allowlists.
 - **Dependencies:** Backend Python contracts `LLMSecurityAnalysisOutput`, `StructuredGenerationResult`, `StructuredFieldIssue`; HTTP route `/api/v1/llm/generate-structured` remains `@provisional` (`404`).
@@ -64,7 +64,7 @@
 
 ---
 
-### Day 87 — RAG and Retrieval UI Hardening `[PLANNED]`
+### Day 87 — RAG and Retrieval UI Hardening `[IN_PROGRESS]`
 - **Classification:** `PROPOSED`
 - **Objective:** Harden `RagContextPanel` so disabled (`503`) / failed retrieval never mimics success or empty results, support explicit in-flight request cancellation, guarantee stale data purges cleanly across logout during an in-flight request, cancellation, and tenant switch, protect layout on long unbroken excerpts/hostile inputs, and display provenance strictly from API fields.
 - **Dependencies:** Mounted `POST /api/v1/knowledge/retrieve` (`RAGRetrievalResult`), fail-closed `require_tenant_scope=True` on backend (`40922f8`), server-derived JWT tenant session.
@@ -113,5 +113,14 @@
   - `npx tsc --noEmit`: Exit `0` (`STATIC`)
   - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
   - `npm test -- --runInBand`: **`68/68` suites, `592/592` tests passed**, `0` snapshots (`139.113 s`, `MOCKED`)
-- **Commit / Push Verification:** Committed cleanly on `feature/shreyash/day85-88` (`feat(frontend): improve Day 85 AI provider status`) and pushed via `git push -u origin feature/shreyash/day85-88`.
+- **Commit / Push Verification:** `ba08d5d` committed cleanly on `feature/shreyash/day85-88` (`feat(frontend): improve Day 85 AI provider status`) and pushed via `git push -u origin feature/shreyash/day85-88`.
 - **Blockers / Carry-Forward:** Proceeding to Day 86 structured-output presentation hardening.
+
+### Day 86 Completion Record (`[COMPLETED]`)
+- **Completed Tasks:** Added initial empty idle state (`EmptyState`), `hasForbiddenPayloadKeysDeep` + incomplete payload checks in `normalizeLlmSecurityAnalysisOutput` & `normalizeLlmStructuredGenerationResult`, `"Malformed Structured Output Response"` error mapping, visual/semantic separation between `Untrusted Model Output (Syntactic Advisory — Not Verified Evidence)` and `Model-Claimed Evidence Citations` (`In Request Allowlist` vs `Unattached Claim`), explicit incomplete rejection messaging when backend detail arrays are empty, and [`day86-structured-output-presentation.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day86-structured-output-presentation.test.tsx).
+- **Commands & Results (`STATIC` + `MOCKED`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
+  - `npm test -- --runInBand`: **`69/69` suites, `595/595` tests passed**, `0` snapshots (`141.222 s`, `MOCKED`)
+- **Commit / Push Verification:** Committed on `feature/shreyash/day85-88` (`feat(frontend): harden Day 86 structured output UI`) and pushed to `origin/feature/shreyash/day85-88`.
+- **Blockers / Carry-Forward:** Proceeding to Day 87 RAG and retrieval UI hardening.

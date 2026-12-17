@@ -9955,12 +9955,16 @@ export function normalizeLlmSecurityAnalysisOutput(raw: unknown): {
   errors: string[];
   unsafeDirectives: string[];
 } {
-  if (!isPlainJsonObject(raw)) {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) {
     return {
       output: null,
       missingFields: [],
       unexpectedFields: [],
-      errors: ["Parsed output must be a plain JSON object."],
+      errors: [
+        isPlainJsonObject(raw)
+          ? "Parsed output contains forbidden secret or raw-payload keys."
+          : "Parsed output must be a plain JSON object.",
+      ],
       unsafeDirectives: [],
     };
   }
@@ -10138,7 +10142,7 @@ export function normalizeLlmStructuredGenerationResult(
   raw: unknown,
   httpStatus = 200
 ): LlmStructuredGenerationResult {
-  if (!isPlainJsonObject(raw)) {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) {
     return {
       supported: true,
       httpStatus,
@@ -10149,7 +10153,11 @@ export function normalizeLlmStructuredGenerationResult(
       raw_json_preview: null,
       missing_fields: [],
       unexpected_fields: [],
-      validation_errors: ["Malformed non-object structured generation response."],
+      validation_errors: [
+        isPlainJsonObject(raw)
+          ? "Rejected structured generation response containing forbidden secret or raw-payload keys."
+          : "Malformed non-object structured generation response.",
+      ],
       unsafe_directives_detected: [],
       provider: null,
       model: null,
@@ -10269,6 +10277,17 @@ export function normalizeLlmStructuredGenerationResult(
     parsedValidOutput !== null &&
     unsafeDirectives.length === 0 &&
     combinedErrors.length === 0;
+
+  if (
+    !resolvedOk &&
+    combinedErrors.length === 0 &&
+    statusMissingFields.length === 0 &&
+    statusUnexpectedFields.length === 0 &&
+    !errorInfo &&
+    !rawStatus
+  ) {
+    combinedErrors.push("Structured output payload was incomplete or lacked valid status metadata.");
+  }
 
   let resolvedStatus: LlmStructuredOutputStatus = VALID_LLM_STRUCTURED_STATUSES.has(
     rawStatus as LlmStructuredOutputStatus

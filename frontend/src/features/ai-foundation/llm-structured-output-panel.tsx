@@ -15,6 +15,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { EmptyState } from "@/components/ui/empty-state"
 import { ErrorState } from "@/components/ui/error-state"
 import { LoadingState } from "@/components/ui/loading-state"
 import { useAuth } from "@/features/auth"
@@ -280,6 +281,7 @@ export function LlmStructuredOutputPanel({
         })
         return
       }
+      const isMalformed = err instanceof Error && /Malformed response/i.test(err.message)
       const classified = classifyApiFailure(
         err,
         "Unable to complete structured output request."
@@ -287,12 +289,15 @@ export function LlmStructuredOutputPanel({
       setState({
         ...emptyStructuredState(capturedScope),
         transportError: {
-          title:
-            classified.category === "timeout"
+          title: isMalformed
+            ? "Malformed Structured Output Response"
+            : classified.category === "timeout"
               ? "Structured Generation Timed Out"
               : "Structured Output Request Failed",
-          message: classified.userMessage,
-          httpStatus: classified.httpStatus ?? null,
+          message: isMalformed
+            ? "Backend returned a malformed or unrecognizable structured output payload."
+            : classified.userMessage,
+          httpStatus: isMalformed ? null : (classified.httpStatus ?? null),
           correlationId: classified.correlationId,
         },
       })
@@ -470,6 +475,17 @@ export function LlmStructuredOutputPanel({
             </Button>
           </div>
         </form>
+
+        {!scoped.isLoading &&
+          !scoped.transportError &&
+          !scoped.result &&
+          !scoped.validationError && (
+            <EmptyState
+              title="No structured output validated in this session"
+              description="Submit a bounded analysis prompt to inspect schema validation and untrusted advisory output."
+              className="h-auto min-h-[120px] p-4 sm:p-5"
+            />
+          )}
 
         {scoped.validationError && (
           <div
@@ -658,93 +674,139 @@ export function LlmStructuredOutputPanel({
                     ))}
                   </ul>
                 ) : (
-                  scoped.result.validation_errors.length > 0 && (
+                  scoped.result.validation_errors.length > 0 ? (
                     <ul className="ml-4 list-disc space-y-0.5 text-[11px]">
                       {scoped.result.validation_errors.map((errMsg, idx) => (
                         <li key={`val-err-${idx}`}>{errMsg}</li>
                       ))}
                     </ul>
+                  ) : (
+                    scoped.result.missing_fields.length === 0 &&
+                    scoped.result.unexpected_fields.length === 0 &&
+                    !scoped.result.error && (
+                      <p className="text-[11px]">
+                        Backend rejected or returned an incomplete structured-output response without details.
+                      </p>
+                    )
                   )
                 )}
               </div>
             )}
 
             {scoped.result.parsed_output && (
-              <div className="space-y-2.5 rounded border border-border/70 bg-background/60 p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="secondary" className="font-mono text-[11px]">
-                    assessment: {scoped.result.parsed_output.assessment}
-                  </Badge>
-                  <Badge variant="outline" className="font-mono text-[11px]">
-                    insufficient_evidence: {String(scoped.result.parsed_output.insufficient_evidence)}
-                  </Badge>
-                  {scoped.result.parsed_output.confidence !== null && (
-                    <Badge variant="outline" className="font-mono text-[11px]">
-                      confidence: {Math.round(scoped.result.parsed_output.confidence * 100)}%
-                    </Badge>
-                  )}
-                </div>
-
-                <div>
-                  <p className="text-[11px] font-medium text-muted-foreground">
-                    Advisory Summary (Plain Text)
-                  </p>
-                  <p className="mt-1 whitespace-pre-wrap break-words text-xs text-foreground">
-                    {scoped.result.parsed_output.summary}
-                  </p>
-                </div>
-
-                {scoped.result.parsed_output.uncertainty_reason && (
-                  <div>
-                    <p className="text-[11px] font-medium text-amber-300">Uncertainty Reason</p>
-                    <p className="mt-0.5 break-words text-xs text-foreground">
-                      {scoped.result.parsed_output.uncertainty_reason}
-                    </p>
+              <div className="space-y-3">
+                <div
+                  role="region"
+                  aria-label="Untrusted model generated output"
+                  className="space-y-2.5 rounded border border-border/70 bg-background/60 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-1.5">
+                    <span className="text-[11px] font-semibold text-amber-300">
+                      {scoped.result.semantically_verified
+                        ? "Semantically Checked Advisory Claim — Confirm Against Authoritative Telemetry"
+                        : "Untrusted Model Output (Syntactic Advisory — Not Verified Evidence)"}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary" className="font-mono text-[11px]">
+                        assessment: {scoped.result.parsed_output.assessment}
+                      </Badge>
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        insufficient_evidence: {String(scoped.result.parsed_output.insufficient_evidence)}
+                      </Badge>
+                      {scoped.result.parsed_output.confidence !== null && (
+                        <Badge variant="outline" className="font-mono text-[11px]">
+                          confidence: {Math.round(scoped.result.parsed_output.confidence * 100)}%
+                        </Badge>
+                      )}
+                    </div>
                   </div>
-                )}
 
-                {scoped.result.parsed_output.recommended_next_step && (
                   <div>
                     <p className="text-[11px] font-medium text-muted-foreground">
-                      Read-Only Analyst Note (Non-Executable)
+                      Advisory Summary (Plain Text)
                     </p>
-                    <p className="mt-0.5 break-words text-xs text-foreground">
-                      {scoped.result.parsed_output.recommended_next_step}
+                    <p className="mt-1 whitespace-pre-wrap break-words text-xs text-foreground">
+                      {scoped.result.parsed_output.summary}
                     </p>
                   </div>
-                )}
 
-                <div className="flex flex-wrap items-center gap-1.5 border-t pt-2">
-                  <span className="text-[11px] text-muted-foreground">Cited Evidence Refs:</span>
-                  {scoped.result.parsed_output.evidence_refs.length > 0 ? (
-                    scoped.result.parsed_output.evidence_refs.map((refId) => (
-                      <Badge
-                        key={refId}
-                        variant="outline"
-                        className="max-w-full whitespace-normal break-all font-mono text-[10px]"
-                      >
-                        {refId}
-                      </Badge>
-                    ))
-                  ) : (
-                    <span className="text-[11px] text-muted-foreground">None</span>
+                  {scoped.result.parsed_output.uncertainty_reason && (
+                    <div>
+                      <p className="text-[11px] font-medium text-amber-300">Uncertainty Reason</p>
+                      <p className="mt-0.5 break-words text-xs text-foreground">
+                        {scoped.result.parsed_output.uncertainty_reason}
+                      </p>
+                    </div>
+                  )}
+
+                  {scoped.result.parsed_output.recommended_next_step && (
+                    <div>
+                      <p className="text-[11px] font-medium text-muted-foreground">
+                        Read-Only Analyst Note (Non-Executable)
+                      </p>
+                      <p className="mt-0.5 break-words text-xs text-foreground">
+                        {scoped.result.parsed_output.recommended_next_step}
+                      </p>
+                    </div>
                   )}
                 </div>
 
-                {scoped.result.parsed_output.mitre_references.length > 0 && (
+                <div
+                  role="region"
+                  aria-label="Model-claimed evidence citations"
+                  className="space-y-2 rounded border border-dashed border-border/70 bg-muted/10 p-3"
+                >
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    Model-Claimed Evidence Citations (Requires Independent Verification)
+                  </p>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-muted-foreground">MITRE ATT&CK Refs:</span>
-                    {scoped.result.parsed_output.mitre_references.map((m) => (
-                      <Badge
-                        key={m.technique_id}
-                        variant="secondary"
-                        className="max-w-full whitespace-normal break-words text-left font-mono text-[10px]"
-                      >
-                        {m.technique_id} — {m.technique_name}
-                      </Badge>
-                    ))}
+                    <span className="text-[11px] text-muted-foreground">Cited Evidence Refs:</span>
+                    {scoped.result.parsed_output.evidence_refs.length > 0 ? (
+                      scoped.result.parsed_output.evidence_refs.map((refId) => {
+                        const inAllowlist = (attachedEvidenceRefs ?? []).includes(refId)
+                        return (
+                          <span key={refId} className="inline-flex max-w-full flex-wrap items-center gap-1">
+                            <Badge
+                              variant="outline"
+                              className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+                            >
+                              {refId}
+                            </Badge>
+                            <Badge
+                              variant="outline"
+                              className={
+                                inAllowlist
+                                  ? "border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px]"
+                                  : "border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                              }
+                            >
+                              {inAllowlist ? "In Request Allowlist" : "Unattached Claim"}
+                            </Badge>
+                          </span>
+                        )
+                      })
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">None</span>
+                    )}
                   </div>
-                )}
+
+                  {scoped.result.parsed_output.mitre_references.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-muted-foreground">
+                        Model-Claimed MITRE ATT&CK Refs (Verify Against Authoritative KB):
+                      </span>
+                      {scoped.result.parsed_output.mitre_references.map((m) => (
+                        <Badge
+                          key={m.technique_id}
+                          variant="secondary"
+                          className="max-w-full whitespace-normal break-words text-left font-mono text-[10px]"
+                        >
+                          {m.technique_id} — {m.technique_name}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

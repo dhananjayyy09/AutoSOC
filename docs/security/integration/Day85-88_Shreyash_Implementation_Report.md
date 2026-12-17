@@ -25,7 +25,18 @@
   - [`frontend/src/lib/api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts): Updated `resolveLlmProviderDisplayState`, enforced deep forbidden-key checks via `hasForbiddenPayloadKeysDeep` + non-boolean field rejection in `normalizeLlmProviderStatusSnapshot`, enforced `inference_verified && available` invariant (`schemas.py`), and added extended secret scrubbing (`ghp_`, `AKIA`, JWT, PEM) in `redactSensitiveText`.
   - [`frontend/src/features/ai-foundation/llm-foundation-status-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-foundation-status-panel.tsx): Prevented metadata-only checks (`inference_verified !== true`) from ever rendering `Ready` or a green `online` status indicator (`Metadata Available` + `Inference Unverified` warning indicator instead), added `Unsupported Capability` primary taxonomy, and rendered an explicit API-driven `Model Role` cell (`Completion-Capable Model` vs `Embedding Only (Non-Generative)` vs `Not reported`).
   - Updated [`day82-ai-dashboard-runtime-status.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day82-ai-dashboard-runtime-status.test.tsx) and created [`day85-provider-status-readiness.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day85-provider-status-readiness.test.tsx).
-- **Exact Day 85 Verification (`task-3487`):**
+- **Exact Day 85 Verification (`task-3487`) & Commit:**
   - `npx tsc --noEmit`: Exit `0` (`STATIC`)
   - `npm run lint`: Exit `0` (`STATIC`)
   - `npm test -- --runInBand`: **`68/68` suites, `592/592` tests passed** (`139.113 s`, `MOCKED`)
+  - **Commit:** `ba08d5d` (`feat(frontend): improve Day 85 AI provider status`) -> pushed to `origin/feature/shreyash/day85-88`
+
+### Day 86 — Structured-Output Presentation (`COMPLETED`)
+- **Changes Implemented:**
+  - [`frontend/src/lib/api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts): Added `hasForbiddenPayloadKeysDeep` rejection in `normalizeLlmSecurityAnalysisOutput` and `normalizeLlmStructuredGenerationResult`, plus explicit incomplete-payload rejection message when unrecognized empty/partial objects lack errors.
+  - [`frontend/src/features/ai-foundation/llm-structured-output-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-structured-output-panel.tsx): Added initial `EmptyState`, mapped thrown `"Malformed response"` to `"Malformed Structured Output Response"`, separated `Untrusted Model Output (Syntactic Advisory — Not Verified Evidence)` (`role="region"`) from `Model-Claimed Evidence Citations` (`In Request Allowlist` vs `Unattached Claim`), kept HTML escaped and zero autonomous buttons.
+  - [`frontend/src/__tests__/day86-structured-output-presentation.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day86-structured-output-presentation.test.tsx): Focused empty/loading/timeout/malformed/incomplete/separation/escaping/keyboard tests.
+- **Exact Day 86 Verification (`task-3513`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`STATIC`)
+  - `npm test -- --runInBand`: **`69/69` suites, `595/595` tests passed** (`141.222 s`, `MOCKED`)
