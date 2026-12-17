@@ -2058,6 +2058,7 @@ export const retryNormalizedEventEnrichment = async (
  */
 export function redactSensitiveText(value: string): string {
   return value
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, "[REDACTED PRIVATE KEY]")
     .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
     .replace(/(authorization)\s*:\s*Bearer\s*\[REDACTED\]/gi, "$1=[REDACTED]")
     .replace(
@@ -2072,6 +2073,10 @@ export function redactSensitiveText(value: string): string {
       /((?:https?|postgresql(?:\+\w+)?|postgres|mysql(?:\+\w+)?|redis|rediss|amqps?|mongodb(?:\+\w+)?):\/\/)[^/\s@]+:[^/\s@]+@/gi,
       "$1[REDACTED]@"
     )
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g, "[REDACTED]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED]")
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]")
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]");
 }
 
@@ -8102,6 +8107,9 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
   }
 
   const results: RagRetrievedChunkRecord[] = [];
+  if (raw.results !== undefined && !Array.isArray(raw.results)) {
+    return null;
+  }
   if (Array.isArray(raw.results)) {
     for (const item of raw.results.slice(0, 50)) {
       const normalized = normalizeRagRetrievedChunk(item);
@@ -9617,16 +9625,28 @@ export function normalizeLlmProviderStatusSnapshot(
   raw: unknown,
   httpStatus = 200
 ): LlmProviderStatusSnapshot {
-  if (!isPlainJsonObject(raw)) {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) {
     throw new Error("Malformed response from LLM provider status endpoint");
   }
+  const hasInvalidBooleanType =
+    ("enabled" in raw && raw.enabled !== undefined && typeof raw.enabled !== "boolean") ||
+    ("configured" in raw &&
+      raw.configured !== undefined &&
+      typeof raw.configured !== "boolean") ||
+    ("available" in raw &&
+      raw.available !== undefined &&
+      typeof raw.available !== "boolean") ||
+    ("inference_verified" in raw &&
+      raw.inference_verified !== undefined &&
+      raw.inference_verified !== null &&
+      typeof raw.inference_verified !== "boolean");
   const hasRecognizableField =
     typeof raw.enabled === "boolean" ||
     typeof raw.configured === "boolean" ||
     typeof raw.status === "string" ||
     typeof raw.provider === "string" ||
     typeof raw.provider_name === "string";
-  if (!hasRecognizableField) {
+  if (!hasRecognizableField || hasInvalidBooleanType) {
     throw new Error("Malformed response from LLM provider status endpoint");
   }
 
@@ -9662,6 +9682,11 @@ export function normalizeLlmProviderStatusSnapshot(
   const finalStatus: AiProviderOperationalState =
     resolvedStatus === "ready" && !available ? "unavailable" : resolvedStatus;
 
+  const inferenceVerified =
+    typeof raw.inference_verified === "boolean"
+      ? raw.inference_verified && available
+      : null;
+
   const errorInfo = normalizeLlmErrorInfo(raw.error);
   const fallbackMessage =
     !errorInfo && typeof raw.message === "string"
@@ -9681,8 +9706,7 @@ export function normalizeLlmProviderStatusSnapshot(
       typeof raw.provider_available === "boolean" ? raw.provider_available : null,
     model_available: typeof raw.model_available === "boolean" ? raw.model_available : null,
     model_supports_completion: modelSupportsCompletion,
-    inference_verified:
-      typeof raw.inference_verified === "boolean" ? raw.inference_verified : null,
+    inference_verified: inferenceVerified,
     runtime_context_tokens: asOptionalStrictPositiveInt(raw.runtime_context_tokens, 2_097_152),
     declared_context_tokens: asOptionalStrictPositiveInt(
       raw.declared_context_tokens,
@@ -9710,24 +9734,53 @@ export function normalizeLlmProviderStatusSnapshot(
 }
 
 /**
- * Resolves the UI display status key so `model_not_found` is visually and
- * semantically distinct from generic `error`, `unavailable`, `disabled`, and `ready`.
+ * Resolves the canonical 8-state UI readiness taxonomy without labeling
+ * metadata-only checks as Ready/Live Inference Verified.
  */
 export function resolveLlmProviderDisplayState(
   snapshot: Pick<
     LlmProviderStatusSnapshot,
-    "enabled" | "configured" | "status" | "provider_available" | "model_available" | "error"
+    | "enabled"
+    | "configured"
+    | "status"
+    | "provider_available"
+    | "model_available"
+    | "model_supports_completion"
+    | "inference_verified"
+    | "model_metadata"
+    | "error"
   >
 ): LlmProviderDisplayState {
   if (!snapshot.enabled || snapshot.status === "disabled") return "disabled";
   if (!snapshot.configured || snapshot.status === "unconfigured") return "unconfigured";
-  if (snapshot.status === "ready") return "ready";
-  if (snapshot.status === "unavailable") return "unavailable";
   if (
     snapshot.error?.category === "model_not_found" ||
     (snapshot.provider_available === true && snapshot.model_available === false)
   ) {
     return "model_not_found";
+  }
+  if (
+    snapshot.error?.category === "unsupported_capability" ||
+    snapshot.model_metadata?.is_embedding_only === true ||
+    snapshot.model_supports_completion === false
+  ) {
+    return "unsupported_capability";
+  }
+  if (snapshot.status === "unavailable") return "unavailable";
+  if (snapshot.status === "error") return "error";
+  if (snapshot.status === "ready") {
+    if (snapshot.inference_verified === true) {
+      return "live_inference_verified";
+    }
+    const hasMetadataOrReachability =
+      snapshot.inference_verified === false ||
+      snapshot.model_metadata !== null ||
+      snapshot.provider_available !== null ||
+      snapshot.model_available !== null;
+    if (hasMetadataOrReachability) {
+      return "metadata_available";
+    }
+    return "ready";
   }
   return "error";
 }
@@ -9905,12 +9958,16 @@ export function normalizeLlmSecurityAnalysisOutput(raw: unknown): {
   errors: string[];
   unsafeDirectives: string[];
 } {
-  if (!isPlainJsonObject(raw)) {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) {
     return {
       output: null,
       missingFields: [],
       unexpectedFields: [],
-      errors: ["Parsed output must be a plain JSON object."],
+      errors: [
+        isPlainJsonObject(raw)
+          ? "Parsed output contains forbidden secret or raw-payload keys."
+          : "Parsed output must be a plain JSON object.",
+      ],
       unsafeDirectives: [],
     };
   }
@@ -10088,7 +10145,7 @@ export function normalizeLlmStructuredGenerationResult(
   raw: unknown,
   httpStatus = 200
 ): LlmStructuredGenerationResult {
-  if (!isPlainJsonObject(raw)) {
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) {
     return {
       supported: true,
       httpStatus,
@@ -10099,7 +10156,11 @@ export function normalizeLlmStructuredGenerationResult(
       raw_json_preview: null,
       missing_fields: [],
       unexpected_fields: [],
-      validation_errors: ["Malformed non-object structured generation response."],
+      validation_errors: [
+        isPlainJsonObject(raw)
+          ? "Rejected structured generation response containing forbidden secret or raw-payload keys."
+          : "Malformed non-object structured generation response.",
+      ],
       unsafe_directives_detected: [],
       provider: null,
       model: null,
@@ -10219,6 +10280,17 @@ export function normalizeLlmStructuredGenerationResult(
     parsedValidOutput !== null &&
     unsafeDirectives.length === 0 &&
     combinedErrors.length === 0;
+
+  if (
+    !resolvedOk &&
+    combinedErrors.length === 0 &&
+    statusMissingFields.length === 0 &&
+    statusUnexpectedFields.length === 0 &&
+    !errorInfo &&
+    !rawStatus
+  ) {
+    combinedErrors.push("Structured output payload was incomplete or lacked valid status metadata.");
+  }
 
   let resolvedStatus: LlmStructuredOutputStatus = VALID_LLM_STRUCTURED_STATUSES.has(
     rawStatus as LlmStructuredOutputStatus

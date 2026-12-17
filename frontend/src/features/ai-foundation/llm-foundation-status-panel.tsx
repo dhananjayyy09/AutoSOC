@@ -51,6 +51,22 @@ interface StateMeta {
 }
 
 const LLM_STATE_META: Record<LlmProviderDisplayState, StateMeta> = {
+  live_inference_verified: {
+    label: "Live Inference Verified",
+    indicator: "online",
+    badgeClass: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+    description:
+      "Backend confirmed provider connectivity and executed a bounded live inference probe successfully. Does not authorize automated incident actions.",
+    Icon: CheckCircle2,
+  },
+  metadata_available: {
+    label: "Metadata Available",
+    indicator: "warning",
+    badgeClass: "border-sky-500/40 bg-sky-500/10 text-sky-300",
+    description:
+      "Provider reachability or model metadata was returned, but live inference is unverified. Do not treat metadata presence alone as live completion readiness.",
+    Icon: Info,
+  },
   ready: {
     label: "Ready",
     indicator: "online",
@@ -88,6 +104,14 @@ const LLM_STATE_META: Record<LlmProviderDisplayState, StateMeta> = {
     description:
       "Provider host responded, but the configured model is not available on the runtime.",
     Icon: SearchX,
+  },
+  unsupported_capability: {
+    label: "Unsupported Capability",
+    indicator: "warning",
+    badgeClass: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+    description:
+      "Configured model or provider lacks required completion capability (for example, an embedding-only model cannot perform generative chat completion).",
+    Icon: AlertTriangle,
   },
   error: {
     label: "Error",
@@ -418,18 +442,28 @@ export function LlmFoundationStatusPanel({
                 <Badge variant="secondary" className="max-w-full font-mono text-[11px]">
                   {snapshot.enabled ? "LLM Enabled" : "LLM Disabled"}
                 </Badge>
-                {displayState === "ready" && (
+                {displayState === "live_inference_verified" && (
                   <Badge
                     variant="outline"
-                    className={
-                      snapshot.inference_verified === true
-                        ? "max-w-full border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[11px]"
-                        : "max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
-                    }
+                    className="max-w-full border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[11px]"
                   >
-                    {snapshot.inference_verified === true
-                      ? "Live Inference Verified"
-                      : "Metadata Ready · Inference Unverified"}
+                    Ready
+                  </Badge>
+                )}
+                {displayState === "metadata_available" && (
+                  <Badge
+                    variant="outline"
+                    className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                  >
+                    Inference Unverified
+                  </Badge>
+                )}
+                {displayState === "unsupported_capability" && snapshot.status === "error" && (
+                  <Badge
+                    variant="outline"
+                    className="max-w-full border-red-500/40 bg-red-500/10 text-red-300 text-[11px]"
+                  >
+                    Error
                   </Badge>
                 )}
                 {isEmbeddingOnlyOrNoCompletion && (
@@ -447,14 +481,14 @@ export function LlmFoundationStatusPanel({
 
             <p className="text-muted-foreground">{meta.description}</p>
 
-            {displayState === "ready" && snapshot.inference_verified !== true && (
+            {displayState === "metadata_available" && (
               <div
                 role="note"
                 className="flex items-start gap-2 rounded border border-amber-500/30 bg-amber-500/5 px-2.5 py-2 text-[11px] text-amber-200"
               >
                 <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
                 <span>
-                  Provider reachability and model presence succeeded, but live generation inference has not been verified (<code className="font-mono">inference_verified={String(snapshot.inference_verified ?? false)}</code>).
+                  Metadata is available, not verified live inference (<code className="font-mono">inference_verified={String(snapshot.inference_verified ?? false)}</code>). Provider is not labeled Ready until inference succeeds.
                 </span>
               </div>
             )}
@@ -567,7 +601,21 @@ export function LlmFoundationStatusPanel({
                     "—"}
                 </dd>
               </div>
-              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5 sm:col-span-2">
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
+                <dt className="text-[11px] text-muted-foreground">Model Role</dt>
+                <dd className="font-mono">
+                  {snapshot.model_metadata?.is_embedding_only === true ? (
+                    <span className="text-amber-300">Embedding Only (Non-Generative)</span>
+                  ) : snapshot.model_supports_completion === true ? (
+                    <span className="text-emerald-300">Completion-Capable Model</span>
+                  ) : snapshot.model_supports_completion === false ? (
+                    <span className="text-amber-300">Non-Completion Model</span>
+                  ) : (
+                    <span className="text-muted-foreground">Not reported</span>
+                  )}
+                </dd>
+              </div>
+              <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5">
                 <dt className="text-[11px] text-muted-foreground">Last Health Check</dt>
                 <dd className="font-mono text-foreground break-all">
                   {snapshot.checked_at || "Not reported"}
