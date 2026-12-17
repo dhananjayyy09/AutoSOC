@@ -217,9 +217,39 @@ class OllamaLLMProvider:
     def max_response_bytes(self) -> int:
         return self._max_response_bytes
 
+    def _capabilities_for_model(
+        self,
+        model_name: Optional[str] = None,
+        *,
+        meta: Optional[LLMModelMetadata] = None,
+    ) -> LLMProviderCapabilities:
+        target_model = (model_name or self._model).strip()
+        effective_meta = meta if meta is not None else self._metadata_cache.get(target_model.lower())
+        declared_ctx = effective_meta.context_length if effective_meta is not None else None
+        max_ctx = (
+            min(declared_ctx, self._num_ctx)
+            if declared_ctx is not None and self._num_ctx is not None
+            else (self._num_ctx or declared_ctx)
+        )
+        embedding_only = _is_known_embedding_only_model(target_model) or (
+            effective_meta is not None
+            and (effective_meta.is_embedding_only or effective_meta.supports_completion is False)
+        )
+        if embedding_only:
+            return LLMProviderCapabilities(
+                supports_chat=False,
+                supports_json_mode=False,
+                supports_structured_output=False,
+                supports_streaming=False,
+                supports_system_messages=False,
+                supported_response_formats=[],
+                max_context_tokens=max_ctx,
+            )
+        return self._capabilities.model_copy(update={"max_context_tokens": max_ctx})
+
     @property
     def capabilities(self) -> LLMProviderCapabilities:
-        return self._capabilities
+        return self._capabilities_for_model(self._model)
 
     def is_configured(self) -> bool:
         return bool(self._base_url and self._model)
@@ -372,7 +402,7 @@ class OllamaLLMProvider:
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
-                capabilities=self._capabilities,
+                capabilities=self.capabilities,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.UNCONFIGURED,
                     message=f"Ollama provider missing {', '.join(missing)}",
@@ -553,7 +583,7 @@ class OllamaLLMProvider:
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
-                capabilities=self._capabilities,
+                capabilities=self.capabilities,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.MALFORMED_RESPONSE,
                     message="Ollama /api/tags returned malformed JSON payload",
@@ -577,7 +607,7 @@ class OllamaLLMProvider:
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
-                capabilities=self._capabilities,
+                capabilities=self.capabilities,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.MODEL_NOT_FOUND,
                     message=scrub_llm_error_message(
@@ -589,9 +619,14 @@ class OllamaLLMProvider:
             )
 
         model_meta: Optional[LLMModelMetadata] = None
-        declared_ctx: Optional[int] = None
-        model_supports_completion: Optional[bool] = None
-        effective_caps = self._capabilities
+        cached_meta = self._metadata_cache.get(self._model.lower())
+        declared_ctx: Optional[int] = cached_meta.context_length if cached_meta is not None else None
+        model_supports_completion: Optional[bool] = (
+            False
+            if _is_known_embedding_only_model(self._model)
+            else (cached_meta.supports_completion if cached_meta is not None else None)
+        )
+        effective_caps = self._capabilities_for_model(self._model, meta=cached_meta)
 
         if probe_metadata:
             model_meta, meta_err = await self.inspect_model_metadata(
@@ -613,6 +648,7 @@ class OllamaLLMProvider:
                     available=False,
                     provider_available=True,
                     model_available=False if meta_err.category == LLMErrorCategoryEnum.MODEL_NOT_FOUND else True,
+                    model_supports_completion=model_supports_completion,
                     inference_verified=False,
                     runtime_context_tokens=self._num_ctx,
                     timeout_seconds=effective_timeout,
@@ -625,14 +661,7 @@ class OllamaLLMProvider:
             if model_meta is not None:
                 declared_ctx = model_meta.context_length
                 model_supports_completion = model_meta.supports_completion
-                max_ctx = (
-                    min(declared_ctx, self._num_ctx)
-                    if declared_ctx is not None and self._num_ctx is not None
-                    else (self._num_ctx or declared_ctx)
-                )
-                effective_caps = self._capabilities.model_copy(
-                    update={"max_context_tokens": max_ctx}
-                )
+                effective_caps = self._capabilities_for_model(self._model, meta=model_meta)
                 if model_meta.is_embedding_only or model_meta.supports_completion is False:
                     return LLMProviderStatusResponse(
                         enabled=True,
@@ -662,6 +691,38 @@ class OllamaLLMProvider:
                         ),
                         checked_at=now,
                     )
+        elif _is_known_embedding_only_model(self._model) or (
+            cached_meta is not None
+            and (cached_meta.is_embedding_only or cached_meta.supports_completion is False)
+        ):
+            return LLMProviderStatusResponse(
+                enabled=True,
+                configured=True,
+                provider=self.provider_id,
+                model=self._model,
+                base_url=self._base_url,
+                status=LLMProviderStatusEnum.ERROR,
+                available=False,
+                provider_available=True,
+                model_available=True,
+                model_supports_completion=False,
+                inference_verified=False,
+                runtime_context_tokens=self._num_ctx,
+                declared_context_tokens=declared_ctx,
+                model_metadata=None,
+                timeout_seconds=effective_timeout,
+                max_tokens=self._max_tokens,
+                temperature=self._temperature,
+                capabilities=effective_caps,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                    message=scrub_llm_error_message(
+                        f"Configured model '{self._model}' supports embeddings only and not chat completion"
+                    ),
+                    retryable=False,
+                ),
+                checked_at=now,
+            )
 
         inference_verified = False
         if probe_inference:
@@ -679,6 +740,17 @@ class OllamaLLMProvider:
                     if inf_err.category in (LLMErrorCategoryEnum.TIMEOUT, LLMErrorCategoryEnum.UNAVAILABLE)
                     else LLMProviderStatusEnum.ERROR
                 )
+                if inf_err.category == LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY:
+                    model_supports_completion = False
+                    effective_caps = effective_caps.model_copy(
+                        update={
+                            "supports_chat": False,
+                            "supports_json_mode": False,
+                            "supports_structured_output": False,
+                            "supports_system_messages": False,
+                            "supported_response_formats": [],
+                        }
+                    )
                 return LLMProviderStatusResponse(
                     enabled=True,
                     configured=True,
@@ -1077,6 +1149,8 @@ class DeterministicFixtureLLMProvider:
         temperature: float = 0.0,
         max_response_bytes: int = _DEFAULT_MAX_RESPONSE_BYTES,
         supports_structured_output: bool = True,
+        supports_chat: bool = True,
+        supports_json_mode: bool = True,
     ) -> None:
         self._model = model.strip()
         self._ready = ready
@@ -1086,13 +1160,23 @@ class DeterministicFixtureLLMProvider:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._max_response_bytes = max(1024, min(4_194_304, int(max_response_bytes)))
+        self._supports_chat = bool(supports_chat) and not _is_known_embedding_only_model(self._model)
+        effective_json = bool(supports_json_mode) and self._supports_chat
+        effective_structured = bool(supports_structured_output) and effective_json
+        formats: List[str] = []
+        if self._supports_chat:
+            formats.append("text")
+            if effective_json:
+                formats.append("json")
+            if effective_structured:
+                formats.append("json_schema")
         self._capabilities = LLMProviderCapabilities(
-            supports_chat=True,
-            supports_json_mode=True,
-            supports_structured_output=supports_structured_output,
+            supports_chat=self._supports_chat,
+            supports_json_mode=effective_json,
+            supports_structured_output=effective_structured,
             supports_streaming=False,
-            supports_system_messages=True,
-            supported_response_formats=["text", "json", "json_schema"] if supports_structured_output else ["text", "json"],
+            supports_system_messages=self._supports_chat,
+            supported_response_formats=formats,
             max_context_tokens=4096,
         )
         self.calls: List[LLMGenerationRequest] = []
@@ -1126,15 +1210,18 @@ class DeterministicFixtureLLMProvider:
                 message="Fixture LLM provider model is empty",
                 retryable=False,
             )
+        embedding_only = _is_known_embedding_only_model(target_model) or (
+            target_model.lower() == self._model.lower() and not self._supports_chat
+        )
         return (
             LLMModelMetadata(
                 model_name=target_model,
                 family="fixture",
                 format="synthetic",
                 context_length=4096,
-                capabilities=["completion"],
-                supports_completion=True,
-                is_embedding_only=False,
+                capabilities=["embedding"] if embedding_only else ["completion"],
+                supports_completion=not embedding_only,
+                is_embedding_only=embedding_only,
             ),
             None,
         )
@@ -1181,7 +1268,7 @@ class DeterministicFixtureLLMProvider:
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
                 temperature=self._temperature,
-                capabilities=self._capabilities,
+                capabilities=self.capabilities,
                 error=LLMErrorInfo(
                     category=LLMErrorCategoryEnum.UNCONFIGURED,
                     message="Fixture LLM provider model is empty",
@@ -1205,6 +1292,9 @@ class DeterministicFixtureLLMProvider:
                 available=False,
                 provider_available=cat not in (LLMErrorCategoryEnum.UNAVAILABLE, LLMErrorCategoryEnum.TIMEOUT),
                 model_available=cat != LLMErrorCategoryEnum.MODEL_NOT_FOUND,
+                model_supports_completion=(
+                    False if cat == LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY else None
+                ),
                 inference_verified=False,
                 timeout_seconds=effective_timeout,
                 max_tokens=self._max_tokens,
@@ -1217,6 +1307,36 @@ class DeterministicFixtureLLMProvider:
                 ),
             )
         model_meta: Optional[LLMModelMetadata] = None
+        if not self._supports_chat or _is_known_embedding_only_model(self._model):
+            if probe_metadata:
+                model_meta, _ = await self.inspect_model_metadata(model=self._model)
+            return LLMProviderStatusResponse(
+                enabled=True,
+                configured=True,
+                provider=self.provider_id,
+                model=self._model,
+                base_url=None,
+                status=LLMProviderStatusEnum.ERROR,
+                available=False,
+                provider_available=True,
+                model_available=True,
+                model_supports_completion=False,
+                inference_verified=False,
+                runtime_context_tokens=4096,
+                declared_context_tokens=4096 if model_meta is not None else None,
+                model_metadata=model_meta,
+                timeout_seconds=effective_timeout,
+                max_tokens=self._max_tokens,
+                temperature=self._temperature,
+                capabilities=self._capabilities,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                    message=scrub_llm_error_message(
+                        f"Configured model '{self._model}' supports embeddings only and not chat completion"
+                    ),
+                    retryable=False,
+                ),
+            )
         if probe_metadata:
             model_meta, _ = await self.inspect_model_metadata(model=self._model)
         inference_verified = False
@@ -1302,6 +1422,36 @@ class DeterministicFixtureLLMProvider:
                     category=cat,
                     message=f"Fixture LLM simulated failure ({cat.value})",
                     retryable=cat in (LLMErrorCategoryEnum.UNAVAILABLE, LLMErrorCategoryEnum.TIMEOUT),
+                ),
+            )
+        target_model = (request.model or self._model).strip()
+        if (
+            not self._supports_chat
+            or _is_known_embedding_only_model(target_model)
+        ):
+            return LLMGenerationResponse(
+                provider=self.provider_id,
+                model=target_model,
+                ok=False,
+                structured_output_requested=structured_requested,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                    message=scrub_llm_error_message(
+                        f"Model '{target_model}' does not support chat completion"
+                    ),
+                    retryable=False,
+                ),
+            )
+        if not isinstance(self._fixed_response, str) or not self._fixed_response.strip():
+            return LLMGenerationResponse(
+                provider=self.provider_id,
+                model=target_model,
+                ok=False,
+                structured_output_requested=structured_requested,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.MALFORMED_RESPONSE,
+                    message="Fixture provider response missing non-empty content",
+                    retryable=False,
                 ),
             )
         effective_max_bytes = (
