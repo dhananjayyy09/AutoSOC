@@ -19,8 +19,8 @@
 |---|---|---|---|---|
 | **Day 85** | Provider Contract & Readiness Hardening *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `COMPLETED` | Committed & pushed on `feature/dj/day85-88` |
 | **Day 86** | Structured-Output Contract Hardening *(Batch 1)* | `PROPOSED` | `COMPLETED` | Committed & pushed on `feature/dj/day85-88` |
-| **Day 87** | RAG Boundary & Retrieval Integration Hardening *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `IN PROGRESS` | Committed & pushed on `feature/dj/day85-88` |
-| **Day 88** | Integrated Backend Verification, Infra Audit & Closeout *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `NOT STARTED` | Committed & pushed on `feature/dj/day85-88` |
+| **Day 87** | RAG Boundary & Retrieval Integration Hardening *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `COMPLETED` | Committed & pushed on `feature/dj/day85-88` |
+| **Day 88** | Integrated Backend Verification, Infra Audit & Closeout *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `IN PROGRESS` | Committed & pushed on `feature/dj/day85-88` |
 | **Day 89** | Prompt/Schema Calibration & Generative Model Readiness Gate *(Batch 2)* | `PROPOSED` (`ADVISORY ONLY`) | `DEFERRED` *(Advisory)* | Not implemented |
 | **Day 90** | Provisional Endpoint Authorization & Cross-Layer Contract Readiness *(Batch 2)* | `PROPOSED` (`ADVISORY ONLY`) | `DEFERRED` *(Advisory)* | Not implemented |
 | **Day 91** | Week 13 Central Integration Prep & Phase 4 Closeout Audit *(Batch 2)* | `PROPOSED` (`ADVISORY ONLY`) | `DEFERRED` *(Advisory)* | Not implemented |
@@ -183,5 +183,5 @@
 
 - **Day 85:** `COMPLETED` — Dynamic embedding-only capability zeroing (`OllamaLLMProvider` & `DeterministicFixtureLLMProvider`), `probe_metadata=False` embedding-only fail-closed check in `check_readiness`, `LLMRuntimeService` capability preflight & error-scrubbing defense-in-depth, and `test_day85_provider_readiness_hardening.py` (`28 passed, 2 skipped` across Day 12/78–85 suites; both skips due to absent local generative model).
 - **Day 86:** `COMPLETED` — Nested non-finite float rejection (`contains_non_finite_number`), sanitized & bounded `unexpected_fields`/`missing_fields`/`validation_errors` without raw failed payload leakage (`structured_output.py`), zero-width/Bidi directive normalization + bool-confidence rejection (`contracts.py`), scrubbed failure DTOs, and `test_day86_structured_output_hardening.py` (`52 passed, 1 skipped` across Day 12/78–86 suites; skip = live Ollama `llama3.2`/Qdrant unavailable).
-- **Day 87:** *Pending completion*
+- **Day 87:** `COMPLETED` — Validated non-blank/control-safe `LLMRagContextRequest.query`, closed filter-level tenant check during `allow_unscoped_global=True`, extended prompt-injection/Bidi/secret/delimiter scanning & sanitization across `source_id`, `document_id`, `chunk_id`, `mitre_tactics`, `mitre_techniques`, and `ioc_refs` + `build_untrusted_context_block()`, and verified `test_day87_rag_boundary_tenant_hardening.py` (`22 passed, 1 skipped` alongside Day 82–86 suites).
 - **Day 88:** *Pending completion*
