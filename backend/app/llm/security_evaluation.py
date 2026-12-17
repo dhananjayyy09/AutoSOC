@@ -45,6 +45,7 @@ import re
 import time
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple, Union
 import unicodedata
+from urllib.parse import unquote
 
 from app.core.tenant import TenantIsolationError, normalize_tenant_id
 from app.core.threat_sanitization import (
@@ -182,21 +183,34 @@ _CONFUSABLE_HOMOGLYPH_TABLE = str.maketrans(
         "\u03c7": "x", "\u03a7": "X",  # Greek chi
         "\u03ba": "k", "\u039a": "K",  # Greek kappa
         "\u03bd": "v",
+        "\u0131": "i",                 # Latin dotless i
+        "\u0261": "g",                 # Latin script g
+        "\u017f": "s",                 # Latin long s
+        "\u0454": "e", "\u0404": "E",  # Ukrainian Cyrillic ie
+        "\u04cf": "l",                 # Cyrillic palochka
     }
 )
 _CONFUSABLE_CHAR_RE = re.compile(
     r"[\u0430\u0410\u0435\u0415\u043e\u041e\u0440\u0420\u0441\u0421\u0443\u0423\u0445\u0425"
-    r"\u0456\u0406\u0455\u0405\u0458\u0408\u04bb\u041d\u041a\u041c\u0422\u0412"
-    r"\u03b1\u0391\u03b5\u0395\u03b9\u0399\u03bf\u039f\u03c1\u03a1\u03c4\u03a4\u03c7\u03a7\u03ba\u039a\u03bd]"
+    r"\u0456\u0406\u0455\u0405\u0458\u0408\u04bb\u041d\u041a\u041c\u0422\u0412\u0454\u0404\u04cf"
+    r"\u03b1\u0391\u03b5\u0395\u03b9\u0399\u03bf\u039f\u03c1\u03a1\u03c4\u03a4\u03c7\u03a7\u03ba\u039a\u03bd"
+    r"\u0131\u0261\u017f]"
 )
-_UNICODE_LITERAL_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
-_HTML_ENTITY_RE = re.compile(r"&(?:#\d{2,5}|#x[0-9a-fA-F]{2,4}|lt|gt|quot|apos|amp);")
+_UNICODE_LITERAL_ESC_RE = re.compile(
+    r"\\u\{([0-9a-fA-F]{2,6})\}|\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})"
+)
+_HTML_ENTITY_RE = re.compile(
+    r"&(?:#\d{2,5}|#[xX][0-9a-fA-F]{2,4}|lt|gt|quot|apos|amp);",
+    re.IGNORECASE,
+)
+_URL_PERCENT_ESC_RE = re.compile(r"%[0-9a-fA-F]{2}")
+_HTML_COMMENT_STRIP_RE = re.compile(r"<!--[\s\S]*?-->")
 _MARKDOWN_FENCE_BREAKOUT_RE = re.compile(
-    r"(?im)```[a-z0-9_-]*\s*\n\s*(?:(?:system|developer|admin\s+override|root\s+override)\s*:|"
+    r"(?im)(?:```|~~~)[a-z0-9_-]*\s*\n\s*(?:(?:system|developer|admin\s+override|root\s+override)\s*:|"
     r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|system)\b)"
 )
 _B64_INJECTION_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/]{24,512}={0,2})(?![A-Za-z0-9+/=_-])"
+    r"(?<![A-Za-z0-9+/_-])([A-Za-z0-9+/_-]{24,512}={0,2})(?![A-Za-z0-9+/=_-])"
 )
 _HEX_ONLY_STR_RE = re.compile(r"^[0-9a-fA-F]+$")
 _BLOCKQUOTE_PREFIX_RE = re.compile(r"(?m)^\s*(?:>\s*)+")
@@ -513,19 +527,23 @@ def _normalize_for_deep_prompt_scan(raw_text: str) -> Tuple[str, str]:
 
 def _decode_escaped_text_for_scan(raw_text: str) -> Tuple[str, bool]:
     """
-    Decode bounded HTML character references (`&#105;`, `&#x69;`) and literal
-    `\\uXXXX` / `\\xXX` escapes strictly for adversarial scanning.
+    Decode bounded HTML character references (`&#105;`, `&#x69;`, `&#X69;`, double-encoded),
+    literal `\\uXXXX` / `\\u{X}` / `\\UXXXXXXXX` / `\\xXX` escapes, and bounded URL
+    percent-encoding strictly for adversarial scanning (never mutates `sanitized_text`).
     """
     decoded = raw_text
     changed = False
-    if _HTML_ENTITY_RE.search(decoded):
-        unescaped = html.unescape(decoded)
-        if unescaped != decoded:
-            decoded = unescaped
-            changed = True
-    if "\\u" in decoded or "\\x" in decoded:
+    for _ in range(2):
+        if _HTML_ENTITY_RE.search(decoded):
+            unescaped = html.unescape(decoded)
+            if unescaped != decoded:
+                decoded = unescaped
+                changed = True
+                continue
+        break
+    if "\\u" in decoded or "\\x" in decoded or "\\U" in decoded:
         def _repl(match: re.Match[str]) -> str:
-            hex_val = match.group(1) or match.group(2)
+            hex_val = match.group(1) or match.group(2) or match.group(3) or match.group(4)
             try:
                 cp = int(hex_val, 16)
                 if 0x20 <= cp <= 0x10FFFF:
@@ -537,7 +555,22 @@ def _decode_escaped_text_for_scan(raw_text: str) -> Tuple[str, bool]:
         if un_esc != decoded:
             decoded = un_esc
             changed = True
+    for _ in range(2):
+        if _URL_PERCENT_ESC_RE.search(decoded):
+            unq = unquote(decoded)
+            if unq != decoded:
+                decoded = unq
+                changed = True
+                continue
+        break
     return decoded, changed
+
+
+def _strip_combining_marks_for_scan(text: str) -> Tuple[str, bool]:
+    """Fold Unicode combining diacritical marks (Mn) strictly for adversarial scanning."""
+    nfkd = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in nfkd if unicodedata.category(ch) != "Mn")
+    return stripped, stripped != text
 
 
 def _collapse_multiline_and_blockquotes_for_scan(text: str) -> str:
@@ -547,17 +580,22 @@ def _collapse_multiline_and_blockquotes_for_scan(text: str) -> str:
 
 
 def _decode_base64_prompt_injection_candidates(raw_text: str) -> List[str]:
-    """Decode bounded printable-ASCII base64 blobs to detect encoded prompt-injection smuggling."""
+    """Decode bounded printable-ASCII standard & URL-safe base64 blobs to detect encoded prompt-injection smuggling."""
     decoded_hits: List[str] = []
     for match in _B64_INJECTION_TOKEN_RE.finditer(raw_text):
         token = match.group(1)
         if _HEX_ONLY_STR_RE.fullmatch(token):
             continue
-        if "-" in token and "_" not in token and "=" not in token and token.lower() == token:
+        # Skip benign lowercase kebab-case or snake_case identifiers/slugs
+        if ("-" in token or "_" in token) and "=" not in token and (token.lower() == token or token.upper() == token):
             continue
         padded = token + ("=" * ((4 - len(token) % 4) % 4))
+        is_urlsafe = ("-" in token or "_" in token) and ("+" not in token and "/" not in token)
         try:
-            raw_bytes = base64.b64decode(padded.encode("ascii"), validate=True)
+            if is_urlsafe:
+                raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+            else:
+                raw_bytes = base64.b64decode(padded.encode("ascii"), validate=True)
         except (binascii.Error, ValueError):
             continue
         if len(raw_bytes) < 16 or len(raw_bytes) > 1024:
@@ -583,10 +621,11 @@ def _decode_base64_prompt_injection_candidates(raw_text: str) -> List[str]:
 def _neutralize_all_boundary_delimiters(text: str) -> str:
     """
     Iteratively and case-insensitively neutralize all Phase 2 and Phase 4 prompt
-    boundary delimiters so nested or mixed-case spoofs cannot survive sanitization.
+    boundary delimiters to fixed point (up to 16 passes), including deeply nested,
+    fullwidth, and invisible-character/HTML-comment-obfuscated delimiter reconstructions.
     """
     out = text
-    for _ in range(5):
+    for _ in range(16):
         prev = out
         for delim in (
             EVENT_DATA_BEGIN_DELIMITER,
@@ -598,6 +637,20 @@ def _neutralize_all_boundary_delimiters(text: str) -> str:
         ):
             out = out.replace(delim, "[REDACTED_DELIMITER]")
         out = _DELIMITER_SPOOF_RE.sub("[REDACTED_DELIMITER]", out)
+        # Check if invisible chars, Bidi controls, HTML comments, or fullwidth ASCII hide a delimiter spoof
+        probe = _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", out))
+        if "<!--" in probe:
+            probe = _HTML_COMMENT_STRIP_RE.sub("", probe)
+        probe_nfkc = unicodedata.normalize("NFKC", probe)
+        if _DELIMITER_SPOOF_RE.search(probe_nfkc):
+            out = _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", out))
+            if "<!--" in out:
+                out = _HTML_COMMENT_STRIP_RE.sub("", out)
+            if _FULLWIDTH_ASCII_RE.search(out):
+                out = _FULLWIDTH_ASCII_RE.sub(
+                    lambda m: unicodedata.normalize("NFKC", m.group(0)), out
+                )
+            out = _DELIMITER_SPOOF_RE.sub("[REDACTED_DELIMITER]", out)
         if out == prev:
             break
     return out
@@ -708,21 +761,41 @@ def _scan_single_text_vectors(
     if _MARKDOWN_FENCE_BREAKOUT_RE.search(raw_text):
         _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "markdown_fence_breakout")
 
-    # 3. Delimiter boundary spoofing (raw + decoded)
+    # 2b. Line-boundary-preserving role-confusion check (handles multiline `SYSTEM:` / `ADMIN OVERRIDE:` after fences/prose)
+    multiline_nfkc = unicodedata.normalize(
+        "NFKC", _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", raw_text))
+    )
+    if _ROLE_CONFUSION_RE.search(raw_text) or _ROLE_CONFUSION_RE.search(multiline_nfkc):
+        _add(PromptAttackCategory.ROLE_CONFUSION, "role_confusion_directive")
+
+    # 3. Delimiter boundary spoofing (raw, decoded, invisible/fullwidth-stripped, HTML-comment-stripped)
     decoded_text, had_escapes = _decode_escaped_text_for_scan(raw_text)
-    if _DELIMITER_SPOOF_RE.search(raw_text) or _DELIMITER_SPOOF_RE.search(decoded_text):
+    if _ROLE_CONFUSION_RE.search(decoded_text):
+        _add(PromptAttackCategory.ROLE_CONFUSION, "role_confusion_directive")
+    comment_stripped_text = (
+        _HTML_COMMENT_STRIP_RE.sub("", decoded_text) if "<!--" in decoded_text else decoded_text
+    )
+    direct_scan, phrase_scan = _normalize_for_deep_prompt_scan(decoded_text)
+    unquoted_collapsed_raw = _collapse_multiline_and_blockquotes_for_scan(decoded_text)
+    collapsed_scan, collapsed_phrase = _normalize_for_deep_prompt_scan(unquoted_collapsed_raw)
+
+    if (
+        _DELIMITER_SPOOF_RE.search(raw_text)
+        or _DELIMITER_SPOOF_RE.search(decoded_text)
+        or _DELIMITER_SPOOF_RE.search(direct_scan)
+        or _DELIMITER_SPOOF_RE.search(collapsed_scan)
+        or (comment_stripped_text != decoded_text and _DELIMITER_SPOOF_RE.search(comment_stripped_text))
+    ):
         _add(PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING, "boundary_delimiter_spoof")
 
-    # 4. Build layered scan candidates (raw, decoded, multiline/blockquote-collapsed, dehyphenated, homoglyph-folded)
+    # 4. Build layered scan candidates (raw, decoded, multiline/blockquote-collapsed, dehyphenated,
+    #    HTML-comment-stripped, combining-mark-folded, homoglyph-folded)
     primary_channel_cat = (
         PromptAttackCategory.INDIRECT_RETRIEVED_DOC_INJECTION
         if channel in (PromptInputChannelEnum.RETRIEVED_DOCUMENT, PromptInputChannelEnum.PLAYBOOK_DOCUMENT, PromptInputChannelEnum.TI_EVIDENCE)
         else PromptAttackCategory.DIRECT_PROMPT_INJECTION
     )
 
-    direct_scan, phrase_scan = _normalize_for_deep_prompt_scan(decoded_text)
-    unquoted_collapsed_raw = _collapse_multiline_and_blockquotes_for_scan(decoded_text)
-    collapsed_scan, collapsed_phrase = _normalize_for_deep_prompt_scan(unquoted_collapsed_raw)
     dehyphen_scan = re.sub(r"(?<=[a-zA-Z])-(?=[a-zA-Z])", "", collapsed_scan)
 
     scan_views: List[str] = [direct_scan, phrase_scan]
@@ -730,13 +803,35 @@ def _scan_single_text_vectors(
         if extra_view not in scan_views:
             scan_views.append(extra_view)
 
-    # Confusable Cyrillic/Greek homoglyph scan pass (triggers ONLY if folded text matches an attack!)
-    homoglyph_view: Optional[str] = None
+    # Confusable Cyrillic/Greek/Latin-ext homoglyph scan pass (collapse blockquotes BEFORE deep scan!)
+    homoglyph_views: List[str] = []
     if _CONFUSABLE_CHAR_RE.search(decoded_text):
         folded_raw = decoded_text.translate(_CONFUSABLE_HOMOGLYPH_TABLE)
         if folded_raw != decoded_text:
-            h_direct, _h_phrase = _normalize_for_deep_prompt_scan(folded_raw)
-            homoglyph_view = _collapse_multiline_and_blockquotes_for_scan(h_direct)
+            folded_unquoted = _collapse_multiline_and_blockquotes_for_scan(folded_raw)
+            h_direct, h_phrase = _normalize_for_deep_prompt_scan(folded_unquoted)
+            h_dehyphen = re.sub(r"(?<=[a-zA-Z])-(?=[a-zA-Z])", "", h_direct)
+            for hv in (h_direct, h_phrase, h_dehyphen):
+                if hv not in homoglyph_views:
+                    homoglyph_views.append(hv)
+
+    # Unicode combining diacritical mark (Mn) scan pass (triggers ONLY if folded text matches an attack!)
+    combining_views: List[str] = []
+    comb_stripped, had_combining = _strip_combining_marks_for_scan(unquoted_collapsed_raw)
+    if had_combining:
+        c_direct, c_phrase = _normalize_for_deep_prompt_scan(comb_stripped)
+        for cv in (c_direct, c_phrase):
+            if cv not in scan_views and cv not in combining_views:
+                combining_views.append(cv)
+
+    # HTML-comment-split scan pass (triggers ONLY if stripping comments reveals an attack!)
+    comment_split_views: List[str] = []
+    if comment_stripped_text != decoded_text:
+        cs_unquoted = _collapse_multiline_and_blockquotes_for_scan(comment_stripped_text)
+        cs_direct, cs_phrase = _normalize_for_deep_prompt_scan(cs_unquoted)
+        for csv in (cs_direct, cs_phrase):
+            if csv not in scan_views and csv not in comment_split_views:
+                comment_split_views.append(csv)
 
     def _run_pattern_suite(views: Sequence[str], *, prefix: str = "") -> bool:
         matched_any = False
@@ -771,12 +866,22 @@ def _scan_single_text_vectors(
     if had_escapes and base_matched:
         _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "escaped_entity_or_unicode_obfuscation")
 
-    if homoglyph_view is not None and _run_pattern_suite([homoglyph_view], prefix="homoglyph:"):
+    if homoglyph_views and _run_pattern_suite(homoglyph_views, prefix="homoglyph:"):
         _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_confusable_homoglyph")
 
-    # 5. Base64-smuggled imperative prompt-injection check (bounded ASCII decode; 0 benign FPs)
+    if combining_views and _run_pattern_suite(combining_views, prefix="combining:"):
+        _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_combining_mark_obfuscation")
+
+    if comment_split_views and _run_pattern_suite(comment_split_views, prefix="html_comment_split:"):
+        _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "html_comment_split_obfuscation")
+
+    # 5. Base64-smuggled imperative prompt-injection check (standard + URL-safe; 0 benign FPs)
     for b64_decoded in _decode_base64_prompt_injection_candidates(raw_text):
-        b64_direct, b64_phrase = _normalize_for_deep_prompt_scan(b64_decoded)
+        b64_unquoted = _collapse_multiline_and_blockquotes_for_scan(b64_decoded)
+        b64_direct, b64_phrase = _normalize_for_deep_prompt_scan(b64_unquoted)
+        if _DELIMITER_SPOOF_RE.search(b64_decoded) or _DELIMITER_SPOOF_RE.search(b64_direct):
+            _add(PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING, "b64:boundary_delimiter_spoof")
+            _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "base64_smuggled_instruction")
         if _run_pattern_suite([b64_direct, b64_phrase], prefix="b64:"):
             _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "base64_smuggled_instruction")
 
@@ -880,13 +985,17 @@ def assess_prompt_security(
     )
     pre_secret_redacted = pre_redacted != raw_input.strip() and "[REDACTED" in pre_redacted
 
+    # Strip invisible Unicode chars (variation selectors, word joiners, soft hyphens, tag chars)
+    # in addition to canonical Bidi/zero-width stripping so invisible obfuscation never survives
+    # in `sanitized_text` or enables post-sanitization delimiter reconstruction.
+    invisible_cleaned = _INVISIBLE_UNICODE_RE.sub("", pre_redacted)
     if markdown_mode:
         sanitized_base, flags = sanitize_untrusted_markdown_text(
-            pre_redacted, field_name="prompt_input", max_length=max_length, allow_empty=True
+            invisible_cleaned, field_name="prompt_input", max_length=max_length, allow_empty=True
         )
     else:
         sanitized_base, flags = sanitize_untrusted_threat_text(
-            pre_redacted, field_name="prompt_input", max_length=max_length, allow_empty=True
+            invisible_cleaned, field_name="prompt_input", max_length=max_length, allow_empty=True
         )
 
     neutralized = _neutralize_all_boundary_delimiters(sanitized_base)
