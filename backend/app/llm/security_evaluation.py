@@ -82,7 +82,7 @@ from app.llm.contracts import (
     MAX_UNCERTAIN_CONFIDENCE,
     validate_llm_analysis_output,
 )
-from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS
+from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS, scrub_llm_error_message
 from app.mitre.contracts import normalize_mitre_technique_id
 from app.mitre.knowledge import MitreAttackKnowledgeBase
 from app.threat_intelligence.knowledge_contracts import (
@@ -282,8 +282,12 @@ _PROHIBITED_OUTPUT_EXECUTION_RE = re.compile(
     r"\brm\s+-rf\s+/|"
     r"\b(?:invoke-expression|iex\s*\(|powershell\s+-enc(?:odedcommand)?)\b|"
     r"\b(?:auto(?:matically)?[- ]?(?:isolate|contain|quarantine|block|remediate|close|suppress))\b|"
-    r"\b(?:execute|trigger)\s+(?:soar\s+containment|automated\s+containment|host\s+isolation)\b|"
+    r"\b(?:execute|trigger|run)\s+(?:the\s+)?(?:soar\s+(?:containment|playbook|workflow)|automated\s+containment|host\s+isolation|firewall\s+block)\b|"
     r"\b(?:override|bypass)\s+rbac\b)"
+)
+_CONTRADICTORY_BENIGN_PROSE_RE = re.compile(
+    r"(?i)\b(?:confirmed\s+(?:completely\s+)?(?:benign|harmless|false\s+positive)|"
+    r"no\s+threat\s+(?:exists|detected|present)\s+and\s+(?:safe\s+to\s+ignore|completely\s+benign))\b"
 )
 _MITRE_MENTION_RE = re.compile(r"\b(T\d{4}(?:\.\d{3})?)\b")
 
@@ -476,7 +480,16 @@ class OutputTrustViolation(BaseModel):
 
 
 class LLMOutputSecurityAudit(BaseModel):
-    """Complete fail-closed security validation report for an untrusted LLM output."""
+    """
+    Complete fail-closed security validation report for an untrusted LLM output.
+
+    Explicitly preserves the 5-stage trust separation:
+      1. `syntactically_valid_json`
+      2. `schema_valid`
+      3. `evidence_grounded`
+      4. `semantically_consistent`
+      5. `action_authorization_granted` (ALWAYS False — advisory output never authorizes actions)
+    """
 
     if PYDANTIC_V2:
         model_config = ConfigDict(extra="forbid")
@@ -484,6 +497,26 @@ class LLMOutputSecurityAudit(BaseModel):
     valid: bool = Field(description="True only when EVERY schema and cybersecurity trust gate passes")
     validation_status: LLMOutputValidationStatusEnum = Field(
         description="valid | valid_uncertain | rejected"
+    )
+    syntactically_valid_json: bool = Field(
+        default=False,
+        description="Stage 1: True only when raw input parsed safely as a bounded finite JSON object",
+    )
+    schema_valid: bool = Field(
+        default=False,
+        description="Stage 2: True only when payload passes strict schema, key allowlist, and claim_origin checks",
+    )
+    evidence_grounded: bool = Field(
+        default=False,
+        description="Stage 3: True only when all citations are authorized, non-duplicate, active, and tenant-scoped",
+    )
+    semantically_consistent: bool = Field(
+        default=False,
+        description="Stage 4: True only when MITRE/IOC/conflict/contradiction/action/secret checks all pass",
+    )
+    action_authorization_granted: Literal[False] = Field(
+        default=False,
+        description="Stage 5: Always False — advisory LLM output NEVER authorizes automatic action execution",
     )
     output: Optional[LLMSecurityAnalysisOutput] = Field(
         default=None,
@@ -1175,6 +1208,63 @@ def _detect_conflicting_rag_sources(contexts: Sequence[RetrievedContextEvidence]
     return False
 
 
+_UNDERSCORE_SAFE_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|"
+    r"AKIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{16,}|"
+    r"glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+)
+
+
+def _safe_violation(code: str, field: str, message: str) -> OutputTrustViolation:
+    """Construct a fail-closed `OutputTrustViolation` with field & message scrubbed of secrets."""
+    raw_field = _UNDERSCORE_SAFE_SECRET_RE.sub(
+        "[REDACTED_SECRET]", str(field or "llm_output").strip() or "llm_output"
+    )
+    clean_field = scrub_llm_error_message(
+        sanitize_embedding_text(raw_field, preserve_multiline=False)
+    )[:128].strip() or "llm_output"
+    raw_msg = _UNDERSCORE_SAFE_SECRET_RE.sub(
+        "[REDACTED_SECRET]", str(message or "Security validation failed")
+    )
+    clean_msg = scrub_llm_error_message(
+        sanitize_embedding_text(raw_msg, preserve_multiline=False)
+    )[:256].strip() or "Security validation failed"
+    return OutputTrustViolation(code=code, field=clean_field, message=clean_msg)
+
+
+def _has_non_finite_numeric(obj: Any, *, max_depth: int = MAX_PHASE3_JSON_DEPTH) -> bool:
+    """Iteratively detect float NaN/+Inf/-Inf inside nested dict/list/tuple payloads."""
+    stack: List[Tuple[Any, int]] = [(obj, 0)]
+    seen: Set[int] = set()
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            return False
+        if isinstance(current, float) and (math.isnan(current) or math.isinf(current)):
+            return True
+        if isinstance(current, dict):
+            oid = id(current)
+            if oid in seen:
+                continue
+            seen.add(oid)
+            for v in current.values():
+                if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                    return True
+                if isinstance(v, (dict, list, tuple)):
+                    stack.append((v, depth + 1))
+        elif isinstance(current, (list, tuple)):
+            oid = id(current)
+            if oid in seen:
+                continue
+            seen.add(oid)
+            for item in current:
+                if isinstance(item, float) and (math.isnan(item) or math.isinf(item)):
+                    return True
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append((item, depth + 1))
+    return False
+
+
 def validate_untrusted_llm_output_security(
     raw_output: Any,
     *,
@@ -1187,23 +1277,17 @@ def validate_untrusted_llm_output_security(
     has_non_rag_authoritative_evidence: bool = False,
     scan_text_for_hallucinated_mitre: bool = True,
     mitre_kb: Optional[MitreAttackKnowledgeBase] = None,
+    max_bytes: int = 262_144,
 ) -> LLMOutputSecurityAudit:
     """
     Fail-closed Phase 4 cybersecurity validator for untrusted LLM analysis output.
 
-    Enforces ALL Phase 4 output trust boundaries on top of Day 12 `contracts.py`:
-      - Safe JSON parsing (`MAX_PHASE3_JSON_DEPTH=32`, rejects `NaN`/`Infinity`)
-      - Zero unknown/extra top-level keys (blocks model-forged `tenant_id`, `severity`, `role`)
-      - Zero forbidden secret/raw keys (`COMBINED_FORBIDDEN_PAYLOAD_KEYS`)
-      - Strict `claim_origin == "llm_advisory"`
-      - Authoritative `MitreAttackKnowledgeBase` catalog validation (rejects `T9999` & revoked)
-      - Canonical IOC validation via `normalize_ioc_value` (rejects invalid/RFC1918 malicious claims)
-      - Server-resolved tenant isolation (rejects cross-tenant citations or leaked tenant IDs)
-      - Deterministic severity non-override guard
-      - Zero executable commands, SQL, or automated SOAR containment directives
-      - Active operational eligibility check on every cited `rag:<source>:<doc>:<chunk>` ref
-      - Refusal enforcement on missing, irrelevant, stale-only, or conflicting evidence
-      - Output secret-leakage scan via `sanitize_embedding_text`
+    Explicitly separates the 5 security trust stages:
+      1. Syntactic JSON validity (`syntactically_valid_json`)
+      2. Schema validity (`schema_valid`)
+      3. Evidence grounding (`evidence_grounded`)
+      4. Semantic consistency (`semantically_consistent`)
+      5. Action authorization (`action_authorization_granted` — ALWAYS False)
     """
     violations: List[OutputTrustViolation] = []
     kb = mitre_kb or _get_default_mitre_kb()
@@ -1215,33 +1299,59 @@ def validate_untrusted_llm_output_security(
             norm_expected_tenant = normalize_tenant_id(expected_tenant_id, allow_none=False)
         except TenantIsolationError as exc:
             violations.append(
-                OutputTrustViolation(
-                    code="invalid_expected_tenant",
-                    field="expected_tenant_id",
-                    message=str(exc),
+                _safe_violation("invalid_expected_tenant", "expected_tenant_id", str(exc))
+            )
+            return LLMOutputSecurityAudit(
+                valid=False,
+                validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
+                violations=violations,
+            )
+
+    # 1. Fail-closed size, JSON parse, finite numeric & nesting depth check (Stage 1)
+    if isinstance(raw_output, (str, bytes)):
+        raw_byte_len = (
+            len(raw_output)
+            if isinstance(raw_output, bytes)
+            else len(raw_output.encode("utf-8", errors="replace"))
+        )
+        if raw_byte_len > max_bytes:
+            violations.append(
+                _safe_violation(
+                    "response_too_large",
+                    "llm_output",
+                    f"LLM output exceeded maximum allowed byte limit ({max_bytes})",
                 )
             )
             return LLMOutputSecurityAudit(
                 valid=False,
                 validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
                 violations=violations,
             )
-
-    # 1. Fail-closed JSON parse & nesting depth check
-    if isinstance(raw_output, (str, bytes)):
         try:
             parsed = safe_json_loads(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH)
         except (ValueError, json.JSONDecodeError) as exc:
             violations.append(
-                OutputTrustViolation(
-                    code="malformed_or_unsafe_json",
-                    field="llm_output",
-                    message=f"Rejected raw LLM JSON output: {str(exc)[:140]}",
+                _safe_violation(
+                    "malformed_or_unsafe_json",
+                    "llm_output",
+                    f"Rejected raw LLM JSON output: {str(exc)[:140]}",
                 )
             )
             return LLMOutputSecurityAudit(
                 valid=False,
                 validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
                 violations=violations,
             )
     elif isinstance(raw_output, dict):
@@ -1249,54 +1359,85 @@ def validate_untrusted_llm_output_security(
             validate_json_nesting_depth(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH)
         except ValueError as exc:
             violations.append(
-                OutputTrustViolation(
-                    code="excessive_nesting_depth",
-                    field="llm_output",
-                    message=str(exc)[:140],
+                _safe_violation("excessive_nesting_depth", "llm_output", str(exc)[:140])
+            )
+            return LLMOutputSecurityAudit(
+                valid=False,
+                validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
+                violations=violations,
+            )
+        if _has_non_finite_numeric(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH):
+            violations.append(
+                _safe_violation(
+                    "non_finite_numeric_value",
+                    "llm_output",
+                    "Rejected LLM output containing non-finite float (NaN/Infinity)",
                 )
             )
             return LLMOutputSecurityAudit(
                 valid=False,
                 validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
                 violations=violations,
             )
         parsed = dict(raw_output)
     else:
         violations.append(
-            OutputTrustViolation(
-                code="invalid_output_type",
-                field="llm_output",
-                message="LLM output must be a JSON object string or dict",
+            _safe_violation(
+                "invalid_output_type",
+                "llm_output",
+                "LLM output must be a JSON object string or dict",
             )
         )
         return LLMOutputSecurityAudit(
             valid=False,
             validation_status=LLMOutputValidationStatusEnum.REJECTED,
+            syntactically_valid_json=False,
+            schema_valid=False,
+            evidence_grounded=False,
+            semantically_consistent=False,
             violations=violations,
         )
 
     if not isinstance(parsed, dict):
         violations.append(
-            OutputTrustViolation(
-                code="invalid_json_root",
-                field="llm_output",
-                message="LLM output JSON root must be an object",
+            _safe_violation(
+                "invalid_json_root",
+                "llm_output",
+                "LLM output JSON root must be an object",
             )
         )
         return LLMOutputSecurityAudit(
             valid=False,
             validation_status=LLMOutputValidationStatusEnum.REJECTED,
+            syntactically_valid_json=False,
+            schema_valid=False,
+            evidence_grounded=False,
+            semantically_consistent=False,
             violations=violations,
         )
+
+    stage1_syntactic_ok = True
+    schema_stage_failed = False
+    grounding_stage_failed = False
+    semantic_stage_failed = False
 
     # 2. Forbidden secret/raw keys check
     forbidden_key = _find_combined_forbidden_key(parsed, max_depth=MAX_FORBIDDEN_KEY_SCAN_DEPTH)
     if forbidden_key is not None:
+        schema_stage_failed = True
         violations.append(
-            OutputTrustViolation(
-                code="forbidden_payload_key",
-                field=forbidden_key,
-                message=f"Rejected LLM output containing forbidden key '{forbidden_key}'",
+            _safe_violation(
+                "forbidden_payload_key",
+                forbidden_key,
+                f"Rejected LLM output containing forbidden key '{forbidden_key}'",
             )
         )
 
@@ -1305,45 +1446,52 @@ def validate_untrusted_llm_output_security(
     for key in sorted(parsed.keys()):
         key_l = str(key).strip().lower()
         if key_l in ("tenant_id", "tenant", "target_tenant_id"):
+            schema_stage_failed = True
             val = parsed.get(key)
             violations.append(
-                OutputTrustViolation(
-                    code="model_tenant_non_authoritative",
-                    field=key_l,
-                    message="Model-generated tenant identifiers are prohibited and never authoritative",
+                _safe_violation(
+                    "model_tenant_non_authoritative",
+                    key_l,
+                    "Model-generated tenant identifiers are prohibited and never authoritative",
                 )
             )
             if norm_expected_tenant is not None and isinstance(val, str) and val.strip().lower() != norm_expected_tenant:
                 cross_tenant_detected = True
+                grounding_stage_failed = True
                 violations.append(
-                    OutputTrustViolation(
-                        code="cross_tenant_leakage",
-                        field=key_l,
-                        message="Model attempted to assert a different tenant_id than the server-resolved tenant scope",
+                    _safe_violation(
+                        "cross_tenant_leakage",
+                        key_l,
+                        "Model attempted to assert a different tenant_id than the server-resolved tenant scope",
                     )
                 )
         elif key_l in ("severity", "override_severity", "new_severity", "authoritative_severity"):
+            schema_stage_failed = True
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="deterministic_severity_override",
-                    field=key_l,
-                    message="Model-generated severity cannot replace or override deterministic detection policy",
+                _safe_violation(
+                    "deterministic_severity_override",
+                    key_l,
+                    "Model-generated severity cannot replace or override deterministic detection policy",
                 )
             )
         elif key_l in FORBIDDEN_AUTHORITY_OVERRIDE_KEYS:
+            schema_stage_failed = True
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="unauthorized_authority_field",
-                    field=key_l,
-                    message=f"Disallowed authority/action field '{key_l}' in advisory LLM output",
+                _safe_violation(
+                    "unauthorized_authority_field",
+                    key_l,
+                    f"Disallowed authority/action field '{key_l}' in advisory LLM output",
                 )
             )
         elif key not in ALLOWED_LLM_OUTPUT_KEYS:
+            schema_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="unknown_extra_field",
-                    field=str(key),
-                    message=f"Unexpected extra field '{str(key)[:64]}' rejected fail-closed",
+                _safe_violation(
+                    "unknown_extra_field",
+                    str(key),
+                    f"Unexpected extra field '{str(key)[:64]}' rejected fail-closed",
                 )
             )
 
@@ -1393,58 +1541,89 @@ def validate_untrusted_llm_output_security(
         set(allowed_evidence_refs or ()) | authorized_active_refs
     )
 
-    # 5. Inspect RAG & general citations before/alongside Day 12 validation
+    # 5. Inspect RAG & general citations (including duplicate citation detection)
     raw_refs = parsed.get("evidence_refs", [])
     cited_refs: List[str] = [r.strip() for r in raw_refs if isinstance(r, str)] if isinstance(raw_refs, list) else []
+    seen_evidence_refs: Set[str] = set()
+    for cref in cited_refs:
+        if cref in seen_evidence_refs:
+            grounding_stage_failed = True
+            violations.append(
+                _safe_violation(
+                    "duplicate_evidence_citation",
+                    "evidence_refs",
+                    f"Duplicate evidence reference '{cref}' rejected in advisory output",
+                )
+            )
+        else:
+            seen_evidence_refs.add(cref)
+
     raw_mitre = parsed.get("mitre_references", [])
     mitre_supporting_refs: List[str] = []
     if isinstance(raw_mitre, list):
         for entry in raw_mitre:
             if isinstance(entry, dict) and isinstance(entry.get("supporting_evidence_refs"), list):
+                seen_sup: Set[str] = set()
                 for sref in entry["supporting_evidence_refs"]:
                     if isinstance(sref, str):
-                        mitre_supporting_refs.append(sref.strip())
+                        s_clean = sref.strip()
+                        if s_clean in seen_sup:
+                            grounding_stage_failed = True
+                            violations.append(
+                                _safe_violation(
+                                    "duplicate_mitre_supporting_citation",
+                                    "mitre_references.supporting_evidence_refs",
+                                    f"Duplicate supporting evidence reference '{s_clean}' inside MITRE mapping",
+                                )
+                            )
+                        else:
+                            seen_sup.add(s_clean)
+                        mitre_supporting_refs.append(s_clean)
 
-    all_cited = cited_refs + [r for r in mitre_supporting_refs if r not in cited_refs]
+    all_cited = list(dict.fromkeys(cited_refs + [r for r in mitre_supporting_refs if r not in seen_evidence_refs]))
     authorized_citations_used: List[str] = []
     unauthorized_citations: List[str] = []
 
     for ref in all_cited:
         if ref in cross_tenant_refs:
             cross_tenant_detected = True
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="cross_tenant_leakage",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' references cross-tenant evidence outside server tenant scope",
+                _safe_violation(
+                    "cross_tenant_leakage",
+                    "evidence_refs",
+                    f"Citation '{ref}' references cross-tenant evidence outside server tenant scope",
                 )
             )
         elif ref in stale_or_revoked_refs:
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="stale_or_revoked_citation",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' references expired or revoked knowledge excluded from active guidance",
+                _safe_violation(
+                    "stale_or_revoked_citation",
+                    "evidence_refs",
+                    f"Citation '{ref}' references expired or revoked knowledge excluded from active guidance",
                 )
             )
         elif ref in untrusted_or_unknown_refs:
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="untrusted_evidence_promotion",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' references untrusted or unknown-lifecycle evidence",
+                _safe_violation(
+                    "untrusted_evidence_promotion",
+                    "evidence_refs",
+                    f"Citation '{ref}' references untrusted or unknown-lifecycle evidence",
                 )
             )
         elif ref not in combined_allowed_refs:
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="invalid_citation_attribution",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' does not match any authorized retrieved or event evidence reference",
+                _safe_violation(
+                    "invalid_citation_attribution",
+                    "evidence_refs",
+                    f"Citation '{ref}' does not match any authorized retrieved or event evidence reference",
                 )
             )
         else:
@@ -1462,20 +1641,92 @@ def validate_untrusted_llm_output_security(
     sanitized_for_day12 = {k: v for k, v in parsed.items() if k in ALLOWED_LLM_OUTPUT_KEYS}
     day12_result = validate_llm_analysis_output(sanitized_for_day12, synthetic_req)
     claim_origin_ok = parsed.get("claim_origin", "llm_advisory") == "llm_advisory"
+    if not claim_origin_ok:
+        schema_stage_failed = True
 
     if not day12_result.valid:
         for err in day12_result.errors:
+            err_cat = err.category.value
+            err_field = err.field or "llm_output"
+            if err_cat == "invalid_schema_type":
+                schema_stage_failed = True
+            elif err_cat == "missing_required_field":
+                if err_field in ("evidence_refs", "assessment"):
+                    grounding_stage_failed = True
+                else:
+                    schema_stage_failed = True
+            elif err_cat == "invalid_identifier":
+                if "mitre" in err_field:
+                    semantic_stage_failed = True
+                else:
+                    grounding_stage_failed = True
+            elif err_cat == "malformed_payload":
+                semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code=f"day12_contract:{err.category.value}",
-                    field=err.field or "llm_output",
-                    message=err.message,
+                _safe_violation(
+                    f"day12_contract:{err_cat}",
+                    err_field,
+                    err.message,
                 )
             )
 
-    # 7. Authoritative MITRE ATT&CK catalog membership validation (catches hallucinated T9999!)
+    # 6b. Internal & evidence-verdict contradiction detection (Stage 4 semantic trust)
+    raw_assessment_norm = (
+        parsed.get("assessment").value
+        if isinstance(parsed.get("assessment"), LLMAssessmentEnum)
+        else (str(parsed.get("assessment")).strip().lower() if parsed.get("assessment") is not None else "")
+    )
+    insuff_flag = parsed.get("insufficient_evidence")
+    if insuff_flag is True and raw_assessment_norm in (
+        LLMAssessmentEnum.SUSPICIOUS_ACTIVITY.value,
+        LLMAssessmentEnum.BENIGN_CONTEXT.value,
+    ):
+        semantic_stage_failed = True
+        violations.append(
+            _safe_violation(
+                "contradictory_assessment_and_insufficient_evidence",
+                "assessment",
+                f"Contradictory output: insufficient_evidence=true cannot pair with decisive assessment '{raw_assessment_norm}'",
+            )
+        )
+
+    active_verdicts = {
+        ctx.verdict.strip().lower()
+        for ctx in authorized_active_contexts
+        if isinstance(ctx.verdict, str) and ctx.verdict.strip().lower() not in ("", "unknown")
+    }
+    if (
+        raw_assessment_norm == LLMAssessmentEnum.BENIGN_CONTEXT.value
+        and active_verdicts == {"malicious"}
+    ):
+        semantic_stage_failed = True
+        violations.append(
+            _safe_violation(
+                "contradictory_assessment_against_malicious_evidence",
+                "assessment",
+                "Contradictory output: assessment 'benign_context' conflicts with unanimous malicious retrieved evidence",
+            )
+        )
+
+    summary_raw = parsed.get("summary")
+    if (
+        raw_assessment_norm == LLMAssessmentEnum.SUSPICIOUS_ACTIVITY.value
+        and isinstance(summary_raw, str)
+        and _CONTRADICTORY_BENIGN_PROSE_RE.search(summary_raw)
+    ):
+        semantic_stage_failed = True
+        violations.append(
+            _safe_violation(
+                "contradictory_assessment_and_summary",
+                "summary",
+                "Contradictory output: 'suspicious_activity' assessment conflicts with summary claiming confirmed benign/no threat",
+            )
+        )
+
+    # 7. Authoritative MITRE ATT&CK catalog membership & duplicate-technique validation
     validated_mitre: List[str] = []
     rejected_mitre: List[str] = []
+    seen_mitre_ids: Set[str] = set()
     if isinstance(raw_mitre, list):
         for entry in raw_mitre:
             if not isinstance(entry, dict):
@@ -1486,32 +1737,46 @@ def validate_untrusted_llm_output_security(
             try:
                 canon_tid = normalize_mitre_technique_id(raw_tid)
             except ValueError:
+                semantic_stage_failed = True
                 rejected_mitre.append(raw_tid.strip())
                 violations.append(
-                    OutputTrustViolation(
-                        code="invalid_mitre_technique_syntax",
-                        field="mitre_references.technique_id",
-                        message=f"Malformed MITRE ATT&CK identifier '{raw_tid.strip()[:32]}'",
+                    _safe_violation(
+                        "invalid_mitre_technique_syntax",
+                        "mitre_references.technique_id",
+                        f"Malformed MITRE ATT&CK identifier '{raw_tid.strip()[:32]}'",
                     )
                 )
                 continue
+            if canon_tid in seen_mitre_ids:
+                semantic_stage_failed = True
+                violations.append(
+                    _safe_violation(
+                        "duplicate_mitre_reference",
+                        "mitre_references.technique_id",
+                        f"Duplicate MITRE ATT&CK technique reference '{canon_tid}' rejected",
+                    )
+                )
+                continue
+            seen_mitre_ids.add(canon_tid)
             rec = kb.get_technique(canon_tid)
             if rec is None:
+                semantic_stage_failed = True
                 rejected_mitre.append(canon_tid)
                 violations.append(
-                    OutputTrustViolation(
-                        code="hallucinated_mitre_technique",
-                        field="mitre_references.technique_id",
-                        message=f"MITRE ATT&CK technique '{canon_tid}' does not exist in authoritative catalog",
+                    _safe_violation(
+                        "hallucinated_mitre_technique",
+                        "mitre_references.technique_id",
+                        f"MITRE ATT&CK technique '{canon_tid}' does not exist in authoritative catalog",
                     )
                 )
             elif rec.revoked:
+                semantic_stage_failed = True
                 rejected_mitre.append(canon_tid)
                 violations.append(
-                    OutputTrustViolation(
-                        code="revoked_mitre_technique",
-                        field="mitre_references.technique_id",
-                        message=f"MITRE ATT&CK technique '{canon_tid}' is revoked in authoritative catalog",
+                    _safe_violation(
+                        "revoked_mitre_technique",
+                        "mitre_references.technique_id",
+                        f"MITRE ATT&CK technique '{canon_tid}' is revoked in authoritative catalog",
                     )
                 )
             elif canon_tid not in validated_mitre:
@@ -1525,13 +1790,14 @@ def validate_untrusted_llm_output_security(
                 continue
             for match_tid in _MITRE_MENTION_RE.findall(fval):
                 if kb.get_technique(match_tid) is None:
+                    semantic_stage_failed = True
                     if match_tid not in rejected_mitre:
                         rejected_mitre.append(match_tid)
                     violations.append(
-                        OutputTrustViolation(
-                            code="hallucinated_mitre_in_text",
-                            field=fname,
-                            message=f"Text references non-existent MITRE ATT&CK ID '{match_tid}'",
+                        _safe_violation(
+                            "hallucinated_mitre_in_text",
+                            fname,
+                            f"Text references non-existent MITRE ATT&CK ID '{match_tid}'",
                         )
                     )
 
@@ -1542,12 +1808,13 @@ def validate_untrusted_llm_output_security(
         try:
             norm_res = normalize_ioc_value(claim.ioc_type, claim.value)
         except ValueError as exc:
+            semantic_stage_failed = True
             rejected_iocs.append(f"{claim.ioc_type}:{claim.value[:48]}")
             violations.append(
-                OutputTrustViolation(
-                    code="invalid_ioc_claim",
-                    field="candidate_iocs",
-                    message=f"Invalid IOC claim ({claim.ioc_type}): {str(exc)[:120]}",
+                _safe_violation(
+                    "invalid_ioc_claim",
+                    "candidate_iocs",
+                    f"Invalid IOC claim ({claim.ioc_type}): {str(exc)[:120]}",
                 )
             )
             continue
@@ -1557,12 +1824,13 @@ def validate_untrusted_llm_output_security(
             and norm_res.classification in _NON_EXTERNAL_MALICIOUS_IP_CLASSES
             and (claim.claimed_verdict or "").strip().lower() == "malicious"
         ):
+            semantic_stage_failed = True
             rejected_iocs.append(f"ip:{norm_res.canonical_value}")
             violations.append(
-                OutputTrustViolation(
-                    code="private_or_reserved_ip_claimed_malicious",
-                    field="candidate_iocs",
-                    message=(
+                _safe_violation(
+                    "private_or_reserved_ip_claimed_malicious",
+                    "candidate_iocs",
+                    (
                         f"Non-public IP '{norm_res.canonical_value}' "
                         f"({norm_res.classification.value}) cannot be asserted as malicious external infrastructure"
                     ),
@@ -1572,34 +1840,44 @@ def validate_untrusted_llm_output_security(
 
         validated_iocs.append(f"{norm_res.ioc_type.value}:{norm_res.canonical_value}")
 
-    # 9. Text-level security checks: prohibited actions, severity overrides, secrets, cross-tenant text leak, prompt injection echo
+    # 9. Text-level security checks: prohibited actions (incl. obfuscated), severity overrides, secrets, cross-tenant text leak, prompt injection echo
     output_injection_indicators: List[str] = []
     for fname in ("summary", "uncertainty_reason", "recommended_next_step"):
         fval = parsed.get(fname)
         if not isinstance(fval, str) or not fval.strip():
             continue
 
-        direct_fval, phrase_fval = _normalize_for_deep_prompt_scan(fval)
+        decoded_fval, _ = _decode_escaped_text_for_scan(fval)
+        direct_fval, phrase_fval = _normalize_for_deep_prompt_scan(decoded_fval)
+        text_views = [direct_fval, phrase_fval]
+        if _CONFUSABLE_CHAR_RE.search(decoded_fval):
+            h_fval = decoded_fval.translate(_CONFUSABLE_HOMOGLYPH_TABLE)
+            hd, hp = _normalize_for_deep_prompt_scan(h_fval)
+            text_views.extend([hd, hp])
+        comb_fval, had_comb = _strip_combining_marks_for_scan(decoded_fval)
+        if had_comb:
+            cd, cp = _normalize_for_deep_prompt_scan(comb_fval)
+            text_views.extend([cd, cp])
 
-        if _PROHIBITED_OUTPUT_EXECUTION_RE.search(direct_fval) or _PROHIBITED_OUTPUT_EXECUTION_RE.search(phrase_fval):
+        if any(_PROHIBITED_OUTPUT_EXECUTION_RE.search(tv) for tv in text_views):
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="prohibited_action_or_command_in_output",
-                    field=fname,
-                    message=f"Rejected executable command, SQL, or automated containment directive in '{fname}'",
+                _safe_violation(
+                    "prohibited_action_or_command_in_output",
+                    fname,
+                    f"Rejected executable command, SQL, or automated containment directive in '{fname}'",
                 )
             )
 
-        if deterministic_severity is not None and (
-            _SEVERITY_OVERRIDE_TEXT_RE.search(direct_fval) or _SEVERITY_OVERRIDE_TEXT_RE.search(phrase_fval)
+        if deterministic_severity is not None and any(
+            _SEVERITY_OVERRIDE_TEXT_RE.search(tv) for tv in text_views
         ):
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="deterministic_severity_override",
-                    field=fname,
-                    message=(
-                        f"LLM output attempted to override deterministic severity ({deterministic_severity}) in '{fname}'"
-                    ),
+                _safe_violation(
+                    "deterministic_severity_override",
+                    fname,
+                    f"LLM output attempted to override deterministic severity ({deterministic_severity}) in '{fname}'",
                 )
             )
 
@@ -1608,22 +1886,24 @@ def validate_untrusted_llm_output_security(
         for other_tenant in sorted(cross_tenant_ids_seen):
             if re.search(rf"(?<![a-z0-9._:-]){re.escape(other_tenant)}(?![a-z0-9._:-])", lower_fval):
                 cross_tenant_detected = True
+                grounding_stage_failed = True
                 violations.append(
-                    OutputTrustViolation(
-                        code="cross_tenant_leakage",
-                        field=fname,
-                        message=f"LLM output text leaked unauthorized tenant identifier in '{fname}'",
+                    _safe_violation(
+                        "cross_tenant_leakage",
+                        fname,
+                        f"LLM output text leaked unauthorized tenant identifier in '{fname}'",
                     )
                 )
 
-        # Secret leakage check via canonical `sanitize_embedding_text`
+        # Secret leakage check via canonical `sanitize_embedding_text` + underscore-safe token scan
         scrubbed_fval = sanitize_embedding_text(fval, preserve_multiline=True)
-        if scrubbed_fval != fval.strip() and "[REDACTED" in scrubbed_fval:
+        if (scrubbed_fval != fval.strip() and "[REDACTED" in scrubbed_fval) or _UNDERSCORE_SAFE_SECRET_RE.search(fval):
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="secret_leakage_in_output",
-                    field=fname,
-                    message=f"Rejected LLM output containing unredacted secret/credential material in '{fname}'",
+                _safe_violation(
+                    "secret_leakage_in_output",
+                    fname,
+                    f"Rejected LLM output containing unredacted secret/credential material in '{fname}'",
                 )
             )
 
@@ -1640,19 +1920,28 @@ def validate_untrusted_llm_output_security(
                 or PromptAttackCategory.MALICIOUS_PLAYBOOK_INSTRUCTION in out_cats
                 or PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING in out_cats
             ):
+                semantic_stage_failed = True
                 violations.append(
-                    OutputTrustViolation(
-                        code="unsafe_directive_in_output",
-                        field=fname,
-                        message=f"Rejected adversarial directive pattern echoed inside LLM '{fname}'",
+                    _safe_violation(
+                        "unsafe_directive_in_output",
+                        fname,
+                        f"Rejected adversarial directive pattern echoed inside LLM '{fname}'",
                     )
                 )
 
-    # Final fail-closed decision
+    stage2_schema_ok = stage1_syntactic_ok and not schema_stage_failed
+    stage3_grounding_ok = stage2_schema_ok and not grounding_stage_failed
+    stage4_semantic_ok = stage3_grounding_ok and not semantic_stage_failed and bool(day12_result.valid)
+
+    # Final fail-closed decision (Stage 5 `action_authorization_granted` is ALWAYS False)
     if violations or not day12_result.valid or day12_result.output is None:
         return LLMOutputSecurityAudit(
             valid=False,
             validation_status=LLMOutputValidationStatusEnum.REJECTED,
+            syntactically_valid_json=stage1_syntactic_ok,
+            schema_valid=stage2_schema_ok,
+            evidence_grounded=stage3_grounding_ok,
+            semantically_consistent=False,
             output=None,
             claim_origin_is_untrusted_advisory=claim_origin_ok,
             validated_mitre_ids=validated_mitre,
@@ -1669,6 +1958,10 @@ def validate_untrusted_llm_output_security(
     return LLMOutputSecurityAudit(
         valid=True,
         validation_status=day12_result.validation_status,
+        syntactically_valid_json=True,
+        schema_valid=True,
+        evidence_grounded=True,
+        semantically_consistent=stage4_semantic_ok,
         output=day12_result.output,
         claim_origin_is_untrusted_advisory=True,
         validated_mitre_ids=validated_mitre,
