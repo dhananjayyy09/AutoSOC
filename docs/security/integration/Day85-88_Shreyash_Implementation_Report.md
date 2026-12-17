@@ -3,7 +3,7 @@
 - **Developer:** Shreyash *(Frontend Engineering, AI Foundation Dashboard, API Integration, Accessibility & Browser QA)*
 - **Project:** AutoSOC — Explainable Multi-Agent AI Platform for Autonomous Security Operations and Threat Hunting
 - **Phase & Window:** Phase 4 — AI / LLM Foundation | Week 13, **Days 85–88** *(Days 89–91 advisory planning only)*
-- **Status:** **`IN_PROGRESS`** *(Day 85 completed; Days 86–88 executing cleanly)*
+- **Status:** **`IN_PROGRESS`** *(Days 85–87 completed; Day 88 integration & closeout executing cleanly)*
 - **Scope Integrity:** Strictly Phase 4 Week 13 frontend work on `feature/shreyash/day85-88` from clean integrated `develop @ c6afb29`. Zero Phase 5+ interfaces (`LangGraph`), zero Phase 6 (`SHAP`), zero Neo4j/OpenAI/SOAR controls, zero direct `:11434` calls, zero edits to `ChangeLog.md`, `Decisions.md`, `Flow.md`, `backend/`, or other developers' plans. `POST /api/v1/llm/generate-structured` and `POST /api/v1/llm/context` remain `@provisional` (`HTTP 404` when unmounted).
 
 ---
@@ -36,7 +36,18 @@
   - [`frontend/src/lib/api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts): Added `hasForbiddenPayloadKeysDeep` rejection in `normalizeLlmSecurityAnalysisOutput` and `normalizeLlmStructuredGenerationResult`, plus explicit incomplete-payload rejection message when unrecognized empty/partial objects lack errors.
   - [`frontend/src/features/ai-foundation/llm-structured-output-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-structured-output-panel.tsx): Added initial `EmptyState`, mapped thrown `"Malformed response"` to `"Malformed Structured Output Response"`, separated `Untrusted Model Output (Syntactic Advisory — Not Verified Evidence)` (`role="region"`) from `Model-Claimed Evidence Citations` (`In Request Allowlist` vs `Unattached Claim`), kept HTML escaped and zero autonomous buttons.
   - [`frontend/src/__tests__/day86-structured-output-presentation.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day86-structured-output-presentation.test.tsx): Focused empty/loading/timeout/malformed/incomplete/separation/escaping/keyboard tests.
-- **Exact Day 86 Verification (`task-3513`):**
+- **Exact Day 86 Verification (`task-3513`) & Commit:**
   - `npx tsc --noEmit`: Exit `0` (`STATIC`)
   - `npm run lint`: Exit `0` (`STATIC`)
   - `npm test -- --runInBand`: **`69/69` suites, `595/595` tests passed** (`141.222 s`, `MOCKED`)
+  - **Commit:** `2f8dc80` (`feat(frontend): harden Day 86 structured output UI`) -> pushed to `origin/feature/shreyash/day85-88`
+
+### Day 87 — RAG and Retrieval UI Hardening (`COMPLETED`)
+- **Changes Implemented:**
+  - [`frontend/src/lib/api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts): Enforced strict array rejection (`results` non-array when supplied) in `normalizeRagRetrievalResult`.
+  - [`frontend/src/features/ai-foundation/rag-context-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/rag-context-panel.tsx): Added explicit `Cancel Request` control (`AbortController` abort + sequence invalidation + synchronous stale-bundle purge), rendered explicit `Knowledge retrieval request cancelled` status notice, prefixed disabled/unconfigured/error alerts explicitly (`Knowledge Retrieval Disabled — ...`, `Knowledge Retrieval Failed — ...`) while hiding `chunks:` badge on non-success/non-empty responses, mapped malformed DTO exceptions to `"Malformed Knowledge Retrieval Response"`, and hardened `<li className="min-w-0 ...">` + `<pre className="... [overflow-wrap:anywhere]">` layout on long unbroken excerpts and omitted optional provenance fields.
+  - [`frontend/src/__tests__/day87-rag-retrieval-hardening.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day87-rag-retrieval-hardening.test.tsx): Verified `503` disabled state vs empty results vs `500`/timeout/malformed DTOs, explicit cancel, logout during an in-flight request, tenant switching (`alpha -> beta`) with zero spoof headers or `:11434` calls, long unbroken + hostile XSS/Bidi strings, and strict optional provenance omission.
+- **Exact Day 87 Verification (`task-3621`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`STATIC`)
+  - `npm test -- --runInBand`: **`70/70` suites, `600/600` tests passed** (`160.872 s`, `MOCKED`)

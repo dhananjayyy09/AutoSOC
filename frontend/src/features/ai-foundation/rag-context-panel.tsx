@@ -55,6 +55,7 @@ const DOMAIN_LABELS: Record<KnowledgeDomain, string> = {
 interface ScopedRagState {
   scopeKey: string
   isLoading: boolean
+  cancelled: boolean
   validationError: string | null
   requestError: { title: string; message: string; httpStatus: number | null; correlationId?: string } | null
   unmounted: boolean
@@ -65,6 +66,7 @@ function emptyRagState(scopeKey: string): ScopedRagState {
   return {
     scopeKey,
     isLoading: false,
+    cancelled: false,
     validationError: null,
     requestError: null,
     unmounted: false,
@@ -140,6 +142,13 @@ export function RagContextPanel({
     } else {
       setCopiedRef(refId)
     }
+  }
+
+  const handleCancel = () => {
+    activeAbortRef.current?.abort()
+    activeAbortRef.current = null
+    reqSeqRef.current += 1
+    setState({ ...emptyRagState(scopeKey), cancelled: true })
   }
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -254,12 +263,28 @@ export function RagContextPanel({
         })
         return
       }
+      if (err instanceof ApiError && err.status === 503) {
+        setState({
+          ...emptyRagState(capturedScope),
+          requestError: {
+            title: "Knowledge Retrieval Unavailable (HTTP 503)",
+            message:
+              err.message || "Knowledge retrieval service is currently unavailable or disabled (HTTP 503).",
+            httpStatus: err.status,
+            correlationId: err.correlationId,
+          },
+        })
+        return
+      }
+      const isMalformed =
+        err instanceof Error && /Malformed response/i.test(err.message)
       const classified = classifyApiFailure(err, "Unable to retrieve knowledge context.")
       setState({
         ...emptyRagState(capturedScope),
         requestError: {
-          title:
-            classified.category === "timeout"
+          title: isMalformed
+            ? "Malformed Knowledge Retrieval Response"
+            : classified.category === "timeout"
               ? "Retrieval Timed Out"
               : "Knowledge Retrieval Failed",
           message: classified.userMessage,
@@ -366,16 +391,29 @@ export function RagContextPanel({
               <span>Exclude expired, revoked, and untrusted-only records</span>
             </label>
 
-            <Button
-              type="submit"
-              size="sm"
-              disabled={scoped.isLoading}
-              aria-busy={scoped.isLoading}
-              className="text-xs"
-            >
-              <Search className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-              {scoped.isLoading ? "Retrieving..." : "Retrieve Grounded Context"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                size="sm"
+                disabled={scoped.isLoading}
+                aria-busy={scoped.isLoading}
+                className="text-xs"
+              >
+                <Search className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                {scoped.isLoading ? "Retrieving..." : "Retrieve Grounded Context"}
+              </Button>
+              {scoped.isLoading && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleCancel}
+                  className="text-xs"
+                >
+                  Cancel Request
+                </Button>
+              )}
+            </div>
           </div>
         </form>
 
@@ -394,6 +432,19 @@ export function RagContextPanel({
             text="Retrieving grounded knowledge context..."
             className="h-auto min-h-[150px] p-4 sm:p-6"
           />
+        )}
+
+        {!scoped.isLoading && scoped.cancelled && (
+          <div
+            role="status"
+            aria-label="Knowledge retrieval cancelled"
+            className="flex items-start gap-2 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <span>
+              Knowledge retrieval request cancelled. Previous results remain cleared.
+            </span>
+          </div>
         )}
 
         {!scoped.isLoading && scoped.unmounted && (
@@ -442,9 +493,11 @@ export function RagContextPanel({
                     tenant: {scoped.bundle.tenant_id}
                   </Badge>
                 )}
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  chunks: {scoped.bundle.chunks.length}
-                </span>
+                {(scoped.bundle.status === "success" || scoped.bundle.status === "empty") && (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    chunks: {scoped.bundle.chunks.length}
+                  </span>
+                )}
                 {scoped.bundle.excluded_ineligible_count > 0 && (
                   <span className="font-mono text-[11px] text-amber-300">
                     filtered ineligible: {scoped.bundle.excluded_ineligible_count}
@@ -474,6 +527,13 @@ export function RagContextPanel({
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <p className="font-medium">
+                      {scoped.bundle.status === "disabled"
+                        ? "Knowledge Retrieval Disabled — "
+                        : scoped.bundle.status === "unconfigured"
+                          ? "Knowledge Retrieval Unconfigured — "
+                          : scoped.bundle.status === "error"
+                            ? "Knowledge Retrieval Failed — "
+                            : "Knowledge Retrieval Unavailable — "}
                       Retrieval unavailable or disabled ({scoped.bundle.status})
                     </p>
                     {scoped.bundle.diagnostic_code && (
@@ -512,7 +572,7 @@ export function RagContextPanel({
                   {scoped.bundle.chunks.map((chunk) => (
                     <li
                       key={`${chunk.evidence_ref_id}-${chunk.chunk_index}`}
-                      className="space-y-2 rounded-md border border-amber-500/30 bg-background/60 p-3 text-xs"
+                      className="min-w-0 space-y-2 rounded-md border border-amber-500/30 bg-background/60 p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-0.5">
@@ -628,7 +688,7 @@ export function RagContextPanel({
                         </div>
                       )}
 
-                      <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded border border-border/70 bg-muted/20 p-2 font-mono text-[11px] text-foreground">
+                      <pre className="max-h-40 max-w-full overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded border border-border/70 bg-muted/20 p-2 font-mono text-[11px] text-foreground">
                         {chunk.text}
                       </pre>
                     </li>

@@ -8107,6 +8107,9 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
   }
 
   const results: RagRetrievedChunkRecord[] = [];
+  if (raw.results !== undefined && !Array.isArray(raw.results)) {
+    return null;
+  }
   if (Array.isArray(raw.results)) {
     for (const item of raw.results.slice(0, 50)) {
       const normalized = normalizeRagRetrievedChunk(item);

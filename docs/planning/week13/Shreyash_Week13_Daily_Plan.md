@@ -64,12 +64,13 @@
 
 ---
 
-### Day 87 — RAG and Retrieval UI Hardening `[IN_PROGRESS]`
+### Day 87 — RAG and Retrieval UI Hardening `[COMPLETED]`
 - **Classification:** `PROPOSED`
 - **Objective:** Harden `RagContextPanel` so disabled (`503`) / failed retrieval never mimics success or empty results, support explicit in-flight request cancellation, guarantee stale data purges cleanly across logout during an in-flight request, cancellation, and tenant switch, protect layout on long unbroken excerpts/hostile inputs, and display provenance strictly from API fields.
 - **Dependencies:** Mounted `POST /api/v1/knowledge/retrieve` (`RAGRetrievalResult`), fail-closed `require_tenant_scope=True` on backend (`40922f8`), server-derived JWT tenant session.
 - **Target Files:**
-  - `frontend/src/features/ai-foundation/rag-context-panel.tsx` (`Cancel` button, cancelled status state, disabled vs failure header clarity, `<pre>` word-wrap/overflow hardening, provenance only when supplied)
+  - `frontend/src/lib/api.ts` (strict array validation when `raw.results` is present in `normalizeRagRetrievalResult`)
+  - `frontend/src/features/ai-foundation/rag-context-panel.tsx` (`Cancel Request` button, cancelled status state, disabled vs failure header clarity, suppressing `chunks:` count on disabled/error statuses, `<pre>` word-wrap/overflow hardening, provenance only when supplied)
   - `frontend/src/__tests__/day87-rag-retrieval-hardening.test.tsx` *(new)*
 - **Required Tests Covered:** Disabled retrieval (`503`), empty results, failed requests (`500`/`timeout`), tenant switching (`alpha -> beta`), logout during an in-flight request, explicit user request cancellation, malformed DTOs (`NaN` score / forbidden keys / invalid types), long unbroken excerpts + hostile text/scripts/Bidi overrides, and omitted optional provenance fields.
 - **Verification Commands:**
@@ -80,7 +81,7 @@
 
 ---
 
-### Day 88 — Frontend Integration, `/login` A11y Fix & Regression Closeout `[PLANNED]`
+### Day 88 — Frontend Integration, `/login` A11y Fix & Regression Closeout `[IN_PROGRESS]`
 - **Classification:** `PROPOSED`
 - **Objective:** Resolve open Day 82–84 minor accessibility item `FE-D84-02` (`<main id="main-content">` landmark on `/login`), execute full TypeScript, ESLint, Jest (`--no-cache`), Next.js production build, live/simulated Edge CDP browser QA (mobile `360x800`, tablet `768x1024`, desktop `1366x768`), verify host Ollama status and clean Git hygiene, and publish `Day85-88_Shreyash_Implementation_Report.md`.
 - **Target Files:**
@@ -122,5 +123,14 @@
   - `npx tsc --noEmit`: Exit `0` (`STATIC`)
   - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
   - `npm test -- --runInBand`: **`69/69` suites, `595/595` tests passed**, `0` snapshots (`141.222 s`, `MOCKED`)
-- **Commit / Push Verification:** Committed on `feature/shreyash/day85-88` (`feat(frontend): harden Day 86 structured output UI`) and pushed to `origin/feature/shreyash/day85-88`.
+- **Commit / Push Verification:** `2f8dc80` committed cleanly on `feature/shreyash/day85-88` (`feat(frontend): harden Day 86 structured output UI`) and pushed to `origin/feature/shreyash/day85-88`.
 - **Blockers / Carry-Forward:** Proceeding to Day 87 RAG and retrieval UI hardening.
+
+### Day 87 Completion Record (`[COMPLETED]`)
+- **Completed Tasks:** Updated `normalizeRagRetrievalResult` in [`api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts) to reject non-array `results` payloads fail-closed; hardened [`rag-context-panel.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/rag-context-panel.tsx) with explicit `Cancel Request` (`AbortController` + stale-sequence guard), synchronous cancelled status banner, distinct `Knowledge Retrieval Disabled` / `Knowledge Retrieval Unconfigured` / `Knowledge Retrieval Failed` messaging, suppressed `chunks:` counts on disabled/error statuses, `"Malformed Knowledge Retrieval Response"` error title mapping, and `<pre>`/`<li>` overflow wrapping (`[overflow-wrap:anywhere]`); added [`day87-rag-retrieval-hardening.test.tsx`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/__tests__/day87-rag-retrieval-hardening.test.tsx).
+- **Commands & Results (`STATIC` + `MOCKED`):**
+  - `npx tsc --noEmit`: Exit `0` (`STATIC`)
+  - `npm run lint`: Exit `0` (`0` errors, `0` warnings, `STATIC`)
+  - `npm test -- --runInBand`: **`70/70` suites, `600/600` tests passed**, `0` snapshots (`160.872 s`, `MOCKED`)
+- **Commit / Push Verification:** Committed on `feature/shreyash/day85-88` (`feat(frontend): harden Day 87 RAG retrieval state`) and pushed to `origin/feature/shreyash/day85-88`.
+- **Blockers / Carry-Forward:** Proceeding to Day 88 integration regression, `/login` `<main>` landmark fix (`FE-D84-02`), Next.js production build, Edge CDP QA, and closeout report.
