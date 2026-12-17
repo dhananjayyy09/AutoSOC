@@ -19,7 +19,7 @@ from __future__ import annotations
 import inspect
 import json
 import re
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence
 
 from pydantic import ConfigDict, Field, field_validator
 
@@ -29,6 +29,7 @@ from app.core.threat_sanitization import (
     sanitize_embedding_text,
 )
 from app.events.schemas import BaseModel
+from app.events.validation import has_unsafe_control_chars
 from app.knowledge.contracts import (
     DEFAULT_COLLECTION_VERSION,
     KnowledgeDomainEnum,
@@ -103,6 +104,55 @@ def _scan_and_sanitize_rag_text(
     return cleaned, hits
 
 
+def _scan_and_sanitize_identifier(
+    raw_value: str,
+    *,
+    field_name: str,
+    fallback: str,
+    scan_hits: List[str],
+    scanned_fields: List[str],
+    max_scan_length: int = 1024,
+) -> str:
+    cleaned, hits = _scan_and_sanitize_rag_text(
+        raw_value,
+        markdown_mode=False,
+        max_scan_length=max_scan_length,
+    )
+    if field_name not in scanned_fields:
+        scanned_fields.append(field_name)
+    for pat in hits:
+        if pat not in scan_hits:
+            scan_hits.append(pat)
+    return cleaned or fallback
+
+
+def _scan_and_sanitize_tag_list(
+    values: Sequence[str],
+    *,
+    field_name: str,
+    scan_hits: List[str],
+    scanned_fields: List[str],
+    max_items: int = 32,
+) -> List[str]:
+    out: List[str] = []
+    if values and field_name not in scanned_fields:
+        scanned_fields.append(field_name)
+    for item in list(values)[:max_items]:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        cleaned, hits = _scan_and_sanitize_rag_text(
+            item,
+            markdown_mode=False,
+            max_scan_length=512,
+        )
+        for pat in hits:
+            if pat not in scan_hits:
+                scan_hits.append(pat)
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
 class LLMRagContextRequest(BaseModel):
     """
     Bounded request accepted by `LLMRagContextBoundary` before constructing any
@@ -120,6 +170,16 @@ class LLMRagContextRequest(BaseModel):
     max_context_chunks: int = Field(default=5, ge=1, le=20)
     max_context_chars: int = Field(default=8000, ge=256, le=32_768)
     exclude_ineligible: bool = True
+
+    @field_validator("query")
+    @classmethod
+    def _validate_non_empty_safe_query(cls, value: str) -> str:
+        if not isinstance(value, str) or has_unsafe_control_chars(value):
+            raise ValueError("query contains disallowed control characters")
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("query cannot be empty or whitespace")
+        return value
 
     @field_validator("exclude_ineligible", mode="before")
     @classmethod
@@ -211,22 +271,24 @@ class LLMRagContextBundle(BaseModel):
                 "external_id": c.external_id,
                 "score": c.score,
                 "mitre_techniques": list(c.mitre_techniques),
+                "ioc_refs": list(c.ioc_refs),
                 "is_untrusted_data": True,
                 "text": c.text,
             }
             for c in self.chunks
         ]
-        body = _neutralize_rag_delimiters(
-            json.dumps(
-                {
-                    "tenant_scope": self.tenant_id,
-                    "trust_zone": self.trust_zone.value,
-                    "items": serialized_items,
-                },
-                indent=2,
-                sort_keys=True,
-            )
+        raw_body = json.dumps(
+            {
+                "tenant_scope": self.tenant_id,
+                "trust_zone": self.trust_zone.value,
+                "items": serialized_items,
+            },
+            indent=2,
+            sort_keys=True,
         )
+        body, _ = _strip_control_and_bidi_chars(raw_body, allow_multiline=True)
+        body = sanitize_embedding_text(body, preserve_multiline=True)
+        body = _neutralize_boundary_delimiters(_neutralize_rag_delimiters(body))
         return f"{RAG_CONTEXT_BEGIN_DELIMITER}\n{body}\n{RAG_CONTEXT_END_DELIMITER}"
 
 
@@ -357,12 +419,15 @@ class LLMRagContextBoundary:
         context_truncated = bool(retrieval_result.truncated)
         total_chars = 0
 
+        expected_chunk_tenant = scoped_tenant or (
+            effective_filters.tenant_id if effective_filters is not None else None
+        )
         for raw_chunk in retrieval_result.results:
-            if scoped_tenant is not None and raw_chunk.tenant_id != scoped_tenant:
+            if expected_chunk_tenant is not None and raw_chunk.tenant_id != expected_chunk_tenant:
                 return LLMRagContextBundle(
                     status=RAGRetrievalStatusEnum.ERROR,
                     diagnostic_code="tenant_isolation_violation",
-                    tenant_id=scoped_tenant,
+                    tenant_id=expected_chunk_tenant,
                     collection_name=retrieval_result.collection_name,
                     embedding_provider=retrieval_result.embedding_provider,
                     embedding_model=retrieval_result.embedding_model,
@@ -396,15 +461,53 @@ class LLMRagContextBoundary:
 
             neutralized_ext_id: Optional[str] = raw_chunk.external_id
             if isinstance(raw_chunk.external_id, str) and raw_chunk.external_id.strip():
-                neutralized_ext_id, ext_hits = _scan_and_sanitize_rag_text(
+                neutralized_ext_id = _scan_and_sanitize_identifier(
                     raw_chunk.external_id,
-                    markdown_mode=False,
-                    max_scan_length=1024,
-                )
-                scanned_fields.append("external_id")
-                for pat in ext_hits:
-                    if pat not in scan_hits:
-                        scan_hits.append(pat)
+                    field_name="external_id",
+                    fallback="",
+                    scan_hits=scan_hits,
+                    scanned_fields=scanned_fields,
+                ) or None
+
+            clean_source_id = _scan_and_sanitize_identifier(
+                raw_chunk.source_id,
+                field_name="source_id",
+                fallback="unknown_source",
+                scan_hits=scan_hits,
+                scanned_fields=scanned_fields,
+            )
+            clean_document_id = _scan_and_sanitize_identifier(
+                raw_chunk.document_id,
+                field_name="document_id",
+                fallback="unknown_document",
+                scan_hits=scan_hits,
+                scanned_fields=scanned_fields,
+            )
+            clean_chunk_id = _scan_and_sanitize_identifier(
+                raw_chunk.chunk_id,
+                field_name="chunk_id",
+                fallback="unknown_chunk",
+                scan_hits=scan_hits,
+                scanned_fields=scanned_fields,
+            )
+            clean_tactics = _scan_and_sanitize_tag_list(
+                raw_chunk.mitre_tactics,
+                field_name="mitre_tactics",
+                scan_hits=scan_hits,
+                scanned_fields=scanned_fields,
+            )
+            clean_techniques = _scan_and_sanitize_tag_list(
+                raw_chunk.mitre_techniques,
+                field_name="mitre_techniques",
+                scan_hits=scan_hits,
+                scanned_fields=scanned_fields,
+            )
+            clean_iocs = _scan_and_sanitize_tag_list(
+                raw_chunk.ioc_refs,
+                field_name="ioc_refs",
+                scan_hits=scan_hits,
+                scanned_fields=scanned_fields,
+            )
 
             remaining = request.max_context_chars - total_chars
             if remaining <= 0:
@@ -421,7 +524,7 @@ class LLMRagContextBoundary:
                 if pat not in matched_patterns:
                     matched_patterns.append(pat)
 
-            ev_ref = build_rag_evidence_ref_id(raw_chunk)
+            ev_ref = f"rag:{clean_source_id}:{clean_document_id}:{clean_chunk_id}"
             if ev_ref not in allowed_refs:
                 allowed_refs.append(ev_ref)
 
@@ -433,9 +536,9 @@ class LLMRagContextBoundary:
             bound_chunks.append(
                 LLMRagContextChunk(
                     evidence_ref_id=ev_ref,
-                    chunk_id=raw_chunk.chunk_id,
-                    document_id=raw_chunk.document_id,
-                    source_id=raw_chunk.source_id,
+                    chunk_id=clean_chunk_id,
+                    document_id=clean_document_id,
+                    source_id=clean_source_id,
                     external_id=neutralized_ext_id,
                     title=neutralized_title or "Untitled Evidence",
                     domain=raw_chunk.domain,
@@ -446,9 +549,9 @@ class LLMRagContextBoundary:
                     total_chunks=raw_chunk.total_chunks,
                     score=raw_chunk.score,
                     text=neutralized_text,
-                    mitre_tactics=list(raw_chunk.mitre_tactics),
-                    mitre_techniques=list(raw_chunk.mitre_techniques),
-                    ioc_refs=list(raw_chunk.ioc_refs),
+                    mitre_tactics=clean_tactics,
+                    mitre_techniques=clean_techniques,
+                    ioc_refs=clean_iocs,
                     collected_at=raw_chunk.collected_at,
                     collection_version=raw_chunk.collection_version,
                     is_operational_eligible=raw_chunk.is_operational_eligible,

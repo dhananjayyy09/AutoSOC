@@ -252,10 +252,17 @@ class LLMRuntimeService:
                 check_kwargs["probe_metadata"] = probe_metadata
             if "probe_inference" in sig_params:
                 check_kwargs["probe_inference"] = probe_inference
-            return await asyncio.wait_for(
+            res = await asyncio.wait_for(
                 provider.check_readiness(**check_kwargs),
                 timeout=self.timeout_seconds,
             )
+            if res.error is not None:
+                scrubbed = scrub_llm_error_message(res.error.message)
+                if scrubbed != res.error.message:
+                    res = res.model_copy(
+                        update={"error": res.error.model_copy(update={"message": scrubbed})}
+                    )
+            return res
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
@@ -353,16 +360,42 @@ class LLMRuntimeService:
                 ),
             )
 
+        resolved_model = (request.model or provider.model_name or "").strip()
+        same_model = (not request.model) or (
+            resolved_model.lower() == (provider.model_name or "").strip().lower()
+        )
+        if same_model and not provider.capabilities.supports_chat:
+            return LLMGenerationResponse(
+                provider=provider.provider_id,
+                model=resolved_model,
+                ok=False,
+                structured_output_requested=structured_requested,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY,
+                    message=scrub_llm_error_message(
+                        f"Provider '{provider.provider_id}' / model '{resolved_model}' does not support chat completion"
+                    ),
+                    retryable=False,
+                ),
+            )
+
         effective_timeout = (
             float(request.timeout_seconds)
             if request.timeout_seconds is not None
             else self.timeout_seconds
         )
         try:
-            return await asyncio.wait_for(
+            resp = await asyncio.wait_for(
                 provider.generate(request),
                 timeout=effective_timeout,
             )
+            if not resp.ok and resp.error is not None:
+                scrubbed = scrub_llm_error_message(resp.error.message)
+                if scrubbed != resp.error.message:
+                    resp = resp.model_copy(
+                        update={"error": resp.error.model_copy(update={"message": scrubbed})}
+                    )
+            return resp
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
