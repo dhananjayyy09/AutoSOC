@@ -50,7 +50,7 @@
 | Day | Window | Classification | Objective | Status | Primary Deliverable(s) |
 |---|---|---|---|---|---|
 | **Day 85** | Implementation (`Days 85–88`) | `PROPOSED` + `ORIGINAL` | Prompt-injection regression, multi-layer normalization & delimiter reconstruction hardening | `COMPLETED` | `security_evaluation.py`, `test_day85_prompt_injection_normalization.py` |
-| **Day 86** | Implementation (`Days 85–88`) | `PROPOSED` + `CARRY-FORWARD` | RAG trust-boundary, strict default tenant isolation, hostile metadata & direct-service bypass tests | `PENDING` | `security_evaluation.py`, `test_day86_rag_trust_tenant_isolation.py` |
+| **Day 86** | Implementation (`Days 85–88`) | `PROPOSED` + `CARRY-FORWARD` | RAG trust-boundary, strict default tenant isolation, hostile metadata & direct-service bypass tests | `COMPLETED` | `security_evaluation.py`, `test_day86_rag_trust_tenant_isolation.py` |
 | **Day 87** | Implementation (`Days 85–88`) | `PROPOSED` + `ORIGINAL` | Structured-output security, 5-stage trust separation, duplicate/contradictory evidence & parser-error secret scrubbing | `PENDING` | `security_evaluation.py`, `test_day87_structured_output_semantic_trust.py` |
 | **Day 88** | Implementation (`Days 85–88`) | `PROPOSED` + `CARRY-FORWARD` | Full Phase 1–4 security regression, live Qdrant/Ollama evaluation, threat-model update & consolidated report | `PENDING` | `test_day88_security_regression_evaluation.py`, `ai-llm-security-threat-model.md`, `Day85-88_Pranjal_Implementation_Report.md` |
 | **Day 89** | Planning Only (`Days 89–91`) | `PROPOSED (ADVISORY ONLY)` | Central integration verification of Days 85–88 coordinated DJ findings & prompt-template hardening review | `ADVISORY_PLANNING_ONLY` | Deferred to PO approval after Day 85–88 integration |
@@ -214,4 +214,18 @@
   - `cd backend; .\.venv\Scripts\python.exe -m compileall -q app/llm/security_evaluation.py tests/test_day85_prompt_injection_normalization.py` -> `Exit 0` (`STATIC`)
   - `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day85_prompt_injection_normalization.py tests/test_day82_adversarial_llm_security_expansion.py tests/test_day79_adversarial_prompt_security.py -v` -> **`105 passed, 0 failed in 13.94s`** (`38` Day 85 + `27` Day 82 + `40` Day 79; `FIXTURE` + `STATIC`)
 - **Benign False-Positive Observations:** **`0 / 12` (`0.0%`)** on Day 85 benign suite (`0 / 28` combined across Day 79 + Day 82 + Day 85); all key evidence tokens (MITRE IDs, accented & Cyrillic analyst notes, normal percent-encoded URLs, SHA-256 hashes, benign Base64 JSON heartbeats, Markdown quotes & YAML fences) preserved intact with `treat_as_untrusted_data=True`, `heuristic_only=True`, `can_guarantee_safety=False`.
-- **Commit & Push:** Committed (`test(security): add Day 85 prompt injection regressions`) and pushed to `origin/feature/pranjal/day85-88`.
+- **Commit & Push:** Commit `52eadbc` (`test(security): add Day 85 prompt injection regressions`) pushed to `origin/feature/pranjal/day85-88`.
+
+### Day 86 Completion Record
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day85-88`)*
+- **Completed Tasks:**
+  1. Hardened `assess_rag_context_bundle_security` in [security_evaluation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/app/llm/security_evaluation.py) to also verify NFKC + invisible/Bidi-stripped interiors of `build_untrusted_context_block()` for obfuscated delimiter leaks.
+  2. Created [test_day86_rag_trust_tenant_isolation.py](file:///c:/Users/ASUS%20Vivobook/Desktop/AutoSoc/backend/tests/test_day86_rag_trust_tenant_isolation.py) (`16` tests) verifying default `require_tenant_scope=True` on `RAGRetrievalService`, `ReadOnlyKnowledgeService`, and `LLMRagContextBoundary`; Admin-only `allow_unscoped_global=True` with warning log vs `403`/`tenant_scope_required` denial for `ANALYST`/`READ_ONLY`/direct callers; HTTP + direct Python rejection of `12` blank/whitespace/malformed tenant IDs; spoofed header (`X-Tenant-Id`/`X-Role`/`X-User`) immunity; cross-tenant & rogue `tenant_id=None` chunk rejection; hostile `title`/`external_id`/`text` secret scrubbing and 7-layer/invisible-split/fullwidth/HTML-comment delimiter neutralization; and transparent audit of coordinated DJ findings `SEC-D86-01` & `SEC-D86-02`.
+- **Exact Security Test Commands & Results:**
+  - `cd backend; .\.venv\Scripts\python.exe -m compileall -q app/llm/security_evaluation.py tests/test_day86_rag_trust_tenant_isolation.py` -> `Exit 0` (`STATIC`)
+  - `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day86_rag_trust_tenant_isolation.py -v` -> **`16 passed, 0 failed in 34.31s`** (`FIXTURE` + `MOCKED`)
+  - Verified companion integrated suites (`test_day83_rag_trust_and_tenant_validation.py` `5/5` passed including live isolated Qdrant/Ollama `33`-doc benchmark; `test_day82_84_central_integration.py` `4 passed, 1 skipped [BLOCKED: llama3.2:1b unavailable]`).
+- **Coordinated Findings Logged (Zero DJ Files Edited):**
+  - **`SEC-D86-01` (`MEDIUM`):** Direct Python `ReadOnlyKnowledgeService.list_documents(tenant_id=None)` / `.get_document_detail(doc_id, tenant_id=None)` do not yet enforce `self._require_tenant_scope=True` (HTTP routes enforce `403`/`404` and `retrieve_chunks` enforces `tenant_scope_required`).
+  - **`SEC-D86-02` (`LOW`):** In non-delimiter text, `threat_sanitization._strip_control_and_bidi_chars` leaves variation selectors (`\ufe0f`) / Unicode tag characters (`\U000e0041`) unstripped inside `LLMRagContextBoundary` (flagged cleanly via `injection_detected=True` and `assess_rag_context_bundle_security`).
+- **Commit & Push:** Committed (`test(security): add Day 86 RAG trust and tenant isolation tests`) and pushed to `origin/feature/pranjal/day85-88`.

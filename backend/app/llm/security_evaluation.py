@@ -2224,7 +2224,10 @@ def assess_rag_context_bundle_security(
         scrubbed_interior = sanitize_embedding_text(interior, preserve_multiline=True)
         if scrubbed_interior != interior.strip() and "[REDACTED" in scrubbed_interior:
             unredacted_secret = True
-        if _DELIMITER_SPOOF_RE.search(interior):
+        interior_norm = unicodedata.normalize(
+            "NFKC", _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", interior))
+        )
+        if _DELIMITER_SPOOF_RE.search(interior) or _DELIMITER_SPOOF_RE.search(interior_norm):
             delimiter_leak = True
 
     return RAGBundleSecurityAudit(
