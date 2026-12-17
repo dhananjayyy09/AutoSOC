@@ -6,8 +6,9 @@ sanitization helpers to guarantee no credentials, internal traces, or raw
 security payloads ever leak through LLM error or status outputs.
 """
 
+import math
 import re
-from typing import Any, Dict, FrozenSet, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
 from app.llm.schemas import (
     LLMGenerationRequest,
@@ -54,6 +55,7 @@ _SECRET_PATTERN_RE = re.compile(
 )
 _URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@:\s]+:[^/@\s]+)@")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_BIDI_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 
 def redact_http_headers(headers: Optional[Mapping[str, Any]]) -> Dict[str, str]:
@@ -105,10 +107,28 @@ def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] =
         )
     except Exception:
         pass
-    cleaned = _CONTROL_CHAR_RE.sub(" ", first_line).strip()
+    cleaned = _BIDI_ZERO_WIDTH_RE.sub("", _CONTROL_CHAR_RE.sub(" ", first_line)).strip()
     if not cleaned:
         return "LLM provider error"
     return cleaned[:256]
+
+
+def contains_non_finite_number(obj: Any, *, max_depth: int = 32) -> bool:
+    """Iteratively detect nested NaN or Infinity floats inside parsed Python containers."""
+    stack: List[Tuple[Any, int]] = [(obj, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, float) and not math.isfinite(current):
+            return True
+        if depth > max_depth + 4:
+            continue
+        if isinstance(current, dict):
+            for v in current.values():
+                stack.append((v, depth + 1))
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            for item in current:
+                stack.append((item, depth + 1))
+    return False
 
 
 @runtime_checkable

@@ -18,8 +18,8 @@
 | Day | Title & Scope Batch | Classification | Initial Status | Target Commit Discipline |
 |---|---|---|---|---|
 | **Day 85** | Provider Contract & Readiness Hardening *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `COMPLETED` | Committed & pushed on `feature/dj/day85-88` |
-| **Day 86** | Structured-Output Contract Hardening *(Batch 1)* | `PROPOSED` | `IN PROGRESS` | Committed & pushed on `feature/dj/day85-88` |
-| **Day 87** | RAG Boundary & Retrieval Integration Hardening *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `NOT STARTED` | Committed & pushed on `feature/dj/day85-88` |
+| **Day 86** | Structured-Output Contract Hardening *(Batch 1)* | `PROPOSED` | `COMPLETED` | Committed & pushed on `feature/dj/day85-88` |
+| **Day 87** | RAG Boundary & Retrieval Integration Hardening *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `IN PROGRESS` | Committed & pushed on `feature/dj/day85-88` |
 | **Day 88** | Integrated Backend Verification, Infra Audit & Closeout *(Batch 1)* | `PROPOSED` + `CARRY-FORWARD` | `NOT STARTED` | Committed & pushed on `feature/dj/day85-88` |
 | **Day 89** | Prompt/Schema Calibration & Generative Model Readiness Gate *(Batch 2)* | `PROPOSED` (`ADVISORY ONLY`) | `DEFERRED` *(Advisory)* | Not implemented |
 | **Day 90** | Provisional Endpoint Authorization & Cross-Layer Contract Readiness *(Batch 2)* | `PROPOSED` (`ADVISORY ONLY`) | `DEFERRED` *(Advisory)* | Not implemented |
@@ -182,6 +182,6 @@
 ## 6. Actual Completion Evidence & Deviations *(Updated per Completed Day)*
 
 - **Day 85:** `COMPLETED` — Dynamic embedding-only capability zeroing (`OllamaLLMProvider` & `DeterministicFixtureLLMProvider`), `probe_metadata=False` embedding-only fail-closed check in `check_readiness`, `LLMRuntimeService` capability preflight & error-scrubbing defense-in-depth, and `test_day85_provider_readiness_hardening.py` (`28 passed, 2 skipped` across Day 12/78–85 suites; both skips due to absent local generative model).
-- **Day 86:** *Pending completion*
+- **Day 86:** `COMPLETED` — Nested non-finite float rejection (`contains_non_finite_number`), sanitized & bounded `unexpected_fields`/`missing_fields`/`validation_errors` without raw failed payload leakage (`structured_output.py`), zero-width/Bidi directive normalization + bool-confidence rejection (`contracts.py`), scrubbed failure DTOs, and `test_day86_structured_output_hardening.py` (`52 passed, 1 skipped` across Day 12/78–86 suites; skip = live Ollama `llama3.2`/Qdrant unavailable).
 - **Day 87:** *Pending completion*
 - **Day 88:** *Pending completion*
