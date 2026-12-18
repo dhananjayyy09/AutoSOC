@@ -503,6 +503,9 @@ def build_unmounted_knowledge_router(
             }
             if domains_list is not None:
                 list_kwargs["domains"] = domains_list
+            list_sig = inspect.signature(service.list_documents)
+            if tenant_val is None and "allow_unscoped_global" in list_sig.parameters:
+                list_kwargs["allow_unscoped_global"] = True
             return await service.list_documents(**list_kwargs)
         except Exception as exc:
             return map_service_exception_response(request, exc, context="knowledge.documents.list")
@@ -545,7 +548,11 @@ def build_unmounted_knowledge_router(
             )
 
         try:
-            detail = await service.get_document_detail(canonical_doc_id, tenant_id=tenant_val)
+            detail_sig = inspect.signature(service.get_document_detail)
+            detail_kwargs: Dict[str, Any] = {"tenant_id": tenant_val}
+            if tenant_val is None and "allow_unscoped_global" in detail_sig.parameters:
+                detail_kwargs["allow_unscoped_global"] = True
+            detail = await service.get_document_detail(canonical_doc_id, **detail_kwargs)
         except Exception as exc:
             return map_service_exception_response(
                 request, exc, context="knowledge.documents.detail"

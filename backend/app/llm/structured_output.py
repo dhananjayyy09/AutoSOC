@@ -26,7 +26,11 @@ from app.core.threat_sanitization import (
     validate_json_nesting_depth,
 )
 from app.events.schemas import BaseModel
-from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS, scrub_llm_error_message
+from app.llm.provider_contract import (
+    FORBIDDEN_LLM_PAYLOAD_KEYS,
+    contains_non_finite_number,
+    scrub_llm_error_message,
+)
 from app.llm.schemas import (
     LLMErrorCategoryEnum,
     LLMErrorInfo,
@@ -239,6 +243,23 @@ def validate_structured_json_output(
                     retryable=False,
                 ),
             )
+        if contains_non_finite_number(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH):
+            msg = "Non-finite numeric value (NaN or Infinity) is forbidden in LLM output"
+            return StructuredOutputValidationResult(
+                ok=False,
+                status=StructuredOutputStatusEnum.INVALID_JSON,
+                schema_name=schema_name,
+                validation_errors=[
+                    StructuredFieldIssue(
+                        field="llm_output", issue_type="non_finite_number", message=msg
+                    )
+                ],
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.INVALID_JSON,
+                    message=msg,
+                    retryable=False,
+                ),
+            )
         parsed = dict(raw_output)
     else:
         return StructuredOutputValidationResult(
@@ -294,7 +315,7 @@ def validate_structured_json_output(
             schema_name=schema_name,
             syntactically_valid_json=True,
             schema_valid=False,
-            parsed_payload=parsed,
+            parsed_payload=None,
             unexpected_fields=[safe_key],
             validation_errors=[
                 StructuredFieldIssue(
@@ -313,6 +334,9 @@ def validate_structured_json_output(
     accepted_keys, required_keys = _expected_field_names(output_model)
     present_keys = {str(k) for k in parsed.keys()}
     unexpected_fields = sorted(k for k in present_keys if k not in accepted_keys)
+    safe_unexpected = [
+        _safe_issue_field(uf, fallback="<empty_key>") for uf in unexpected_fields[:64]
+    ]
     missing_fields = sorted(
         k
         for k in required_keys
@@ -322,11 +346,11 @@ def validate_structured_json_output(
             for a in ("alias", "validation_alias")
         )
     )
+    safe_missing = [
+        _safe_issue_field(mf, fallback="<missing>") for mf in missing_fields[:64]
+    ]
 
     if reject_unexpected_fields and unexpected_fields:
-        safe_unexpected = [
-            _safe_issue_field(uf, fallback="<empty_key>") for uf in unexpected_fields
-        ]
         msg = scrub_llm_error_message(
             f"Unexpected field(s) not permitted by {schema_name}: {', '.join(safe_unexpected[:8])}"
         )
@@ -336,9 +360,9 @@ def validate_structured_json_output(
             schema_name=schema_name,
             syntactically_valid_json=True,
             schema_valid=False,
-            parsed_payload=parsed,
-            missing_fields=missing_fields,
-            unexpected_fields=unexpected_fields,
+            parsed_payload=None,
+            missing_fields=safe_missing,
+            unexpected_fields=safe_unexpected,
             validation_errors=[
                 StructuredFieldIssue(
                     field=suf,
@@ -357,27 +381,29 @@ def validate_structured_json_output(
         )
 
     if missing_fields:
-        msg = f"Missing required field(s) for {schema_name}: {', '.join(missing_fields[:8])}"
+        msg = scrub_llm_error_message(
+            f"Missing required field(s) for {schema_name}: {', '.join(safe_missing[:8])}"
+        )
         return StructuredOutputValidationResult(
             ok=False,
             status=StructuredOutputStatusEnum.MISSING_REQUIRED_FIELD,
             schema_name=schema_name,
             syntactically_valid_json=True,
             schema_valid=False,
-            parsed_payload=parsed,
-            missing_fields=missing_fields,
-            unexpected_fields=unexpected_fields,
+            parsed_payload=None,
+            missing_fields=safe_missing,
+            unexpected_fields=safe_unexpected,
             validation_errors=[
                 StructuredFieldIssue(
-                    field=mf[:128],
+                    field=smf,
                     issue_type="missing_required_field",
-                    message=f"Required field '{mf}' is missing",
+                    message=scrub_llm_error_message(f"Required field '{smf}' is missing"),
                 )
-                for mf in missing_fields[:16]
+                for smf in safe_missing[:16]
             ],
             error=LLMErrorInfo(
                 category=LLMErrorCategoryEnum.SCHEMA_VALIDATION_FAILED,
-                message=scrub_llm_error_message(msg),
+                message=msg,
                 retryable=False,
             ),
         )
@@ -390,16 +416,17 @@ def validate_structured_json_output(
         validated = output_model.model_validate(candidate_input)
     except ValidationError as exc:
         issues: List[StructuredFieldIssue] = []
-        extra_keys: List[str] = list(unexpected_fields)
-        missing_from_pydantic: List[str] = list(missing_fields)
+        extra_keys: List[str] = list(safe_unexpected)
+        missing_from_pydantic: List[str] = list(safe_missing)
         for err in exc.errors()[:16]:
-            loc = ".".join(str(p) for p in err.get("loc", ())) or "body"
+            raw_loc = ".".join(str(p) for p in err.get("loc", ())) or "body"
+            loc = _safe_issue_field(raw_loc, fallback="body")
             etype = str(err.get("type", "validation_error"))[:64]
             emsg = scrub_llm_error_message(str(err.get("msg", "Invalid field value")))
-            issues.append(StructuredFieldIssue(field=loc[:128], issue_type=etype, message=emsg))
-            if etype == "missing" and loc not in missing_from_pydantic:
+            issues.append(StructuredFieldIssue(field=loc, issue_type=etype, message=emsg))
+            if etype == "missing" and loc not in missing_from_pydantic and len(missing_from_pydantic) < 64:
                 missing_from_pydantic.append(loc)
-            elif etype == "extra_forbidden" and loc not in extra_keys:
+            elif etype == "extra_forbidden" and loc not in extra_keys and len(extra_keys) < 64:
                 extra_keys.append(loc)
 
         status_val = StructuredOutputStatusEnum.SCHEMA_VALIDATION_ERROR
@@ -415,7 +442,7 @@ def validate_structured_json_output(
             schema_name=schema_name,
             syntactically_valid_json=True,
             schema_valid=False,
-            parsed_payload=parsed,
+            parsed_payload=None,
             missing_fields=missing_from_pydantic,
             unexpected_fields=extra_keys,
             validation_errors=issues,
@@ -444,9 +471,9 @@ def validate_structured_json_output(
                 syntactically_valid_json=True,
                 schema_valid=True,
                 semantically_verified=False,
-                parsed_payload=parsed,
+                parsed_payload=None,
                 missing_fields=[],
-                unexpected_fields=unexpected_fields,
+                unexpected_fields=safe_unexpected,
                 validation_errors=[
                     StructuredFieldIssue(
                         field="semantic_validation",
@@ -469,10 +496,10 @@ def validate_structured_json_output(
         syntactically_valid_json=True,
         schema_valid=True,
         semantically_verified=semantically_verified,
-        parsed_payload=parsed,
+        parsed_payload=candidate_input,
         validated_output=validated,
         missing_fields=[],
-        unexpected_fields=unexpected_fields if not reject_unexpected_fields else [],
+        unexpected_fields=safe_unexpected if not reject_unexpected_fields else [],
         validation_errors=[],
         error=None,
     )
@@ -499,10 +526,13 @@ def build_structured_generation_failure(
     schema_name: str,
 ) -> StructuredGenerationResult:
     """Convert an unsuccessful `LLMGenerationResponse` into an explicit failure result."""
-    err_info = provider_response.error or LLMErrorInfo(
+    raw_err = provider_response.error or LLMErrorInfo(
         category=LLMErrorCategoryEnum.PROVIDER_ERROR,
         message="LLM generation failed",
         retryable=False,
+    )
+    err_info = raw_err.model_copy(
+        update={"message": scrub_llm_error_message(raw_err.message)}
     )
     mapped_status = _ERROR_CAT_TO_STRUCTURED_STATUS.get(
         err_info.category, StructuredOutputStatusEnum.PROVIDER_ERROR

@@ -657,6 +657,7 @@ def test_day57_pg_qdrant_query_composition_resolves_d56_25_live_isolated() -> No
                 qdrant_store=qstore,
                 repository=pg_repo,
                 rag_enabled=True,
+                require_tenant_scope=False,
                 settings=Settings(
                     _env_file=None,
                     KNOWLEDGE_RAG_ENABLED=True,

@@ -398,7 +398,7 @@ def test_day59_all_six_domains_validation_chunking_sql_dtos_and_live_qdrant() ->
                 retrieval_service=rag,
                 rag_enabled=True,
             )
-            listed = await ro_svc.list_documents(limit=50)
+            listed = await ro_svc.list_documents(tenant_id="tenant-alpha", limit=50)
             assert listed.total == 6
             assert {item.domain for item in listed.items} == set(corpus.keys())
 

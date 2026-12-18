@@ -1810,6 +1810,8 @@ class ReadOnlyKnowledgeService:
         sort_order: SortOrderEnum = SortOrderEnum.DESC,
         limit: int = DEFAULT_QUERY_LIMIT,
         offset: int = DEFAULT_QUERY_OFFSET,
+        require_tenant_scope: Optional[bool] = None,
+        allow_unscoped_global: bool = False,
     ) -> KnowledgeDocumentListResponse:
         if not self.rag_enabled:
             raise PersistenceUnavailableError(
@@ -1820,6 +1822,22 @@ class ReadOnlyKnowledgeService:
 
         req_domains = _resolve_requested_domains(domain, domains)
         norm_tenant = self._resolve_scoped_tenant(tenant_id)
+        enforce_scope = (
+            self._require_tenant_scope
+            if require_tenant_scope is None
+            else bool(require_tenant_scope)
+        )
+        if norm_tenant is None:
+            if enforce_scope and not allow_unscoped_global:
+                raise PersistenceValidationError(
+                    "Tenant isolation scope is required for strict knowledge document listing"
+                )
+            logger.warning(
+                "ReadOnlyKnowledgeService.list_documents executing unscoped global query "
+                "(require_tenant_scope=%s, allow_unscoped_global=%s)",
+                enforce_scope,
+                allow_unscoped_global,
+            )
         bounded_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
         bounded_offset = max(0, min(int(offset), MAX_QUERY_OFFSET))
 
@@ -2026,13 +2044,34 @@ class ReadOnlyKnowledgeService:
         )
 
     async def get_document_detail(
-        self, document_id: str, *, tenant_id: Optional[str] = None
+        self,
+        document_id: str,
+        *,
+        tenant_id: Optional[str] = None,
+        require_tenant_scope: Optional[bool] = None,
+        allow_unscoped_global: bool = False,
     ) -> Optional[KnowledgeDocumentReadDTO]:
         if not self.rag_enabled:
             raise PersistenceUnavailableError(
                 "Knowledge document detail is disabled (KNOWLEDGE_RAG_ENABLED=false)"
             )
         norm_tenant = self._resolve_scoped_tenant(tenant_id)
+        enforce_scope = (
+            self._require_tenant_scope
+            if require_tenant_scope is None
+            else bool(require_tenant_scope)
+        )
+        if norm_tenant is None:
+            if enforce_scope and not allow_unscoped_global:
+                raise PersistenceValidationError(
+                    "Tenant isolation scope is required for strict knowledge document detail"
+                )
+            logger.warning(
+                "ReadOnlyKnowledgeService.get_document_detail executing unscoped global lookup "
+                "(require_tenant_scope=%s, allow_unscoped_global=%s)",
+                enforce_scope,
+                allow_unscoped_global,
+            )
         doc_uuid = _validate_uuid_or_safe_id(document_id, field_name="document_id", require_uuid=True)
         if self._repository is not None:
             if norm_tenant is not None:

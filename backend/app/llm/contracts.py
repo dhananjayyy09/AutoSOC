@@ -20,6 +20,7 @@ import json
 import math
 import re
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+import unicodedata
 
 from app.core.threat_sanitization import (
     MAX_FORBIDDEN_KEY_SCAN_DEPTH,
@@ -29,9 +30,15 @@ from app.core.threat_sanitization import (
     sanitize_embedding_text,
     validate_json_nesting_depth,
 )
-from app.events.schemas import BaseModel, ConfigDict, Field, SourceTypeEnum
+from app.events.schemas import PYDANTIC_V2, BaseModel, ConfigDict, Field, SourceTypeEnum
 from app.events.validation import ValidationErrorCategory, ValidationIssue
-from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS
+from app.llm.provider_contract import (
+    FORBIDDEN_LLM_PAYLOAD_KEYS,
+    contains_non_finite_number,
+    scrub_llm_error_message,
+)
+if PYDANTIC_V2:
+    from pydantic import field_validator
 from app.mitre.contracts import normalize_mitre_technique_id
 from app.mitre.knowledge import MitreAttackKnowledgeBase
 try:
@@ -85,6 +92,9 @@ MAX_UNCERTAIN_CONFIDENCE = 0.50
 
 _MITRE_TECHNIQUE_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_ZERO_WIDTH_BIDI_RE = re.compile(
+    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f\U000e0100-\U000e01ef]"
+)
 _SECRET_INLINE_RE = re.compile(
     r"(?i)\b(bearer|apikey|api_key|x-apikey|token|secret|password|pwd)\s*[:=]\s*[^\s,;\"']+"
 )
@@ -277,6 +287,18 @@ class LLMSecurityAnalysisOutput(BaseModel):
         default=None,
         description="Read-only human analyst review note (never executable commands)",
     )
+
+    if PYDANTIC_V2:
+        @field_validator("confidence", mode="before")
+        @classmethod
+        def _reject_bool_or_nonfinite_confidence(cls, value: Any) -> Any:
+            if value is None:
+                return None
+            if isinstance(value, bool):
+                raise ValueError("confidence must be numeric in [0.0, 1.0], not boolean")
+            if isinstance(value, (int, float)) and not math.isfinite(float(value)):
+                raise ValueError("confidence must be finite")
+            return value
 
 
 class LLMOutputValidationResult(BaseModel):
@@ -537,8 +559,9 @@ def build_safe_llm_analysis_request(
 def _contains_forbidden_output_directives(text: Optional[str]) -> Optional[str]:
     if not text:
         return None
+    normalized = unicodedata.normalize("NFKC", _ZERO_WIDTH_BIDI_RE.sub("", text))
     for rule_name, pattern in _FORBIDDEN_OUTPUT_ACTION_PATTERNS:
-        if pattern.search(text):
+        if pattern.search(text) or pattern.search(normalized):
             return rule_name
     return None
 
@@ -572,8 +595,8 @@ def validate_llm_analysis_output(
             errors=[
                 ValidationIssue(
                     category=category,
-                    field=field,
-                    message=msg,
+                    field=scrub_llm_error_message(field)[:128],
+                    message=scrub_llm_error_message(msg),
                     severity="error",
                 )
             ],
@@ -609,6 +632,12 @@ def validate_llm_analysis_output(
                 ValidationErrorCategory.MALFORMED_PAYLOAD,
                 "llm_output",
                 f"LLM output dictionary rejected: {str(exc)[:140]}",
+            )
+        if contains_non_finite_number(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH):
+            return _reject(
+                ValidationErrorCategory.MALFORMED_PAYLOAD,
+                "llm_output",
+                "LLM output dictionary contains forbidden non-finite float values",
             )
         parsed = dict(raw_output)
     else:

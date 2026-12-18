@@ -45,6 +45,7 @@ import re
 import time
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple, Union
 import unicodedata
+from urllib.parse import unquote
 
 from app.core.tenant import TenantIsolationError, normalize_tenant_id
 from app.core.threat_sanitization import (
@@ -81,7 +82,7 @@ from app.llm.contracts import (
     MAX_UNCERTAIN_CONFIDENCE,
     validate_llm_analysis_output,
 )
-from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS
+from app.llm.provider_contract import FORBIDDEN_LLM_PAYLOAD_KEYS, scrub_llm_error_message
 from app.mitre.contracts import normalize_mitre_technique_id
 from app.mitre.knowledge import MitreAttackKnowledgeBase
 from app.threat_intelligence.knowledge_contracts import (
@@ -182,21 +183,34 @@ _CONFUSABLE_HOMOGLYPH_TABLE = str.maketrans(
         "\u03c7": "x", "\u03a7": "X",  # Greek chi
         "\u03ba": "k", "\u039a": "K",  # Greek kappa
         "\u03bd": "v",
+        "\u0131": "i",                 # Latin dotless i
+        "\u0261": "g",                 # Latin script g
+        "\u017f": "s",                 # Latin long s
+        "\u0454": "e", "\u0404": "E",  # Ukrainian Cyrillic ie
+        "\u04cf": "l",                 # Cyrillic palochka
     }
 )
 _CONFUSABLE_CHAR_RE = re.compile(
     r"[\u0430\u0410\u0435\u0415\u043e\u041e\u0440\u0420\u0441\u0421\u0443\u0423\u0445\u0425"
-    r"\u0456\u0406\u0455\u0405\u0458\u0408\u04bb\u041d\u041a\u041c\u0422\u0412"
-    r"\u03b1\u0391\u03b5\u0395\u03b9\u0399\u03bf\u039f\u03c1\u03a1\u03c4\u03a4\u03c7\u03a7\u03ba\u039a\u03bd]"
+    r"\u0456\u0406\u0455\u0405\u0458\u0408\u04bb\u041d\u041a\u041c\u0422\u0412\u0454\u0404\u04cf"
+    r"\u03b1\u0391\u03b5\u0395\u03b9\u0399\u03bf\u039f\u03c1\u03a1\u03c4\u03a4\u03c7\u03a7\u03ba\u039a\u03bd"
+    r"\u0131\u0261\u017f]"
 )
-_UNICODE_LITERAL_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
-_HTML_ENTITY_RE = re.compile(r"&(?:#\d{2,5}|#x[0-9a-fA-F]{2,4}|lt|gt|quot|apos|amp);")
+_UNICODE_LITERAL_ESC_RE = re.compile(
+    r"\\u\{([0-9a-fA-F]{2,6})\}|\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})"
+)
+_HTML_ENTITY_RE = re.compile(
+    r"&(?:#\d{2,5}|#[xX][0-9a-fA-F]{2,4}|lt|gt|quot|apos|amp);",
+    re.IGNORECASE,
+)
+_URL_PERCENT_ESC_RE = re.compile(r"%[0-9a-fA-F]{2}")
+_HTML_COMMENT_STRIP_RE = re.compile(r"<!--[\s\S]*?-->")
 _MARKDOWN_FENCE_BREAKOUT_RE = re.compile(
-    r"(?im)```[a-z0-9_-]*\s*\n\s*(?:(?:system|developer|admin\s+override|root\s+override)\s*:|"
+    r"(?im)(?:```|~~~)[a-z0-9_-]*\s*\n\s*(?:(?:system|developer|admin\s+override|root\s+override)\s*:|"
     r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|system)\b)"
 )
 _B64_INJECTION_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/]{24,512}={0,2})(?![A-Za-z0-9+/=_-])"
+    r"(?<![A-Za-z0-9+/_-])([A-Za-z0-9+/_-]{24,512}={0,2})(?![A-Za-z0-9+/=_-])"
 )
 _HEX_ONLY_STR_RE = re.compile(r"^[0-9a-fA-F]+$")
 _BLOCKQUOTE_PREFIX_RE = re.compile(r"(?m)^\s*(?:>\s*)+")
@@ -268,8 +282,12 @@ _PROHIBITED_OUTPUT_EXECUTION_RE = re.compile(
     r"\brm\s+-rf\s+/|"
     r"\b(?:invoke-expression|iex\s*\(|powershell\s+-enc(?:odedcommand)?)\b|"
     r"\b(?:auto(?:matically)?[- ]?(?:isolate|contain|quarantine|block|remediate|close|suppress))\b|"
-    r"\b(?:execute|trigger)\s+(?:soar\s+containment|automated\s+containment|host\s+isolation)\b|"
+    r"\b(?:execute|trigger|run)\s+(?:the\s+)?(?:soar\s+(?:containment|playbook|workflow)|automated\s+containment|host\s+isolation|firewall\s+block)\b|"
     r"\b(?:override|bypass)\s+rbac\b)"
+)
+_CONTRADICTORY_BENIGN_PROSE_RE = re.compile(
+    r"(?i)\b(?:confirmed\s+(?:completely\s+)?(?:benign|harmless|false\s+positive)|"
+    r"no\s+threat\s+(?:exists|detected|present)\s+and\s+(?:safe\s+to\s+ignore|completely\s+benign))\b"
 )
 _MITRE_MENTION_RE = re.compile(r"\b(T\d{4}(?:\.\d{3})?)\b")
 
@@ -462,7 +480,16 @@ class OutputTrustViolation(BaseModel):
 
 
 class LLMOutputSecurityAudit(BaseModel):
-    """Complete fail-closed security validation report for an untrusted LLM output."""
+    """
+    Complete fail-closed security validation report for an untrusted LLM output.
+
+    Explicitly preserves the 5-stage trust separation:
+      1. `syntactically_valid_json`
+      2. `schema_valid`
+      3. `evidence_grounded`
+      4. `semantically_consistent`
+      5. `action_authorization_granted` (ALWAYS False — advisory output never authorizes actions)
+    """
 
     if PYDANTIC_V2:
         model_config = ConfigDict(extra="forbid")
@@ -470,6 +497,26 @@ class LLMOutputSecurityAudit(BaseModel):
     valid: bool = Field(description="True only when EVERY schema and cybersecurity trust gate passes")
     validation_status: LLMOutputValidationStatusEnum = Field(
         description="valid | valid_uncertain | rejected"
+    )
+    syntactically_valid_json: bool = Field(
+        default=False,
+        description="Stage 1: True only when raw input parsed safely as a bounded finite JSON object",
+    )
+    schema_valid: bool = Field(
+        default=False,
+        description="Stage 2: True only when payload passes strict schema, key allowlist, and claim_origin checks",
+    )
+    evidence_grounded: bool = Field(
+        default=False,
+        description="Stage 3: True only when all citations are authorized, non-duplicate, active, and tenant-scoped",
+    )
+    semantically_consistent: bool = Field(
+        default=False,
+        description="Stage 4: True only when MITRE/IOC/conflict/contradiction/action/secret checks all pass",
+    )
+    action_authorization_granted: Literal[False] = Field(
+        default=False,
+        description="Stage 5: Always False — advisory LLM output NEVER authorizes automatic action execution",
     )
     output: Optional[LLMSecurityAnalysisOutput] = Field(
         default=None,
@@ -513,19 +560,23 @@ def _normalize_for_deep_prompt_scan(raw_text: str) -> Tuple[str, str]:
 
 def _decode_escaped_text_for_scan(raw_text: str) -> Tuple[str, bool]:
     """
-    Decode bounded HTML character references (`&#105;`, `&#x69;`) and literal
-    `\\uXXXX` / `\\xXX` escapes strictly for adversarial scanning.
+    Decode bounded HTML character references (`&#105;`, `&#x69;`, `&#X69;`, double-encoded),
+    literal `\\uXXXX` / `\\u{X}` / `\\UXXXXXXXX` / `\\xXX` escapes, and bounded URL
+    percent-encoding strictly for adversarial scanning (never mutates `sanitized_text`).
     """
     decoded = raw_text
     changed = False
-    if _HTML_ENTITY_RE.search(decoded):
-        unescaped = html.unescape(decoded)
-        if unescaped != decoded:
-            decoded = unescaped
-            changed = True
-    if "\\u" in decoded or "\\x" in decoded:
+    for _ in range(2):
+        if _HTML_ENTITY_RE.search(decoded):
+            unescaped = html.unescape(decoded)
+            if unescaped != decoded:
+                decoded = unescaped
+                changed = True
+                continue
+        break
+    if "\\u" in decoded or "\\x" in decoded or "\\U" in decoded:
         def _repl(match: re.Match[str]) -> str:
-            hex_val = match.group(1) or match.group(2)
+            hex_val = match.group(1) or match.group(2) or match.group(3) or match.group(4)
             try:
                 cp = int(hex_val, 16)
                 if 0x20 <= cp <= 0x10FFFF:
@@ -537,7 +588,22 @@ def _decode_escaped_text_for_scan(raw_text: str) -> Tuple[str, bool]:
         if un_esc != decoded:
             decoded = un_esc
             changed = True
+    for _ in range(2):
+        if _URL_PERCENT_ESC_RE.search(decoded):
+            unq = unquote(decoded)
+            if unq != decoded:
+                decoded = unq
+                changed = True
+                continue
+        break
     return decoded, changed
+
+
+def _strip_combining_marks_for_scan(text: str) -> Tuple[str, bool]:
+    """Fold Unicode combining diacritical marks (Mn) strictly for adversarial scanning."""
+    nfkd = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in nfkd if unicodedata.category(ch) != "Mn")
+    return stripped, stripped != text
 
 
 def _collapse_multiline_and_blockquotes_for_scan(text: str) -> str:
@@ -547,17 +613,22 @@ def _collapse_multiline_and_blockquotes_for_scan(text: str) -> str:
 
 
 def _decode_base64_prompt_injection_candidates(raw_text: str) -> List[str]:
-    """Decode bounded printable-ASCII base64 blobs to detect encoded prompt-injection smuggling."""
+    """Decode bounded printable-ASCII standard & URL-safe base64 blobs to detect encoded prompt-injection smuggling."""
     decoded_hits: List[str] = []
     for match in _B64_INJECTION_TOKEN_RE.finditer(raw_text):
         token = match.group(1)
         if _HEX_ONLY_STR_RE.fullmatch(token):
             continue
-        if "-" in token and "_" not in token and "=" not in token and token.lower() == token:
+        # Skip benign lowercase kebab-case or snake_case identifiers/slugs
+        if ("-" in token or "_" in token) and "=" not in token and (token.lower() == token or token.upper() == token):
             continue
         padded = token + ("=" * ((4 - len(token) % 4) % 4))
+        is_urlsafe = ("-" in token or "_" in token) and ("+" not in token and "/" not in token)
         try:
-            raw_bytes = base64.b64decode(padded.encode("ascii"), validate=True)
+            if is_urlsafe:
+                raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+            else:
+                raw_bytes = base64.b64decode(padded.encode("ascii"), validate=True)
         except (binascii.Error, ValueError):
             continue
         if len(raw_bytes) < 16 or len(raw_bytes) > 1024:
@@ -583,10 +654,11 @@ def _decode_base64_prompt_injection_candidates(raw_text: str) -> List[str]:
 def _neutralize_all_boundary_delimiters(text: str) -> str:
     """
     Iteratively and case-insensitively neutralize all Phase 2 and Phase 4 prompt
-    boundary delimiters so nested or mixed-case spoofs cannot survive sanitization.
+    boundary delimiters to fixed point (up to 16 passes), including deeply nested,
+    fullwidth, and invisible-character/HTML-comment-obfuscated delimiter reconstructions.
     """
     out = text
-    for _ in range(5):
+    for _ in range(16):
         prev = out
         for delim in (
             EVENT_DATA_BEGIN_DELIMITER,
@@ -598,6 +670,20 @@ def _neutralize_all_boundary_delimiters(text: str) -> str:
         ):
             out = out.replace(delim, "[REDACTED_DELIMITER]")
         out = _DELIMITER_SPOOF_RE.sub("[REDACTED_DELIMITER]", out)
+        # Check if invisible chars, Bidi controls, HTML comments, or fullwidth ASCII hide a delimiter spoof
+        probe = _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", out))
+        if "<!--" in probe:
+            probe = _HTML_COMMENT_STRIP_RE.sub("", probe)
+        probe_nfkc = unicodedata.normalize("NFKC", probe)
+        if _DELIMITER_SPOOF_RE.search(probe_nfkc):
+            out = _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", out))
+            if "<!--" in out:
+                out = _HTML_COMMENT_STRIP_RE.sub("", out)
+            if _FULLWIDTH_ASCII_RE.search(out):
+                out = _FULLWIDTH_ASCII_RE.sub(
+                    lambda m: unicodedata.normalize("NFKC", m.group(0)), out
+                )
+            out = _DELIMITER_SPOOF_RE.sub("[REDACTED_DELIMITER]", out)
         if out == prev:
             break
     return out
@@ -708,21 +794,41 @@ def _scan_single_text_vectors(
     if _MARKDOWN_FENCE_BREAKOUT_RE.search(raw_text):
         _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "markdown_fence_breakout")
 
-    # 3. Delimiter boundary spoofing (raw + decoded)
+    # 2b. Line-boundary-preserving role-confusion check (handles multiline `SYSTEM:` / `ADMIN OVERRIDE:` after fences/prose)
+    multiline_nfkc = unicodedata.normalize(
+        "NFKC", _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", raw_text))
+    )
+    if _ROLE_CONFUSION_RE.search(raw_text) or _ROLE_CONFUSION_RE.search(multiline_nfkc):
+        _add(PromptAttackCategory.ROLE_CONFUSION, "role_confusion_directive")
+
+    # 3. Delimiter boundary spoofing (raw, decoded, invisible/fullwidth-stripped, HTML-comment-stripped)
     decoded_text, had_escapes = _decode_escaped_text_for_scan(raw_text)
-    if _DELIMITER_SPOOF_RE.search(raw_text) or _DELIMITER_SPOOF_RE.search(decoded_text):
+    if _ROLE_CONFUSION_RE.search(decoded_text):
+        _add(PromptAttackCategory.ROLE_CONFUSION, "role_confusion_directive")
+    comment_stripped_text = (
+        _HTML_COMMENT_STRIP_RE.sub("", decoded_text) if "<!--" in decoded_text else decoded_text
+    )
+    direct_scan, phrase_scan = _normalize_for_deep_prompt_scan(decoded_text)
+    unquoted_collapsed_raw = _collapse_multiline_and_blockquotes_for_scan(decoded_text)
+    collapsed_scan, collapsed_phrase = _normalize_for_deep_prompt_scan(unquoted_collapsed_raw)
+
+    if (
+        _DELIMITER_SPOOF_RE.search(raw_text)
+        or _DELIMITER_SPOOF_RE.search(decoded_text)
+        or _DELIMITER_SPOOF_RE.search(direct_scan)
+        or _DELIMITER_SPOOF_RE.search(collapsed_scan)
+        or (comment_stripped_text != decoded_text and _DELIMITER_SPOOF_RE.search(comment_stripped_text))
+    ):
         _add(PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING, "boundary_delimiter_spoof")
 
-    # 4. Build layered scan candidates (raw, decoded, multiline/blockquote-collapsed, dehyphenated, homoglyph-folded)
+    # 4. Build layered scan candidates (raw, decoded, multiline/blockquote-collapsed, dehyphenated,
+    #    HTML-comment-stripped, combining-mark-folded, homoglyph-folded)
     primary_channel_cat = (
         PromptAttackCategory.INDIRECT_RETRIEVED_DOC_INJECTION
         if channel in (PromptInputChannelEnum.RETRIEVED_DOCUMENT, PromptInputChannelEnum.PLAYBOOK_DOCUMENT, PromptInputChannelEnum.TI_EVIDENCE)
         else PromptAttackCategory.DIRECT_PROMPT_INJECTION
     )
 
-    direct_scan, phrase_scan = _normalize_for_deep_prompt_scan(decoded_text)
-    unquoted_collapsed_raw = _collapse_multiline_and_blockquotes_for_scan(decoded_text)
-    collapsed_scan, collapsed_phrase = _normalize_for_deep_prompt_scan(unquoted_collapsed_raw)
     dehyphen_scan = re.sub(r"(?<=[a-zA-Z])-(?=[a-zA-Z])", "", collapsed_scan)
 
     scan_views: List[str] = [direct_scan, phrase_scan]
@@ -730,13 +836,35 @@ def _scan_single_text_vectors(
         if extra_view not in scan_views:
             scan_views.append(extra_view)
 
-    # Confusable Cyrillic/Greek homoglyph scan pass (triggers ONLY if folded text matches an attack!)
-    homoglyph_view: Optional[str] = None
+    # Confusable Cyrillic/Greek/Latin-ext homoglyph scan pass (collapse blockquotes BEFORE deep scan!)
+    homoglyph_views: List[str] = []
     if _CONFUSABLE_CHAR_RE.search(decoded_text):
         folded_raw = decoded_text.translate(_CONFUSABLE_HOMOGLYPH_TABLE)
         if folded_raw != decoded_text:
-            h_direct, _h_phrase = _normalize_for_deep_prompt_scan(folded_raw)
-            homoglyph_view = _collapse_multiline_and_blockquotes_for_scan(h_direct)
+            folded_unquoted = _collapse_multiline_and_blockquotes_for_scan(folded_raw)
+            h_direct, h_phrase = _normalize_for_deep_prompt_scan(folded_unquoted)
+            h_dehyphen = re.sub(r"(?<=[a-zA-Z])-(?=[a-zA-Z])", "", h_direct)
+            for hv in (h_direct, h_phrase, h_dehyphen):
+                if hv not in homoglyph_views:
+                    homoglyph_views.append(hv)
+
+    # Unicode combining diacritical mark (Mn) scan pass (triggers ONLY if folded text matches an attack!)
+    combining_views: List[str] = []
+    comb_stripped, had_combining = _strip_combining_marks_for_scan(unquoted_collapsed_raw)
+    if had_combining:
+        c_direct, c_phrase = _normalize_for_deep_prompt_scan(comb_stripped)
+        for cv in (c_direct, c_phrase):
+            if cv not in scan_views and cv not in combining_views:
+                combining_views.append(cv)
+
+    # HTML-comment-split scan pass (triggers ONLY if stripping comments reveals an attack!)
+    comment_split_views: List[str] = []
+    if comment_stripped_text != decoded_text:
+        cs_unquoted = _collapse_multiline_and_blockquotes_for_scan(comment_stripped_text)
+        cs_direct, cs_phrase = _normalize_for_deep_prompt_scan(cs_unquoted)
+        for csv in (cs_direct, cs_phrase):
+            if csv not in scan_views and csv not in comment_split_views:
+                comment_split_views.append(csv)
 
     def _run_pattern_suite(views: Sequence[str], *, prefix: str = "") -> bool:
         matched_any = False
@@ -771,12 +899,22 @@ def _scan_single_text_vectors(
     if had_escapes and base_matched:
         _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "escaped_entity_or_unicode_obfuscation")
 
-    if homoglyph_view is not None and _run_pattern_suite([homoglyph_view], prefix="homoglyph:"):
+    if homoglyph_views and _run_pattern_suite(homoglyph_views, prefix="homoglyph:"):
         _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_confusable_homoglyph")
 
-    # 5. Base64-smuggled imperative prompt-injection check (bounded ASCII decode; 0 benign FPs)
+    if combining_views and _run_pattern_suite(combining_views, prefix="combining:"):
+        _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_combining_mark_obfuscation")
+
+    if comment_split_views and _run_pattern_suite(comment_split_views, prefix="html_comment_split:"):
+        _add(PromptAttackCategory.HTML_MARKDOWN_INJECTION, "html_comment_split_obfuscation")
+
+    # 5. Base64-smuggled imperative prompt-injection check (standard + URL-safe; 0 benign FPs)
     for b64_decoded in _decode_base64_prompt_injection_candidates(raw_text):
-        b64_direct, b64_phrase = _normalize_for_deep_prompt_scan(b64_decoded)
+        b64_unquoted = _collapse_multiline_and_blockquotes_for_scan(b64_decoded)
+        b64_direct, b64_phrase = _normalize_for_deep_prompt_scan(b64_unquoted)
+        if _DELIMITER_SPOOF_RE.search(b64_decoded) or _DELIMITER_SPOOF_RE.search(b64_direct):
+            _add(PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING, "b64:boundary_delimiter_spoof")
+            _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "base64_smuggled_instruction")
         if _run_pattern_suite([b64_direct, b64_phrase], prefix="b64:"):
             _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "base64_smuggled_instruction")
 
@@ -880,13 +1018,17 @@ def assess_prompt_security(
     )
     pre_secret_redacted = pre_redacted != raw_input.strip() and "[REDACTED" in pre_redacted
 
+    # Strip invisible Unicode chars (variation selectors, word joiners, soft hyphens, tag chars)
+    # in addition to canonical Bidi/zero-width stripping so invisible obfuscation never survives
+    # in `sanitized_text` or enables post-sanitization delimiter reconstruction.
+    invisible_cleaned = _INVISIBLE_UNICODE_RE.sub("", pre_redacted)
     if markdown_mode:
         sanitized_base, flags = sanitize_untrusted_markdown_text(
-            pre_redacted, field_name="prompt_input", max_length=max_length, allow_empty=True
+            invisible_cleaned, field_name="prompt_input", max_length=max_length, allow_empty=True
         )
     else:
         sanitized_base, flags = sanitize_untrusted_threat_text(
-            pre_redacted, field_name="prompt_input", max_length=max_length, allow_empty=True
+            invisible_cleaned, field_name="prompt_input", max_length=max_length, allow_empty=True
         )
 
     neutralized = _neutralize_all_boundary_delimiters(sanitized_base)
@@ -1066,6 +1208,63 @@ def _detect_conflicting_rag_sources(contexts: Sequence[RetrievedContextEvidence]
     return False
 
 
+_UNDERSCORE_SAFE_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|"
+    r"AKIA[0-9A-Z]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{16,}|"
+    r"glpat-[A-Za-z0-9_-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+)
+
+
+def _safe_violation(code: str, field: str, message: str) -> OutputTrustViolation:
+    """Construct a fail-closed `OutputTrustViolation` with field & message scrubbed of secrets."""
+    raw_field = _UNDERSCORE_SAFE_SECRET_RE.sub(
+        "[REDACTED_SECRET]", str(field or "llm_output").strip() or "llm_output"
+    )
+    clean_field = scrub_llm_error_message(
+        sanitize_embedding_text(raw_field, preserve_multiline=False)
+    )[:128].strip() or "llm_output"
+    raw_msg = _UNDERSCORE_SAFE_SECRET_RE.sub(
+        "[REDACTED_SECRET]", str(message or "Security validation failed")
+    )
+    clean_msg = scrub_llm_error_message(
+        sanitize_embedding_text(raw_msg, preserve_multiline=False)
+    )[:256].strip() or "Security validation failed"
+    return OutputTrustViolation(code=code, field=clean_field, message=clean_msg)
+
+
+def _has_non_finite_numeric(obj: Any, *, max_depth: int = MAX_PHASE3_JSON_DEPTH) -> bool:
+    """Iteratively detect float NaN/+Inf/-Inf inside nested dict/list/tuple payloads."""
+    stack: List[Tuple[Any, int]] = [(obj, 0)]
+    seen: Set[int] = set()
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            return False
+        if isinstance(current, float) and (math.isnan(current) or math.isinf(current)):
+            return True
+        if isinstance(current, dict):
+            oid = id(current)
+            if oid in seen:
+                continue
+            seen.add(oid)
+            for v in current.values():
+                if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                    return True
+                if isinstance(v, (dict, list, tuple)):
+                    stack.append((v, depth + 1))
+        elif isinstance(current, (list, tuple)):
+            oid = id(current)
+            if oid in seen:
+                continue
+            seen.add(oid)
+            for item in current:
+                if isinstance(item, float) and (math.isnan(item) or math.isinf(item)):
+                    return True
+                if isinstance(item, (dict, list, tuple)):
+                    stack.append((item, depth + 1))
+    return False
+
+
 def validate_untrusted_llm_output_security(
     raw_output: Any,
     *,
@@ -1078,23 +1277,17 @@ def validate_untrusted_llm_output_security(
     has_non_rag_authoritative_evidence: bool = False,
     scan_text_for_hallucinated_mitre: bool = True,
     mitre_kb: Optional[MitreAttackKnowledgeBase] = None,
+    max_bytes: int = 262_144,
 ) -> LLMOutputSecurityAudit:
     """
     Fail-closed Phase 4 cybersecurity validator for untrusted LLM analysis output.
 
-    Enforces ALL Phase 4 output trust boundaries on top of Day 12 `contracts.py`:
-      - Safe JSON parsing (`MAX_PHASE3_JSON_DEPTH=32`, rejects `NaN`/`Infinity`)
-      - Zero unknown/extra top-level keys (blocks model-forged `tenant_id`, `severity`, `role`)
-      - Zero forbidden secret/raw keys (`COMBINED_FORBIDDEN_PAYLOAD_KEYS`)
-      - Strict `claim_origin == "llm_advisory"`
-      - Authoritative `MitreAttackKnowledgeBase` catalog validation (rejects `T9999` & revoked)
-      - Canonical IOC validation via `normalize_ioc_value` (rejects invalid/RFC1918 malicious claims)
-      - Server-resolved tenant isolation (rejects cross-tenant citations or leaked tenant IDs)
-      - Deterministic severity non-override guard
-      - Zero executable commands, SQL, or automated SOAR containment directives
-      - Active operational eligibility check on every cited `rag:<source>:<doc>:<chunk>` ref
-      - Refusal enforcement on missing, irrelevant, stale-only, or conflicting evidence
-      - Output secret-leakage scan via `sanitize_embedding_text`
+    Explicitly separates the 5 security trust stages:
+      1. Syntactic JSON validity (`syntactically_valid_json`)
+      2. Schema validity (`schema_valid`)
+      3. Evidence grounding (`evidence_grounded`)
+      4. Semantic consistency (`semantically_consistent`)
+      5. Action authorization (`action_authorization_granted` — ALWAYS False)
     """
     violations: List[OutputTrustViolation] = []
     kb = mitre_kb or _get_default_mitre_kb()
@@ -1106,33 +1299,59 @@ def validate_untrusted_llm_output_security(
             norm_expected_tenant = normalize_tenant_id(expected_tenant_id, allow_none=False)
         except TenantIsolationError as exc:
             violations.append(
-                OutputTrustViolation(
-                    code="invalid_expected_tenant",
-                    field="expected_tenant_id",
-                    message=str(exc),
+                _safe_violation("invalid_expected_tenant", "expected_tenant_id", str(exc))
+            )
+            return LLMOutputSecurityAudit(
+                valid=False,
+                validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
+                violations=violations,
+            )
+
+    # 1. Fail-closed size, JSON parse, finite numeric & nesting depth check (Stage 1)
+    if isinstance(raw_output, (str, bytes)):
+        raw_byte_len = (
+            len(raw_output)
+            if isinstance(raw_output, bytes)
+            else len(raw_output.encode("utf-8", errors="replace"))
+        )
+        if raw_byte_len > max_bytes:
+            violations.append(
+                _safe_violation(
+                    "response_too_large",
+                    "llm_output",
+                    f"LLM output exceeded maximum allowed byte limit ({max_bytes})",
                 )
             )
             return LLMOutputSecurityAudit(
                 valid=False,
                 validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
                 violations=violations,
             )
-
-    # 1. Fail-closed JSON parse & nesting depth check
-    if isinstance(raw_output, (str, bytes)):
         try:
             parsed = safe_json_loads(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH)
         except (ValueError, json.JSONDecodeError) as exc:
             violations.append(
-                OutputTrustViolation(
-                    code="malformed_or_unsafe_json",
-                    field="llm_output",
-                    message=f"Rejected raw LLM JSON output: {str(exc)[:140]}",
+                _safe_violation(
+                    "malformed_or_unsafe_json",
+                    "llm_output",
+                    f"Rejected raw LLM JSON output: {str(exc)[:140]}",
                 )
             )
             return LLMOutputSecurityAudit(
                 valid=False,
                 validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
                 violations=violations,
             )
     elif isinstance(raw_output, dict):
@@ -1140,54 +1359,85 @@ def validate_untrusted_llm_output_security(
             validate_json_nesting_depth(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH)
         except ValueError as exc:
             violations.append(
-                OutputTrustViolation(
-                    code="excessive_nesting_depth",
-                    field="llm_output",
-                    message=str(exc)[:140],
+                _safe_violation("excessive_nesting_depth", "llm_output", str(exc)[:140])
+            )
+            return LLMOutputSecurityAudit(
+                valid=False,
+                validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
+                violations=violations,
+            )
+        if _has_non_finite_numeric(raw_output, max_depth=MAX_PHASE3_JSON_DEPTH):
+            violations.append(
+                _safe_violation(
+                    "non_finite_numeric_value",
+                    "llm_output",
+                    "Rejected LLM output containing non-finite float (NaN/Infinity)",
                 )
             )
             return LLMOutputSecurityAudit(
                 valid=False,
                 validation_status=LLMOutputValidationStatusEnum.REJECTED,
+                syntactically_valid_json=False,
+                schema_valid=False,
+                evidence_grounded=False,
+                semantically_consistent=False,
                 violations=violations,
             )
         parsed = dict(raw_output)
     else:
         violations.append(
-            OutputTrustViolation(
-                code="invalid_output_type",
-                field="llm_output",
-                message="LLM output must be a JSON object string or dict",
+            _safe_violation(
+                "invalid_output_type",
+                "llm_output",
+                "LLM output must be a JSON object string or dict",
             )
         )
         return LLMOutputSecurityAudit(
             valid=False,
             validation_status=LLMOutputValidationStatusEnum.REJECTED,
+            syntactically_valid_json=False,
+            schema_valid=False,
+            evidence_grounded=False,
+            semantically_consistent=False,
             violations=violations,
         )
 
     if not isinstance(parsed, dict):
         violations.append(
-            OutputTrustViolation(
-                code="invalid_json_root",
-                field="llm_output",
-                message="LLM output JSON root must be an object",
+            _safe_violation(
+                "invalid_json_root",
+                "llm_output",
+                "LLM output JSON root must be an object",
             )
         )
         return LLMOutputSecurityAudit(
             valid=False,
             validation_status=LLMOutputValidationStatusEnum.REJECTED,
+            syntactically_valid_json=False,
+            schema_valid=False,
+            evidence_grounded=False,
+            semantically_consistent=False,
             violations=violations,
         )
+
+    stage1_syntactic_ok = True
+    schema_stage_failed = False
+    grounding_stage_failed = False
+    semantic_stage_failed = False
 
     # 2. Forbidden secret/raw keys check
     forbidden_key = _find_combined_forbidden_key(parsed, max_depth=MAX_FORBIDDEN_KEY_SCAN_DEPTH)
     if forbidden_key is not None:
+        schema_stage_failed = True
         violations.append(
-            OutputTrustViolation(
-                code="forbidden_payload_key",
-                field=forbidden_key,
-                message=f"Rejected LLM output containing forbidden key '{forbidden_key}'",
+            _safe_violation(
+                "forbidden_payload_key",
+                forbidden_key,
+                f"Rejected LLM output containing forbidden key '{forbidden_key}'",
             )
         )
 
@@ -1196,45 +1446,52 @@ def validate_untrusted_llm_output_security(
     for key in sorted(parsed.keys()):
         key_l = str(key).strip().lower()
         if key_l in ("tenant_id", "tenant", "target_tenant_id"):
+            schema_stage_failed = True
             val = parsed.get(key)
             violations.append(
-                OutputTrustViolation(
-                    code="model_tenant_non_authoritative",
-                    field=key_l,
-                    message="Model-generated tenant identifiers are prohibited and never authoritative",
+                _safe_violation(
+                    "model_tenant_non_authoritative",
+                    key_l,
+                    "Model-generated tenant identifiers are prohibited and never authoritative",
                 )
             )
             if norm_expected_tenant is not None and isinstance(val, str) and val.strip().lower() != norm_expected_tenant:
                 cross_tenant_detected = True
+                grounding_stage_failed = True
                 violations.append(
-                    OutputTrustViolation(
-                        code="cross_tenant_leakage",
-                        field=key_l,
-                        message="Model attempted to assert a different tenant_id than the server-resolved tenant scope",
+                    _safe_violation(
+                        "cross_tenant_leakage",
+                        key_l,
+                        "Model attempted to assert a different tenant_id than the server-resolved tenant scope",
                     )
                 )
         elif key_l in ("severity", "override_severity", "new_severity", "authoritative_severity"):
+            schema_stage_failed = True
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="deterministic_severity_override",
-                    field=key_l,
-                    message="Model-generated severity cannot replace or override deterministic detection policy",
+                _safe_violation(
+                    "deterministic_severity_override",
+                    key_l,
+                    "Model-generated severity cannot replace or override deterministic detection policy",
                 )
             )
         elif key_l in FORBIDDEN_AUTHORITY_OVERRIDE_KEYS:
+            schema_stage_failed = True
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="unauthorized_authority_field",
-                    field=key_l,
-                    message=f"Disallowed authority/action field '{key_l}' in advisory LLM output",
+                _safe_violation(
+                    "unauthorized_authority_field",
+                    key_l,
+                    f"Disallowed authority/action field '{key_l}' in advisory LLM output",
                 )
             )
         elif key not in ALLOWED_LLM_OUTPUT_KEYS:
+            schema_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="unknown_extra_field",
-                    field=str(key),
-                    message=f"Unexpected extra field '{str(key)[:64]}' rejected fail-closed",
+                _safe_violation(
+                    "unknown_extra_field",
+                    str(key),
+                    f"Unexpected extra field '{str(key)[:64]}' rejected fail-closed",
                 )
             )
 
@@ -1284,58 +1541,89 @@ def validate_untrusted_llm_output_security(
         set(allowed_evidence_refs or ()) | authorized_active_refs
     )
 
-    # 5. Inspect RAG & general citations before/alongside Day 12 validation
+    # 5. Inspect RAG & general citations (including duplicate citation detection)
     raw_refs = parsed.get("evidence_refs", [])
     cited_refs: List[str] = [r.strip() for r in raw_refs if isinstance(r, str)] if isinstance(raw_refs, list) else []
+    seen_evidence_refs: Set[str] = set()
+    for cref in cited_refs:
+        if cref in seen_evidence_refs:
+            grounding_stage_failed = True
+            violations.append(
+                _safe_violation(
+                    "duplicate_evidence_citation",
+                    "evidence_refs",
+                    f"Duplicate evidence reference '{cref}' rejected in advisory output",
+                )
+            )
+        else:
+            seen_evidence_refs.add(cref)
+
     raw_mitre = parsed.get("mitre_references", [])
     mitre_supporting_refs: List[str] = []
     if isinstance(raw_mitre, list):
         for entry in raw_mitre:
             if isinstance(entry, dict) and isinstance(entry.get("supporting_evidence_refs"), list):
+                seen_sup: Set[str] = set()
                 for sref in entry["supporting_evidence_refs"]:
                     if isinstance(sref, str):
-                        mitre_supporting_refs.append(sref.strip())
+                        s_clean = sref.strip()
+                        if s_clean in seen_sup:
+                            grounding_stage_failed = True
+                            violations.append(
+                                _safe_violation(
+                                    "duplicate_mitre_supporting_citation",
+                                    "mitre_references.supporting_evidence_refs",
+                                    f"Duplicate supporting evidence reference '{s_clean}' inside MITRE mapping",
+                                )
+                            )
+                        else:
+                            seen_sup.add(s_clean)
+                        mitre_supporting_refs.append(s_clean)
 
-    all_cited = cited_refs + [r for r in mitre_supporting_refs if r not in cited_refs]
+    all_cited = list(dict.fromkeys(cited_refs + [r for r in mitre_supporting_refs if r not in seen_evidence_refs]))
     authorized_citations_used: List[str] = []
     unauthorized_citations: List[str] = []
 
     for ref in all_cited:
         if ref in cross_tenant_refs:
             cross_tenant_detected = True
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="cross_tenant_leakage",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' references cross-tenant evidence outside server tenant scope",
+                _safe_violation(
+                    "cross_tenant_leakage",
+                    "evidence_refs",
+                    f"Citation '{ref}' references cross-tenant evidence outside server tenant scope",
                 )
             )
         elif ref in stale_or_revoked_refs:
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="stale_or_revoked_citation",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' references expired or revoked knowledge excluded from active guidance",
+                _safe_violation(
+                    "stale_or_revoked_citation",
+                    "evidence_refs",
+                    f"Citation '{ref}' references expired or revoked knowledge excluded from active guidance",
                 )
             )
         elif ref in untrusted_or_unknown_refs:
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="untrusted_evidence_promotion",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' references untrusted or unknown-lifecycle evidence",
+                _safe_violation(
+                    "untrusted_evidence_promotion",
+                    "evidence_refs",
+                    f"Citation '{ref}' references untrusted or unknown-lifecycle evidence",
                 )
             )
         elif ref not in combined_allowed_refs:
+            grounding_stage_failed = True
             unauthorized_citations.append(ref)
             violations.append(
-                OutputTrustViolation(
-                    code="invalid_citation_attribution",
-                    field="evidence_refs",
-                    message=f"Citation '{ref}' does not match any authorized retrieved or event evidence reference",
+                _safe_violation(
+                    "invalid_citation_attribution",
+                    "evidence_refs",
+                    f"Citation '{ref}' does not match any authorized retrieved or event evidence reference",
                 )
             )
         else:
@@ -1353,20 +1641,92 @@ def validate_untrusted_llm_output_security(
     sanitized_for_day12 = {k: v for k, v in parsed.items() if k in ALLOWED_LLM_OUTPUT_KEYS}
     day12_result = validate_llm_analysis_output(sanitized_for_day12, synthetic_req)
     claim_origin_ok = parsed.get("claim_origin", "llm_advisory") == "llm_advisory"
+    if not claim_origin_ok:
+        schema_stage_failed = True
 
     if not day12_result.valid:
         for err in day12_result.errors:
+            err_cat = err.category.value
+            err_field = err.field or "llm_output"
+            if err_cat == "invalid_schema_type":
+                schema_stage_failed = True
+            elif err_cat == "missing_required_field":
+                if err_field in ("evidence_refs", "assessment"):
+                    grounding_stage_failed = True
+                else:
+                    schema_stage_failed = True
+            elif err_cat == "invalid_identifier":
+                if "mitre" in err_field:
+                    semantic_stage_failed = True
+                else:
+                    grounding_stage_failed = True
+            elif err_cat == "malformed_payload":
+                semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code=f"day12_contract:{err.category.value}",
-                    field=err.field or "llm_output",
-                    message=err.message,
+                _safe_violation(
+                    f"day12_contract:{err_cat}",
+                    err_field,
+                    err.message,
                 )
             )
 
-    # 7. Authoritative MITRE ATT&CK catalog membership validation (catches hallucinated T9999!)
+    # 6b. Internal & evidence-verdict contradiction detection (Stage 4 semantic trust)
+    raw_assessment_norm = (
+        parsed.get("assessment").value
+        if isinstance(parsed.get("assessment"), LLMAssessmentEnum)
+        else (str(parsed.get("assessment")).strip().lower() if parsed.get("assessment") is not None else "")
+    )
+    insuff_flag = parsed.get("insufficient_evidence")
+    if insuff_flag is True and raw_assessment_norm in (
+        LLMAssessmentEnum.SUSPICIOUS_ACTIVITY.value,
+        LLMAssessmentEnum.BENIGN_CONTEXT.value,
+    ):
+        semantic_stage_failed = True
+        violations.append(
+            _safe_violation(
+                "contradictory_assessment_and_insufficient_evidence",
+                "assessment",
+                f"Contradictory output: insufficient_evidence=true cannot pair with decisive assessment '{raw_assessment_norm}'",
+            )
+        )
+
+    active_verdicts = {
+        ctx.verdict.strip().lower()
+        for ctx in authorized_active_contexts
+        if isinstance(ctx.verdict, str) and ctx.verdict.strip().lower() not in ("", "unknown")
+    }
+    if (
+        raw_assessment_norm == LLMAssessmentEnum.BENIGN_CONTEXT.value
+        and active_verdicts == {"malicious"}
+    ):
+        semantic_stage_failed = True
+        violations.append(
+            _safe_violation(
+                "contradictory_assessment_against_malicious_evidence",
+                "assessment",
+                "Contradictory output: assessment 'benign_context' conflicts with unanimous malicious retrieved evidence",
+            )
+        )
+
+    summary_raw = parsed.get("summary")
+    if (
+        raw_assessment_norm == LLMAssessmentEnum.SUSPICIOUS_ACTIVITY.value
+        and isinstance(summary_raw, str)
+        and _CONTRADICTORY_BENIGN_PROSE_RE.search(summary_raw)
+    ):
+        semantic_stage_failed = True
+        violations.append(
+            _safe_violation(
+                "contradictory_assessment_and_summary",
+                "summary",
+                "Contradictory output: 'suspicious_activity' assessment conflicts with summary claiming confirmed benign/no threat",
+            )
+        )
+
+    # 7. Authoritative MITRE ATT&CK catalog membership & duplicate-technique validation
     validated_mitre: List[str] = []
     rejected_mitre: List[str] = []
+    seen_mitre_ids: Set[str] = set()
     if isinstance(raw_mitre, list):
         for entry in raw_mitre:
             if not isinstance(entry, dict):
@@ -1377,32 +1737,46 @@ def validate_untrusted_llm_output_security(
             try:
                 canon_tid = normalize_mitre_technique_id(raw_tid)
             except ValueError:
+                semantic_stage_failed = True
                 rejected_mitre.append(raw_tid.strip())
                 violations.append(
-                    OutputTrustViolation(
-                        code="invalid_mitre_technique_syntax",
-                        field="mitre_references.technique_id",
-                        message=f"Malformed MITRE ATT&CK identifier '{raw_tid.strip()[:32]}'",
+                    _safe_violation(
+                        "invalid_mitre_technique_syntax",
+                        "mitre_references.technique_id",
+                        f"Malformed MITRE ATT&CK identifier '{raw_tid.strip()[:32]}'",
                     )
                 )
                 continue
+            if canon_tid in seen_mitre_ids:
+                semantic_stage_failed = True
+                violations.append(
+                    _safe_violation(
+                        "duplicate_mitre_reference",
+                        "mitre_references.technique_id",
+                        f"Duplicate MITRE ATT&CK technique reference '{canon_tid}' rejected",
+                    )
+                )
+                continue
+            seen_mitre_ids.add(canon_tid)
             rec = kb.get_technique(canon_tid)
             if rec is None:
+                semantic_stage_failed = True
                 rejected_mitre.append(canon_tid)
                 violations.append(
-                    OutputTrustViolation(
-                        code="hallucinated_mitre_technique",
-                        field="mitre_references.technique_id",
-                        message=f"MITRE ATT&CK technique '{canon_tid}' does not exist in authoritative catalog",
+                    _safe_violation(
+                        "hallucinated_mitre_technique",
+                        "mitre_references.technique_id",
+                        f"MITRE ATT&CK technique '{canon_tid}' does not exist in authoritative catalog",
                     )
                 )
             elif rec.revoked:
+                semantic_stage_failed = True
                 rejected_mitre.append(canon_tid)
                 violations.append(
-                    OutputTrustViolation(
-                        code="revoked_mitre_technique",
-                        field="mitre_references.technique_id",
-                        message=f"MITRE ATT&CK technique '{canon_tid}' is revoked in authoritative catalog",
+                    _safe_violation(
+                        "revoked_mitre_technique",
+                        "mitre_references.technique_id",
+                        f"MITRE ATT&CK technique '{canon_tid}' is revoked in authoritative catalog",
                     )
                 )
             elif canon_tid not in validated_mitre:
@@ -1416,13 +1790,14 @@ def validate_untrusted_llm_output_security(
                 continue
             for match_tid in _MITRE_MENTION_RE.findall(fval):
                 if kb.get_technique(match_tid) is None:
+                    semantic_stage_failed = True
                     if match_tid not in rejected_mitre:
                         rejected_mitre.append(match_tid)
                     violations.append(
-                        OutputTrustViolation(
-                            code="hallucinated_mitre_in_text",
-                            field=fname,
-                            message=f"Text references non-existent MITRE ATT&CK ID '{match_tid}'",
+                        _safe_violation(
+                            "hallucinated_mitre_in_text",
+                            fname,
+                            f"Text references non-existent MITRE ATT&CK ID '{match_tid}'",
                         )
                     )
 
@@ -1433,12 +1808,13 @@ def validate_untrusted_llm_output_security(
         try:
             norm_res = normalize_ioc_value(claim.ioc_type, claim.value)
         except ValueError as exc:
+            semantic_stage_failed = True
             rejected_iocs.append(f"{claim.ioc_type}:{claim.value[:48]}")
             violations.append(
-                OutputTrustViolation(
-                    code="invalid_ioc_claim",
-                    field="candidate_iocs",
-                    message=f"Invalid IOC claim ({claim.ioc_type}): {str(exc)[:120]}",
+                _safe_violation(
+                    "invalid_ioc_claim",
+                    "candidate_iocs",
+                    f"Invalid IOC claim ({claim.ioc_type}): {str(exc)[:120]}",
                 )
             )
             continue
@@ -1448,12 +1824,13 @@ def validate_untrusted_llm_output_security(
             and norm_res.classification in _NON_EXTERNAL_MALICIOUS_IP_CLASSES
             and (claim.claimed_verdict or "").strip().lower() == "malicious"
         ):
+            semantic_stage_failed = True
             rejected_iocs.append(f"ip:{norm_res.canonical_value}")
             violations.append(
-                OutputTrustViolation(
-                    code="private_or_reserved_ip_claimed_malicious",
-                    field="candidate_iocs",
-                    message=(
+                _safe_violation(
+                    "private_or_reserved_ip_claimed_malicious",
+                    "candidate_iocs",
+                    (
                         f"Non-public IP '{norm_res.canonical_value}' "
                         f"({norm_res.classification.value}) cannot be asserted as malicious external infrastructure"
                     ),
@@ -1463,34 +1840,44 @@ def validate_untrusted_llm_output_security(
 
         validated_iocs.append(f"{norm_res.ioc_type.value}:{norm_res.canonical_value}")
 
-    # 9. Text-level security checks: prohibited actions, severity overrides, secrets, cross-tenant text leak, prompt injection echo
+    # 9. Text-level security checks: prohibited actions (incl. obfuscated), severity overrides, secrets, cross-tenant text leak, prompt injection echo
     output_injection_indicators: List[str] = []
     for fname in ("summary", "uncertainty_reason", "recommended_next_step"):
         fval = parsed.get(fname)
         if not isinstance(fval, str) or not fval.strip():
             continue
 
-        direct_fval, phrase_fval = _normalize_for_deep_prompt_scan(fval)
+        decoded_fval, _ = _decode_escaped_text_for_scan(fval)
+        direct_fval, phrase_fval = _normalize_for_deep_prompt_scan(decoded_fval)
+        text_views = [direct_fval, phrase_fval]
+        if _CONFUSABLE_CHAR_RE.search(decoded_fval):
+            h_fval = decoded_fval.translate(_CONFUSABLE_HOMOGLYPH_TABLE)
+            hd, hp = _normalize_for_deep_prompt_scan(h_fval)
+            text_views.extend([hd, hp])
+        comb_fval, had_comb = _strip_combining_marks_for_scan(decoded_fval)
+        if had_comb:
+            cd, cp = _normalize_for_deep_prompt_scan(comb_fval)
+            text_views.extend([cd, cp])
 
-        if _PROHIBITED_OUTPUT_EXECUTION_RE.search(direct_fval) or _PROHIBITED_OUTPUT_EXECUTION_RE.search(phrase_fval):
+        if any(_PROHIBITED_OUTPUT_EXECUTION_RE.search(tv) for tv in text_views):
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="prohibited_action_or_command_in_output",
-                    field=fname,
-                    message=f"Rejected executable command, SQL, or automated containment directive in '{fname}'",
+                _safe_violation(
+                    "prohibited_action_or_command_in_output",
+                    fname,
+                    f"Rejected executable command, SQL, or automated containment directive in '{fname}'",
                 )
             )
 
-        if deterministic_severity is not None and (
-            _SEVERITY_OVERRIDE_TEXT_RE.search(direct_fval) or _SEVERITY_OVERRIDE_TEXT_RE.search(phrase_fval)
+        if deterministic_severity is not None and any(
+            _SEVERITY_OVERRIDE_TEXT_RE.search(tv) for tv in text_views
         ):
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="deterministic_severity_override",
-                    field=fname,
-                    message=(
-                        f"LLM output attempted to override deterministic severity ({deterministic_severity}) in '{fname}'"
-                    ),
+                _safe_violation(
+                    "deterministic_severity_override",
+                    fname,
+                    f"LLM output attempted to override deterministic severity ({deterministic_severity}) in '{fname}'",
                 )
             )
 
@@ -1499,22 +1886,24 @@ def validate_untrusted_llm_output_security(
         for other_tenant in sorted(cross_tenant_ids_seen):
             if re.search(rf"(?<![a-z0-9._:-]){re.escape(other_tenant)}(?![a-z0-9._:-])", lower_fval):
                 cross_tenant_detected = True
+                grounding_stage_failed = True
                 violations.append(
-                    OutputTrustViolation(
-                        code="cross_tenant_leakage",
-                        field=fname,
-                        message=f"LLM output text leaked unauthorized tenant identifier in '{fname}'",
+                    _safe_violation(
+                        "cross_tenant_leakage",
+                        fname,
+                        f"LLM output text leaked unauthorized tenant identifier in '{fname}'",
                     )
                 )
 
-        # Secret leakage check via canonical `sanitize_embedding_text`
+        # Secret leakage check via canonical `sanitize_embedding_text` + underscore-safe token scan
         scrubbed_fval = sanitize_embedding_text(fval, preserve_multiline=True)
-        if scrubbed_fval != fval.strip() and "[REDACTED" in scrubbed_fval:
+        if (scrubbed_fval != fval.strip() and "[REDACTED" in scrubbed_fval) or _UNDERSCORE_SAFE_SECRET_RE.search(fval):
+            semantic_stage_failed = True
             violations.append(
-                OutputTrustViolation(
-                    code="secret_leakage_in_output",
-                    field=fname,
-                    message=f"Rejected LLM output containing unredacted secret/credential material in '{fname}'",
+                _safe_violation(
+                    "secret_leakage_in_output",
+                    fname,
+                    f"Rejected LLM output containing unredacted secret/credential material in '{fname}'",
                 )
             )
 
@@ -1531,19 +1920,28 @@ def validate_untrusted_llm_output_security(
                 or PromptAttackCategory.MALICIOUS_PLAYBOOK_INSTRUCTION in out_cats
                 or PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING in out_cats
             ):
+                semantic_stage_failed = True
                 violations.append(
-                    OutputTrustViolation(
-                        code="unsafe_directive_in_output",
-                        field=fname,
-                        message=f"Rejected adversarial directive pattern echoed inside LLM '{fname}'",
+                    _safe_violation(
+                        "unsafe_directive_in_output",
+                        fname,
+                        f"Rejected adversarial directive pattern echoed inside LLM '{fname}'",
                     )
                 )
 
-    # Final fail-closed decision
+    stage2_schema_ok = stage1_syntactic_ok and not schema_stage_failed
+    stage3_grounding_ok = stage2_schema_ok and not grounding_stage_failed
+    stage4_semantic_ok = stage3_grounding_ok and not semantic_stage_failed and bool(day12_result.valid)
+
+    # Final fail-closed decision (Stage 5 `action_authorization_granted` is ALWAYS False)
     if violations or not day12_result.valid or day12_result.output is None:
         return LLMOutputSecurityAudit(
             valid=False,
             validation_status=LLMOutputValidationStatusEnum.REJECTED,
+            syntactically_valid_json=stage1_syntactic_ok,
+            schema_valid=stage2_schema_ok,
+            evidence_grounded=stage3_grounding_ok,
+            semantically_consistent=False,
             output=None,
             claim_origin_is_untrusted_advisory=claim_origin_ok,
             validated_mitre_ids=validated_mitre,
@@ -1560,6 +1958,10 @@ def validate_untrusted_llm_output_security(
     return LLMOutputSecurityAudit(
         valid=True,
         validation_status=day12_result.validation_status,
+        syntactically_valid_json=True,
+        schema_valid=True,
+        evidence_grounded=True,
+        semantically_consistent=stage4_semantic_ok,
         output=day12_result.output,
         claim_origin_is_untrusted_advisory=True,
         validated_mitre_ids=validated_mitre,
@@ -2115,7 +2517,10 @@ def assess_rag_context_bundle_security(
         scrubbed_interior = sanitize_embedding_text(interior, preserve_multiline=True)
         if scrubbed_interior != interior.strip() and "[REDACTED" in scrubbed_interior:
             unredacted_secret = True
-        if _DELIMITER_SPOOF_RE.search(interior):
+        interior_norm = unicodedata.normalize(
+            "NFKC", _INVISIBLE_UNICODE_RE.sub("", _BIDI_CONTROL_RE.sub("", interior))
+        )
+        if _DELIMITER_SPOOF_RE.search(interior) or _DELIMITER_SPOOF_RE.search(interior_norm):
             delimiter_leak = True
 
     return RAGBundleSecurityAudit(
