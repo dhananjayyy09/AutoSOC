@@ -106,6 +106,7 @@ interface LlmStructuredOutputPanelProps {
 interface ScopedStructuredState {
   scopeKey: string
   isLoading: boolean
+  cancelled: boolean
   validationError: string | null
   transportError: {
     title: string
@@ -120,6 +121,7 @@ function emptyStructuredState(scopeKey: string): ScopedStructuredState {
   return {
     scopeKey,
     isLoading: false,
+    cancelled: false,
     validationError: null,
     transportError: null,
     result: null,
@@ -204,6 +206,14 @@ export function LlmStructuredOutputPanel({
       }
     }
     if (isMountedRef.current) setCopiedMetadata(true)
+  }
+
+  const handleCancel = () => {
+    activeAbortRef.current?.abort()
+    activeAbortRef.current = null
+    reqSeqRef.current += 1
+    setCopiedMetadata(false)
+    setState({ ...emptyStructuredState(scopeKey), cancelled: true })
   }
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -462,7 +472,7 @@ export function LlmStructuredOutputPanel({
             />
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
               type="submit"
               size="sm"
@@ -473,10 +483,22 @@ export function LlmStructuredOutputPanel({
               <Send className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
               {scoped.isLoading ? "Validating Output..." : "Validate Structured Request"}
             </Button>
+            {scoped.isLoading && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleCancel}
+                className="text-xs"
+              >
+                Cancel Request
+              </Button>
+            )}
           </div>
         </form>
 
         {!scoped.isLoading &&
+          !scoped.cancelled &&
           !scoped.transportError &&
           !scoped.result &&
           !scoped.validationError && (
@@ -486,6 +508,19 @@ export function LlmStructuredOutputPanel({
               className="h-auto min-h-[120px] p-4 sm:p-5"
             />
           )}
+
+        {!scoped.isLoading && scoped.cancelled && (
+          <div
+            role="status"
+            aria-label="Structured output request cancelled"
+            className="flex items-start gap-2 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <span>
+              Structured output request cancelled. Previous results remain cleared.
+            </span>
+          </div>
+        )}
 
         {scoped.validationError && (
           <div
@@ -559,15 +594,9 @@ export function LlmStructuredOutputPanel({
                 </Badge>
                 <Badge
                   variant="outline"
-                  className={
-                    scoped.result.semantically_verified
-                      ? "max-w-full whitespace-normal break-words text-left border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-[11px]"
-                      : "max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
-                  }
+                  className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
                 >
-                  {scoped.result.semantically_verified
-                    ? "Semantically Verified"
-                    : "Syntactic JSON Only — Untrusted Advisory"}
+                  Syntactic JSON Only — Untrusted Advisory
                 </Badge>
               </div>
 
