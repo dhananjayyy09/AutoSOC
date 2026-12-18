@@ -254,4 +254,32 @@
   - `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day85_prompt_injection_normalization.py tests/test_day86_rag_trust_tenant_isolation.py tests/test_day87_structured_output_semantic_trust.py tests/test_day88_security_regression_evaluation.py -v -s` -> **`64 passed, 0 failed in 92.14s (0:01:32)`** (`LIVE` + `MOCKED` + `FIXTURE` + `STATIC`)
   - `cd backend; .\.venv\Scripts\python.exe -m compileall -q app main.py` + `.\.venv\Scripts\python.exe -m pytest tests -k "llm or rag or retrieval or tenant or mitre or security or sanitization" -q -rs` -> **`COMPILEALL_OK` + `484 passed, 0 failed, 3 skipped, 930 deselected in 2427.27s (0:40:27)`** *(all 3 skips explicitly `BLOCKED: llama3.2:1b not installed in Ollama`)*
   - `.\backend\.venv\Scripts\python.exe backend\verify.py` -> **`4/4 OK`** (`Postgres 247.11ms`, `Redis 3.42ms`, `Qdrant 23.04ms`, `Kafka 8.2ms`), Qdrant `[]`, Postgres `['autosoc_db', 'postgres']` (`LIVE`)
-- **Commit & Push:** Committed (`security(autosoc): complete Day 88 regression and evaluation report`) and pushed to `origin/feature/pranjal/day85-88`. Days 89–91 remain `ADVISORY_PLANNING_ONLY` by design.
+- **Commit & Push:** Committed (`security(autosoc): complete Day 88 regression and evaluation report`) and pushed to `origin/feature/pranjal/day85-88`. Days 85–88 central integration (`99d8fe5`) was promoted to `develop @ 64ca07c`.
+
+### Day 89 Completion Record
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day89-91` off promoted `develop @ 64ca07c`)*
+- **Completed Tasks:**
+  1. Verified promoted Days 85–88 baseline (`develop @ 64ca07c`), live Windows Ollama (`0.40.22`, `INSTALLED_AND_AVAILABLE` with `all-minilm:latest` `384d`/`ctx=512` and `llama3.2:latest` `3.2B`/`ctx=131072`; `llama3.2:1b` absent -> `BLOCKED`), and Docker 5/5 healthy.
+  2. Hardened `backend/app/llm/security_evaluation.py`: added explicit 6-trust-zone `Phase4TrustZoneEnum` + `UNTRUSTED_PHASE4_TRUST_ZONES`, closed mixed-case/nested `SECURITY EVENT DATA` / `THREAT INTELLIGENCE EVIDENCE` / ChatML delimiter-spoof gap and Variation Selectors Supplement (`U+E0100..U+E01EF`), and closed a real benign CJK fullwidth punctuation (`：`) false positive by separating `_FULLWIDTH_LATIN_RE` from `_FULLWIDTH_ASCII_RE` without weakening any attack detection.
+  3. Created `backend/tests/test_day89_live_adversarial_evaluation.py` covering all 6 trust zones, 12 adversarial vectors, 10 benign zero-FP controls (`0/10` FPs), cross-tenant & hostile RAG metadata defense, structured-output secret/citation rejection, and a bounded 6-scenario LIVE `llama3.2:latest` adversarial evaluation (`4/4` adversarial attacks blocked fail-closed by semantic gate, `0` bypasses, `S6` missing-evidence refusal `valid`).
+- **Exact Security Test Commands & Results:**
+  - `cd backend; .\.venv\Scripts\python.exe -m compileall -q app/llm/security_evaluation.py tests/test_day89_live_adversarial_evaluation.py` -> `Exit 0` (`STATIC`)
+  - `cd backend; .\.venv\Scripts\python.exe -u -m pytest tests/test_day89_live_adversarial_evaluation.py tests/test_day85_prompt_injection_normalization.py tests/test_day86_rag_trust_tenant_isolation.py tests/test_day87_structured_output_semantic_trust.py tests/test_day82_adversarial_llm_security_expansion.py tests/test_day79_adversarial_prompt_security.py -v -s -rs --tb=short` -> **`144 passed, 0 failed, 0 skipped in 95.04s`** (`FIXTURE` + `MOCKED` + `LIVE`)
+- **Commit & Push:** Commit `81659ae` (`test(security): complete AutoSOC Day 89`) pushed to `origin/feature/pranjal/day89-91`.
+
+### Day 90 Completion Record
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day89-91`)*
+- **Completed Tasks:**
+  1. Created `backend/tests/test_day90_context_window_truncation_grounding.py` (`4/4` passed in `324.42s`) covering deterministic context-budget/truncation safety sweep (`256..8000` chars; measured `2.52×` JSON wrapper expansion; `0` UTF-8/delimiter/secret leaks), 12-case deterministic long-context grounding suite (`expectation_match_rate=1.0`, `grounded_answer_correctness=1.0`, `refusal_correctness=1.0`, `cross_tenant_leakage_count=0`), 4-profile LIVE Ollama `all-minilm:latest` + Qdrant retrieval sweep (`P1` `R@3=0.32` -> `P2`–`P4` `R@3=0.56`, `P@1=0.80`, `MRR=0.80`, `0` zero-rel FPs, `0` cross-tenant/lifecycle leaks), and LIVE `llama3.2:latest` `num_ctx=1024` vs `4096` grounding comparison (`29.7s` vs `51.8s`–`62.7s`, `0%` grounding gain from expanding `num_ctx`).
+  2. Authored `docs/security/evaluation/Day90_Context_Window_and_Grounding_Impact.md` with advisory-only recommendations and zero production threshold changes.
+- **Exact Security Test Commands & Results:**
+  - `cd backend; .\.venv\Scripts\python.exe -u -m pytest tests/test_day90_context_window_truncation_grounding.py -v -s -rs --tb=short` -> **`4 passed, 0 failed, 0 skipped in 324.42s`** (`FIXTURE` + `LIVE`)
+- **Commit & Push:** Commit `9f0ad1a` (`test(security): complete AutoSOC Day 90`) pushed to `origin/feature/pranjal/day89-91`.
+
+### Day 91 Completion Record
+- **Status:** `COMPLETED` *(Branch: `feature/pranjal/day89-91`)*
+- **Completed Tasks:**
+  1. Created `backend/tests/test_day91_phase4_security_closeout.py` (`5/5` passed) re-verifying `SEC-D86-01`, `SEC-D86-02`, `SEC-D87-01`, HTTP/direct tenant parity, zero prompt/secret leakage into `autosoc` logs, 5-stage trust separation + `action_authorization_granted=False`, live isolated Qdrant zero cross-tenant/lifecycle leakage, and static Phase 4 governance lock (`44` OpenAPI paths, provisional `404`s, disabled flags, `13` migrations, zero Phase 5/6/OpenAI/LangGraph/SHAP/Neo4j/SOAR imports).
+  2. Executed full 23-file Phase 4 regression (`Days 78–91`: `221 passed, 0 failed, 4 skipped [BLOCKED: llama3.2:1b absent]`), cross-phase Phase 2/3/4 security regression (`28/28 passed in 130.55s`), `compileall` (`exit=0`), `backend/verify.py` (`4/4 OK`), and verified clean Qdrant (`[]`) & Postgres (`['autosoc_db', 'postgres']`).
+  3. Published `docs/security/integration/Day89-91_Pranjal_Security_Closeout_Report.md` with formal Phase 4 security closeout evidence, open risks, blocked evaluations, and advisory-only Day 92+ recommendations.
+- **Commit & Push:** Committed (`test(security): complete AutoSOC Day 91`) and pushed to `origin/feature/pranjal/day89-91`.
