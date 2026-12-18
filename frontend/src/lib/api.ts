@@ -989,7 +989,10 @@ const VALID_EVENT_SOURCE_TYPES: ReadonlySet<string> = new Set([
   "custom",
 ]);
 
-const INVISIBLE_SMUGGLING_CHAR_RE =
+const EXTENDED_INVISIBLE_SMUGGLING_RE =
+  /[\u2060-\u2065\u00ad\ufe00-\ufe0f\u{e0001}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+
+const ALL_INVISIBLE_SMUGGLING_RE =
   /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad\ufe00-\ufe0f\u{e0001}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 
 const UNSAFE_CONTROL_CHAR_RE =
@@ -2059,11 +2062,8 @@ export const retryNormalizedEventEnrichment = async (
  * Masks common secret, token, password, credential-flag, and DSN patterns
  * in text before displaying or logging telemetry/diagnostic strings.
  */
-export function redactSensitiveText(value: string): string {
-  // Strip invisible/Bidi/variation-selector/tag chars before matching secrets so split
-  // tokens (e.g. "s\u200bk-...") cannot bypass redaction (parity with backend SEC-D86-02/D87-01).
+function redactSecretPatterns(value: string): string {
   return value
-    .replace(INVISIBLE_SMUGGLING_CHAR_RE, "")
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, "[REDACTED PRIVATE KEY]")
     .replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]")
     .replace(/(authorization)\s*:\s*Bearer\s*\[REDACTED\]/gi, "$1=[REDACTED]")
@@ -2083,6 +2083,24 @@ export function redactSensitiveText(value: string): string {
       /(^|[^A-Za-z0-9])(?:eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|(?:gh[pousr])_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9]{8,}|A[KS]IA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{12,}|sk-[A-Za-z0-9_-]{8,})\b/g,
       "$1[REDACTED]"
     );
+}
+
+export function redactSensitiveText(value: string): string {
+  // 1. Strip variation selectors, tag chars, word joiners, and soft hyphens (SEC-D86-02 parity).
+  let working = value.replace(EXTENDED_INVISIBLE_SMUGGLING_RE, "");
+  // 2. Neutralize invisible-char-split secrets (e.g. "s\u200bk-...") per token span without
+  //    collapsing legacy Bidi-to-space separation on benign non-secret spans (SEC-D87-01 parity).
+  working = working.replace(/\S+/g, (token) => {
+    ALL_INVISIBLE_SMUGGLING_RE.lastIndex = 0;
+    if (!ALL_INVISIBLE_SMUGGLING_RE.test(token)) {
+      return token;
+    }
+    ALL_INVISIBLE_SMUGGLING_RE.lastIndex = 0;
+    const deobfuscated = token.replace(ALL_INVISIBLE_SMUGGLING_RE, "");
+    const redactedDeobfuscated = redactSecretPatterns(deobfuscated);
+    return redactedDeobfuscated !== deobfuscated ? redactedDeobfuscated : token;
+  });
+  return redactSecretPatterns(working);
 }
 
 /**
@@ -3587,13 +3605,13 @@ export function normalizeDetectionResult(raw: unknown): DetectionResult | null {
 // Strictly built atop frozen Day 38 domain contracts (`DetectionResult` & `EventFeatures`).
 // ---------------------------------------------------------------------------
 
-const STRIP_SAFE_CONTROL_AND_BIDI_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+const STRIP_SAFE_CONTROL_AND_BIDI_RE =
+  /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 
 function sanitizeSafeDisplayText(value: unknown, maxLength = 240): string | null {
   if (typeof value !== "string") return null;
-  const cleaned = value
-    .replace(INVISIBLE_SMUGGLING_CHAR_RE, "")
-    .replace(STRIP_SAFE_CONTROL_AND_BIDI_RE, " ");
+  const preRedacted = redactSensitiveText(value);
+  const cleaned = preRedacted.replace(STRIP_SAFE_CONTROL_AND_BIDI_RE, " ");
   return sanitizeOperationalText(cleaned, maxLength);
 }
 
@@ -3604,8 +3622,8 @@ function sanitizeSafeDisplayText(value: unknown, maxLength = 240): string | null
  */
 function sanitizeSafeMultilineEvidenceText(value: unknown, maxLength = 8192): string | null {
   if (typeof value !== "string") return null;
-  const cleaned = value
-    .replace(INVISIBLE_SMUGGLING_CHAR_RE, "")
+  const preRedacted = redactSensitiveText(value);
+  const cleaned = preRedacted
     .replace(STRIP_SAFE_CONTROL_AND_BIDI_RE, " ")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
