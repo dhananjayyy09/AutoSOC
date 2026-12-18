@@ -53,9 +53,24 @@ _SENSITIVE_HEADER_NAMES: FrozenSet[str] = frozenset(
 _SECRET_PATTERN_RE = re.compile(
     r"(?i)(bearer\s+\S+|(?:api[_-]?key|x-api-key|token|secret|password|authorization|cookie)\s*[:=]\s*[^\s,;]+)"
 )
+_FALLBACK_TOKEN_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"sk-[A-Za-z0-9_-]{8,}|"
+    r"gh[pous]_[A-Za-z0-9]{8,}|"
+    r"github_pat_[A-Za-z0-9_]{8,}|"
+    r"glpat-[A-Za-z0-9_-]{8,}|"
+    r"npm_[A-Za-z0-9]{8,}|"
+    r"A[KS]IA[0-9A-Z]{16}|"
+    r"xox[baprs]-[A-Za-z0-9-]{8,}|"
+    r"AIza[0-9A-Za-z_-]{12,}|"
+    r"eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}"
+    r")"
+)
 _URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@:\s]+:[^/@\s]+)@")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_BIDI_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_BIDI_ZERO_WIDTH_RE = re.compile(
+    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f\U000e0100-\U000e01ef]"
+)
 
 
 def redact_http_headers(headers: Optional[Mapping[str, Any]]) -> Dict[str, str]:
@@ -64,7 +79,7 @@ def redact_http_headers(headers: Optional[Mapping[str, Any]]) -> Dict[str, str]:
         return {}
     redacted: Dict[str, str] = {}
     for raw_key, raw_val in headers.items():
-        key_str = _CONTROL_CHAR_RE.sub(" ", str(raw_key)).strip()[:64]
+        key_str = _BIDI_ZERO_WIDTH_RE.sub("", _CONTROL_CHAR_RE.sub(" ", str(raw_key))).strip()[:64]
         if not key_str:
             continue
         if key_str.lower() in _SENSITIVE_HEADER_NAMES or "secret" in key_str.lower() or "token" in key_str.lower():
@@ -82,14 +97,19 @@ def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] =
     """
     if not raw_message or not isinstance(raw_message, str):
         return "LLM provider error"
-    text = raw_message
+    # Strip invisible/Bidi/variation-selector/tag chars BEFORE secret redaction so split
+    # tokens like "s\u200bk-..." cannot bypass redaction and reassemble afterward.
+    text = _BIDI_ZERO_WIDTH_RE.sub("", raw_message)
     for sec in secrets:
         if sec and len(sec) >= 4:
-            text = text.replace(sec, "[REDACTED]")
+            norm_sec = _BIDI_ZERO_WIDTH_RE.sub("", sec)
+            if norm_sec:
+                text = text.replace(norm_sec, "[REDACTED]")
     text = _URL_CREDENTIALS_RE.sub(r"\1[REDACTED]@", text)
     text = _SECRET_PATTERN_RE.sub("[REDACTED]", text)
+    text = _FALLBACK_TOKEN_PREFIX_RE.sub("[REDACTED]", text)
     try:
-        from app.core.threat_sanitization import _EMBED_PEM_UNCLOSED_RE, sanitize_embedding_text
+        from app.core.threat_sanitization import _EMBED_PEM_UNCLOSED_RE
 
         text = _EMBED_PEM_UNCLOSED_RE.sub("[REDACTED PRIVATE KEY]", text)
     except Exception:
@@ -108,6 +128,7 @@ def scrub_llm_error_message(raw_message: Optional[str], secrets: Sequence[str] =
     except Exception:
         pass
     cleaned = _BIDI_ZERO_WIDTH_RE.sub("", _CONTROL_CHAR_RE.sub(" ", first_line)).strip()
+    cleaned = _FALLBACK_TOKEN_PREFIX_RE.sub("[REDACTED]", cleaned)
     if not cleaned:
         return "LLM provider error"
     return cleaned[:256]

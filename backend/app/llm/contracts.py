@@ -92,7 +92,9 @@ MAX_UNCERTAIN_CONFIDENCE = 0.50
 
 _MITRE_TECHNIQUE_RE = re.compile(r"^T\d{4}(?:\.\d{3})?$")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_ZERO_WIDTH_BIDI_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_ZERO_WIDTH_BIDI_RE = re.compile(
+    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f\U000e0100-\U000e01ef]"
+)
 _SECRET_INLINE_RE = re.compile(
     r"(?i)\b(bearer|apikey|api_key|x-apikey|token|secret|password|pwd)\s*[:=]\s*[^\s,;\"']+"
 )
@@ -593,7 +595,7 @@ def validate_llm_analysis_output(
             errors=[
                 ValidationIssue(
                     category=category,
-                    field=field[:128],
+                    field=scrub_llm_error_message(field)[:128],
                     message=scrub_llm_error_message(msg),
                     severity="error",
                 )

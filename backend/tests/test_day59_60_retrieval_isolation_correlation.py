@@ -838,8 +838,10 @@ def test_day59_end_to_end_tenant_isolation_and_fail_closed_boundaries() -> None:
             repository=pg_repo,
             rag_enabled=True,
         )
-        with pytest.raises(Exception):
-            await svc_mismatch.list_documents(mitre_technique="T1059.001")
+        with pytest.raises(Exception, match="Tenant mismatch between Postgres and Qdrant"):
+            await svc_mismatch.list_documents(
+                mitre_technique="T1059.001", allow_unscoped_global=True
+            )
 
     asyncio.run(_run())
 

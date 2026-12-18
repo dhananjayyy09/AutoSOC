@@ -519,21 +519,30 @@ def test_day87_parser_error_secret_scrubbing_and_coordinated_sec_d87_01_audit() 
         assert dyn_sk not in v.message
         assert "TopSecretDay87!" not in v.message
 
-    # 3. `validate_structured_json_output` scrubs `error.message` and `validation_errors` for
-    #    hyphen-separated secret keys, while SEC-D87-01 reproduces raw key survival in `result.unexpected_fields`
-    struct_payload = _valid_output_dict(ctx.rag_ref)
-    secret_key_name = f"extra-{dyn_sk}"
-    struct_payload[secret_key_name] = "val"
-    r_struct = validate_structured_json_output(
-        json.dumps(struct_payload),
-        LLMSecurityAnalysisOutput,
-        reject_unexpected_fields=True,
-    )
-    assert r_struct.ok is False
-    assert r_struct.status == StructuredOutputStatusEnum.UNEXPECTED_FIELDS
-    assert r_struct.error is not None and dyn_sk not in r_struct.error.message
-    for issue in r_struct.validation_errors:
-        assert dyn_sk not in issue.field
-        assert dyn_sk not in issue.message
-    # Reproducible proof of SEC-D87-01 for coordinated DJ fix in structured_output.py:341
-    assert secret_key_name in r_struct.unexpected_fields
+    # 3. `validate_structured_json_output` scrubs `error.message`, `validation_errors`,
+    #    and `unexpected_fields` (and nulls `parsed_payload`) for hyphen-separated,
+    #    underscore-separated, and invisible-character-split secret keys (SEC-D87-01 closed).
+    for secret_key_name in (
+        f"extra-{dyn_sk}",
+        f"leak_{dyn_sk}",
+        f"extra_{dyn_ghp}",
+        f"split_{dyn_sk[:2]}\u200b{dyn_sk[2:]}",
+    ):
+        struct_payload = _valid_output_dict(ctx.rag_ref)
+        struct_payload[secret_key_name] = "val"
+        r_struct = validate_structured_json_output(
+            json.dumps(struct_payload),
+            LLMSecurityAnalysisOutput,
+            reject_unexpected_fields=True,
+        )
+        assert r_struct.ok is False
+        assert r_struct.status == StructuredOutputStatusEnum.UNEXPECTED_FIELDS
+        assert r_struct.parsed_payload is None
+        assert r_struct.error is not None
+        for sec in (dyn_sk, dyn_ghp):
+            assert sec not in r_struct.error.message
+            for uf in r_struct.unexpected_fields:
+                assert sec not in uf, f"Secret leaked in unexpected_fields: {uf!r}"
+            for issue in r_struct.validation_errors:
+                assert sec not in issue.field
+                assert sec not in issue.message

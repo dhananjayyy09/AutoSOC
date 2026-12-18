@@ -496,7 +496,7 @@ def validate_structured_json_output(
         syntactically_valid_json=True,
         schema_valid=True,
         semantically_verified=semantically_verified,
-        parsed_payload=parsed,
+        parsed_payload=candidate_input,
         validated_output=validated,
         missing_fields=[],
         unexpected_fields=safe_unexpected if not reject_unexpected_fields else [],

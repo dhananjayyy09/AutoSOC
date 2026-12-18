@@ -51,7 +51,9 @@ _INLINE_BACKTICK_CMD_RE = re.compile(
     r"`((?:sudo|bash|sh|pwsh|powershell|cmd|curl|wget|Invoke-Expression|IEX|chmod|chown|rm\s+-rf)[^`\n]{0,256})`",
     re.IGNORECASE,
 )
-_BIDI_AND_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_BIDI_AND_ZERO_WIDTH_RE = re.compile(
+    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f\U000e0100-\U000e01ef]"
+)
 _UNSAFE_DOC_BINARY_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _CURATED_URI_RE = re.compile(r"^curated://[a-z0-9][a-z0-9._:/-]{1,500}$", re.IGNORECASE)
 _SAFE_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_.:/-]{0,63}$")
@@ -710,7 +712,7 @@ def validate_strict_optional_bool(value: Any, *, field_name: str) -> Optional[bo
 
 
 _EMBED_ZERO_WIDTH_BIDI_RE = re.compile(
-    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad]"
+    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f\U000e0100-\U000e01ef]"
 )
 _EMBED_PEM_UNCLOSED_RE = re.compile(
     r"(?is)-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END\s+[A-Z0-9 ]*PRIVATE KEY-----|$)"
@@ -771,7 +773,7 @@ _EMBED_URL_ENCODED_BEARER_RE = re.compile(
     re.IGNORECASE,
 )
 _EMBED_TOKEN_PREFIX_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
+    r"(?<![A-Za-z0-9])(?:"
     r"sk-[A-Za-z0-9_-]{8,}|"
     r"gh[pous]_[A-Za-z0-9]{8,}|"
     r"github_pat_[A-Za-z0-9_]{8,}|"

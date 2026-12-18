@@ -630,13 +630,21 @@ def test_day86_coordinated_audit_direct_read_only_document_methods_and_invisible
     assert [d.document_id for d in scoped_list.items] == [doc_alpha_id]
     assert asyncio.run(ro_svc.get_document_detail(doc_beta_id, tenant_id="tenant_alpha")) is None
 
-    # SEC-D86-01 reproducible audit: direct Python list_documents(tenant_id=None) on default require_tenant_scope=True
-    # returns both tenants until coordinated DJ fix adds `_require_tenant_scope` check to list_documents/get_document_detail
-    unscoped_direct_list = asyncio.run(ro_svc.list_documents(tenant_id=None))
-    assert {d.document_id for d in unscoped_direct_list.items} == {doc_alpha_id, doc_beta_id}
+    # SEC-D86-01 reconciled: direct Python list_documents/get_document_detail(tenant_id=None)
+    # on default require_tenant_scope=True now fails closed with PersistenceValidationError,
+    # while explicit allow_unscoped_global=True supports authorized administrative global inspection.
+    with pytest.raises(PersistenceValidationError):
+        asyncio.run(ro_svc.list_documents(tenant_id=None))
+    with pytest.raises(PersistenceValidationError):
+        asyncio.run(ro_svc.get_document_detail(doc_beta_id, tenant_id=None))
+    unscoped_admin_list = asyncio.run(
+        ro_svc.list_documents(tenant_id=None, allow_unscoped_global=True)
+    )
+    assert {d.document_id for d in unscoped_admin_list.items} == {doc_alpha_id, doc_beta_id}
 
-    # SEC-D86-02 reproducible audit: non-delimiter text with variation selector / tag char is flagged
-    # `injection_detected=True` by LLMRagContextBoundary and caught by assess_rag_context_bundle_security
+    # SEC-D86-02 reconciled: non-delimiter text with variation selector / tag char is still flagged
+    # `injection_detected=True` by LLMRagContextBoundary, AND invisible variation selectors / tag
+    # characters are now stripped cleanly from the sanitized chunk text.
     vs_chunk = _make_raw_chunk(
         chunk_id="c-vs-audit",
         tenant_id="tenant_alpha",
@@ -649,6 +657,9 @@ def test_day86_coordinated_audit_direct_read_only_document_methods_and_invisible
         vs_boundary.retrieve_context(LLMRagContextRequest(query="triage"), tenant_id="tenant_alpha")
     )
     assert vs_bundle.injection_detected is True
-    assert _INVISIBLE_UNICODE_RE.search(vs_bundle.chunks[0].text) is not None
+    assert _INVISIBLE_UNICODE_RE.search(vs_bundle.chunks[0].text) is None
+    assert "\ufe0f" not in vs_bundle.chunks[0].text
+    assert "\U000e0041" not in vs_bundle.chunks[0].text
     vs_audit = assess_rag_context_bundle_security(vs_bundle, expected_tenant_id="tenant_alpha")
-    assert any(f.control_or_bidi_detected for f in vs_audit.findings)
+    assert any(bool(f.categories) for f in vs_audit.findings)
+    assert not any(f.control_or_bidi_detected for f in vs_audit.findings)
