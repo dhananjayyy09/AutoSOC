@@ -26,6 +26,7 @@ from app.llm.schemas import (
     LLMProviderStatusEnum,
     LLMProviderStatusResponse,
     LLMTokenUsage,
+    attach_status_context_telemetry,
     sanitize_base_url,
     utc_now_iso,
 )
@@ -369,6 +370,26 @@ class OllamaLLMProvider:
         return await self.generate(probe_req)
 
     async def check_readiness(
+        self,
+        *,
+        timeout_seconds: Optional[float] = None,
+        probe_metadata: bool = False,
+        probe_inference: bool = False,
+        requested_context_tokens: Optional[int] = None,
+    ) -> LLMProviderStatusResponse:
+        res = await self._check_readiness_impl(
+            timeout_seconds=timeout_seconds,
+            probe_metadata=probe_metadata,
+            probe_inference=probe_inference,
+        )
+        return attach_status_context_telemetry(
+            res,
+            configured_num_ctx_override=self._num_ctx,
+            requested_context_tokens=requested_context_tokens,
+            max_response_bytes=self._max_response_bytes,
+        )
+
+    async def _check_readiness_impl(
         self,
         *,
         timeout_seconds: Optional[float] = None,
@@ -1105,7 +1126,14 @@ class OllamaLLMProvider:
             else target_model
         )
 
-        meta: Dict[str, Any] = {}
+        meta: Dict[str, Any] = {
+            "input_char_count": sum(len(m.content) for m in request.messages),
+            "output_char_count": len(content),
+            "requested_max_output_tokens": effective_max_tokens,
+            "truncated_by_finish_reason": finish_reason == "length",
+        }
+        if self._num_ctx is not None:
+            meta["configured_num_ctx_tokens"] = self._num_ctx
         for src_k, dst_k in (
             ("total_duration", "total_duration_ms"),
             ("load_duration", "load_duration_ms"),
@@ -1244,6 +1272,26 @@ class DeterministicFixtureLLMProvider:
         )
 
     async def check_readiness(
+        self,
+        *,
+        timeout_seconds: Optional[float] = None,
+        probe_metadata: bool = False,
+        probe_inference: bool = False,
+        requested_context_tokens: Optional[int] = None,
+    ) -> LLMProviderStatusResponse:
+        res = await self._check_fixture_readiness_impl(
+            timeout_seconds=timeout_seconds,
+            probe_metadata=probe_metadata,
+            probe_inference=probe_inference,
+        )
+        return attach_status_context_telemetry(
+            res,
+            configured_num_ctx_override=4096,
+            requested_context_tokens=requested_context_tokens,
+            max_response_bytes=self._max_response_bytes,
+        )
+
+    async def _check_fixture_readiness_impl(
         self,
         *,
         timeout_seconds: Optional[float] = None,
@@ -1483,5 +1531,12 @@ class DeterministicFixtureLLMProvider:
             latency_ms=1.0,
             response_bytes=len(encoded),
             structured_output_requested=structured_requested,
+            metadata={
+                "configured_num_ctx_tokens": 4096,
+                "requested_max_output_tokens": int(request.max_tokens or self._max_tokens),
+                "input_char_count": sum(len(m.content) for m in request.messages),
+                "output_char_count": len(self._fixed_response),
+                "truncated_by_finish_reason": False,
+            },
             error=None,
         )

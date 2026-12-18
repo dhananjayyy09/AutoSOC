@@ -59,7 +59,10 @@ from app.llm.schemas import (
     LLMProviderCapabilities,
     LLMProviderStatusEnum,
     LLMProviderStatusResponse,
+    LLMRuntimeContextTelemetry,
     LLMTokenUsage,
+    attach_status_context_telemetry,
+    build_llm_runtime_context_telemetry,
     sanitize_base_url,
 )
 from app.llm.structured_output import (
@@ -96,6 +99,7 @@ __all__ = [
     "LLMProviderProtocol",
     "LLMProviderStatusEnum",
     "LLMProviderStatusResponse",
+    "LLMRuntimeContextTelemetry",
     "LLMSafeNormalizedEventSummary",
     "LLMSafeObservableInput",
     "LLMSecurityAnalysisOutput",
@@ -114,6 +118,8 @@ __all__ = [
     "TI_DATA_BEGIN_DELIMITER",
     "TI_DATA_END_DELIMITER",
     "TrustZoneEnum",
+    "attach_status_context_telemetry",
+    "build_llm_runtime_context_telemetry",
     "build_prompt_boundary_envelope",
     "build_safe_llm_analysis_request",
     "build_security_analysis_semantic_validator",
@@ -159,6 +165,7 @@ try:
             "build_rag_evidence_ref_id",
             "get_llm_rag_boundary_service",
             "get_llm_service",
+            "summarize_rag_context_budget",
         ]
     )
 except ImportError:
@@ -174,6 +181,7 @@ _RAG_BOUNDARY_EXPORTS = frozenset(
         "RAG_CONTEXT_BEGIN_DELIMITER",
         "RAG_CONTEXT_END_DELIMITER",
         "build_rag_evidence_ref_id",
+        "summarize_rag_context_budget",
     }
 )
 

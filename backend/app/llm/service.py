@@ -26,6 +26,7 @@ from app.llm.schemas import (
     LLMProviderCapabilities,
     LLMProviderStatusEnum,
     LLMProviderStatusResponse,
+    attach_status_context_telemetry,
     sanitize_base_url,
     utc_now_iso,
 )
@@ -155,6 +156,7 @@ class LLMRuntimeService:
         *,
         probe_metadata: bool = False,
         probe_inference: bool = False,
+        requested_context_tokens: Optional[int] = None,
     ) -> LLMProviderStatusResponse:
         """
         Return sanitized LLM readiness state:
@@ -174,75 +176,100 @@ class LLMRuntimeService:
             if provider is not None
             else self.sanitized_base_url
         )
+        raw_num_ctx = getattr(provider, "_num_ctx", None) if provider is not None else None
+        if raw_num_ctx is None:
+            raw_num_ctx = getattr(self._settings, "LLM_OLLAMA_NUM_CTX", None)
+        configured_num_ctx: Optional[int] = (
+            int(raw_num_ctx)
+            if isinstance(raw_num_ctx, int) and not isinstance(raw_num_ctx, bool) and raw_num_ctx >= 1
+            else None
+        )
+
+        def _finalize(status_obj: LLMProviderStatusResponse) -> LLMProviderStatusResponse:
+            return attach_status_context_telemetry(
+                status_obj,
+                configured_num_ctx_override=configured_num_ctx,
+                requested_context_tokens=requested_context_tokens,
+                max_response_bytes=self.max_response_bytes,
+            )
 
         if not self.enabled:
-            return LLMProviderStatusResponse(
-                enabled=False,
-                configured=configured,
-                provider=self.provider_name,
-                model=self.model_name,
-                base_url=reported_base,
-                status=LLMProviderStatusEnum.DISABLED,
-                available=False,
-                provider_available=None,
-                model_available=None,
-                inference_verified=False,
-                timeout_seconds=self.timeout_seconds,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                capabilities=caps,
-                error=None,
-                checked_at=now,
+            return _finalize(
+                LLMProviderStatusResponse(
+                    enabled=False,
+                    configured=configured,
+                    provider=self.provider_name,
+                    model=self.model_name,
+                    base_url=reported_base,
+                    status=LLMProviderStatusEnum.DISABLED,
+                    available=False,
+                    provider_available=None,
+                    model_available=None,
+                    inference_verified=False,
+                    runtime_context_tokens=configured_num_ctx,
+                    timeout_seconds=self.timeout_seconds,
+                    max_tokens=self.max_tokens,
+                    temperature=self.temperature,
+                    capabilities=caps,
+                    error=None,
+                    checked_at=now,
+                )
             )
 
         if provider is None:
-            return LLMProviderStatusResponse(
-                enabled=True,
-                configured=False,
-                provider=self.provider_name,
-                model=self.model_name,
-                base_url=self.sanitized_base_url,
-                status=LLMProviderStatusEnum.ERROR,
-                available=False,
-                provider_available=False,
-                model_available=False,
-                inference_verified=False,
-                timeout_seconds=self.timeout_seconds,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                capabilities=caps,
-                error=LLMErrorInfo(
-                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
-                    message=scrub_llm_error_message(
-                        f"Unsupported LLM provider '{self.provider_name}'"
+            return _finalize(
+                LLMProviderStatusResponse(
+                    enabled=True,
+                    configured=False,
+                    provider=self.provider_name,
+                    model=self.model_name,
+                    base_url=self.sanitized_base_url,
+                    status=LLMProviderStatusEnum.ERROR,
+                    available=False,
+                    provider_available=False,
+                    model_available=False,
+                    inference_verified=False,
+                    runtime_context_tokens=configured_num_ctx,
+                    timeout_seconds=self.timeout_seconds,
+                    max_tokens=self.max_tokens,
+                    temperature=self.temperature,
+                    capabilities=caps,
+                    error=LLMErrorInfo(
+                        category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                        message=scrub_llm_error_message(
+                            f"Unsupported LLM provider '{self.provider_name}'"
+                        ),
+                        retryable=False,
                     ),
-                    retryable=False,
-                ),
-                checked_at=now,
+                    checked_at=now,
+                )
             )
 
         if not configured:
-            return LLMProviderStatusResponse(
-                enabled=True,
-                configured=False,
-                provider=provider.provider_id,
-                model=provider.model_name or None,
-                base_url=reported_base,
-                status=LLMProviderStatusEnum.UNCONFIGURED,
-                available=False,
-                provider_available=None,
-                model_available=False,
-                inference_verified=False,
-                timeout_seconds=self.timeout_seconds,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                capabilities=provider.capabilities,
-                error=LLMErrorInfo(
-                    category=LLMErrorCategoryEnum.UNCONFIGURED,
-                    message="LLM provider is enabled but missing model or base URL configuration",
-                    retryable=False,
-                ),
-                checked_at=now,
+            return _finalize(
+                LLMProviderStatusResponse(
+                    enabled=True,
+                    configured=False,
+                    provider=provider.provider_id,
+                    model=provider.model_name or None,
+                    base_url=reported_base,
+                    status=LLMProviderStatusEnum.UNCONFIGURED,
+                    available=False,
+                    provider_available=None,
+                    model_available=False,
+                    inference_verified=False,
+                    runtime_context_tokens=configured_num_ctx,
+                    timeout_seconds=self.timeout_seconds,
+                    max_tokens=self.max_tokens,
+                    temperature=self.temperature,
+                    capabilities=provider.capabilities,
+                    error=LLMErrorInfo(
+                        category=LLMErrorCategoryEnum.UNCONFIGURED,
+                        message="LLM provider is enabled but missing model or base URL configuration",
+                        retryable=False,
+                    ),
+                    checked_at=now,
+                )
             )
 
         try:
@@ -252,6 +279,8 @@ class LLMRuntimeService:
                 check_kwargs["probe_metadata"] = probe_metadata
             if "probe_inference" in sig_params:
                 check_kwargs["probe_inference"] = probe_inference
+            if "requested_context_tokens" in sig_params:
+                check_kwargs["requested_context_tokens"] = requested_context_tokens
             res = await asyncio.wait_for(
                 provider.check_readiness(**check_kwargs),
                 timeout=self.timeout_seconds,
@@ -262,56 +291,62 @@ class LLMRuntimeService:
                     res = res.model_copy(
                         update={"error": res.error.model_copy(update={"message": scrubbed})}
                     )
-            return res
+            return _finalize(res) if res.context_telemetry is None else res
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
-            return LLMProviderStatusResponse(
-                enabled=True,
-                configured=True,
-                provider=provider.provider_id,
-                model=provider.model_name or None,
-                base_url=reported_base,
-                status=LLMProviderStatusEnum.UNAVAILABLE,
-                available=False,
-                provider_available=False,
-                model_available=None,
-                inference_verified=False,
-                timeout_seconds=self.timeout_seconds,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                capabilities=provider.capabilities,
-                error=LLMErrorInfo(
-                    category=LLMErrorCategoryEnum.TIMEOUT,
-                    message=f"LLM readiness check timed out after {self.timeout_seconds:.1f}s",
-                    retryable=True,
-                ),
-                checked_at=now,
+            return _finalize(
+                LLMProviderStatusResponse(
+                    enabled=True,
+                    configured=True,
+                    provider=provider.provider_id,
+                    model=provider.model_name or None,
+                    base_url=reported_base,
+                    status=LLMProviderStatusEnum.UNAVAILABLE,
+                    available=False,
+                    provider_available=False,
+                    model_available=None,
+                    inference_verified=False,
+                    runtime_context_tokens=configured_num_ctx,
+                    timeout_seconds=self.timeout_seconds,
+                    max_tokens=self.max_tokens,
+                    temperature=self.temperature,
+                    capabilities=provider.capabilities,
+                    error=LLMErrorInfo(
+                        category=LLMErrorCategoryEnum.TIMEOUT,
+                        message=f"LLM readiness check timed out after {self.timeout_seconds:.1f}s",
+                        retryable=True,
+                    ),
+                    checked_at=now,
+                )
             )
         except Exception as exc:
-            return LLMProviderStatusResponse(
-                enabled=True,
-                configured=True,
-                provider=provider.provider_id,
-                model=provider.model_name or None,
-                base_url=reported_base,
-                status=LLMProviderStatusEnum.ERROR,
-                available=False,
-                provider_available=False,
-                model_available=None,
-                inference_verified=False,
-                timeout_seconds=self.timeout_seconds,
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                capabilities=provider.capabilities,
-                error=LLMErrorInfo(
-                    category=LLMErrorCategoryEnum.PROVIDER_ERROR,
-                    message=scrub_llm_error_message(
-                        f"LLM readiness check failed: {type(exc).__name__}"
+            return _finalize(
+                LLMProviderStatusResponse(
+                    enabled=True,
+                    configured=True,
+                    provider=provider.provider_id,
+                    model=provider.model_name or None,
+                    base_url=reported_base,
+                    status=LLMProviderStatusEnum.ERROR,
+                    available=False,
+                    provider_available=False,
+                    model_available=None,
+                    inference_verified=False,
+                    runtime_context_tokens=configured_num_ctx,
+                    timeout_seconds=self.timeout_seconds,
+                    max_tokens=self.max_tokens,
+                    temperature=self.temperature,
+                    capabilities=provider.capabilities,
+                    error=LLMErrorInfo(
+                        category=LLMErrorCategoryEnum.PROVIDER_ERROR,
+                        message=scrub_llm_error_message(
+                            f"LLM readiness check failed: {type(exc).__name__}"
+                        ),
+                        retryable=False,
                     ),
-                    retryable=False,
-                ),
-                checked_at=now,
+                    checked_at=now,
+                )
             )
 
     async def generate(self, request: LLMGenerationRequest) -> LLMGenerationResponse:
