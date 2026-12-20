@@ -122,6 +122,9 @@ class StructuredGenerationResult(BaseModel):
     finish_reason: Optional[str] = Field(default=None, max_length=64)
     latency_ms: Optional[float] = Field(default=None, ge=0.0)
     response_bytes: Optional[int] = Field(default=None, ge=0)
+    context_truncated: bool = False
+    retrieval_truncated: bool = False
+    context_budget: Optional[Dict[str, Any]] = None
     provider_response: Optional[LLMGenerationResponse] = None
     error: Optional[LLMErrorInfo] = None
 
