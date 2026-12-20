@@ -161,9 +161,43 @@ def test_day92_baseline_wrapper_expansion_and_message_overflow_hazard() -> None:
 
         full_user_msg = user_task_prefix + rendered
         exceeds_llm_message_limit = len(full_user_msg) > 32_768
-        if exceeds_llm_message_limit:
+        # Measure unconstrained serialized size without rendered capping to reproduce RISK-P4-03 hazard
+        unconstrained_rendered = bundle.__class__.model_construct(
+            tenant_id=bundle.tenant_id,
+            trust_zone=bundle.trust_zone,
+            chunks=[
+                {
+                    "evidence_ref_id": f"rag:{c.source_id}:{c.document_id}:{c.chunk_id}",
+                    "source_id": c.source_id,
+                    "document_id": c.document_id,
+                    "chunk_id": c.chunk_id,
+                    "domain": c.domain,
+                    "title": c.title,
+                    "external_id": c.external_id,
+                    "score": c.score,
+                    "mitre_techniques": list(c.mitre_techniques),
+                    "ioc_refs": list(c.ioc_refs),
+                    "is_untrusted_data": True,
+                    "text": c.text,
+                }
+                for c in chunks[:max_chunks]
+            ],
+        )
+        # Render raw-only JSON sizing directly
+        unconstrained_json = json.dumps(
+            {
+                "tenant_scope": "tenant_alpha",
+                "trust_zone": "untrusted_ti_data",
+                "items": unconstrained_rendered.chunks,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        unconstrained_full_msg = user_task_prefix + unconstrained_json
+        unconstrained_exceeds_32k = len(unconstrained_full_msg) > 32_768
+        if unconstrained_exceeds_32k:
             with pytest.raises(ValidationError):
-                LLMMessage(role="user", content=full_user_msg)
+                LLMMessage(role="user", content=unconstrained_full_msg)
 
         rows.append(
             {
@@ -185,7 +219,8 @@ def test_day92_baseline_wrapper_expansion_and_message_overflow_hazard() -> None:
                 "configured_num_ctx_tokens": sim_num_ctx,
                 "effective_rag_token_budget": effective_rag_token_budget,
                 "exceeds_est_window_budget": est_rendered_tokens > effective_rag_token_budget,
-                "exceeds_llm_message_32k": exceeds_llm_message_limit,
+                "exceeds_llm_message_32k_bounded": exceeds_llm_message_limit,
+                "exceeds_llm_message_32k_unbounded": unconstrained_exceeds_32k,
                 "context_consumption_verified": False,
             }
         )
@@ -197,7 +232,7 @@ def test_day92_baseline_wrapper_expansion_and_message_overflow_hazard() -> None:
     assert rows[4]["rendered_chars"] > rows[3]["rendered_chars"]
     assert rows[3]["exceeds_est_window_budget"] is True
     assert rows[4]["exceeds_est_window_budget"] is True
-    assert rows[5]["exceeds_llm_message_32k"] is True
+    assert rows[5]["exceeds_llm_message_32k_unbounded"] is True
     print("DAY92_BASELINE_MEASUREMENTS=" + json.dumps(rows))
 
 
