@@ -2262,6 +2262,10 @@ export interface RagRetrievalResultRecord {
   diagnostic_code?: string | null;
   diagnostic_message?: string | null;
   truncated?: boolean | null;
+  retrieval_truncated?: boolean | null;
+  context_truncated?: boolean | null;
+  total_context_chars?: number | null;
+  context_budget?: RagContextBudgetMetadata | null;
   rejected_count?: number | null;
   requested_domains?: string[] | null;
   domain_counts?: Record<string, number>;
@@ -2767,6 +2771,42 @@ export interface LlmRagContextChunk {
   provenance_gaps: string[];
 }
 
+export type RagTokenizerCountSource = "unmeasured" | "estimated_char_heuristic";
+
+/**
+ * Bounded context-budget and truncation accounting aligned with backend
+ * `RAGContextBudgetMetadata` (`backend/app/llm/rag_boundary.py`).
+ */
+export interface RagContextBudgetMetadata {
+  eligible_chunk_count: number;
+  retained_chunk_count: number;
+  truncated_chunk_count: number;
+  dropped_chunk_count: number;
+  raw_eligible_chars: number | null;
+  raw_eligible_bytes: number | null;
+  retained_raw_chars: number | null;
+  retained_raw_bytes: number | null;
+  rendered_context_chars: number | null;
+  rendered_context_bytes: number | null;
+  wrapper_overhead_chars: number | null;
+  wrapper_expansion_ratio: number | null;
+  estimated_rag_tokens: number | null;
+  estimated_prompt_overhead_tokens: number | null;
+  chars_per_token_estimate: number | null;
+  actual_tokenizer_count: number | null;
+  tokenizer_count_source: RagTokenizerCountSource;
+  context_consumption_verified: false;
+  prompt_overhead_chars: number | null;
+  reserved_output_tokens: number | null;
+  configured_context_window_tokens: number | null;
+  effective_rag_token_budget: number | null;
+  effective_rendered_char_budget: number | null;
+  effective_rendered_byte_budget: number | null;
+  context_window_source: LlmContextWindowSource | null;
+  context_budget_status: string | null;
+  context_truncated: boolean;
+}
+
 /** Read-only RAG context bundle kept visually/structurally separate from LLM output. */
 export interface LlmRagContextBundle {
   status: RagRetrievalStatus;
@@ -2779,6 +2819,8 @@ export interface LlmRagContextBundle {
   excluded_ineligible_count: number;
   retrieval_truncated: boolean;
   context_truncated: boolean;
+  total_context_chars?: number | null;
+  context_budget?: RagContextBudgetMetadata | null;
   trust_zone: "untrusted_ti_data";
   error_message: string | null;
 }

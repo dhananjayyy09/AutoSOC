@@ -49,7 +49,7 @@
 
 ---
 
-### Day 93 — RAG Context-Budget & Truncation UI `[IN_PROGRESS]`
+### Day 93 — RAG Context-Budget & Truncation UI `[COMPLETED]`
 - **Task Classification:** `ORIGINAL` (Phase 4 RAG context boundaries) + `PROPOSED` (context-budget & truncation UX)
 - **Objective:** Normalize and display backend-supplied RAG context-budget metadata (`RAGContextBudgetMetadata` / `context_budget`, `retrieval_truncated`, `context_truncated`, `total_context_chars`) in [`RagContextPanel`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/rag-context-panel.tsx) and [`api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts) with an explicit truncation warning, distinct estimated vs measured token presentation, accurate chunk/evidence counts, and safe handling of missing/malformed/legacy fields.
 - **Backend Dependency / Contract:** Mounted `POST /api/v1/knowledge/retrieve` (`RAGRetrievalResult`) + provisional unmounted `POST /api/v1/llm/context` (`LLMRagContextBundle` with optional `context_budget: RAGContextBudgetMetadata`, `retrieval_truncated`, `context_truncated`, `total_context_chars`).
@@ -75,7 +75,7 @@
 
 ---
 
-### Day 94 — Citation Alias & Structured-Output UI Readiness `[PLANNED]`
+### Day 94 — Citation Alias & Structured-Output UI Readiness `[IN_PROGRESS]`
 - **Task Classification:** `CARRY-FORWARD` (`RISK-P4-01` experimental alias safety) + `ORIGINAL` (Phase 4 structured-output validation UX)
 - **Objective:** Harden [`LlmStructuredOutputPanel`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-structured-output-panel.tsx) and [`api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts) to enforce `action_authorization_granted = false`, surface `context_truncated` / `retrieval_truncated` warnings on structured outputs, display canonical backend-validated citations vs unverified model claims, treat unresolved alias tokens (`[E1]`, `[E99]`) strictly as rejected/unverified (never converting client-side), highlight backend citation rejection issue codes (`unknown_or_fabricated_alias`, `duplicate_alias_citation`, `cross_tenant_alias_rejected`, `invalid_mitre_technique_syntax`), and cover all 9 structured-output UI states cleanly.
 - **Backend Dependency / Contract:** Provisional unmounted `POST /api/v1/llm/generate-structured` (`StructuredGenerationResult` with `validated_output`, `action_authorization_granted=False`, `validation_errors`, optional `context_truncated`, `retrieval_truncated`, `context_budget`); experimental server-side `backend/app/llm/citation_alias.py` (`EXPERIMENTAL_CITATION_ALIAS_ENABLED = False`).
@@ -133,4 +133,9 @@
 ### Day 92 Completion Record (`[COMPLETED]`)
 - **Completed:** Added `LlmRuntimeContextTelemetry`, `LlmContextWindowSource`, and `LlmConsumptionMeasurementSource` in `frontend/src/types/index.ts`; implemented fail-closed `normalizeLlmRuntimeContextTelemetry` in `frontend/src/lib/api.ts`; rendered Context Window Telemetry panel in `LlmFoundationStatusPanel` distinguishing configured/declared/requested/effective bounds, `context_window_source`, `Consumption: Not Verified`, and estimated vs provider-reported consumption; added `day92-context-telemetry-ui.test.tsx`.
 - **Verification (`task-3909`):** `npx tsc --noEmit` Exit `0` (`STATIC`), `npm run lint` Exit `0` (`STATIC`), focused 5 provider/contract Jest suites **`5/5` passed (`17/17` tests, `16.188 s`, `MOCKED`)**.
-- **Git:** Committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 92 frontend work`) and pushed via `git push -u origin feature/shreyash/day92-95`.
+- **Git:** `d72040e` committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 92 frontend work`) and pushed via `git push -u origin feature/shreyash/day92-95`.
+
+### Day 93 Completion Record (`[COMPLETED]`)
+- **Completed:** Added `RagContextBudgetMetadata` and `RagTokenizerCountSource` in `frontend/src/types/index.ts`; implemented fail-closed `normalizeRagContextBudgetMetadata` and truncation/budget propagation across `normalizeRagRetrievalResult` & `buildLlmRagContextBundleFromRetrieval` in `frontend/src/lib/api.ts`; added explicit `Context Truncated — Partial Evidence Only` alert and `Context Budget Accounting (Application Metadata)` region in `RagContextPanel`; added `day93-rag-context-budget-truncation-ui.test.tsx`.
+- **Verification (`task-3933`):** `npx tsc --noEmit` Exit `0` (`STATIC`), `npm run lint` Exit `0` (`STATIC`), focused 4 RAG/contract Jest suites **`4/4` passed (`16/16` tests, `16.74 s`, `MOCKED`)**.
+- **Git:** Committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 93 frontend work`) and pushed via `git push`.

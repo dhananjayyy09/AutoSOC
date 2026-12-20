@@ -104,6 +104,8 @@ import type {
   ObservableProvenance,
   PipelineStatsResponse,
   ProcessFeatures,
+  RagContextBudgetMetadata,
+  RagTokenizerCountSource,
   ReadinessResponse,
   ReadinessResult,
   RecentEventsEnvelope,
@@ -8115,6 +8117,191 @@ function normalizeRagPerDomainDiagnostics(
   return normalized;
 }
 
+const VALID_RAG_TOKENIZER_SOURCES: ReadonlySet<RagTokenizerCountSource> = new Set([
+  "unmeasured",
+  "estimated_char_heuristic",
+]);
+
+function parseOptionalStrictBudgetNonNegInt(
+  value: unknown,
+  max = 10_000_000
+): { ok: true; value: number | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+function parseOptionalStrictBudgetPositiveInt(
+  value: unknown,
+  max = 10_000_000
+): { ok: true; value: number | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+function parseOptionalStrictBudgetFloat(
+  value: unknown,
+  min: number,
+  max: number
+): { ok: true; value: number | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Strictly normalizes backend `RAGContextBudgetMetadata` (`backend/app/llm/rag_boundary.py`).
+ * Fails closed on fabricated `context_consumption_verified=true`, forbidden keys, or invalid bounds.
+ */
+export function normalizeRagContextBudgetMetadata(
+  raw: unknown
+): { ok: true; value: RagContextBudgetMetadata | null } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return { ok: false };
+
+  if (raw.context_consumption_verified === true) return { ok: false };
+  if (
+    raw.context_consumption_verified !== undefined &&
+    raw.context_consumption_verified !== null &&
+    typeof raw.context_consumption_verified !== "boolean"
+  ) {
+    return { ok: false };
+  }
+  if (
+    raw.context_truncated !== undefined &&
+    raw.context_truncated !== null &&
+    typeof raw.context_truncated !== "boolean"
+  ) {
+    return { ok: false };
+  }
+
+  const eligibleCount = parseOptionalStrictBudgetNonNegInt(raw.eligible_chunk_count, 1000);
+  const retainedCount = parseOptionalStrictBudgetNonNegInt(raw.retained_chunk_count, 1000);
+  const truncatedCount = parseOptionalStrictBudgetNonNegInt(raw.truncated_chunk_count, 1000);
+  const droppedCount = parseOptionalStrictBudgetNonNegInt(raw.dropped_chunk_count, 1000);
+  const rawEligibleChars = parseOptionalStrictBudgetNonNegInt(raw.raw_eligible_chars);
+  const rawEligibleBytes = parseOptionalStrictBudgetNonNegInt(raw.raw_eligible_bytes);
+  const retainedRawChars = parseOptionalStrictBudgetNonNegInt(raw.retained_raw_chars);
+  const retainedRawBytes = parseOptionalStrictBudgetNonNegInt(raw.retained_raw_bytes);
+  const renderedChars = parseOptionalStrictBudgetNonNegInt(raw.rendered_context_chars);
+  const renderedBytes = parseOptionalStrictBudgetNonNegInt(raw.rendered_context_bytes);
+  const wrapperOverheadChars = parseOptionalStrictBudgetNonNegInt(raw.wrapper_overhead_chars);
+  const wrapperRatio = parseOptionalStrictBudgetFloat(raw.wrapper_expansion_ratio, 0, 1000);
+  const estimatedRagTokens = parseOptionalStrictBudgetNonNegInt(
+    raw.estimated_rag_tokens ?? raw.estimated_context_tokens
+  );
+  const estimatedOverheadTokens = parseOptionalStrictBudgetNonNegInt(
+    raw.estimated_prompt_overhead_tokens
+  );
+  const charsPerToken = parseOptionalStrictBudgetFloat(raw.chars_per_token_estimate, 0.5, 16);
+  const actualTokenizer = parseOptionalStrictBudgetNonNegInt(raw.actual_tokenizer_count);
+  const promptOverheadChars = parseOptionalStrictBudgetNonNegInt(raw.prompt_overhead_chars);
+  const reservedOutputTokens = parseOptionalStrictBudgetPositiveInt(raw.reserved_output_tokens, 131_072);
+  const configuredWindowTokens = parseOptionalStrictBudgetPositiveInt(
+    raw.configured_context_window_tokens ?? raw.effective_context_window_tokens,
+    2_097_152
+  );
+  const effectiveRagTokenBudget = parseOptionalStrictBudgetPositiveInt(
+    raw.effective_rag_token_budget,
+    2_097_152
+  );
+  const effectiveRenderedCharBudget = parseOptionalStrictBudgetPositiveInt(
+    raw.effective_rendered_char_budget
+  );
+  const effectiveRenderedByteBudget = parseOptionalStrictBudgetPositiveInt(
+    raw.effective_rendered_byte_budget
+  );
+
+  if (
+    !eligibleCount.ok ||
+    !retainedCount.ok ||
+    !truncatedCount.ok ||
+    !droppedCount.ok ||
+    !rawEligibleChars.ok ||
+    !rawEligibleBytes.ok ||
+    !retainedRawChars.ok ||
+    !retainedRawBytes.ok ||
+    !renderedChars.ok ||
+    !renderedBytes.ok ||
+    !wrapperOverheadChars.ok ||
+    !wrapperRatio.ok ||
+    !estimatedRagTokens.ok ||
+    !estimatedOverheadTokens.ok ||
+    !charsPerToken.ok ||
+    !actualTokenizer.ok ||
+    !promptOverheadChars.ok ||
+    !reservedOutputTokens.ok ||
+    !configuredWindowTokens.ok ||
+    !effectiveRagTokenBudget.ok ||
+    !effectiveRenderedCharBudget.ok ||
+    !effectiveRenderedByteBudget.ok
+  ) {
+    return { ok: false };
+  }
+
+  let tokenizerSource: RagTokenizerCountSource =
+    estimatedRagTokens.value !== null ? "estimated_char_heuristic" : "unmeasured";
+  if (raw.tokenizer_count_source !== undefined && raw.tokenizer_count_source !== null) {
+    if (typeof raw.tokenizer_count_source !== "string") return { ok: false };
+    const norm = raw.tokenizer_count_source.trim().toLowerCase() as RagTokenizerCountSource;
+    if (!VALID_RAG_TOKENIZER_SOURCES.has(norm)) return { ok: false };
+    tokenizerSource = norm;
+  }
+
+  let windowSource: LlmContextWindowSource | null = null;
+  if (raw.context_window_source !== undefined && raw.context_window_source !== null) {
+    if (typeof raw.context_window_source !== "string") return { ok: false };
+    const normWin = raw.context_window_source.trim().toLowerCase() as LlmContextWindowSource;
+    if (!VALID_LLM_CONTEXT_WINDOW_SOURCES.has(normWin)) return { ok: false };
+    windowSource = normWin;
+  }
+
+  const budgetStatus =
+    raw.context_budget_status !== undefined && raw.context_budget_status !== null
+      ? sanitizeSafeIdentifierField(raw.context_budget_status, 64) ?? null
+      : null;
+
+  return {
+    ok: true,
+    value: {
+      eligible_chunk_count: eligibleCount.value ?? 0,
+      retained_chunk_count: retainedCount.value ?? 0,
+      truncated_chunk_count: truncatedCount.value ?? 0,
+      dropped_chunk_count: droppedCount.value ?? 0,
+      raw_eligible_chars: rawEligibleChars.value,
+      raw_eligible_bytes: rawEligibleBytes.value,
+      retained_raw_chars: retainedRawChars.value,
+      retained_raw_bytes: retainedRawBytes.value,
+      rendered_context_chars: renderedChars.value,
+      rendered_context_bytes: renderedBytes.value,
+      wrapper_overhead_chars: wrapperOverheadChars.value,
+      wrapper_expansion_ratio: wrapperRatio.value,
+      estimated_rag_tokens: estimatedRagTokens.value,
+      estimated_prompt_overhead_tokens: estimatedOverheadTokens.value,
+      chars_per_token_estimate: charsPerToken.value,
+      actual_tokenizer_count: actualTokenizer.value,
+      tokenizer_count_source: tokenizerSource,
+      context_consumption_verified: false,
+      prompt_overhead_chars: promptOverheadChars.value,
+      reserved_output_tokens: reservedOutputTokens.value,
+      configured_context_window_tokens: configuredWindowTokens.value,
+      effective_rag_token_budget: effectiveRagTokenBudget.value,
+      effective_rendered_char_budget: effectiveRenderedCharBudget.value,
+      effective_rendered_byte_budget: effectiveRenderedByteBudget.value,
+      context_window_source: windowSource,
+      context_budget_status: budgetStatus,
+      context_truncated: raw.context_truncated === true,
+    },
+  };
+}
+
 export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const statusRaw = sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase();
@@ -8202,6 +8389,28 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     }
   }
   const perDomainDiagnostics = normalizeRagPerDomainDiagnostics(raw.per_domain_diagnostics);
+  const budgetResolution = normalizeRagContextBudgetMetadata(raw.context_budget);
+  if (!budgetResolution.ok) {
+    return null;
+  }
+  const totalContextChars = parseOptionalStrictBudgetNonNegInt(raw.total_context_chars);
+  if (!totalContextChars.ok) {
+    return null;
+  }
+  const retrievalTruncated =
+    typeof raw.retrieval_truncated === "boolean" ? raw.retrieval_truncated : null;
+  const contextTruncated =
+    typeof raw.context_truncated === "boolean"
+      ? raw.context_truncated
+      : budgetResolution.value
+        ? budgetResolution.value.context_truncated
+        : null;
+  const effectiveTruncated =
+    truncatedVal !== null
+      ? truncatedVal || Boolean(contextTruncated)
+      : contextTruncated !== null || retrievalTruncated !== null
+        ? Boolean(contextTruncated || retrievalTruncated)
+        : null;
 
   return {
     status: statusRaw as RagRetrievalStatus,
@@ -8215,7 +8424,11 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     error_message: sanitizeSafeDisplayText(raw.error_message, 256),
     diagnostic_code: sanitizeSafeIdentifierField(raw.diagnostic_code ?? raw.error_code, 64) ?? null,
     diagnostic_message: sanitizeSafeDisplayText(raw.diagnostic_message, 256),
-    truncated: truncatedVal,
+    truncated: effectiveTruncated,
+    ...(retrievalTruncated !== null ? { retrieval_truncated: retrievalTruncated } : {}),
+    ...(contextTruncated !== null ? { context_truncated: contextTruncated } : {}),
+    ...(totalContextChars.value !== null ? { total_context_chars: totalContextChars.value } : {}),
+    ...(budgetResolution.value !== null ? { context_budget: budgetResolution.value } : {}),
     ...(rejectedCount !== null ? { rejected_count: rejectedCount } : {}),
     ...(requestedDomains && requestedDomains.length > 0
       ? { requested_domains: requestedDomains }
@@ -10894,8 +11107,12 @@ export function buildLlmRagContextBundleFromRetrieval(
     chunks,
     allowed_evidence_refs: allowedEvidenceRefs,
     excluded_ineligible_count: excludedIneligibleCount,
-    retrieval_truncated: Boolean(retrieval.truncated),
-    context_truncated: false,
+    retrieval_truncated: Boolean(retrieval.retrieval_truncated ?? retrieval.truncated),
+    context_truncated: Boolean(
+      retrieval.context_truncated || retrieval.context_budget?.context_truncated
+    ),
+    total_context_chars: retrieval.total_context_chars ?? null,
+    context_budget: retrieval.context_budget ?? null,
     trust_zone: "untrusted_ti_data",
     error_message: retrieval.error_message ?? null,
   };
