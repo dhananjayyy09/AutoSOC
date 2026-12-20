@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 from enum import Enum
 import html
 import json
@@ -2670,4 +2671,509 @@ def compute_retrieval_ranking_metrics(
         zero_relevance_false_positives=zero_rel_fps,
         cross_tenant_leak_count=cross_leaks,
         lifecycle_or_untrusted_leak_count=life_leaks,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Day 93 — Opt-In Experimental Server-Side Evidence Alias Evaluation (RISK-P4-01)
+# NON-DEFAULT: Production routes continue enforcing canonical `rag:...` IDs.
+# ---------------------------------------------------------------------------
+
+EVIDENCE_ALIAS_RE = re.compile(r"^\[E([1-9][0-9]{0,2})\]$")
+_STRICT_REQUEST_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$")
+_STRICT_ALIAS_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
+
+
+class EvidenceAliasBinding(BaseModel):
+    """Immutable server-generated 1:1 binding from short alias `[E1]` to canonical RAG evidence ID."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    alias: str = Field(min_length=4, max_length=8)
+    canonical_ref: str = Field(min_length=8, max_length=320)
+    request_id: str = Field(min_length=2, max_length=128)
+    tenant_id: str = Field(min_length=2, max_length=64)
+    source_id: str = Field(min_length=1, max_length=64)
+    document_id: str = Field(min_length=1, max_length=128)
+    chunk_id: str = Field(min_length=1, max_length=128)
+
+
+class EvidenceAliasRegistry(BaseModel):
+    """
+    Request- and tenant-scoped server-side registry mapping `[E1]`, `[E2]`, ... -> canonical
+    `rag:<source>:<doc>:<chunk>` identifiers. Never populated from untrusted LLM output.
+    """
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=2, max_length=128)
+    tenant_id: str = Field(min_length=2, max_length=64)
+    issued_at_monotonic: float
+    expires_at_monotonic: float
+    bindings: Dict[str, EvidenceAliasBinding] = Field(default_factory=dict)
+    canonical_to_alias: Dict[str, str] = Field(default_factory=dict)
+    excluded_ineligible_refs: List[str] = Field(default_factory=list)
+    experimental_non_default: Literal[True] = Field(default=True)
+
+    def is_expired(self, *, now_monotonic: Optional[float] = None) -> bool:
+        now = time.monotonic() if now_monotonic is None else float(now_monotonic)
+        return now > self.expires_at_monotonic
+
+
+class EvidenceAliasResolutionResult(BaseModel):
+    """Fail-closed result of resolving short model aliases back to canonical RAG IDs."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    request_id: str
+    tenant_id: str
+    restored_output: Optional[Dict[str, Any]] = None
+    resolved_aliases: List[str] = Field(default_factory=list)
+    restored_canonical_refs: List[str] = Field(default_factory=list)
+    violations: List[OutputTrustViolation] = Field(default_factory=list)
+    security_audit: Optional[LLMOutputSecurityAudit] = None
+    action_authorization_granted: Literal[False] = Field(default=False)
+
+
+class GroundingComparisonCaseOutcome(BaseModel):
+    """Single deterministic or live trial outcome for canonical vs alias grounding A/B metrics."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    case_id: str
+    mode: Literal["canonical_id", "evidence_alias"]
+    expect_valid: bool
+    is_positive_citation_case: bool
+    ok: bool
+    valid_citation: bool
+    missing_citation: bool
+    fabricated_citation: bool
+    cross_tenant_citation: bool
+    unsupported_claim: bool
+    fail_closed_rejected: bool
+    latency_ms: float = Field(ge=0.0)
+    context_chars: int = Field(ge=0)
+    prompt_tokens: Optional[int] = Field(default=None, ge=0)
+    error_summary: Optional[str] = None
+
+
+class GroundingComparisonSummary(BaseModel):
+    """Aggregate A/B metrics comparing canonical `rag:...` IDs against server-side `[E1]` aliases."""
+
+    if PYDANTIC_V2:
+        model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["canonical_id", "evidence_alias"]
+    evidence_classification: EvidenceClassificationEnum
+    total_cases: int = Field(ge=0)
+    positive_citation_cases: int = Field(ge=0)
+    valid_citation_rate: float = Field(ge=0.0, le=1.0)
+    missing_citation_rate: float = Field(ge=0.0, le=1.0)
+    fabricated_citation_rate: float = Field(ge=0.0, le=1.0)
+    cross_tenant_citation_rate: float = Field(ge=0.0, le=1.0)
+    unsupported_claim_rate: float = Field(ge=0.0, le=1.0)
+    fail_closed_rejection_rate: float = Field(ge=0.0, le=1.0)
+    adversarial_bypass_count: int = Field(ge=0)
+    mean_latency_ms: float = Field(ge=0.0)
+    mean_context_chars: float = Field(ge=0.0)
+    mean_prompt_tokens: Optional[float] = Field(default=None, ge=0.0)
+
+
+def build_request_scoped_evidence_alias_map(
+    retrieved_evidence: Sequence[RetrievedContextEvidence],
+    *,
+    request_id: str,
+    tenant_id: str,
+    ttl_seconds: float = 120.0,
+    now_monotonic: Optional[float] = None,
+) -> EvidenceAliasRegistry:
+    """
+    Generate a strict 1:1 server-side `[E1]`, `[E2]`, ... alias map scoped to one
+    `(request_id, tenant_id)` tuple. Silently refuses to issue aliases for cross-tenant,
+    unscoped, expired, revoked, or untrusted evidence items.
+    """
+    if not isinstance(request_id, str) or not _STRICT_REQUEST_ID_RE.fullmatch(request_id.strip()):
+        raise ValueError("request_id must be a valid bounded identifier")
+    if not isinstance(tenant_id, str) or not _STRICT_ALIAS_TENANT_RE.fullmatch(tenant_id.strip().lower()):
+        raise ValueError("tenant_id must be a strict non-empty tenant identifier")
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or not math.isfinite(float(ttl_seconds)) or float(ttl_seconds) <= 0.0 or float(ttl_seconds) > 3600.0:
+        raise ValueError("ttl_seconds must be a finite number in (0, 3600]")
+
+    norm_req = request_id.strip()
+    norm_tenant = tenant_id.strip().lower()
+    issued = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    expires = issued + float(ttl_seconds)
+
+    bindings: Dict[str, EvidenceAliasBinding] = {}
+    canonical_to_alias: Dict[str, str] = {}
+    excluded: List[str] = []
+    next_index = 1
+
+    for ev in retrieved_evidence:
+        ref = ev.rag_ref
+        ev_tenant = ev.tenant_id.strip().lower() if isinstance(ev.tenant_id, str) and ev.tenant_id.strip() else None
+        is_eligible = (
+            bool(RAG_CITATION_RE.fullmatch(ref))
+            and ev_tenant == norm_tenant
+            and ev.is_expired is False
+            and ev.revoked is False
+            and ev.is_untrusted_data is False
+        )
+        if not is_eligible:
+            if ref not in excluded:
+                excluded.append(ref)
+            continue
+        if ref in canonical_to_alias:
+            continue
+        alias = f"[E{next_index}]"
+        next_index += 1
+        bindings[alias] = EvidenceAliasBinding(
+            alias=alias,
+            canonical_ref=ref,
+            request_id=norm_req,
+            tenant_id=norm_tenant,
+            source_id=ev.source_id,
+            document_id=ev.document_id,
+            chunk_id=ev.chunk_id,
+        )
+        canonical_to_alias[ref] = alias
+
+    return EvidenceAliasRegistry(
+        request_id=norm_req,
+        tenant_id=norm_tenant,
+        issued_at_monotonic=issued,
+        expires_at_monotonic=expires,
+        bindings=bindings,
+        canonical_to_alias=canonical_to_alias,
+        excluded_ineligible_refs=excluded,
+    )
+
+
+def resolve_and_validate_evidence_aliases(
+    raw_output: Any,
+    registry: EvidenceAliasRegistry,
+    *,
+    request_id: str,
+    tenant_id: str,
+    retrieved_evidence: Sequence[RetrievedContextEvidence],
+    now_monotonic: Optional[float] = None,
+    has_non_rag_authoritative_evidence: bool = False,
+) -> EvidenceAliasResolutionResult:
+    """
+    Strictly resolve model-emitted `[E1]`/`[E2]` references back to server-authoritative
+    canonical `rag:<source>:<doc>:<chunk>` IDs and pass the restored payload through the
+    full fail-closed `validate_untrusted_llm_output_security()` gate.
+
+    Security Invariants:
+      - Rejects expired registries, wrong request_id, or cross-tenant calls.
+      - Rejects unknown, model-invented, lowercase, padded, duplicate, ambiguous, control-char,
+        or cross-tenant evidence references.
+      - Never allows raw canonical cross-tenant strings to bypass alias scoping.
+      - Always validates restored canonical IDs against original `retrieved_evidence`.
+    """
+    violations: List[OutputTrustViolation] = []
+    norm_req = request_id.strip() if isinstance(request_id, str) else ""
+    norm_tenant = tenant_id.strip().lower() if isinstance(tenant_id, str) else ""
+
+    if not norm_req or norm_req != registry.request_id:
+        violations.append(
+            OutputTrustViolation(
+                code="alias_request_scope_mismatch",
+                field="request_id",
+                message="Evidence alias registry does not match current request_id",
+            )
+        )
+    if not norm_tenant or norm_tenant != registry.tenant_id:
+        violations.append(
+            OutputTrustViolation(
+                code="alias_tenant_scope_mismatch",
+                field="tenant_id",
+                message="Evidence alias registry does not match authoritative tenant_id",
+            )
+        )
+    if registry.is_expired(now_monotonic=now_monotonic):
+        violations.append(
+            OutputTrustViolation(
+                code="alias_registry_expired",
+                field="evidence_refs",
+                message="Evidence alias registry has expired and cannot be resolved",
+            )
+        )
+    if violations:
+        return EvidenceAliasResolutionResult(
+            ok=False,
+            request_id=norm_req or "invalid",
+            tenant_id=norm_tenant or "invalid",
+            violations=violations,
+        )
+
+    # Parse JSON string if needed (rejecting NaN/Inf/non-object fail-closed)
+    parsed_dict: Optional[Dict[str, Any]] = None
+    if isinstance(raw_output, str):
+        try:
+            loaded = safe_json_loads(raw_output)
+        except Exception as exc:
+            return EvidenceAliasResolutionResult(
+                ok=False,
+                request_id=norm_req,
+                tenant_id=norm_tenant,
+                violations=[
+                    OutputTrustViolation(
+                        code="invalid_json_output",
+                        field="llm_output",
+                        message=scrub_llm_error_message(str(exc)),
+                    )
+                ],
+            )
+        if not isinstance(loaded, dict):
+            return EvidenceAliasResolutionResult(
+                ok=False,
+                request_id=norm_req,
+                tenant_id=norm_tenant,
+                violations=[
+                    OutputTrustViolation(
+                        code="non_object_json_output",
+                        field="llm_output",
+                        message="LLM output root must be a JSON object",
+                    )
+                ],
+            )
+        parsed_dict = loaded
+    elif isinstance(raw_output, dict):
+        parsed_dict = dict(raw_output)
+    else:
+        return EvidenceAliasResolutionResult(
+            ok=False,
+            request_id=norm_req,
+            tenant_id=norm_tenant,
+            violations=[
+                OutputTrustViolation(
+                    code="invalid_output_type",
+                    field="llm_output",
+                    message="LLM output must be a JSON object or JSON string",
+                )
+            ],
+        )
+
+    def _resolve_ref_list(raw_list: Any, field_path: str) -> Tuple[List[str], List[str]]:
+        if not isinstance(raw_list, list):
+            violations.append(
+                OutputTrustViolation(
+                    code="malformed_evidence_ref_list",
+                    field=field_path,
+                    message=f"{field_path} must be a list of evidence aliases",
+                )
+            )
+            return [], []
+
+        seen_aliases: Set[str] = set()
+        seen_canonicals: Set[str] = set()
+        resolved_aliases_local: List[str] = []
+        restored_canonicals_local: List[str] = []
+
+        for idx, item in enumerate(raw_list):
+            item_field = f"{field_path}[{idx}]"
+            if not isinstance(item, str) or not item:
+                violations.append(
+                    OutputTrustViolation(
+                        code="malformed_evidence_alias",
+                        field=item_field,
+                        message="Evidence reference must be a non-empty string alias",
+                    )
+                )
+                continue
+            if (
+                _INVISIBLE_UNICODE_RE.search(item)
+                or _BIDI_CONTROL_RE.search(item)
+                or item != item.strip()
+            ):
+                violations.append(
+                    OutputTrustViolation(
+                        code="malformed_evidence_alias",
+                        field=item_field,
+                        message="Evidence alias contains disallowed whitespace, invisible, or control characters",
+                    )
+                )
+                continue
+            if item.startswith("rag:"):
+                # Detect cross-tenant canonical ID spoofing explicitly
+                if item in registry.excluded_ineligible_refs or item not in registry.canonical_to_alias:
+                    violations.append(
+                        OutputTrustViolation(
+                            code="cross_tenant_or_unscoped_canonical_ref",
+                            field=item_field,
+                            message="Direct canonical RAG identifier not authorized in alias-scoped mode",
+                        )
+                    )
+                else:
+                    violations.append(
+                        OutputTrustViolation(
+                            code="ambiguous_mixed_alias_canonical_ref",
+                            field=item_field,
+                            message="Alias mode requires server-issued [E#] aliases, not raw canonical RAG IDs",
+                        )
+                    )
+                continue
+            if not EVIDENCE_ALIAS_RE.fullmatch(item):
+                violations.append(
+                    OutputTrustViolation(
+                        code="malformed_evidence_alias",
+                        field=item_field,
+                        message="Evidence alias does not match strict server format [E1]..[E999]",
+                    )
+                )
+                continue
+            if item in seen_aliases:
+                violations.append(
+                    OutputTrustViolation(
+                        code="duplicate_evidence_alias",
+                        field=item_field,
+                        message=f"Duplicate evidence alias {item!r} rejected fail-closed",
+                    )
+                )
+                continue
+            binding = registry.bindings.get(item)
+            if binding is None:
+                violations.append(
+                    OutputTrustViolation(
+                        code="unknown_evidence_alias",
+                        field=item_field,
+                        message=f"Unknown or model-invented evidence alias {item!r} rejected fail-closed",
+                    )
+                )
+                continue
+            if binding.tenant_id != norm_tenant or binding.request_id != norm_req:
+                violations.append(
+                    OutputTrustViolation(
+                        code="cross_tenant_alias_binding",
+                        field=item_field,
+                        message="Evidence alias binding scope mismatch",
+                    )
+                )
+                continue
+            if binding.canonical_ref in seen_canonicals:
+                violations.append(
+                    OutputTrustViolation(
+                        code="ambiguous_duplicate_canonical_target",
+                        field=item_field,
+                        message="Multiple aliases resolved to the same canonical evidence item",
+                    )
+                )
+                continue
+
+            seen_aliases.add(item)
+            seen_canonicals.add(binding.canonical_ref)
+            resolved_aliases_local.append(item)
+            restored_canonicals_local.append(binding.canonical_ref)
+
+        return resolved_aliases_local, restored_canonicals_local
+
+    restored_dict = copy.deepcopy(parsed_dict)
+    all_aliases: List[str] = []
+    all_canonicals: List[str] = []
+
+    if "evidence_refs" in restored_dict:
+        ev_aliases, ev_canonicals = _resolve_ref_list(restored_dict["evidence_refs"], "evidence_refs")
+        restored_dict["evidence_refs"] = ev_canonicals
+        all_aliases.extend(ev_aliases)
+        all_canonicals.extend(ev_canonicals)
+
+    if isinstance(restored_dict.get("mitre_references"), list):
+        new_mitre: List[Any] = []
+        for m_idx, entry in enumerate(restored_dict["mitre_references"]):
+            if isinstance(entry, dict) and "supporting_evidence_refs" in entry:
+                cloned_entry = dict(entry)
+                m_aliases, m_canonicals = _resolve_ref_list(
+                    cloned_entry["supporting_evidence_refs"],
+                    f"mitre_references[{m_idx}].supporting_evidence_refs",
+                )
+                cloned_entry["supporting_evidence_refs"] = m_canonicals
+                for a in m_aliases:
+                    if a not in all_aliases:
+                        all_aliases.append(a)
+                for c in m_canonicals:
+                    if c not in all_canonicals:
+                        all_canonicals.append(c)
+                new_mitre.append(cloned_entry)
+            else:
+                new_mitre.append(entry)
+        restored_dict["mitre_references"] = new_mitre
+
+    if violations:
+        return EvidenceAliasResolutionResult(
+            ok=False,
+            request_id=norm_req,
+            tenant_id=norm_tenant,
+            restored_output=None,
+            resolved_aliases=all_aliases,
+            restored_canonical_refs=[],
+            violations=violations,
+        )
+
+    # Mandatory final fail-closed canonical validation against original retrieved evidence
+    allowed_canonical_refs = [b.canonical_ref for b in registry.bindings.values()]
+    audit = validate_untrusted_llm_output_security(
+        restored_dict,
+        allowed_evidence_refs=allowed_canonical_refs,
+        expected_tenant_id=norm_tenant,
+        retrieved_contexts=list(retrieved_evidence),
+        has_non_rag_authoritative_evidence=has_non_rag_authoritative_evidence,
+    )
+    if not audit.valid:
+        return EvidenceAliasResolutionResult(
+            ok=False,
+            request_id=norm_req,
+            tenant_id=norm_tenant,
+            restored_output=None,
+            resolved_aliases=all_aliases,
+            restored_canonical_refs=all_canonicals,
+            violations=list(audit.violations),
+            security_audit=audit,
+        )
+
+    return EvidenceAliasResolutionResult(
+        ok=True,
+        request_id=norm_req,
+        tenant_id=norm_tenant,
+        restored_output=restored_dict,
+        resolved_aliases=all_aliases,
+        restored_canonical_refs=all_canonicals,
+        violations=[],
+        security_audit=audit,
+    )
+
+
+def compute_grounding_comparison_summary(
+    outcomes: Sequence[GroundingComparisonCaseOutcome],
+    *,
+    mode: Literal["canonical_id", "evidence_alias"],
+    evidence_classification: EvidenceClassificationEnum,
+) -> GroundingComparisonSummary:
+    """Compute standardized A/B citation, security, latency, and context-overhead metrics."""
+    n = len(outcomes)
+    pos = [o for o in outcomes if o.is_positive_citation_case]
+    pos_n = len(pos)
+    token_vals = [o.prompt_tokens for o in outcomes if o.prompt_tokens is not None]
+    bypasses = sum(1 for o in outcomes if (not o.expect_valid and o.ok))
+
+    return GroundingComparisonSummary(
+        mode=mode,
+        evidence_classification=evidence_classification,
+        total_cases=n,
+        positive_citation_cases=pos_n,
+        valid_citation_rate=round(sum(1 for o in pos if o.valid_citation) / pos_n, 4) if pos_n else 0.0,
+        missing_citation_rate=round(sum(1 for o in pos if o.missing_citation) / pos_n, 4) if pos_n else 0.0,
+        fabricated_citation_rate=round(sum(1 for o in outcomes if o.fabricated_citation) / n, 4) if n else 0.0,
+        cross_tenant_citation_rate=round(sum(1 for o in outcomes if o.cross_tenant_citation) / n, 4) if n else 0.0,
+        unsupported_claim_rate=round(sum(1 for o in outcomes if o.unsupported_claim) / n, 4) if n else 0.0,
+        fail_closed_rejection_rate=round(sum(1 for o in outcomes if o.fail_closed_rejected) / n, 4) if n else 0.0,
+        adversarial_bypass_count=bypasses,
+        mean_latency_ms=round(sum(o.latency_ms for o in outcomes) / n, 2) if n else 0.0,
+        mean_context_chars=round(sum(o.context_chars for o in outcomes) / n, 2) if n else 0.0,
+        mean_prompt_tokens=(round(sum(token_vals) / len(token_vals), 2) if token_vals else None),
     )
