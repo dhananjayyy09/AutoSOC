@@ -601,6 +601,30 @@ class LLMRagContextBoundary:
         )
 
 
+def summarize_rag_context_budget(
+    bundle: LLMRagContextBundle,
+    *,
+    configured_num_ctx_tokens: Optional[int] = None,
+) -> dict[str, Any]:
+    """
+    Compute non-sensitive size and wrapper-expansion metrics for a retrieved
+    context bundle without exposing prompts, chunk text, or secrets.
+    """
+    rendered = bundle.build_untrusted_context_block()
+    raw_chars = sum(len(chunk.text) for chunk in bundle.chunks)
+    rendered_chars = len(rendered)
+    expansion = round(rendered_chars / raw_chars, 3) if raw_chars > 0 else 0.0
+    return {
+        "chunk_count": len(bundle.chunks),
+        "raw_text_chars": raw_chars,
+        "rendered_block_chars": rendered_chars,
+        "wrapper_expansion_ratio": expansion,
+        "retrieval_truncated": bool(bundle.retrieval_truncated),
+        "context_truncated": bool(bundle.context_truncated),
+        "configured_num_ctx_tokens": configured_num_ctx_tokens,
+    }
+
+
 __all__ = [
     "LLMRagContextBoundary",
     "LLMRagContextBundle",
@@ -609,4 +633,5 @@ __all__ = [
     "RAG_CONTEXT_BEGIN_DELIMITER",
     "RAG_CONTEXT_END_DELIMITER",
     "build_rag_evidence_ref_id",
+    "summarize_rag_context_budget",
 ]

@@ -112,15 +112,27 @@ function LoginFormContent() {
   }
 
   return (
-    <main
-      id="main-content"
-      tabIndex={-1}
-      className="flex min-h-screen flex-col items-center justify-center bg-background p-4 focus:outline-none"
-    >
-      <div className="mb-8 flex items-center gap-2 text-primary">
-        <Activity className="h-10 w-10" aria-hidden="true" />
-        <span className="text-3xl font-bold tracking-tight">AutoSOC</span>
-      </div>
+    <>
+      <a
+        href="#main-content"
+        onClick={() => {
+          if (typeof document !== "undefined") {
+            document.getElementById("main-content")?.focus()
+          }
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+      >
+        Skip to main content
+      </a>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex min-h-screen flex-col items-center justify-center bg-background p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+      >
+        <div className="mb-8 flex items-center gap-2 text-primary">
+          <Activity className="h-10 w-10" aria-hidden="true" />
+          <h1 className="text-3xl font-bold tracking-tight">AutoSOC</h1>
+        </div>
 
       <Card className="w-full max-w-md">
         <CardHeader className="space-y-1 text-center">
@@ -228,7 +240,7 @@ function LoginFormContent() {
                   <div className="flex items-center gap-2">
                     <Link
                       href={nextTarget}
-                      className="font-medium text-emerald-100 underline underline-offset-2 hover:text-white"
+                      className="rounded px-1 font-medium text-emerald-100 underline underline-offset-2 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       Continue
                     </Link>
@@ -258,10 +270,16 @@ function LoginFormContent() {
               {isSubmitting ? "Signing In…" : "Sign In"}
             </Button>
             <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground w-full">
-              <Link href="/dashboard" className="hover:text-foreground hover:underline">
+              <Link
+                href="/dashboard"
+                className="rounded px-1 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
                 Return to Dashboard
               </Link>
-              <Link href="/alerts" className="hover:text-foreground hover:underline">
+              <Link
+                href="/alerts"
+                className="rounded px-1 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
                 View Alerts
               </Link>
             </div>
@@ -272,7 +290,8 @@ function LoginFormContent() {
       <div className="mt-8">
         <HealthCheck />
       </div>
-    </main>
+      </main>
+    </>
   )
 }
 
@@ -281,7 +300,19 @@ export default function LoginPage() {
     <AuthProvider skipInitialCheck>
       <React.Suspense
         fallback={
-          <main id="main-content" tabIndex={-1} className="min-h-screen bg-background focus:outline-none" />
+          <>
+            <a
+              href="#main-content"
+              className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+            >
+              Skip to main content
+            </a>
+            <main
+              id="main-content"
+              tabIndex={-1}
+              className="min-h-screen bg-background focus:outline-none"
+            />
+          </>
         }
       >
         <LoginFormContent />

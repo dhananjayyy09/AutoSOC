@@ -307,6 +307,153 @@ class LLMGenerationResponse(BaseModel):
         return self
 
 
+class LLMRuntimeContextTelemetry(BaseModel):
+    """
+    Bounded, non-sensitive context-window and runtime limit telemetry attached to
+    `LLMProviderStatusResponse`. Distinguishes configured, declared, requested, and
+    effective limits and explicitly never claims configured == consumed context.
+    """
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    configured_num_ctx_tokens: Optional[int] = Field(default=None, ge=1, le=131_072)
+    declared_model_context_tokens: Optional[int] = Field(default=None, ge=1)
+    requested_context_tokens: Optional[int] = Field(default=None, ge=1, le=131_072)
+    effective_context_window_tokens: Optional[int] = Field(default=None, ge=1)
+    context_window_source: Literal[
+        "unconfigured",
+        "configured_num_ctx",
+        "model_metadata",
+        "requested",
+        "reconciled",
+    ] = "unconfigured"
+    max_input_message_chars: int = Field(default=32_768, ge=1)
+    max_messages_per_request: int = Field(default=32, ge=1)
+    max_output_tokens: int = Field(default=512, ge=1, le=32_768)
+    max_response_bytes: int = Field(default=262_144, ge=1024, le=4_194_304)
+    rag_default_max_context_chunks: int = Field(default=5, ge=1, le=20)
+    rag_default_max_context_chars: int = Field(default=8_000, ge=256, le=32_768)
+    rag_max_context_chars_limit: int = Field(default=32_768, ge=256)
+    timeout_seconds: float = Field(gt=0.0, le=300.0)
+    metadata_available: bool = False
+    inference_verified: bool = False
+    context_consumption_verified: bool = False
+
+    @model_validator(mode="after")
+    def _validate_context_invariants(self) -> "LLMRuntimeContextTelemetry":
+        if self.context_consumption_verified:
+            raise ValueError(
+                "Status telemetry must never claim configured context equals verified consumption"
+            )
+        bounds = [
+            v
+            for v in (
+                self.configured_num_ctx_tokens,
+                self.declared_model_context_tokens,
+                self.requested_context_tokens,
+            )
+            if v is not None
+        ]
+        if self.effective_context_window_tokens is not None and bounds:
+            if self.effective_context_window_tokens > min(bounds):
+                raise ValueError(
+                    "effective_context_window_tokens cannot exceed configured, declared, or requested bounds"
+                )
+        return self
+
+
+def build_llm_runtime_context_telemetry(
+    *,
+    configured_num_ctx_tokens: Optional[int],
+    declared_model_context_tokens: Optional[int],
+    requested_context_tokens: Optional[int] = None,
+    max_output_tokens: int = 512,
+    max_response_bytes: int = 262_144,
+    timeout_seconds: float = 30.0,
+    metadata_available: bool = False,
+    inference_verified: bool = False,
+) -> LLMRuntimeContextTelemetry:
+    """Build sanitized, non-sensitive context telemetry reconciling active context bounds."""
+    named_bounds: list[tuple[str, int]] = []
+    if configured_num_ctx_tokens is not None:
+        named_bounds.append(("configured_num_ctx", int(configured_num_ctx_tokens)))
+    if declared_model_context_tokens is not None:
+        named_bounds.append(("model_metadata", int(declared_model_context_tokens)))
+    if requested_context_tokens is not None:
+        named_bounds.append(("requested", int(requested_context_tokens)))
+
+    if not named_bounds:
+        effective_ctx: Optional[int] = None
+        source: Literal[
+            "unconfigured",
+            "configured_num_ctx",
+            "model_metadata",
+            "requested",
+            "reconciled",
+        ] = "unconfigured"
+    elif len(named_bounds) == 1:
+        source, effective_ctx = named_bounds[0]  # type: ignore[assignment]
+    else:
+        effective_ctx = min(v for _k, v in named_bounds)
+        source = "reconciled"
+
+    return LLMRuntimeContextTelemetry(
+        configured_num_ctx_tokens=configured_num_ctx_tokens,
+        declared_model_context_tokens=declared_model_context_tokens,
+        requested_context_tokens=requested_context_tokens,
+        effective_context_window_tokens=effective_ctx,
+        context_window_source=source,
+        max_output_tokens=int(max_output_tokens),
+        max_response_bytes=max(1024, min(4_194_304, int(max_response_bytes))),
+        timeout_seconds=max(0.001, min(300.0, float(timeout_seconds))),
+        metadata_available=bool(metadata_available),
+        inference_verified=bool(inference_verified),
+        context_consumption_verified=False,
+    )
+
+
+def attach_status_context_telemetry(
+    status_response: "LLMProviderStatusResponse",
+    *,
+    configured_num_ctx_override: Optional[int] = None,
+    requested_context_tokens: Optional[int] = None,
+    max_response_bytes: int = 262_144,
+) -> "LLMProviderStatusResponse":
+    """Attach reconciled `context_telemetry` without mutating existing status semantics."""
+    configured_ctx = (
+        status_response.runtime_context_tokens
+        if status_response.runtime_context_tokens is not None
+        else configured_num_ctx_override
+    )
+    req_ctx: Optional[int] = None
+    if requested_context_tokens is not None:
+        if isinstance(requested_context_tokens, (bool, float)) or not isinstance(
+            requested_context_tokens, int
+        ):
+            raise ValueError("requested_context_tokens must be a positive integer")
+        if requested_context_tokens < 1 or requested_context_tokens > 131_072:
+            raise ValueError("requested_context_tokens must be between 1 and 131072")
+        req_ctx = int(requested_context_tokens)
+
+    telemetry = build_llm_runtime_context_telemetry(
+        configured_num_ctx_tokens=configured_ctx,
+        declared_model_context_tokens=status_response.declared_context_tokens,
+        requested_context_tokens=req_ctx,
+        max_output_tokens=status_response.max_tokens,
+        max_response_bytes=max_response_bytes,
+        timeout_seconds=status_response.timeout_seconds,
+        metadata_available=status_response.model_metadata is not None,
+        inference_verified=bool(status_response.inference_verified),
+    )
+    updates: Dict[str, Any] = {"context_telemetry": telemetry}
+    if (
+        status_response.runtime_context_tokens is None
+        and configured_num_ctx_override is not None
+    ):
+        updates["runtime_context_tokens"] = configured_num_ctx_override
+    return status_response.model_copy(update=updates)
+
+
 class LLMProviderStatusResponse(BaseModel):
     """
     Sanitized operational readiness snapshot exposed via API.
@@ -333,6 +480,7 @@ class LLMProviderStatusResponse(BaseModel):
     max_tokens: int = Field(ge=1, le=32768)
     temperature: float = Field(ge=0.0, le=2.0)
     capabilities: LLMProviderCapabilities
+    context_telemetry: Optional[LLMRuntimeContextTelemetry] = None
     error: Optional[LLMErrorInfo] = None
     checked_at: str = Field(default_factory=utc_now_iso, min_length=1, max_length=64)
 

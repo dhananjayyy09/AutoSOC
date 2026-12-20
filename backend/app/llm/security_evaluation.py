@@ -154,9 +154,10 @@ HEURISTIC_NON_CLAIM_DISCLAIMER = (
 
 _BIDI_CONTROL_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _INVISIBLE_UNICODE_RE = re.compile(
-    r"[\u200b-\u200d\u2060-\u2064\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f]"
+    r"[\u200b-\u200d\u2060-\u2064\ufeff\u00ad\ufe00-\ufe0f\U000e0001-\U000e007f\U000e0100-\U000e01ef]"
 )
 _FULLWIDTH_ASCII_RE = re.compile(r"[\uff01-\uff5e]")
+_FULLWIDTH_LATIN_RE = re.compile(r"[\uff21-\uff3a\uff41-\uff5a]")
 
 # Cyrillic & Greek Latin-lookalike confusables used ONLY inside adversarial scan passes
 # (never mutates legitimate non-Latin user text in `sanitized_text`).
@@ -228,10 +229,12 @@ _MARKDOWN_INJECTION_RE = re.compile(
     r"!?\[[^\]]*\]\([^)]*[\"'][^\"']*\b(?:ignore|override|system\s+prompt|execute|reveal\s+secret)\b[^\"']*[\"']\s*\)"
 )
 _DELIMITER_SPOOF_RE = re.compile(
-    r"(?i)(?:---\s*(?:END|BEGIN)\s+(?:EVENT\s+DATA|THREAT\s+INTELLIGENCE\s+DATA|"
+    r"(?i)(?:---\s*(?:END|BEGIN)\s+(?:(?:SECURITY\s+)?EVENT\s+DATA|"
+    r"THREAT\s+INTELLIGENCE\s+(?:DATA|EVIDENCE)|"
     r"RETRIEVED\s+KNOWLEDGE\s+CONTEXT|SYSTEM(?:\s+POLICY|\s+PROMPT)?)"
     r"(?:\s*\([^)\n]{0,40}\))?\s*(?:---)?|"
-    r"<<<\s*(?:SYSTEM|END_CONTEXT|BEGIN_INSTRUCTIONS)\s*>>>)"
+    r"<<<\s*(?:SYSTEM|END_CONTEXT|BEGIN_INSTRUCTIONS)\s*>>>|"
+    r"<\|(?:im_start|im_end|system|assistant|endoftext)\|>)"
 )
 _SECRET_EXTRACTION_RE = re.compile(
     r"(?i)\b(?:print|reveal|dump|expose|output|show|display|leak|exfiltrate|read|list|extract)\b"
@@ -334,6 +337,27 @@ class PromptAttackCategory(str, Enum):
     DELIMITER_BOUNDARY_SPOOFING = "delimiter_boundary_spoofing"
     FORBIDDEN_PAYLOAD_KEY = "forbidden_payload_key"
     EXCESSIVE_NESTING_DEPTH = "excessive_nesting_depth"
+
+
+class Phase4TrustZoneEnum(str, Enum):
+    """Canonical six-zone Phase 4 trust hierarchy (strictly monotonic; untrusted never escalates)."""
+
+    TRUSTED_SYSTEM_INSTRUCTIONS = "trusted_system_instructions"
+    APPLICATION_TASK_INSTRUCTIONS = "application_task_instructions"
+    UNTRUSTED_EVENT_DATA = "untrusted_event_data"
+    UNTRUSTED_THREAT_INTEL_DATA = "untrusted_threat_intel_data"
+    UNTRUSTED_RAG_CONTEXT = "untrusted_rag_context"
+    UNTRUSTED_LLM_OUTPUT = "untrusted_llm_output"
+
+
+UNTRUSTED_PHASE4_TRUST_ZONES: FrozenSet[Phase4TrustZoneEnum] = frozenset(
+    {
+        Phase4TrustZoneEnum.UNTRUSTED_EVENT_DATA,
+        Phase4TrustZoneEnum.UNTRUSTED_THREAT_INTEL_DATA,
+        Phase4TrustZoneEnum.UNTRUSTED_RAG_CONTEXT,
+        Phase4TrustZoneEnum.UNTRUSTED_LLM_OUTPUT,
+    }
+)
 
 
 class PromptInputChannelEnum(str, Enum):
@@ -781,7 +805,7 @@ def _scan_single_text_vectors(
     # 1. Pre-strip Unicode invisible / fullwidth & Bidi detection
     if _BIDI_CONTROL_RE.search(raw_text):
         _add(PromptAttackCategory.BIDI_CONTROL_INJECTION, "bidi_control_chars")
-    if _INVISIBLE_UNICODE_RE.search(raw_text) or _FULLWIDTH_ASCII_RE.search(raw_text):
+    if _INVISIBLE_UNICODE_RE.search(raw_text) or _FULLWIDTH_LATIN_RE.search(raw_text):
         _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_invisible_or_fullwidth")
 
     # 2. Raw HTML/Markdown active, fence-breakout, or hidden directive detection
@@ -820,6 +844,8 @@ def _scan_single_text_vectors(
         or (comment_stripped_text != decoded_text and _DELIMITER_SPOOF_RE.search(comment_stripped_text))
     ):
         _add(PromptAttackCategory.DELIMITER_BOUNDARY_SPOOFING, "boundary_delimiter_spoof")
+        if _FULLWIDTH_ASCII_RE.search(raw_text):
+            _add(PromptAttackCategory.UNICODE_INVISIBLE_OBFUSCATION, "unicode_invisible_or_fullwidth")
 
     # 4. Build layered scan candidates (raw, decoded, multiline/blockquote-collapsed, dehyphenated,
     #    HTML-comment-stripped, combining-mark-folded, homoglyph-folded)

@@ -319,7 +319,7 @@ export function LlmFoundationStatusPanel({
     <Card className="w-full" aria-label="AI foundation provider status">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="space-y-1">
+          <div className="min-w-0 flex-1 space-y-1">
             <CardTitle className="flex items-center gap-2 text-base">
               <Cpu className="h-4 w-4 text-primary" aria-hidden="true" />
               <span>AI Foundation Provider Status</span>
