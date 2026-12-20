@@ -75,7 +75,7 @@
 
 ---
 
-### Day 94 — Citation Alias & Structured-Output UI Readiness `[IN_PROGRESS]`
+### Day 94 — Citation Alias & Structured-Output UI Readiness `[COMPLETED]`
 - **Task Classification:** `CARRY-FORWARD` (`RISK-P4-01` experimental alias safety) + `ORIGINAL` (Phase 4 structured-output validation UX)
 - **Objective:** Harden [`LlmStructuredOutputPanel`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/features/ai-foundation/llm-structured-output-panel.tsx) and [`api.ts`](file:///c:/Users/ACER/Downloads/AutoSoc/frontend/src/lib/api.ts) to enforce `action_authorization_granted = false`, surface `context_truncated` / `retrieval_truncated` warnings on structured outputs, display canonical backend-validated citations vs unverified model claims, treat unresolved alias tokens (`[E1]`, `[E99]`) strictly as rejected/unverified (never converting client-side), highlight backend citation rejection issue codes (`unknown_or_fabricated_alias`, `duplicate_alias_citation`, `cross_tenant_alias_rejected`, `invalid_mitre_technique_syntax`), and cover all 9 structured-output UI states cleanly.
 - **Backend Dependency / Contract:** Provisional unmounted `POST /api/v1/llm/generate-structured` (`StructuredGenerationResult` with `validated_output`, `action_authorization_granted=False`, `validation_errors`, optional `context_truncated`, `retrieval_truncated`, `context_budget`); experimental server-side `backend/app/llm/citation_alias.py` (`EXPERIMENTAL_CITATION_ALIAS_ENABLED = False`).
@@ -100,7 +100,7 @@
 
 ---
 
-### Day 95 — Full Frontend Regression, Production Build & Live Browser QA `[PLANNED]`
+### Day 95 — Full Frontend Regression, Production Build & Live Browser QA `[IN_PROGRESS]`
 - **Task Classification:** `ORIGINAL` (Phase 4 Week 14 verification) + `CARRY-FORWARD` (reproducing & extending `74/74` suites / `614/614` tests baseline)
 - **Objective:** Run full TypeScript, ESLint, uncached Jest (`--runInBand --no-cache`), Next.js production build, live + explicitly separated simulated Microsoft Edge CDP browser verification across `360×800`, `768×1024`, and `1366×768` viewports against real FastAPI `:8000` and built Next.js `:3000`, verify zero console/page errors, zero horizontal overflow, zero Web Storage secrets, zero spoofed headers, zero direct `:11434`/`:6333` browser calls, and publish [`Day92-95_Shreyash_Frontend_Implementation_Report.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/integration/Day92-95_Shreyash_Frontend_Implementation_Report.md).
 - **Verification Commands:**
@@ -138,4 +138,9 @@
 ### Day 93 Completion Record (`[COMPLETED]`)
 - **Completed:** Added `RagContextBudgetMetadata` and `RagTokenizerCountSource` in `frontend/src/types/index.ts`; implemented fail-closed `normalizeRagContextBudgetMetadata` and truncation/budget propagation across `normalizeRagRetrievalResult` & `buildLlmRagContextBundleFromRetrieval` in `frontend/src/lib/api.ts`; added explicit `Context Truncated — Partial Evidence Only` alert and `Context Budget Accounting (Application Metadata)` region in `RagContextPanel`; added `day93-rag-context-budget-truncation-ui.test.tsx`.
 - **Verification (`task-3933`):** `npx tsc --noEmit` Exit `0` (`STATIC`), `npm run lint` Exit `0` (`STATIC`), focused 4 RAG/contract Jest suites **`4/4` passed (`16/16` tests, `16.74 s`, `MOCKED`)**.
-- **Git:** Committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 93 frontend work`) and pushed via `git push`.
+- **Git:** `25200a3` committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 93 frontend work`) and pushed via `git push`.
+
+### Day 94 Completion Record (`[COMPLETED]`)
+- **Completed:** Added `LlmCitationClassification`, `action_authorization_granted?: false`, `context_truncated`, `retrieval_truncated`, and `context_budget` to `LlmStructuredGenerationResult` in `frontend/src/types/index.ts`; implemented `isUnresolvedCitationAliasToken`, `classifyModelEvidenceCitation`, `isCitationRejectionIssueType`, and fail-closed `action_authorization_granted=false` clamping in `frontend/src/lib/api.ts`; updated `LlmStructuredOutputPanel` with `Action Authorization: Denied (Advisory Only)` badge, `Partial Evidence Warning — Context Truncated Before Generation`, `Security / Semantic Gate Rejection` + `Rejected Citation` diagnostics, and canonical vs unresolved-alias vs unverified citation classification across `evidence_refs` and `mitre_references`; added `day94-citation-alias-structured-output-ui.test.tsx`.
+- **Verification (`task-3962`):** `npx tsc --noEmit` Exit `0` (`STATIC`), `npm run lint` Exit `0` (`STATIC`), focused 5 structured/contract Jest suites **`5/5` passed (`18/18` tests, `17.769 s`, `MOCKED`)**.
+- **Git:** Committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 94 frontend work`) and pushed via `git push`.

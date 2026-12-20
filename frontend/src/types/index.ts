@@ -2718,6 +2718,12 @@ export interface LlmStructuredFieldIssue {
   message: string;
 }
 
+/** UI citation trust classification preventing client-side alias promotion. */
+export type LlmCitationClassification =
+  | "canonical_allowlisted"
+  | "unresolved_alias_rejected"
+  | "unverified_claim";
+
 /** Normalized result for provisional structured LLM verification calls. */
 export interface LlmStructuredGenerationResult {
   supported: boolean;
@@ -2725,6 +2731,7 @@ export interface LlmStructuredGenerationResult {
   ok: boolean;
   status: LlmStructuredOutputStatus;
   semantically_verified: boolean;
+  action_authorization_granted?: false;
   parsed_output: LlmSecurityAnalysisOutput | null;
   raw_json_preview: string | null;
   missing_fields: string[];
@@ -2738,6 +2745,9 @@ export interface LlmStructuredGenerationResult {
   finish_reason: string | null;
   latency_ms: number | null;
   response_bytes: number | null;
+  context_truncated?: boolean;
+  retrieval_truncated?: boolean;
+  context_budget?: RagContextBudgetMetadata | null;
   error: LlmErrorInfo | null;
 }
 

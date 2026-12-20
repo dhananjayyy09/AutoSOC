@@ -71,6 +71,7 @@ import type {
   IngestedEventRecord,
   LlmAnalysisTask,
   LlmAssessment,
+  LlmCitationClassification,
   LlmConsumptionMeasurementSource,
   LlmContextWindowSource,
   LlmErrorInfo,
@@ -10591,6 +10592,46 @@ function normalizeLlmTokenUsage(raw: unknown): LlmTokenUsage | null {
   };
 }
 
+const UNRESOLVED_CITATION_ALIAS_RE = /^\[?E[1-9]\d*\]?$/i;
+
+const CITATION_REJECTION_ISSUE_TYPES: ReadonlySet<string> = new Set([
+  "unknown_or_fabricated_alias",
+  "duplicate_alias_citation",
+  "cross_tenant_alias_rejected",
+  "invalid_mitre_technique_syntax",
+  "ungrounded_citation",
+  "missing_evidence_ref",
+  "unauthorized_evidence_ref",
+]);
+
+/** Returns true when a citation string is an unexpanded experimental short alias (`[E1]`, `E2`, etc.). */
+export function isUnresolvedCitationAliasToken(refId: string): boolean {
+  return typeof refId === "string" && UNRESOLVED_CITATION_ALIAS_RE.test(refId.trim());
+}
+
+/**
+ * Classifies a model-claimed citation without ever promoting an unresolved alias token
+ * into a trusted canonical evidence reference client-side.
+ */
+export function classifyModelEvidenceCitation(
+  refId: string,
+  allowlist: readonly string[]
+): LlmCitationClassification {
+  const trimmed = typeof refId === "string" ? refId.trim() : "";
+  if (!trimmed || isUnresolvedCitationAliasToken(trimmed)) {
+    return "unresolved_alias_rejected";
+  }
+  return allowlist.includes(trimmed) ? "canonical_allowlisted" : "unverified_claim";
+}
+
+/** Returns true when a backend structured validation issue type indicates a rejected citation or alias. */
+export function isCitationRejectionIssueType(issueType: string): boolean {
+  return (
+    typeof issueType === "string" &&
+    CITATION_REJECTION_ISSUE_TYPES.has(issueType.trim().toLowerCase())
+  );
+}
+
 /**
  * Normalizes backend `StructuredGenerationResult` / `LLMGenerationResponse` payloads fail-closed,
  * separating syntactic JSON compliance from backend semantic verification.
@@ -10606,6 +10647,7 @@ export function normalizeLlmStructuredGenerationResult(
       ok: false,
       status: "invalid_json",
       semantically_verified: false,
+      action_authorization_granted: false,
       parsed_output: null,
       raw_json_preview: null,
       missing_fields: [],
@@ -10622,6 +10664,9 @@ export function normalizeLlmStructuredGenerationResult(
       finish_reason: null,
       latency_ms: null,
       response_bytes: null,
+      context_truncated: false,
+      retrieval_truncated: false,
+      context_budget: null,
       error: {
         category: "malformed_response",
         message: "Response from LLM structured output endpoint was malformed.",
@@ -10759,22 +10804,48 @@ export function normalizeLlmStructuredGenerationResult(
         : "valid"
       : "rejected";
 
-  if (!resolvedOk && (resolvedStatus === "valid" || resolvedStatus === "valid_uncertain")) {
-    if (statusUnexpectedFields.length > 0) resolvedStatus = "unexpected_fields";
+  const budgetCheck = normalizeRagContextBudgetMetadata(raw.context_budget);
+  if (!budgetCheck.ok) {
+    combinedErrors.push("Malformed or fabricated context_budget metadata in structured response.");
+  }
+  const normalizedBudget = budgetCheck.ok ? budgetCheck.value : null;
+
+  if (raw.action_authorization_granted === true) {
+    if (!unsafeDirectives.includes("unauthorized_action_authorization")) {
+      unsafeDirectives.push("unauthorized_action_authorization");
+    }
+    combinedErrors.push(
+      "Blocked unauthorized action_authorization_granted=true claim in model response."
+    );
+  }
+
+  const finalOk =
+    resolvedOk &&
+    budgetCheck.ok &&
+    raw.action_authorization_granted !== true;
+
+  if (!finalOk && (resolvedStatus === "valid" || resolvedStatus === "valid_uncertain")) {
+    if (raw.action_authorization_granted === true) resolvedStatus = "semantic_validation_failed";
+    else if (statusUnexpectedFields.length > 0) resolvedStatus = "unexpected_fields";
     else if (statusMissingFields.length > 0) resolvedStatus = "missing_required_field";
     else resolvedStatus = "schema_validation_failed";
   }
 
-  // Phase 4 invariant: schema-valid LLM output is untrusted advisory data only, never semantically verified truth.
+  // Phase 4 invariants: schema-valid LLM output is untrusted advisory data only,
+  // never semantically verified truth and never action-authorized.
   const semanticallyVerified = false;
+  const contextTruncated =
+    raw.context_truncated === true || normalizedBudget?.context_truncated === true;
+  const retrievalTruncated = raw.retrieval_truncated === true;
 
   return {
     supported: true,
     httpStatus,
-    ok: resolvedOk,
+    ok: finalOk,
     status: resolvedStatus,
     semantically_verified: semanticallyVerified,
-    parsed_output: parsedValidOutput,
+    action_authorization_granted: false,
+    parsed_output: finalOk ? parsedValidOutput : null,
     raw_json_preview: rawPreview,
     missing_fields: statusMissingFields,
     unexpected_fields: statusUnexpectedFields,
@@ -10787,6 +10858,9 @@ export function normalizeLlmStructuredGenerationResult(
     finish_reason: finishReason,
     latency_ms: latencyMs,
     response_bytes: responseBytes,
+    context_truncated: contextTruncated,
+    retrieval_truncated: retrievalTruncated,
+    context_budget: normalizedBudget,
     error: errorInfo,
   };
 }
