@@ -43,10 +43,10 @@
 
 | Day | Window | Classification | Security Objective | Target Commit & Push | Status |
 |---|---|---|---|---|---|
-| **Day 92** | Active (`Days 92–95`) | `CARRY-FORWARD` + `ORIGINAL` | Security baseline review (`RISK-P4-01..03`, `ENV-89-01`, `GOV-89-01`), 13-category threat-to-control-to-test mapping & standalone-vs-production call-path gap audit | `test: implement AutoSOC Day 92 security work` -> `origin/feature/pranjal/day92-95` | `IN_PROGRESS` |
-| **Day 93** | Active (`Days 92–95`) | `PROPOSED` + `CARRY-FORWARD` | Server-side opt-in evidence alias (`[E1]`/`[E2]`) security verifier & live/fixture A/B citation grounding evaluation vs canonical `rag:...` IDs (`RISK-P4-01`) | `test: implement AutoSOC Day 93 security work` -> `origin/feature/pranjal/day92-95` | `PENDING` |
-| **Day 94** | Active (`Days 92–95`) | `PROPOSED` + `CARRY-FORWARD` | Bounded RAG context truncation security, wrapper expansion (`2.52×–3.46×`) vs real tokenizer count audit (`RISK-P4-03`), secret redaction & live adversarial model-vs-gate evaluation (`RISK-P4-02`) | `test: implement AutoSOC Day 94 security work` -> `origin/feature/pranjal/day92-95` | `PENDING` |
-| **Day 95** | Active (`Days 92–95`) | `ORIGINAL` + `CARRY-FORWARD` | Complete Phase 1–4 security regression reproduction (`144` adv, `4` ctx, `28` cross-phase, Phase 4 + Days 92–95 suites), live Qdrant tenant/alias cleanup check & Days 92–95 security report | `test: implement AutoSOC Day 95 security work` -> `origin/feature/pranjal/day92-95` | `PENDING` |
+| **Day 92** | Active (`Days 92–95`) | `CARRY-FORWARD` + `ORIGINAL` | Security baseline review (`RISK-P4-01..03`, `ENV-89-01`, `GOV-89-01`), 13-category threat-to-control-to-test mapping & standalone-vs-production call-path gap audit | `test: implement AutoSOC Day 92 security work` -> `origin/feature/pranjal/day92-95` | `COMPLETED` (`7b70e6a`) |
+| **Day 93** | Active (`Days 92–95`) | `PROPOSED` + `CARRY-FORWARD` | Server-side opt-in evidence alias (`[E1]`/`[E2]`) security verifier & live/fixture A/B citation grounding evaluation vs canonical `rag:...` IDs (`RISK-P4-01`) | `test: implement AutoSOC Day 93 security work` -> `origin/feature/pranjal/day92-95` | `COMPLETED` (`84a585c`) |
+| **Day 94** | Active (`Days 92–95`) | `PROPOSED` + `CARRY-FORWARD` | Bounded RAG context truncation security, wrapper expansion (`2.52×–3.46×`) vs real tokenizer count audit (`RISK-P4-03`), secret redaction & live adversarial model-vs-gate evaluation (`RISK-P4-02`) | `test: implement AutoSOC Day 94 security work` -> `origin/feature/pranjal/day92-95` | `COMPLETED` (`0fea2a7`) |
+| **Day 95** | Active (`Days 92–95`) | `ORIGINAL` + `CARRY-FORWARD` | Complete Phase 1–4 security regression reproduction (`144` adv, `4` ctx, `28` cross-phase, Phase 4 + Days 92–95 suites), live Qdrant tenant/alias cleanup check & Days 92–95 security report | `test: implement AutoSOC Day 95 security work` -> `origin/feature/pranjal/day92-95` | `COMPLETED` *(Day 95 commit)* |
 | **Day 96** | Advisory (`Days 96–98`) | `PROPOSED` *(Advisory Only)* | Cross-layer security audit of DJ's Day 93–94 bounded rendered-context & alias PRs once centrally integrated | **DO NOT IMPLEMENT** | `ADVISORY_ONLY` |
 | **Day 97** | Advisory (`Days 96–98`) | `CARRY-FORWARD` + `PROPOSED` *(Advisory Only)* | Pre-activation security gate verification for `POST /api/v1/llm/context` & `/generate-structured` (`GOV-89-01`) and Migration `013` tenant review (`SCH-71-01`) | **DO NOT IMPLEMENT** | `ADVISORY_ONLY` |
 | **Day 98** | Advisory (`Days 96–98`) | `ORIGINAL` *(Advisory Only)* | Week 14 security signoff packet, Phase 4 exit-criteria verification & carry-forward limitation register | **DO NOT IMPLEMENT** | `ADVISORY_ONLY` |
@@ -213,11 +213,12 @@
 
 ---
 
-## 6. Actual Completion Evidence & Daily Commit Log *(Updated Through Day 95)*
+## 6. Actual Completion Evidence & Daily Commit Log *(Finalized on Day 95)*
 
 | Day | Status | Commit Hash | Push Target | Summary Evidence |
 |---|---|---|---|---|
-| **Day 92** | `IN_PROGRESS` | *(pending commit)* | `origin/feature/pranjal/day92-95` | Week 14 plan, 13-threat control map & `test_day92_security_baseline_threat_model.py` |
-| **Day 93** | `PENDING` | — | `origin/feature/pranjal/day92-95` | Evidence alias verifier & live/fixture A/B evaluation |
-| **Day 94** | `PENDING` | — | `origin/feature/pranjal/day92-95` | Truncation resilience, wrapper/tokenizer audit & live adversarial 7-field evaluation |
-| **Day 95** | `PENDING` | — | `origin/feature/pranjal/day92-95` | Full Phase 1–4 security regression reproduction & Days 92–95 report |
+| **Day 92** | `COMPLETED` | `7b70e6a` | `origin/feature/pranjal/day92-95` (pushed) | Week 14 plan (`Days 92–98`), 13-category threat-to-control-to-test map (`GAP-D92-01..05`) & `test_day92_security_baseline_threat_model.py` (`4/4 PASS`) |
+| **Day 93** | `COMPLETED` | `84a585c` | `origin/feature/pranjal/day92-95` (pushed) | Opt-in server-side `EvidenceAliasRegistry` in `security_evaluation.py` & `test_day93_evidence_alias_grounding_security.py` (`3/3 PASS`; all 9 properties + live `llama3.2:latest` A/B benchmark: `-21.8%` tokens, `-61.0%` latency, `0` bypasses) |
+| **Day 94** | `COMPLETED` | `0fea2a7` | `origin/feature/pranjal/day92-95` (pushed) | `test_day94_context_truncation_adversarial_resilience.py` (`3/3 PASS`; 9 truncation/secret/timeout invariants, `-21.0%..-24.5%` char-estimate vs Ollama tokenizer drift, `0/6` multilingual FPs, `4/4` live attacks gate-blocked with `model_native_resisted=0`) |
+| **Day 95** | `COMPLETED` | *(Day 95 closeout commit on `feature/pranjal/day92-95`)* | `origin/feature/pranjal/day92-95` | `test_day95_phase4_security_regression_closeout.py` (`3/3 PASS`), unified 34-file Phase 1–4 security regression (`271` passed, `0` failed, `4` `llama3.2:1b` skips), `verify.py` `4/4 OK`, Qdrant `[]`, and `Day92-95_Pranjal_Security_Implementation_Report.md` |
+| **Days 96–98** | `ADVISORY_ONLY` | — | *(Not implemented)* | Advisory planning preserved intact; zero Days 96–98 code implemented |
