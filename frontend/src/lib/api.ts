@@ -71,6 +71,8 @@ import type {
   IngestedEventRecord,
   LlmAnalysisTask,
   LlmAssessment,
+  LlmConsumptionMeasurementSource,
+  LlmContextWindowSource,
   LlmErrorInfo,
   LlmMitreReference,
   LlmModelMetadata,
@@ -80,6 +82,7 @@ import type {
   LlmProviderStatusSnapshot,
   LlmRagContextBundle,
   LlmRagContextChunk,
+  LlmRuntimeContextTelemetry,
   LlmSecurityAnalysisOutput,
   LlmStructuredFieldIssue,
   LlmStructuredGenerationRequestPayload,
@@ -9664,6 +9667,187 @@ function normalizeLlmErrorInfo(raw: unknown): LlmErrorInfo | null {
   };
 }
 
+const VALID_LLM_CONTEXT_WINDOW_SOURCES: ReadonlySet<LlmContextWindowSource> = new Set([
+  "unconfigured",
+  "configured_num_ctx",
+  "model_metadata",
+  "requested",
+  "reconciled",
+]);
+
+const VALID_LLM_CONSUMPTION_MEASUREMENT_SOURCES: ReadonlySet<LlmConsumptionMeasurementSource> =
+  new Set(["unmeasured", "estimated_char_heuristic", "provider_reported_usage"]);
+
+function parseStrictOptionalPositiveIntOrThrow(
+  value: unknown,
+  max: number,
+  fieldName: string
+): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`Malformed response from LLM provider status endpoint: invalid ${fieldName}`);
+  }
+  return value;
+}
+
+function parseStrictOptionalNonNegIntOrThrow(
+  value: unknown,
+  max: number,
+  fieldName: string
+): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
+    throw new Error(`Malformed response from LLM provider status endpoint: invalid ${fieldName}`);
+  }
+  return value;
+}
+
+/**
+ * Strictly normalizes backend `LLMRuntimeContextTelemetry` (`backend/app/llm/schemas.py`).
+ * Rejects fabricated `context_consumption_verified=true`, inconsistent effective bounds,
+ * and `unmeasured` payloads with non-null measured consumption tokens fail-closed.
+ */
+export function normalizeLlmRuntimeContextTelemetry(
+  raw: unknown
+): LlmRuntimeContextTelemetry | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) {
+    throw new Error("Malformed response from LLM provider status endpoint");
+  }
+  if (raw.context_consumption_verified === true) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: fabricated context_consumption_verified"
+    );
+  }
+  if (
+    raw.context_consumption_verified !== undefined &&
+    raw.context_consumption_verified !== null &&
+    typeof raw.context_consumption_verified !== "boolean"
+  ) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: invalid context_consumption_verified"
+    );
+  }
+
+  const configuredNumCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.configured_num_ctx_tokens,
+    2_097_152,
+    "configured_num_ctx_tokens"
+  );
+  const declaredModelCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.declared_model_context_tokens,
+    2_097_152,
+    "declared_model_context_tokens"
+  );
+  const requestedCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.requested_context_tokens,
+    2_097_152,
+    "requested_context_tokens"
+  );
+  const effectiveCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.effective_context_window_tokens,
+    2_097_152,
+    "effective_context_window_tokens"
+  );
+
+  const activeBounds = [configuredNumCtx, declaredModelCtx, requestedCtx].filter(
+    (v): v is number => v !== null
+  );
+  if (effectiveCtx !== null && activeBounds.length > 0 && effectiveCtx > Math.min(...activeBounds)) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: effective_context_window_tokens exceeds bounds"
+    );
+  }
+
+  let contextWindowSource: LlmContextWindowSource = "unconfigured";
+  if (raw.context_window_source !== undefined && raw.context_window_source !== null) {
+    if (typeof raw.context_window_source !== "string") {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid context_window_source"
+      );
+    }
+    const normSrc = raw.context_window_source.trim().toLowerCase() as LlmContextWindowSource;
+    if (!VALID_LLM_CONTEXT_WINDOW_SOURCES.has(normSrc)) {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid context_window_source"
+      );
+    }
+    contextWindowSource = normSrc;
+  }
+
+  const estimatedConsumption = parseStrictOptionalNonNegIntOrThrow(
+    raw.estimated_consumption_tokens,
+    10_000_000,
+    "estimated_consumption_tokens"
+  );
+  const measuredConsumption = parseStrictOptionalNonNegIntOrThrow(
+    raw.measured_consumption_tokens,
+    10_000_000,
+    "measured_consumption_tokens"
+  );
+
+  let measurementSource: LlmConsumptionMeasurementSource = "unmeasured";
+  if (
+    raw.consumption_measurement_source !== undefined &&
+    raw.consumption_measurement_source !== null
+  ) {
+    if (typeof raw.consumption_measurement_source !== "string") {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid consumption_measurement_source"
+      );
+    }
+    const normMeas =
+      raw.consumption_measurement_source.trim().toLowerCase() as LlmConsumptionMeasurementSource;
+    if (!VALID_LLM_CONSUMPTION_MEASUREMENT_SOURCES.has(normMeas)) {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid consumption_measurement_source"
+      );
+    }
+    measurementSource = normMeas;
+  } else if (measuredConsumption !== null) {
+    measurementSource = "provider_reported_usage";
+  } else if (estimatedConsumption !== null) {
+    measurementSource = "estimated_char_heuristic";
+  }
+
+  if (measurementSource === "unmeasured" && measuredConsumption !== null) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: measured_consumption_tokens inconsistent with unmeasured source"
+    );
+  }
+
+  return {
+    configured_num_ctx_tokens: configuredNumCtx,
+    declared_model_context_tokens: declaredModelCtx,
+    requested_context_tokens: requestedCtx,
+    effective_context_window_tokens: effectiveCtx,
+    context_window_source: contextWindowSource,
+    max_input_message_chars: asOptionalStrictPositiveInt(raw.max_input_message_chars, 1_000_000),
+    max_messages_per_request: asOptionalStrictPositiveInt(raw.max_messages_per_request, 1024),
+    max_output_tokens: asOptionalStrictPositiveInt(raw.max_output_tokens, MAX_LLM_TOKENS),
+    max_response_bytes: asOptionalStrictPositiveInt(raw.max_response_bytes, 4_194_304),
+    rag_default_max_context_chunks: asOptionalStrictPositiveInt(
+      raw.rag_default_max_context_chunks,
+      100
+    ),
+    rag_default_max_context_chars: asOptionalStrictPositiveInt(
+      raw.rag_default_max_context_chars,
+      1_000_000
+    ),
+    rag_max_context_chars_limit: asOptionalStrictPositiveInt(
+      raw.rag_max_context_chars_limit,
+      1_000_000
+    ),
+    timeout_seconds: asOptionalStrictFiniteNumber(raw.timeout_seconds, 0.001, 300),
+    metadata_available: raw.metadata_available === true,
+    inference_verified: raw.inference_verified === true,
+    estimated_consumption_tokens: estimatedConsumption,
+    measured_consumption_tokens: measuredConsumption,
+    consumption_measurement_source: measurementSource,
+    context_consumption_verified: false,
+  };
+}
+
 /**
  * Normalizes `GET /api/v1/llm/status` (`LLMProviderStatusResponse`) fail-closed
  * for the Phase 4 AI Foundation status UI while preserving strict invariants.
@@ -9740,29 +9924,17 @@ export function normalizeLlmProviderStatusSnapshot(
       ? sanitizeOperationalText(raw.message, 256)
       : null;
 
-  let contextTelemetry: Record<string, unknown> | null = null;
-  if (raw.context_telemetry !== undefined && raw.context_telemetry !== null) {
-    if (!isPlainJsonObject(raw.context_telemetry)) {
-      throw new Error("Malformed response from LLM provider status endpoint");
-    }
-    if (raw.context_telemetry.context_consumption_verified === true) {
-      throw new Error(
-        "Malformed response from LLM provider status endpoint: fabricated context_consumption_verified"
-      );
-    }
-    contextTelemetry = raw.context_telemetry;
-  }
+  const normalizedTelemetry = normalizeLlmRuntimeContextTelemetry(raw.context_telemetry);
 
   const runtimeContextTokens =
     asOptionalStrictPositiveInt(raw.runtime_context_tokens, 2_097_152) ??
-    asOptionalStrictPositiveInt(
-      contextTelemetry?.configured_num_ctx_tokens ??
-        contextTelemetry?.effective_context_window_tokens,
-      2_097_152
-    );
+    normalizedTelemetry?.configured_num_ctx_tokens ??
+    normalizedTelemetry?.effective_context_window_tokens ??
+    null;
   const declaredContextTokens =
     asOptionalStrictPositiveInt(raw.declared_context_tokens, 2_097_152) ??
-    asOptionalStrictPositiveInt(contextTelemetry?.declared_model_context_tokens, 2_097_152);
+    normalizedTelemetry?.declared_model_context_tokens ??
+    null;
 
   return {
     enabled,
@@ -9780,6 +9952,7 @@ export function normalizeLlmProviderStatusSnapshot(
     inference_verified: inferenceVerified,
     runtime_context_tokens: runtimeContextTokens,
     declared_context_tokens: declaredContextTokens,
+    context_telemetry: normalizedTelemetry,
     model_metadata: modelMetadata,
     timeout_seconds: asOptionalStrictFiniteNumber(raw.timeout_seconds, 0.001, 300),
     max_tokens: asOptionalStrictPositiveInt(raw.max_tokens, MAX_LLM_TOKENS),

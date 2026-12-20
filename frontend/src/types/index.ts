@@ -2558,7 +2558,45 @@ export interface LlmProviderCapabilities {
   max_context_tokens: number | null;
 }
 
-/** Full Phase 4 Day 78–81 provider operational readiness snapshot (`GET /api/v1/llm/status`). */
+export type LlmContextWindowSource =
+  | "unconfigured"
+  | "configured_num_ctx"
+  | "model_metadata"
+  | "requested"
+  | "reconciled";
+
+export type LlmConsumptionMeasurementSource =
+  | "unmeasured"
+  | "estimated_char_heuristic"
+  | "provider_reported_usage";
+
+/**
+ * Sanitized runtime context-window telemetry attached to `LLMProviderStatusResponse`
+ * (`backend/app/llm/schemas.py:LLMRuntimeContextTelemetry`).
+ */
+export interface LlmRuntimeContextTelemetry {
+  configured_num_ctx_tokens: number | null;
+  declared_model_context_tokens: number | null;
+  requested_context_tokens: number | null;
+  effective_context_window_tokens: number | null;
+  context_window_source: LlmContextWindowSource;
+  max_input_message_chars: number | null;
+  max_messages_per_request: number | null;
+  max_output_tokens: number | null;
+  max_response_bytes: number | null;
+  rag_default_max_context_chunks: number | null;
+  rag_default_max_context_chars: number | null;
+  rag_max_context_chars_limit: number | null;
+  timeout_seconds: number | null;
+  metadata_available: boolean;
+  inference_verified: boolean;
+  estimated_consumption_tokens: number | null;
+  measured_consumption_tokens: number | null;
+  consumption_measurement_source: LlmConsumptionMeasurementSource;
+  context_consumption_verified: false;
+}
+
+/** Full Phase 4 Day 78–92 provider operational readiness snapshot (`GET /api/v1/llm/status`). */
 export interface LlmProviderStatusSnapshot {
   enabled: boolean;
   configured: boolean;
@@ -2573,6 +2611,7 @@ export interface LlmProviderStatusSnapshot {
   inference_verified: boolean | null;
   runtime_context_tokens: number | null;
   declared_context_tokens: number | null;
+  context_telemetry?: LlmRuntimeContextTelemetry | null;
   model_metadata: LlmModelMetadata | null;
   timeout_seconds: number | null;
   max_tokens: number | null;

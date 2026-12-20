@@ -623,6 +623,105 @@ export function LlmFoundationStatusPanel({
               </div>
             </dl>
 
+            {snapshot.context_telemetry ? (
+              <div
+                role="region"
+                aria-label="Context window telemetry"
+                className="space-y-2 rounded border border-border/60 bg-background/40 px-2.5 py-2 text-[11px]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">Context Window Telemetry</span>
+                  <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                    <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                      source: {snapshot.context_telemetry.context_window_source}
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                    >
+                      Consumption: Not Verified
+                    </Badge>
+                  </div>
+                </div>
+                <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Configured Context</dt>
+                    <dd className="font-mono text-foreground">
+                      {snapshot.context_telemetry.configured_num_ctx_tokens !== null
+                        ? `${snapshot.context_telemetry.configured_num_ctx_tokens} tokens`
+                        : "Not configured"}
+                    </dd>
+                  </div>
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Declared Model Context</dt>
+                    <dd className="font-mono text-foreground">
+                      {snapshot.context_telemetry.declared_model_context_tokens !== null
+                        ? `${snapshot.context_telemetry.declared_model_context_tokens} tokens`
+                        : "Not reported"}
+                    </dd>
+                  </div>
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Requested Context Budget</dt>
+                    <dd className="font-mono text-foreground">
+                      {snapshot.context_telemetry.requested_context_tokens !== null
+                        ? `${snapshot.context_telemetry.requested_context_tokens} tokens`
+                        : "Not requested"}
+                    </dd>
+                  </div>
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Effective Allowed Context</dt>
+                    <dd className="font-mono text-foreground">
+                      {snapshot.context_telemetry.effective_context_window_tokens !== null
+                        ? `${snapshot.context_telemetry.effective_context_window_tokens} tokens`
+                        : "Unavailable"}
+                    </dd>
+                  </div>
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Estimated Tokens (Heuristic)</dt>
+                    <dd className="font-mono text-amber-300">
+                      {snapshot.context_telemetry.estimated_consumption_tokens !== null
+                        ? `~${snapshot.context_telemetry.estimated_consumption_tokens} tokens (Estimate)`
+                        : "Not estimated"}
+                    </dd>
+                  </div>
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Measured Consumption</dt>
+                    <dd className="font-mono text-foreground">
+                      {snapshot.context_telemetry.measured_consumption_tokens !== null
+                        ? `${snapshot.context_telemetry.measured_consumption_tokens} tokens (${snapshot.context_telemetry.consumption_measurement_source})`
+                        : "Unmeasured"}
+                    </dd>
+                  </div>
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Output / RAG Defaults</dt>
+                    <dd className="font-mono text-foreground break-words">
+                      {snapshot.context_telemetry.max_output_tokens !== null
+                        ? `${snapshot.context_telemetry.max_output_tokens} out`
+                        : "—"}
+                      {snapshot.context_telemetry.rag_default_max_context_chunks !== null &&
+                      snapshot.context_telemetry.rag_default_max_context_chars !== null
+                        ? ` · ${snapshot.context_telemetry.rag_default_max_context_chunks} chunks / ${snapshot.context_telemetry.rag_default_max_context_chars} chars`
+                        : ""}
+                    </dd>
+                  </div>
+                  <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                    <dt className="text-[10px] text-muted-foreground">Consumption Verification</dt>
+                    <dd className="font-mono text-amber-300">Not Verified</dd>
+                  </div>
+                </dl>
+                <p className="text-[10px] text-muted-foreground">
+                  Configured, declared, or estimated context limits do not prove actual model token consumption.
+                </p>
+              </div>
+            ) : (
+              <div
+                role="note"
+                className="rounded border border-border/50 bg-background/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+              >
+                Detailed context window telemetry: Not reported by backend (consumption not verified).
+              </div>
+            )}
+
             {snapshot.model_metadata && (
               <div className="space-y-1 rounded border border-border/60 bg-background/40 px-2.5 py-2 text-[11px] text-muted-foreground">
                 <div>
