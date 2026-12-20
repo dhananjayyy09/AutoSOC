@@ -100,7 +100,7 @@
 
 ---
 
-### Day 95 — Full Frontend Regression, Production Build & Live Browser QA `[IN_PROGRESS]`
+### Day 95 — Full Frontend Regression, Production Build & Live Browser QA `[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`
 - **Task Classification:** `ORIGINAL` (Phase 4 Week 14 verification) + `CARRY-FORWARD` (reproducing & extending `74/74` suites / `614/614` tests baseline)
 - **Objective:** Run full TypeScript, ESLint, uncached Jest (`--runInBand --no-cache`), Next.js production build, live + explicitly separated simulated Microsoft Edge CDP browser verification across `360×800`, `768×1024`, and `1366×768` viewports against real FastAPI `:8000` and built Next.js `:3000`, verify zero console/page errors, zero horizontal overflow, zero Web Storage secrets, zero spoofed headers, zero direct `:11434`/`:6333` browser calls, and publish [`Day92-95_Shreyash_Frontend_Implementation_Report.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/integration/Day92-95_Shreyash_Frontend_Implementation_Report.md).
 - **Verification Commands:**
@@ -143,4 +143,12 @@
 ### Day 94 Completion Record (`[COMPLETED]`)
 - **Completed:** Added `LlmCitationClassification`, `action_authorization_granted?: false`, `context_truncated`, `retrieval_truncated`, and `context_budget` to `LlmStructuredGenerationResult` in `frontend/src/types/index.ts`; implemented `isUnresolvedCitationAliasToken`, `classifyModelEvidenceCitation`, `isCitationRejectionIssueType`, and fail-closed `action_authorization_granted=false` clamping in `frontend/src/lib/api.ts`; updated `LlmStructuredOutputPanel` with `Action Authorization: Denied (Advisory Only)` badge, `Partial Evidence Warning — Context Truncated Before Generation`, `Security / Semantic Gate Rejection` + `Rejected Citation` diagnostics, and canonical vs unresolved-alias vs unverified citation classification across `evidence_refs` and `mitre_references`; added `day94-citation-alias-structured-output-ui.test.tsx`.
 - **Verification (`task-3962`):** `npx tsc --noEmit` Exit `0` (`STATIC`), `npm run lint` Exit `0` (`STATIC`), focused 5 structured/contract Jest suites **`5/5` passed (`18/18` tests, `17.769 s`, `MOCKED`)**.
-- **Git:** Committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 94 frontend work`) and pushed via `git push`.
+- **Git:** `f1a5fa9` committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 94 frontend work`) and pushed via `git push`.
+
+### Day 95 Completion Record (`[COMPLETED_WITH_DOCUMENTED_LIMITATIONS]`)
+- **Completed:** Executed full Day 95 frontend static, uncached Jest, Next.js production build, and headless Microsoft Edge CDP live + simulated browser QA; published [`Day92-95_Shreyash_Frontend_Implementation_Report.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/integration/Day92-95_Shreyash_Frontend_Implementation_Report.md) with all 17 required sections, strict `LIVE`/`MOCKED`/`FIXTURE`/`STATIC`/`BLOCKED` evidence classification, and advisory-only Days 96–98 recommendations.
+- **Verification:**
+  - `task-3974`: `npx tsc --noEmit` Exit `0` (`STATIC`), `npm run lint` Exit `0` (`STATIC`), `npm test -- --runInBand --no-cache` **`77/77` suites / `624/624` tests passed** (`0` failed, `0` skipped, `181.557 s`, `MOCKED`; `+3` suites / `+10` tests over `74/74` / `614/614` Day 89–91 baseline), `npm run build` Exit `0` (`19/19` static routes, `STATIC`).
+  - `task-4012`: Headless Microsoft Edge CDP (`HARNESS_EXIT=0`, `54 s`, `0` console errors, `0` page errors, `0` horizontal/badge overflow across `360×800`, `768×1024`, and `1366×768`, `0` direct browser calls to `:11434` or `:6333`, `0` Web Storage/cookie secrets, `0` spoofed headers, clean `tenant-alpha` → `tenant-beta` switch, live `Context Window Telemetry` + `404` + `503`, plus explicitly separated simulated telemetry/truncation/alias-rejection/cancellation flows, and clean `:3000`/`:8000`/`:9222` teardown).
+  - Local Ollama host check: `INSTALLED_BUT_UNAVAILABLE` (`0.40.21` CLI present, daemon stopped / `http://127.0.0.1:11434/api/tags` unreachable; zero models pulled).
+- **Git:** Committed on `feature/shreyash/day92-95` (`feat: implement AutoSOC Day 95 frontend work`) and pushed via `git push`.
