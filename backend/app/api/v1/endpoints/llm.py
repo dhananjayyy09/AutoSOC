@@ -56,16 +56,45 @@ from app.llm import (
     scrub_llm_error_message,
 )
 from app.llm.boundary import _STATIC_TRUSTED_SYSTEM_INSTRUCTIONS
+from app.llm.security_evaluation import _neutralize_all_boundary_delimiters
 
 logger = logging.getLogger("autosoc")
 
 _UNSAFE_PROVISIONAL_CTRL_BIDI_RE = re.compile(
-    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]"
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f"
+    r"\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff"
+    r"\ufe00-\ufe0f\U000e0001-\U000e007f\U000e0100-\U000e01ef]"
 )
 _PROVISIONAL_SECRET_RE = re.compile(
-    r"(?:(?:api[_-]?key|secret[_-]?key|password|access_token)\s*[:=]\s*[^\s,;]+|\bsk-[A-Za-z0-9_-]{8,}\b|\bBearer\s+[A-Za-z0-9._-]{8,}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)",
+    r"(?:(?:api[_-]?key|secret[_-]?key|password|access_token)\s*[:=]\s*[^\s,;]+"
+    r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}\b"
+    r"|(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b"
+    r"|(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b"
+    r"|(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}\b"
+    r"|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}\b"
+    r"|(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}\b"
+    r"|(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{12,}\b"
+    r"|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|\bBearer\s+[A-Za-z0-9._-]{8,}\b"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)",
     re.IGNORECASE,
 )
+_ANALYST_PROMPT_DELIMITER_RE = re.compile(
+    r"---\s*(?:BEGIN|END)\s+UNTRUSTED\s+ANALYST\s+PROMPT\s*---",
+    re.IGNORECASE,
+)
+
+
+def _neutralize_provisional_analyst_prompt(prompt: str) -> str:
+    """Iteratively neutralize embedded Phase 2/4 and provisional analyst delimiters."""
+    out = _neutralize_all_boundary_delimiters(prompt)
+    for _ in range(8):
+        updated = _ANALYST_PROMPT_DELIMITER_RE.sub("[REDACTED_DELIMITER]", out)
+        updated = _neutralize_all_boundary_delimiters(updated)
+        if updated == out:
+            break
+        out = updated
+    return out
 
 router = APIRouter()
 _default_llm_service = LLMRuntimeService()
@@ -363,6 +392,7 @@ def build_unmounted_provisional_llm_router(
             return tenant_err
 
         effective_tenant = principal_tenant if principal_tenant is not None else payload.tenant_id
+        safe_prompt_body = _neutralize_provisional_analyst_prompt(payload.prompt)
         bounded_request = LLMGenerationRequest(
             messages=[
                 LLMMessage(role="system", content=_STATIC_TRUSTED_SYSTEM_INSTRUCTIONS),
@@ -371,7 +401,7 @@ def build_unmounted_provisional_llm_router(
                     content=(
                         f"Task={payload.task.value}; "
                         f"AllowedEvidenceRefs={payload.allowed_evidence_refs}\n"
-                        f"--- BEGIN UNTRUSTED ANALYST PROMPT ---\n{payload.prompt}\n--- END UNTRUSTED ANALYST PROMPT ---"
+                        f"--- BEGIN UNTRUSTED ANALYST PROMPT ---\n{safe_prompt_body}\n--- END UNTRUSTED ANALYST PROMPT ---"
                     ),
                 ),
             ],
@@ -408,11 +438,18 @@ def build_unmounted_provisional_llm_router(
         body = gen_result.model_dump(mode="json")
         if body.get("error") and isinstance(body["error"], dict):
             body["error"]["message"] = scrub_llm_error_message(body["error"].get("message"))
+        if isinstance(body.get("validation_errors"), list):
+            for issue in body["validation_errors"]:
+                if isinstance(issue, dict) and isinstance(issue.get("message"), str):
+                    issue["message"] = scrub_llm_error_message(issue["message"])
         body["action_authorization_granted"] = False
 
         headers = correlation_headers(request)
         if gen_result.ok:
             return JSONResponse(status_code=status.HTTP_200_OK, content=body, headers=headers)
+
+        # Never leak raw unvalidated or secret-bearing model text in rejected API responses.
+        body["provider_response"] = None
 
         if gen_result.status == StructuredOutputStatusEnum.TIMEOUT:
             return JSONResponse(

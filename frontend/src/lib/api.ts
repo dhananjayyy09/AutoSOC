@@ -8120,8 +8120,7 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
   }
   const queryLength = parseStrictNonNegativeIntField(raw.query_length ?? 0);
   const topK = parseStrictNonNegativeIntField(raw.top_k_requested ?? 0);
-  const resultCount = parseStrictNonNegativeIntField(raw.result_count ?? 0);
-  if (queryLength === null || topK === null || resultCount === null) {
+  if (queryLength === null || topK === null) {
     return null;
   }
   if (
@@ -8136,13 +8135,35 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
   if (raw.results !== undefined && !Array.isArray(raw.results)) {
     return null;
   }
-  if (Array.isArray(raw.results)) {
-    for (const item of raw.results.slice(0, 50)) {
+  if (raw.chunks !== undefined && !Array.isArray(raw.chunks)) {
+    return null;
+  }
+  const sourceItems = Array.isArray(raw.results)
+    ? raw.results
+    : Array.isArray(raw.chunks)
+      ? raw.chunks
+      : null;
+  if (sourceItems) {
+    for (const item of sourceItems.slice(0, 50)) {
       const normalized = normalizeRagRetrievedChunk(item);
       if (!normalized) return null;
       results.push(normalized);
     }
   }
+  const resultCount = parseStrictNonNegativeIntField(
+    raw.result_count !== undefined && raw.result_count !== null
+      ? raw.result_count
+      : results.length
+  );
+  if (resultCount === null) {
+    return null;
+  }
+  const truncatedVal =
+    typeof raw.truncated === "boolean"
+      ? raw.truncated
+      : typeof raw.context_truncated === "boolean" || typeof raw.retrieval_truncated === "boolean"
+        ? Boolean(raw.context_truncated || raw.retrieval_truncated)
+        : null;
 
   const rejectedCount =
     raw.rejected_count !== undefined && raw.rejected_count !== null
@@ -8191,7 +8212,7 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     error_message: sanitizeSafeDisplayText(raw.error_message, 256),
     diagnostic_code: sanitizeSafeIdentifierField(raw.diagnostic_code ?? raw.error_code, 64) ?? null,
     diagnostic_message: sanitizeSafeDisplayText(raw.diagnostic_message, 256),
-    truncated: typeof raw.truncated === "boolean" ? raw.truncated : null,
+    truncated: truncatedVal,
     ...(rejectedCount !== null ? { rejected_count: rejectedCount } : {}),
     ...(requestedDomains && requestedDomains.length > 0
       ? { requested_domains: requestedDomains }
@@ -9719,6 +9740,30 @@ export function normalizeLlmProviderStatusSnapshot(
       ? sanitizeOperationalText(raw.message, 256)
       : null;
 
+  let contextTelemetry: Record<string, unknown> | null = null;
+  if (raw.context_telemetry !== undefined && raw.context_telemetry !== null) {
+    if (!isPlainJsonObject(raw.context_telemetry)) {
+      throw new Error("Malformed response from LLM provider status endpoint");
+    }
+    if (raw.context_telemetry.context_consumption_verified === true) {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: fabricated context_consumption_verified"
+      );
+    }
+    contextTelemetry = raw.context_telemetry;
+  }
+
+  const runtimeContextTokens =
+    asOptionalStrictPositiveInt(raw.runtime_context_tokens, 2_097_152) ??
+    asOptionalStrictPositiveInt(
+      contextTelemetry?.configured_num_ctx_tokens ??
+        contextTelemetry?.effective_context_window_tokens,
+      2_097_152
+    );
+  const declaredContextTokens =
+    asOptionalStrictPositiveInt(raw.declared_context_tokens, 2_097_152) ??
+    asOptionalStrictPositiveInt(contextTelemetry?.declared_model_context_tokens, 2_097_152);
+
   return {
     enabled,
     configured,
@@ -9733,11 +9778,8 @@ export function normalizeLlmProviderStatusSnapshot(
     model_available: typeof raw.model_available === "boolean" ? raw.model_available : null,
     model_supports_completion: modelSupportsCompletion,
     inference_verified: inferenceVerified,
-    runtime_context_tokens: asOptionalStrictPositiveInt(raw.runtime_context_tokens, 2_097_152),
-    declared_context_tokens: asOptionalStrictPositiveInt(
-      raw.declared_context_tokens,
-      2_097_152
-    ),
+    runtime_context_tokens: runtimeContextTokens,
+    declared_context_tokens: declaredContextTokens,
     model_metadata: modelMetadata,
     timeout_seconds: asOptionalStrictFiniteNumber(raw.timeout_seconds, 0.001, 300),
     max_tokens: asOptionalStrictPositiveInt(raw.max_tokens, MAX_LLM_TOKENS),
@@ -10256,18 +10298,20 @@ export function normalizeLlmStructuredGenerationResult(
     }
   }
 
-  const candidateRawObj = isPlainJsonObject(raw.parsed_output)
-    ? raw.parsed_output
-    : providerResp && typeof providerResp.content === "string"
-      ? (() => {
-          try {
-            const parsed = JSON.parse(providerResp.content);
-            return isPlainJsonObject(parsed) ? parsed : null;
-          } catch {
-            return null;
-          }
-        })()
-      : null;
+  const candidateRawObj = isPlainJsonObject(raw.validated_output)
+    ? raw.validated_output
+    : isPlainJsonObject(raw.parsed_output)
+      ? raw.parsed_output
+      : providerResp && typeof providerResp.content === "string"
+        ? (() => {
+            try {
+              const parsed = JSON.parse(providerResp.content);
+              return isPlainJsonObject(parsed) ? parsed : null;
+            } catch {
+              return null;
+            }
+          })()
+        : null;
 
   const validatedCandidate = candidateRawObj
     ? normalizeLlmSecurityAnalysisOutput(candidateRawObj)
@@ -10501,7 +10545,8 @@ export const queryLlmContextProvisional = async (
   if (!validation.valid) {
     throw new Error(validation.errors.join("; "));
   }
-  const payload = validation.sanitized;
+  const payload: RagQueryRequestPayload = { ...validation.sanitized };
+  delete payload.timeout_seconds;
 
   try {
     const res = await ApiClient.post<Record<string, unknown>>(endpoint, payload, {
