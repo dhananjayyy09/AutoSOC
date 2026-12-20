@@ -23,10 +23,10 @@
 
 | Day | Title & Execution Scope | Classification | Target Branch & Commit Discipline | Status |
 |---|---|---|---|---|
-| **Day 92** | Context-Budget Investigation, Measurement & Design (`RISK-P4-03`) | `CARRY-FORWARD` + `PROPOSED` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 92 backend work` | `IN_PROGRESS` |
-| **Day 93** | Bounded Rendered RAG Context Enforcement | `PROPOSED` + `ORIGINAL` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 93 backend work` | `PENDING` |
-| **Day 94** | Runtime Telemetry Honesty, Provider Resilience & Citation Alias Experiment (`RISK-P4-01`) | `PROPOSED` + `CARRY-FORWARD` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 94 backend work` | `PENDING` |
-| **Day 95** | Full Phase 1–4 Backend Regression, Infra/Ollama Audit & Days 92–95 Closeout | `ORIGINAL` + `CARRY-FORWARD` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 95 backend work` | `PENDING` |
+| **Day 92** | Context-Budget Investigation, Measurement & Design (`RISK-P4-03`) | `CARRY-FORWARD` + `PROPOSED` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 92 backend work` (`a9f952a`) | `COMPLETED` |
+| **Day 93** | Bounded Rendered RAG Context Enforcement | `PROPOSED` + `ORIGINAL` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 93 backend work` (`a176db7`) | `COMPLETED` |
+| **Day 94** | Runtime Telemetry Honesty, Provider Resilience & Citation Alias Experiment (`RISK-P4-01`) | `PROPOSED` + `CARRY-FORWARD` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 94 backend work` (`e5fed30`) | `COMPLETED` |
+| **Day 95** | Full Phase 1–4 Backend Regression, Infra/Ollama Audit & Days 92–95 Closeout | `ORIGINAL` + `CARRY-FORWARD` | `feature/dj/day92-95` — Daily commit `feat: implement AutoSOC Day 95 backend work` | `COMPLETED` |
 | **Day 96** | Cross-Layer Central Reconciliation & API Consumer Alignment | `PROPOSED` *(Advisory Only)* | Separate authorized window — **DO NOT IMPLEMENT** | `ADVISORY_ONLY` |
 | **Day 97** | Experimental Citation Alias Security Audit & PO Gate Preparation (`GATE-P4-01`) | `PROPOSED` + `CARRY-FORWARD` *(Advisory Only)* | Separate authorized window — **DO NOT IMPLEMENT** | `ADVISORY_ONLY` |
 | **Day 98** | Week 14 Closeout & Phase 4 Readiness Review | `ORIGINAL` *(Advisory Only)* | Separate authorized window — **DO NOT IMPLEMENT** | `ADVISORY_ONLY` |
@@ -223,7 +223,7 @@
 
 | Day | Status | Primary Deliverables | Commit Hash | Push Status | Notes / Carry-Forward |
 |---|---|---|---|---|---|
-| **Day 92** | `IN_PROGRESS` | `DJ_Week14_Daily_Implementation_Plan.md`, `Day92_RAG_Context_Budget_Analysis.md`, `test_day92_context_budget_investigation.py` | *Pending* | *Pending* | Preflight + measurement before code changes |
-| **Day 93** | `PENDING` | `rag_boundary.py`, `test_day93_bounded_rag_context.py` | *Pending* | *Pending* | Bounded rendered context & overhead/output reserve |
-| **Day 94** | `PENDING` | `schemas.py`, `service.py`, `ollama_adapter.py`, `llm.py`, `citation_alias.py`, `test_day94_runtime_telemetry_and_alias_experiment.py` | *Pending* | *Pending* | Telemetry honesty + resilience + `[E1]`/`[E2]` experiment |
-| **Day 95** | `PENDING` | `Day92-95_DJ_Implementation_Report.md`, full `tests/` run | *Pending* | *Pending* | Regression, Ollama/Qdrant check, closeout |
+| **Day 92** | `COMPLETED` | `DJ_Week14_Daily_Implementation_Plan.md`, `Day92_RAG_Context_Budget_Analysis.md`, `test_day92_context_budget_investigation.py` | `a9f952a` | `Pushed` (`origin/feature/dj/day92-95`) | `3/3` baseline + live `llama3.2:1b` probe (`3.997` chars/tok) before code changes |
+| **Day 93** | `COMPLETED` | `rag_boundary.py`, `__init__.py`, `test_day93_bounded_rag_context.py`, updated `test_day92_*` | `a176db7` | `Pushed` (`origin/feature/dj/day92-95`) | Enforced rendered block cap, prompt/output reserve, Duck-Type `_resolve_budget`; `33/33` focused PASS |
+| **Day 94** | `COMPLETED` | `schemas.py`, `ollama_adapter.py`, `structured_output.py`, `service.py`, `llm.py`, `citation_alias.py`, `test_day94_runtime_telemetry_and_alias_experiment.py` | `e5fed30` | `Pushed` (`origin/feature/dj/day92-95`) | Telemetry measurement-source hardening, `context_truncated` propagation, opt-in alias experiment; `26/26` PASS |
+| **Day 95** | `COMPLETED` | `DJ_Week14_Daily_Implementation_Plan.md`, `Day92-95_DJ_Implementation_Report.md`, full `tests/` regression | *(Staged Day 95 commit)* | *(Final Day 95 push pending commit)* | `12/12` Days 92–94 PASS; `1,484` PASS / `1` transient cold-swap timeout (`5/5` standalone PASS) / `4` `llama3.2:latest` BLOCKED skips |
