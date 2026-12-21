@@ -14,7 +14,12 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { HealthCheck } from "@/components/health-check"
-import { AuthProvider, sanitizeSafeAuthRedirectPath, useAuth } from "@/features/auth"
+import {
+  AuthProvider,
+  buildSafeLoginRedirectHref,
+  sanitizeSafeAuthRedirectPath,
+  useAuth,
+} from "@/features/auth"
 import { classifyApiFailure } from "@/hooks/error-classification"
 import { ApiError, hasUnsafeControlChars } from "@/lib/api"
 
@@ -251,6 +256,12 @@ function LoginFormContent() {
                       className="h-6 px-2 text-xs text-emerald-100 hover:bg-emerald-500/20"
                       onClick={() => {
                         setSignedInMessage(null)
+                        const rawNext = searchParams?.get("next")
+                        if (rawNext) {
+                          router.replace(
+                            buildSafeLoginRedirectHref(rawNext, { explicitLogout: true })
+                          )
+                        }
                         void logout()
                       }}
                     >

@@ -303,33 +303,34 @@ export function RagContextPanel({
 
   return (
     <Card
-      className="w-full border-amber-500/30"
+      className="min-w-0 w-full border-amber-500/30"
       aria-label="Read-only RAG retrieval context"
     >
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 basis-56 flex-1 space-y-1">
             <CardTitle className="flex items-center gap-2 text-base">
-              <BookOpen className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span>Retrieved Knowledge Context (Read-Only)</span>
+              <BookOpen className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <span className="break-words">Retrieved Knowledge Context (Read-Only)</span>
             </CardTitle>
-            <CardDescription className="text-xs">
-              Fetches grounded excerpts via <code className="font-mono text-[11px]">{endpoint}</code>. Visually separated from AI output and treated strictly as untrusted data.
+            <CardDescription className="text-xs break-words">
+              Fetches grounded excerpts via{" "}
+              <code className="font-mono text-[11px] break-all">{endpoint}</code>. Visually separated from AI output and treated strictly as untrusted data.
             </CardDescription>
           </div>
           <Badge
             variant="outline"
-            className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+            className="max-w-full shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
           >
             Untrusted Evidence Zone
           </Badge>
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-4">
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3" noValidate>
+      <CardContent className="min-w-0 space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="min-w-0 space-y-3" noValidate>
           <div className="grid gap-3 sm:grid-cols-4">
-            <div className="space-y-1 sm:col-span-3">
+            <div className="min-w-0 space-y-1 sm:col-span-3">
               <label htmlFor="rag-ctx-query" className="block text-xs font-medium">
                 Retrieval Query
               </label>
@@ -345,7 +346,7 @@ export function RagContextPanel({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="rag-ctx-topk" className="block text-xs font-medium">
                 Top K (1–{MAX_RAG_TOP_K_CEILING})
               </label>
@@ -362,7 +363,7 @@ export function RagContextPanel({
             </div>
           </div>
 
-          <fieldset className="space-y-1.5">
+          <fieldset className="min-w-0 space-y-1.5">
             <legend className="text-xs font-medium text-muted-foreground">
               Knowledge Domains (optional multi-domain scope)
             </legend>
@@ -607,29 +608,38 @@ export function RagContextPanel({
                 <div
                   role="region"
                   aria-label="RAG context budget metadata"
-                  className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5 text-[11px]"
+                  className="min-w-0 space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5 text-[11px]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-foreground">
                       Context Budget Accounting (Application Metadata)
                     </span>
                     <div className="flex max-w-full flex-wrap items-center gap-1.5">
-                      <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                      <Badge
+                        variant="outline"
+                        className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                      >
                         tokenizer: {scoped.bundle.context_budget.tokenizer_count_source}
                       </Badge>
                       {scoped.bundle.context_budget.context_window_source && (
-                        <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                        <Badge
+                          variant="outline"
+                          className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                        >
                           window: {scoped.bundle.context_budget.context_window_source}
                         </Badge>
                       )}
                       {scoped.bundle.context_budget.context_budget_status && (
-                        <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                        <Badge
+                          variant="outline"
+                          className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                        >
                           budget: {scoped.bundle.context_budget.context_budget_status}
                         </Badge>
                       )}
                       <Badge
                         variant="outline"
-                        className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                        className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
                       >
                         Consumption: Not Verified
                       </Badge>
@@ -640,7 +650,7 @@ export function RagContextPanel({
                       <dt className="text-[10px] text-muted-foreground">
                         Retained / Eligible Chunks
                       </dt>
-                      <dd className="font-mono text-foreground break-words">
+                      <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                         {scoped.bundle.context_budget.retained_chunk_count} /{" "}
                         {scoped.bundle.context_budget.eligible_chunk_count}
                         {scoped.bundle.context_budget.truncated_chunk_count > 0 &&
@@ -653,7 +663,7 @@ export function RagContextPanel({
                       <dt className="text-[10px] text-muted-foreground">
                         Estimated Context Tokens (Heuristic)
                       </dt>
-                      <dd className="font-mono text-amber-300">
+                      <dd className="font-mono text-amber-300 break-words [overflow-wrap:anywhere]">
                         {scoped.bundle.context_budget.estimated_rag_tokens !== null
                           ? `~${scoped.bundle.context_budget.estimated_rag_tokens} tokens (Estimate)`
                           : "Not estimated"}
@@ -663,7 +673,7 @@ export function RagContextPanel({
                       <dt className="text-[10px] text-muted-foreground">
                         Actual Tokenizer Count
                       </dt>
-                      <dd className="font-mono text-foreground">
+                      <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                         {scoped.bundle.context_budget.actual_tokenizer_count !== null
                           ? `${scoped.bundle.context_budget.actual_tokenizer_count} tokens`
                           : "Not measured"}
@@ -673,7 +683,7 @@ export function RagContextPanel({
                       <dt className="text-[10px] text-muted-foreground">
                         Rendered Context / Window Budget
                       </dt>
-                      <dd className="font-mono text-foreground break-words">
+                      <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                         {scoped.bundle.context_budget.rendered_context_chars !== null
                           ? `${scoped.bundle.context_budget.rendered_context_chars} chars`
                           : "—"}
@@ -718,14 +728,14 @@ export function RagContextPanel({
                           <p className="font-semibold text-foreground break-words">
                             {chunk.title}
                           </p>
-                          <div className="flex flex-wrap gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
-                            {chunk.source_id && <span>source: {chunk.source_id}</span>}
-                            <span>doc: {chunk.document_id}</span>
-                            <span>chunk: {chunk.chunk_id}</span>
-                            <span>domain: {chunk.domain}</span>
+                          <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                            {chunk.source_id && <span className="break-all">source: {chunk.source_id}</span>}
+                            <span className="break-all">doc: {chunk.document_id}</span>
+                            <span className="break-all">chunk: {chunk.chunk_id}</span>
+                            <span className="break-all">domain: {chunk.domain}</span>
                             {chunk.score !== null && <span>score: {chunk.score.toFixed(3)}</span>}
-                            {chunk.tenant_id && <span>tenant: {chunk.tenant_id}</span>}
-                            {chunk.collected_at && <span>collected: {chunk.collected_at}</span>}
+                            {chunk.tenant_id && <span className="break-all">tenant: {chunk.tenant_id}</span>}
+                            {chunk.collected_at && <span className="break-all">collected: {chunk.collected_at}</span>}
                           </div>
                         </div>
                         <Button
@@ -813,14 +823,22 @@ export function RagContextPanel({
                       )}
 
                       {(chunk.mitre_techniques.length > 0 || chunk.ioc_refs.length > 0) && (
-                        <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-muted-foreground">
+                        <div className="flex max-w-full flex-wrap gap-1.5 font-mono text-[10px] text-muted-foreground">
                           {chunk.mitre_techniques.map((tech) => (
-                            <Badge key={`${chunk.chunk_id}-${tech}`} variant="secondary" className="text-[10px]">
+                            <Badge
+                              key={`${chunk.chunk_id}-${tech}`}
+                              variant="secondary"
+                              className="max-w-full whitespace-normal break-all text-left text-[10px]"
+                            >
                               {tech}
                             </Badge>
                           ))}
                           {chunk.ioc_refs.map((ioc) => (
-                            <Badge key={`${chunk.chunk_id}-${ioc}`} variant="outline" className="text-[10px]">
+                            <Badge
+                              key={`${chunk.chunk_id}-${ioc}`}
+                              variant="outline"
+                              className="max-w-full whitespace-normal break-all text-left text-[10px]"
+                            >
                               ioc: {ioc}
                             </Badge>
                           ))}

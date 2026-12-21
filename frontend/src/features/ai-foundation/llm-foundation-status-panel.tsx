@@ -316,17 +316,17 @@ export function LlmFoundationStatusPanel({
   )
 
   return (
-    <Card className="w-full" aria-label="AI foundation provider status">
+    <Card className="min-w-0 w-full" aria-label="AI foundation provider status">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 basis-56 flex-1 space-y-1">
             <CardTitle className="flex items-center gap-2 text-base">
-              <Cpu className="h-4 w-4 text-primary" aria-hidden="true" />
-              <span>AI Foundation Provider Status</span>
+              <Cpu className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <span className="break-words">AI Foundation Provider Status</span>
             </CardTitle>
-            <CardDescription className="text-xs">
+            <CardDescription className="text-xs break-words">
               Backend-confirmed local LLM readiness from{" "}
-              <code className="font-mono text-[11px]">{endpoint}</code>. Bounded manual check only; no automatic background polling or agent execution runs here.
+              <code className="font-mono text-[11px] break-all">{endpoint}</code>. Bounded manual check only; no automatic background polling or agent execution runs here.
             </CardDescription>
           </div>
           <Button
@@ -405,16 +405,16 @@ export function LlmFoundationStatusPanel({
           <div
             role="status"
             aria-label="LLM status endpoint unmounted"
-            className="flex items-start gap-2.5 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"
+            className="flex min-w-0 items-start gap-2.5 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"
           >
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-            <div className="space-y-0.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
               <p className="font-medium text-foreground">
                 LLM status endpoint not exposed by backend (HTTP {result.httpStatus})
               </p>
-              <p>
+              <p className="break-words">
                 Provider availability will display once the backend exposes{" "}
-                <code className="font-mono">{endpoint}</code>.
+                <code className="font-mono break-all">{endpoint}</code>.
               </p>
             </div>
           </div>
@@ -627,17 +627,20 @@ export function LlmFoundationStatusPanel({
               <div
                 role="region"
                 aria-label="Context window telemetry"
-                className="space-y-2 rounded border border-border/60 bg-background/40 px-2.5 py-2 text-[11px]"
+                className="min-w-0 space-y-2 rounded border border-border/60 bg-background/40 px-2.5 py-2 text-[11px]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-foreground">Context Window Telemetry</span>
                   <div className="flex max-w-full flex-wrap items-center gap-1.5">
-                    <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                    <Badge
+                      variant="outline"
+                      className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                    >
                       source: {snapshot.context_telemetry.context_window_source}
                     </Badge>
                     <Badge
                       variant="outline"
-                      className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                      className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
                     >
                       Consumption: Not Verified
                     </Badge>
@@ -646,7 +649,7 @@ export function LlmFoundationStatusPanel({
                 <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Configured Context</dt>
-                    <dd className="font-mono text-foreground">
+                    <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.configured_num_ctx_tokens !== null
                         ? `${snapshot.context_telemetry.configured_num_ctx_tokens} tokens`
                         : "Not configured"}
@@ -654,7 +657,7 @@ export function LlmFoundationStatusPanel({
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Declared Model Context</dt>
-                    <dd className="font-mono text-foreground">
+                    <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.declared_model_context_tokens !== null
                         ? `${snapshot.context_telemetry.declared_model_context_tokens} tokens`
                         : "Not reported"}
@@ -662,7 +665,7 @@ export function LlmFoundationStatusPanel({
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Requested Context Budget</dt>
-                    <dd className="font-mono text-foreground">
+                    <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.requested_context_tokens !== null
                         ? `${snapshot.context_telemetry.requested_context_tokens} tokens`
                         : "Not requested"}
@@ -670,7 +673,7 @@ export function LlmFoundationStatusPanel({
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Effective Allowed Context</dt>
-                    <dd className="font-mono text-foreground">
+                    <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.effective_context_window_tokens !== null
                         ? `${snapshot.context_telemetry.effective_context_window_tokens} tokens`
                         : "Unavailable"}
@@ -678,7 +681,7 @@ export function LlmFoundationStatusPanel({
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Estimated Tokens (Heuristic)</dt>
-                    <dd className="font-mono text-amber-300">
+                    <dd className="font-mono text-amber-300 break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.estimated_consumption_tokens !== null
                         ? `~${snapshot.context_telemetry.estimated_consumption_tokens} tokens (Estimate)`
                         : "Not estimated"}
@@ -686,7 +689,7 @@ export function LlmFoundationStatusPanel({
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Measured Consumption</dt>
-                    <dd className="font-mono text-foreground">
+                    <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.measured_consumption_tokens !== null
                         ? `${snapshot.context_telemetry.measured_consumption_tokens} tokens (${snapshot.context_telemetry.consumption_measurement_source})`
                         : "Unmeasured"}
@@ -694,7 +697,7 @@ export function LlmFoundationStatusPanel({
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Output / RAG Defaults</dt>
-                    <dd className="font-mono text-foreground break-words">
+                    <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.max_output_tokens !== null
                         ? `${snapshot.context_telemetry.max_output_tokens} out`
                         : "—"}
@@ -706,7 +709,7 @@ export function LlmFoundationStatusPanel({
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
                     <dt className="text-[10px] text-muted-foreground">Consumption Verification</dt>
-                    <dd className="font-mono text-amber-300">Not Verified</dd>
+                    <dd className="font-mono text-amber-300 break-words">Not Verified</dd>
                   </div>
                 </dl>
                 <p className="text-[10px] text-muted-foreground">
@@ -756,15 +759,15 @@ export function LlmFoundationStatusPanel({
             {snapshot.error && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+                className="flex min-w-0 items-start gap-2 rounded border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
               >
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <div className="space-y-0.5">
-                  <p className="font-mono text-[11px] font-semibold">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-mono text-[11px] font-semibold break-all">
                     {snapshot.error.category}
                     {snapshot.error.retryable ? " (retryable)" : ""}
                   </p>
-                  <p className="break-words">{snapshot.error.message}</p>
+                  <p className="break-words [overflow-wrap:anywhere]">{snapshot.error.message}</p>
                 </div>
               </div>
             )}

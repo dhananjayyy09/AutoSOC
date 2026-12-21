@@ -9722,6 +9722,8 @@ export const queryKnowledgeRetrieveProvisional = async (
 
 /** @provisional Pending DJ mounting POST /api/v1/llm/generate-structured HTTP route. */
 export const LLM_STRUCTURED_GENERATE_ENDPOINT = "/api/v1/llm/generate-structured";
+/** Client timeout aligned with backend LLM_TIMEOUT_SECONDS (60s) plus cold-swap margin. */
+export const DEFAULT_LLM_STRUCTURED_TIMEOUT_MS = 65_000;
 /** @provisional Pending DJ mounting POST /api/v1/llm/context HTTP route. */
 export const LLM_RAG_CONTEXT_ENDPOINT = "/api/v1/llm/context";
 
@@ -10921,7 +10923,7 @@ export const submitLlmStructuredGenerationProvisional = async (
         body: JSON.stringify(validated.payload),
         signal: options.signal,
       },
-      options.timeoutMs
+      options.timeoutMs ?? DEFAULT_LLM_STRUCTURED_TIMEOUT_MS
     );
     return normalizeLlmStructuredGenerationResult(res, 200);
   } catch (error) {
