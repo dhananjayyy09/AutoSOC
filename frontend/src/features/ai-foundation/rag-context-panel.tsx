@@ -41,6 +41,8 @@ interface RagContextPanelProps {
   endpoint?: string
   fetcher?: (payload: RagQueryRequestPayload) => Promise<RagRetrievalResponse>
   onAttachEvidenceRefs?: (refs: string[]) => void
+  initialQuery?: string
+  initialDomain?: KnowledgeDomain | null
 }
 
 const DOMAIN_LABELS: Record<KnowledgeDomain, string> = {
@@ -78,14 +80,18 @@ export function RagContextPanel({
   endpoint = KNOWLEDGE_RETRIEVE_ENDPOINT,
   fetcher,
   onAttachEvidenceRefs,
+  initialQuery = "",
+  initialDomain = null,
 }: RagContextPanelProps) {
   const { user, status: authStatus } = useAuth()
   const scopeKey = `${authStatus}:${user?.user_id ?? "anon"}:${user?.tenant_id ?? "none"}`
 
   const [prevScopeKey, setPrevScopeKey] = React.useState(scopeKey)
-  const [queryInput, setQueryInput] = React.useState("")
+  const [queryInput, setQueryInput] = React.useState(() => initialQuery.slice(0, 200))
   const [topKInput, setTopKInput] = React.useState("5")
-  const [selectedDomains, setSelectedDomains] = React.useState<KnowledgeDomain[]>([])
+  const [selectedDomains, setSelectedDomains] = React.useState<KnowledgeDomain[]>(() =>
+    initialDomain ? [initialDomain] : []
+  )
   const [excludeIneligible, setExcludeIneligible] = React.useState(true)
   const [copiedRef, setCopiedRef] = React.useState<string | null>(null)
   const [state, setState] = React.useState<ScopedRagState>(() => emptyRagState(scopeKey))
@@ -553,6 +559,139 @@ export function RagContextPanel({
                 </div>
               </div>
             )}
+
+            {(scoped.bundle.status === "success" || scoped.bundle.status === "empty") &&
+              (scoped.bundle.context_truncated || scoped.bundle.retrieval_truncated) && (
+                <div
+                  role="alert"
+                  aria-label="Context truncation warning"
+                  className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+                >
+                  <ShieldAlert
+                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-semibold">
+                      Context Truncated — Partial Evidence Only
+                    </p>
+                    <p className="break-words text-[11px]">
+                      Not all retrieved evidence fit within the active{" "}
+                      {scoped.bundle.context_truncated && scoped.bundle.retrieval_truncated
+                        ? "retrieval and context-window budgets"
+                        : scoped.bundle.context_truncated
+                          ? "model context budget"
+                          : "retrieval result limit"}
+                      . Do not assume omitted records were reviewed by the model.
+                      {scoped.bundle.context_budget && (
+                        <>
+                          {" "}
+                          Retained {scoped.bundle.context_budget.retained_chunk_count} of{" "}
+                          {scoped.bundle.context_budget.eligible_chunk_count} eligible chunk(s)
+                          {scoped.bundle.context_budget.truncated_chunk_count > 0
+                            ? ` (${scoped.bundle.context_budget.truncated_chunk_count} truncated)`
+                            : ""}
+                          {scoped.bundle.context_budget.dropped_chunk_count > 0
+                            ? ` (${scoped.bundle.context_budget.dropped_chunk_count} dropped)`
+                            : ""}
+                          .
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+            {(scoped.bundle.status === "success" || scoped.bundle.status === "empty") &&
+              scoped.bundle.context_budget && (
+                <div
+                  role="region"
+                  aria-label="RAG context budget metadata"
+                  className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      Context Budget Accounting (Application Metadata)
+                    </span>
+                    <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                        tokenizer: {scoped.bundle.context_budget.tokenizer_count_source}
+                      </Badge>
+                      {scoped.bundle.context_budget.context_window_source && (
+                        <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                          window: {scoped.bundle.context_budget.context_window_source}
+                        </Badge>
+                      )}
+                      {scoped.bundle.context_budget.context_budget_status && (
+                        <Badge variant="outline" className="max-w-full font-mono text-[10px]">
+                          budget: {scoped.bundle.context_budget.context_budget_status}
+                        </Badge>
+                      )}
+                      <Badge
+                        variant="outline"
+                        className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                      >
+                        Consumption: Not Verified
+                      </Badge>
+                    </div>
+                  </div>
+                  <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                      <dt className="text-[10px] text-muted-foreground">
+                        Retained / Eligible Chunks
+                      </dt>
+                      <dd className="font-mono text-foreground break-words">
+                        {scoped.bundle.context_budget.retained_chunk_count} /{" "}
+                        {scoped.bundle.context_budget.eligible_chunk_count}
+                        {scoped.bundle.context_budget.truncated_chunk_count > 0 &&
+                          ` · truncated: ${scoped.bundle.context_budget.truncated_chunk_count}`}
+                        {scoped.bundle.context_budget.dropped_chunk_count > 0 &&
+                          ` · dropped: ${scoped.bundle.context_budget.dropped_chunk_count}`}
+                      </dd>
+                    </div>
+                    <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                      <dt className="text-[10px] text-muted-foreground">
+                        Estimated Context Tokens (Heuristic)
+                      </dt>
+                      <dd className="font-mono text-amber-300">
+                        {scoped.bundle.context_budget.estimated_rag_tokens !== null
+                          ? `~${scoped.bundle.context_budget.estimated_rag_tokens} tokens (Estimate)`
+                          : "Not estimated"}
+                      </dd>
+                    </div>
+                    <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                      <dt className="text-[10px] text-muted-foreground">
+                        Actual Tokenizer Count
+                      </dt>
+                      <dd className="font-mono text-foreground">
+                        {scoped.bundle.context_budget.actual_tokenizer_count !== null
+                          ? `${scoped.bundle.context_budget.actual_tokenizer_count} tokens`
+                          : "Not measured"}
+                      </dd>
+                    </div>
+                    <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                      <dt className="text-[10px] text-muted-foreground">
+                        Rendered Context / Window Budget
+                      </dt>
+                      <dd className="font-mono text-foreground break-words">
+                        {scoped.bundle.context_budget.rendered_context_chars !== null
+                          ? `${scoped.bundle.context_budget.rendered_context_chars} chars`
+                          : "—"}
+                        {scoped.bundle.context_budget.rendered_context_bytes !== null
+                          ? ` (${scoped.bundle.context_budget.rendered_context_bytes} B)`
+                          : ""}
+                        {scoped.bundle.context_budget.wrapper_expansion_ratio !== null &&
+                        scoped.bundle.context_budget.wrapper_expansion_ratio > 0
+                          ? ` · ${scoped.bundle.context_budget.wrapper_expansion_ratio.toFixed(2)}x`
+                          : ""}
+                        {scoped.bundle.context_budget.configured_context_window_tokens !== null
+                          ? ` · ctx ${scoped.bundle.context_budget.configured_context_window_tokens} tok`
+                          : ""}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )}
 
             {scoped.bundle.status === "empty" ||
             (scoped.bundle.status === "success" && scoped.bundle.chunks.length === 0) ? (

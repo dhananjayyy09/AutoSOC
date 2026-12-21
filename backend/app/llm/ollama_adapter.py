@@ -1126,14 +1126,39 @@ class OllamaLLMProvider:
             else target_model
         )
 
+        input_char_count = sum(len(m.content) for m in request.messages)
+        input_byte_count = sum(len(m.content.encode("utf-8", errors="replace")) for m in request.messages)
+        est_prompt_tokens = max(1, (max(input_char_count, input_byte_count) * 10 + 34) // 35)
+        declared_ctx = cached_meta.context_length if cached_meta is not None else None
+        req_ctx = request.requested_context_tokens
+        ctx_bounds = [v for v in (self._num_ctx, declared_ctx, req_ctx) if v is not None]
+        effective_ctx = min(ctx_bounds) if ctx_bounds else None
+
         meta: Dict[str, Any] = {
-            "input_char_count": sum(len(m.content) for m in request.messages),
+            "input_char_count": input_char_count,
+            "input_byte_count": input_byte_count,
             "output_char_count": len(content),
             "requested_max_output_tokens": effective_max_tokens,
             "truncated_by_finish_reason": finish_reason == "length",
+            "estimated_prompt_tokens": est_prompt_tokens,
+            "actual_prompt_tokens": usage.prompt_tokens if usage is not None else None,
+            "actual_completion_tokens": usage.completion_tokens if usage is not None else None,
+            "actual_total_tokens": usage.total_tokens if usage is not None else None,
+            "consumption_measurement_source": (
+                "provider_reported_usage"
+                if usage is not None and usage.prompt_tokens is not None
+                else "estimated_char_heuristic"
+            ),
+            "context_consumption_verified": False,
         }
         if self._num_ctx is not None:
             meta["configured_num_ctx_tokens"] = self._num_ctx
+        if declared_ctx is not None:
+            meta["declared_model_context_tokens"] = declared_ctx
+        if req_ctx is not None:
+            meta["requested_context_tokens"] = req_ctx
+        if effective_ctx is not None:
+            meta["effective_context_window_tokens"] = effective_ctx
         for src_k, dst_k in (
             ("total_duration", "total_duration_ms"),
             ("load_duration", "load_duration_ms"),
@@ -1521,6 +1546,29 @@ class DeterministicFixtureLLMProvider:
                     retryable=False,
                 ),
             )
+        in_chars = sum(len(m.content) for m in request.messages)
+        in_bytes = sum(len(m.content.encode("utf-8", errors="replace")) for m in request.messages)
+        est_prompt = max(1, (max(in_chars, in_bytes) * 10 + 34) // 35)
+        ctx_bounds = [v for v in (4096, request.requested_context_tokens) if v is not None]
+        fix_meta: Dict[str, Any] = {
+            "configured_num_ctx_tokens": 4096,
+            "declared_model_context_tokens": 4096,
+            "effective_context_window_tokens": min(ctx_bounds),
+            "requested_max_output_tokens": int(request.max_tokens or self._max_tokens),
+            "input_char_count": in_chars,
+            "input_byte_count": in_bytes,
+            "output_char_count": len(self._fixed_response),
+            "estimated_prompt_tokens": est_prompt,
+            "actual_prompt_tokens": 12,
+            "actual_completion_tokens": 8,
+            "actual_total_tokens": 20,
+            "consumption_measurement_source": "provider_reported_usage",
+            "context_consumption_verified": False,
+            "truncated_by_finish_reason": False,
+        }
+        if request.requested_context_tokens is not None:
+            fix_meta["requested_context_tokens"] = request.requested_context_tokens
+
         return LLMGenerationResponse(
             provider=self.provider_id,
             model=request.model or self._model,
@@ -1531,12 +1579,6 @@ class DeterministicFixtureLLMProvider:
             latency_ms=1.0,
             response_bytes=len(encoded),
             structured_output_requested=structured_requested,
-            metadata={
-                "configured_num_ctx_tokens": 4096,
-                "requested_max_output_tokens": int(request.max_tokens or self._max_tokens),
-                "input_char_count": sum(len(m.content) for m in request.messages),
-                "output_char_count": len(self._fixed_response),
-                "truncated_by_finish_reason": False,
-            },
+            metadata=fix_meta,
             error=None,
         )

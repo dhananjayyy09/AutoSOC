@@ -56,7 +56,11 @@ from app.llm import (
     scrub_llm_error_message,
 )
 from app.llm.boundary import _STATIC_TRUSTED_SYSTEM_INSTRUCTIONS
-from app.llm.security_evaluation import _neutralize_all_boundary_delimiters
+from app.llm.security_evaluation import (
+    PromptInputChannelEnum,
+    _neutralize_all_boundary_delimiters,
+    assess_prompt_security,
+)
 
 logger = logging.getLogger("autosoc")
 
@@ -111,7 +115,89 @@ def get_llm_service() -> LLMRuntimeService:
 
 def get_llm_rag_boundary() -> LLMRagContextBoundary:
     """FastAPI dependency provider for the RAG-to-LLM context isolation boundary."""
-    return LLMRagContextBoundary()
+    return LLMRagContextBoundary(
+        default_chars_per_token_estimate=float(
+            getattr(settings, "LLM_CONTEXT_CHARS_PER_TOKEN_ESTIMATE", 3.5)
+        ),
+        default_context_window_tokens=getattr(settings, "LLM_OLLAMA_NUM_CTX", None),
+        default_reserved_output_tokens=getattr(settings, "LLM_MAX_TOKENS", None),
+    )
+
+
+def should_mount_provisional_llm_routes(settings_obj: Any = settings) -> bool:
+    """
+    Fail-closed gate controlling staging-only mounting of provisional LLM routes
+    (`POST /api/v1/llm/context`, `POST /api/v1/llm/generate-structured`).
+    Returns False under default config (`LLM_PROVISIONAL_ROUTES_ENABLED=False`),
+    in production (`APP_ENV == 'production'`), and when both LLM and RAG flags are off.
+    """
+    if not bool(getattr(settings_obj, "LLM_PROVISIONAL_ROUTES_ENABLED", False)):
+        return False
+    if str(getattr(settings_obj, "APP_ENV", "production")).strip().lower() == "production":
+        return False
+    return bool(getattr(settings_obj, "LLM_ENABLED", False)) or bool(
+        getattr(settings_obj, "KNOWLEDGE_RAG_ENABLED", False)
+    )
+
+
+def _record_pre_inference_security_telemetry(
+    request: Request,
+    principal: AuthenticatedPrincipal,
+    raw_prompt: str,
+) -> Dict[str, Any]:
+    """
+    GAP-D92-02 remediation: non-blocking pre-inference heuristic security telemetry.
+    Never logs raw prompt content or secrets, and never bypasses mandatory deterministic
+    post-inference validation gates if telemetry assessment fails.
+    """
+    try:
+        assessment = assess_prompt_security(
+            raw_prompt,
+            channel=PromptInputChannelEnum.USER_QUERY,
+            markdown_mode=False,
+            max_length=32_768,
+        )
+        categories = sorted({c.value for c in assessment.attack_categories})
+        telemetry: Dict[str, Any] = {
+            "channel": assessment.channel.value,
+            "injection_detected": bool(assessment.injection_detected),
+            "attack_categories": categories,
+            "indicator_count": len(assessment.indicators),
+            "secret_redacted": bool(assessment.secret_redacted),
+            "control_or_bidi_stripped": bool(assessment.control_or_bidi_stripped),
+            "prompt_length": len(raw_prompt),
+            "heuristic_only": True,
+            "can_guarantee_safety": False,
+            "treat_as_untrusted_data": True,
+        }
+        cid = getattr(getattr(request, "state", None), "correlation_id", None)
+        if assessment.injection_detected or assessment.secret_redacted or assessment.control_or_bidi_stripped:
+            logger.info(
+                "Pre-inference prompt security telemetry flagged input [categories=%s, indicators=%d, secret_redacted=%s, ctrl_bidi=%s, heuristic_only=True]",
+                ",".join(categories) or "none",
+                telemetry["indicator_count"],
+                telemetry["secret_redacted"],
+                telemetry["control_or_bidi_stripped"],
+            )
+        safe_emit_audit_event(
+            emitter=emit_audit_event,
+            event_type="llm.prompt_security_assessment",
+            actor=getattr(principal, "username", None),
+            actor_role=principal.role.value if hasattr(getattr(principal, "role", None), "value") else None,
+            resource_type="endpoint",
+            resource_id=request.url.path,
+            action=request.method,
+            outcome="flagged" if assessment.injection_detected else "observed",
+            correlation_id=cid,
+            details=telemetry,
+        )
+        return telemetry
+    except Exception as exc:
+        logger.warning(
+            "Non-blocking pre-inference security telemetry failed cleanly [error_type=%s]",
+            type(exc).__name__,
+        )
+        return {"telemetry_error": type(exc).__name__, "heuristic_only": True, "can_guarantee_safety": False}
 
 
 class ProvisionalStructuredGenerateRequest(BaseModel):
@@ -130,14 +216,24 @@ class ProvisionalStructuredGenerateRequest(BaseModel):
     allowed_evidence_refs: List[str] = Field(default_factory=list, max_length=32)
     response_schema_name: Optional[str] = Field(default=None, min_length=1, max_length=64)
     tenant_id: Optional[str] = Field(default=None, max_length=64)
+    context_truncated: bool = False
+    retrieval_truncated: bool = False
+    context_window_tokens: Optional[int] = Field(default=None, ge=1, le=131_072)
 
-    @field_validator("max_tokens", mode="before")
+    @field_validator("max_tokens", "context_window_tokens", mode="before")
     @classmethod
-    def _reject_bool_float_max_tokens(cls, value: Any) -> Any:
+    def _reject_bool_float_max_tokens(cls, value: Any, info: Any) -> Any:
         if value is None:
             return None
         if isinstance(value, (bool, float)) or not isinstance(value, int):
-            raise ValueError("max_tokens must be an integer between 1 and 32768")
+            raise ValueError(f"{info.field_name} must be a strict positive integer")
+        return value
+
+    @field_validator("context_truncated", "retrieval_truncated", mode="before")
+    @classmethod
+    def _strict_truncation_bools(cls, value: Any, info: Any) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must be an explicit boolean")
         return value
 
     @field_validator("temperature", mode="before")
@@ -392,6 +488,7 @@ def build_unmounted_provisional_llm_router(
             return tenant_err
 
         effective_tenant = principal_tenant if principal_tenant is not None else payload.tenant_id
+        _record_pre_inference_security_telemetry(request, principal, payload.prompt)
         safe_prompt_body = _neutralize_provisional_analyst_prompt(payload.prompt)
         bounded_request = LLMGenerationRequest(
             messages=[
@@ -408,17 +505,23 @@ def build_unmounted_provisional_llm_router(
             model=payload.model,
             max_tokens=payload.max_tokens,
             temperature=payload.temperature,
+            requested_context_tokens=payload.context_window_tokens,
             json_mode=True,
             response_schema_name=payload.response_schema_name,
         )
 
         try:
-            gen_result = await service.generate_security_analysis(
-                bounded_request,
-                allowed_evidence_refs=list(payload.allowed_evidence_refs),
-                expected_tenant_id=effective_tenant,
-                has_non_rag_authoritative_evidence=bool(payload.allowed_evidence_refs),
-            )
+            gen_kwargs: Dict[str, Any] = {
+                "allowed_evidence_refs": list(payload.allowed_evidence_refs),
+                "expected_tenant_id": effective_tenant,
+                "has_non_rag_authoritative_evidence": bool(payload.allowed_evidence_refs),
+            }
+            gsa_params = inspect.signature(service.generate_security_analysis).parameters
+            if "context_truncated" in gsa_params:
+                gen_kwargs["context_truncated"] = bool(payload.context_truncated)
+            if "retrieval_truncated" in gsa_params:
+                gen_kwargs["retrieval_truncated"] = bool(payload.retrieval_truncated)
+            gen_result = await service.generate_security_analysis(bounded_request, **gen_kwargs)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
