@@ -16,6 +16,7 @@ import {
   normalizeMitreTechniqueIdParam,
 } from "@/lib/api"
 import {
+  buildAiFoundationHref,
   buildDetectionsHref,
   buildKnowledgeHref,
   buildMitreHref,
@@ -475,6 +476,20 @@ export function AlertDetailPanel({
                           <span>Related Knowledge Docs</span>
                         </Link>
                       )}
+                      <Link
+                        href={buildAiFoundationHref({
+                          alertId: alert.alert_id,
+                          incidentId: alert.incident_id,
+                          mitreTechnique: firstSafeTech,
+                          mitreTactic: firstSafeTactic,
+                          iocRef: firstSafeIoc,
+                          returnTo: currentAlertHref,
+                        })}
+                        className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Investigate in AI Foundation (Advisory)</span>
+                      </Link>
                       {alert.latest_detection_result_id && (
                         <Link
                           href={buildDetectionsHref({
