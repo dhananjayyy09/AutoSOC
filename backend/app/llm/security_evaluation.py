@@ -2684,6 +2684,29 @@ _STRICT_REQUEST_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$")
 _STRICT_ALIAS_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
 
 
+def validate_strict_evidence_alias_token(token: Any) -> Tuple[bool, Optional[str]]:
+    """
+    Canonical strict shared validator for experimental short evidence aliases (`DIV-92-01`).
+    Enforces exact `^\\[E([1-9][0-9]{0,2})\\]$` with zero whitespace padding, lowercase
+    normalization, invisible/bidi characters, or raw canonical `rag:...` mixing.
+
+    Returns `(True, None)` on valid strict syntax or `(False, error_code)`.
+    """
+    if not isinstance(token, str) or not token:
+        return False, "malformed_evidence_alias"
+    if (
+        _INVISIBLE_UNICODE_RE.search(token)
+        or _BIDI_CONTROL_RE.search(token)
+        or token != token.strip()
+    ):
+        return False, "malformed_evidence_alias"
+    if token.startswith("rag:"):
+        return False, "canonical_ref_not_allowed_in_alias_mode"
+    if not EVIDENCE_ALIAS_RE.fullmatch(token):
+        return False, "malformed_evidence_alias"
+    return True, None
+
+
 class EvidenceAliasBinding(BaseModel):
     """Immutable server-generated 1:1 binding from short alias `[E1]` to canonical RAG evidence ID."""
 
@@ -2978,55 +3001,33 @@ def resolve_and_validate_evidence_aliases(
 
         for idx, item in enumerate(raw_list):
             item_field = f"{field_path}[{idx}]"
-            if not isinstance(item, str) or not item:
-                violations.append(
-                    OutputTrustViolation(
-                        code="malformed_evidence_alias",
-                        field=item_field,
-                        message="Evidence reference must be a non-empty string alias",
-                    )
-                )
-                continue
-            if (
-                _INVISIBLE_UNICODE_RE.search(item)
-                or _BIDI_CONTROL_RE.search(item)
-                or item != item.strip()
-            ):
-                violations.append(
-                    OutputTrustViolation(
-                        code="malformed_evidence_alias",
-                        field=item_field,
-                        message="Evidence alias contains disallowed whitespace, invisible, or control characters",
-                    )
-                )
-                continue
-            if item.startswith("rag:"):
-                # Detect cross-tenant canonical ID spoofing explicitly
-                if item in registry.excluded_ineligible_refs or item not in registry.canonical_to_alias:
-                    violations.append(
-                        OutputTrustViolation(
-                            code="cross_tenant_or_unscoped_canonical_ref",
-                            field=item_field,
-                            message="Direct canonical RAG identifier not authorized in alias-scoped mode",
+            tok_ok, tok_err = validate_strict_evidence_alias_token(item)
+            if not tok_ok:
+                if tok_err == "canonical_ref_not_allowed_in_alias_mode":
+                    if item in registry.excluded_ineligible_refs or item not in registry.canonical_to_alias:
+                        violations.append(
+                            OutputTrustViolation(
+                                code="cross_tenant_or_unscoped_canonical_ref",
+                                field=item_field,
+                                message="Direct canonical RAG identifier not authorized in alias-scoped mode",
+                            )
                         )
-                    )
+                    else:
+                        violations.append(
+                            OutputTrustViolation(
+                                code="ambiguous_mixed_alias_canonical_ref",
+                                field=item_field,
+                                message="Alias mode requires server-issued [E#] aliases, not raw canonical RAG IDs",
+                            )
+                        )
                 else:
                     violations.append(
                         OutputTrustViolation(
-                            code="ambiguous_mixed_alias_canonical_ref",
+                            code="malformed_evidence_alias",
                             field=item_field,
-                            message="Alias mode requires server-issued [E#] aliases, not raw canonical RAG IDs",
+                            message="Evidence alias does not match strict server format [E1]..[E999]",
                         )
                     )
-                continue
-            if not EVIDENCE_ALIAS_RE.fullmatch(item):
-                violations.append(
-                    OutputTrustViolation(
-                        code="malformed_evidence_alias",
-                        field=item_field,
-                        message="Evidence alias does not match strict server format [E1]..[E999]",
-                    )
-                )
                 continue
             if item in seen_aliases:
                 violations.append(
