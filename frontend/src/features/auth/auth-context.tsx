@@ -14,9 +14,16 @@ import {
 } from "@/lib/api"
 import type { AuthSessionStatus, AuthUser, LoginRequest } from "@/types"
 
+export type AuthUnauthenticatedReason =
+  | "initial"
+  | "session_expired"
+  | "explicit_logout"
+  | null
+
 export interface AuthContextValue {
   user: AuthUser | null
   status: AuthSessionStatus
+  lastUnauthenticatedReason: AuthUnauthenticatedReason
   error: string | null
   isLoading: boolean
   canMutateAlertsAndIncidents: boolean
@@ -28,6 +35,7 @@ export interface AuthContextValue {
 const DEFAULT_AUTH_CONTEXT: AuthContextValue = {
   user: null,
   status: "unauthenticated",
+  lastUnauthenticatedReason: null,
   error: null,
   isLoading: false,
   canMutateAlertsAndIncidents: false,
@@ -64,6 +72,8 @@ function AuthProviderInner({
   const [status, setStatus] = React.useState<AuthSessionStatus>(
     initialStatus ?? (initialUser ? "authenticated" : skipInitialCheck ? "unauthenticated" : "checking")
   )
+  const [lastUnauthenticatedReason, setLastUnauthenticatedReason] =
+    React.useState<AuthUnauthenticatedReason>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState<boolean>(
     !initialUser && !skipInitialCheck && initialStatus === undefined
@@ -93,6 +103,7 @@ function AuthProviderInner({
       setTokenExpiresAtMs(null)
       setUser(null)
       setStatus("unauthenticated")
+      setLastUnauthenticatedReason("session_expired")
       setError("Your session has expired. Please sign in again.")
     }
     if (delayMs <= 0) {
@@ -116,6 +127,7 @@ function AuthProviderInner({
         setTokenExpiresAtMs(null)
         setUser(null)
         setStatus("unauthenticated")
+        setLastUnauthenticatedReason("session_expired")
         setError("Your session has expired or was rejected (HTTP 401). Please sign in again.")
       }
     })
@@ -168,6 +180,7 @@ function AuthProviderInner({
       if (!isMountedRef.current || requestSeqRef.current !== seq) return
       setUser(profile)
       setStatus("authenticated")
+      setLastUnauthenticatedReason(null)
       setError(null)
     } catch (err) {
       if (!isMountedRef.current || requestSeqRef.current !== seq) return
@@ -176,6 +189,9 @@ function AuthProviderInner({
         setUser(null)
       }
       setStatus(outcome.status)
+      if (outcome.status === "unauthenticated") {
+        setLastUnauthenticatedReason(userRef.current ? "session_expired" : "initial")
+      }
       setError(outcome.status === "unauthenticated" || outcome.status === "unmounted" ? null : outcome.message)
     } finally {
       if (isMountedRef.current && requestSeqRef.current === seq) {
@@ -193,6 +209,7 @@ function AuthProviderInner({
         if (!isMountedRef.current || requestSeqRef.current !== seq) return
         setUser(profile)
         setStatus("authenticated")
+        setLastUnauthenticatedReason(null)
         setError(null)
       })
       .catch((err) => {
@@ -202,6 +219,9 @@ function AuthProviderInner({
           setUser(null)
         }
         setStatus(outcome.status)
+        if (outcome.status === "unauthenticated") {
+          setLastUnauthenticatedReason("initial")
+        }
         setError(null)
       })
       .finally(() => {
@@ -233,6 +253,7 @@ function AuthProviderInner({
       )
       setUser(resolvedUser)
       setStatus("authenticated")
+      setLastUnauthenticatedReason(null)
       setError(null)
       return resolvedUser
     } catch (err) {
@@ -273,6 +294,7 @@ function AuthProviderInner({
     setTokenExpiresAtMs(null)
     setUser(null)
     setStatus("unauthenticated")
+    setLastUnauthenticatedReason("explicit_logout")
     let logoutErrorMessage: string | null = null
     try {
       await logoutOperatorProvisional({ accessTokenOverride: tokenToRevoke })
@@ -290,6 +312,7 @@ function AuthProviderInner({
         setTokenExpiresAtMs(null)
         setUser(null)
         setStatus("unauthenticated")
+        setLastUnauthenticatedReason("explicit_logout")
         setError(logoutErrorMessage)
         setIsLoading(false)
       }
@@ -300,6 +323,7 @@ function AuthProviderInner({
     () => ({
       user,
       status,
+      lastUnauthenticatedReason,
       error,
       isLoading,
       canMutateAlertsAndIncidents: canUserPerformAlertOrIncidentMutation(user),
@@ -307,7 +331,7 @@ function AuthProviderInner({
       login,
       logout,
     }),
-    [user, status, error, isLoading, refreshSession, login, logout]
+    [user, status, lastUnauthenticatedReason, error, isLoading, refreshSession, login, logout]
   )
 
   return (

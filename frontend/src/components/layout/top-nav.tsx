@@ -45,7 +45,7 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
           action="/events"
           method="get"
           onSubmit={handleQuickSearch}
-          className="relative hidden w-full max-w-md md:block"
+          className="relative hidden min-w-0 w-full max-w-md md:block"
         >
           <Search
             className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground"
@@ -62,7 +62,7 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
           />
         </form>
       </div>
-      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+      <div className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
         {user ? (
           <div className="inline-flex min-w-0 flex-wrap items-center justify-end gap-1.5">
             <Badge variant="outline" className="capitalize whitespace-nowrap">
@@ -71,7 +71,7 @@ export function TopNav({ onOpenMobileMenu, mobileMenuOpen = false }: TopNavProps
             {user.tenant_id && (
               <Badge
                 variant="outline"
-                className="max-w-full whitespace-normal break-words text-left font-mono text-[11px] leading-tight text-muted-foreground sm:whitespace-nowrap"
+                className="max-w-full whitespace-normal break-words text-left font-mono text-[11px] leading-tight text-muted-foreground lg:whitespace-nowrap"
                 title={`tenant: ${user.tenant_id}`}
               >
                 tenant: {user.tenant_id}
