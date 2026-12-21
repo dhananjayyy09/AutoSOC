@@ -126,9 +126,9 @@
 
 | Day | Status | Deliverables | Commit SHA | Push Status |
 |---|---|---|---|---|
-| **Day 96** | `IN_PROGRESS` | `Week14_DJ_Daily_Plan.md`, Day 96 audit & config/telemetry verification tests | *(pending)* | *(pending)* |
-| **Day 97** | `PENDING` | `ENV-35-01` investigation/fix, `std::bad_alloc` / timeout / recovery tests | *(pending)* | *(pending)* |
-| **Day 98** | `PENDING` | Cross-phase regression, governance audit, `Phase4_DJ_Days96-98_Remediation_Report.md` | *(pending)* | *(pending)* |
+| **Day 96** | `COMPLETED` | `Week14_DJ_Daily_Plan.md`, Day 96 staging/defaults/telemetry tests in `test_day96_98_dj_staging_and_resilience.py` (`3/3` + `test_phase4_dj_remediation.py` `4/4`) | `e766933` | `Pushed` (`origin/feature/dj/day96-98`) |
+| **Day 97** | `COMPLETED` | `ENV-35-01` verified (`DAY35_SENSOR_ROWS=0`; `3/3` live-Kafka pass with no host consumer), `std::bad_alloc` / timeout / recovery tests (`6/6` pass) | `f088479` | `Pushed` (`origin/feature/dj/day96-98`) |
+| **Day 98** | `COMPLETED` | `41/41` closeout regression (`compileall` Exit `0`), governance audit, `Phase4_DJ_Days96-98_Remediation_Report.md` | *(this Day 98 commit)* | *(pushed to `origin/feature/dj/day96-98`)* |
 
 ---
 
