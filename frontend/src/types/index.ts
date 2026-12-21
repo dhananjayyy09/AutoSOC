@@ -2262,6 +2262,10 @@ export interface RagRetrievalResultRecord {
   diagnostic_code?: string | null;
   diagnostic_message?: string | null;
   truncated?: boolean | null;
+  retrieval_truncated?: boolean | null;
+  context_truncated?: boolean | null;
+  total_context_chars?: number | null;
+  context_budget?: RagContextBudgetMetadata | null;
   rejected_count?: number | null;
   requested_domains?: string[] | null;
   domain_counts?: Record<string, number>;
@@ -2558,7 +2562,45 @@ export interface LlmProviderCapabilities {
   max_context_tokens: number | null;
 }
 
-/** Full Phase 4 Day 78–81 provider operational readiness snapshot (`GET /api/v1/llm/status`). */
+export type LlmContextWindowSource =
+  | "unconfigured"
+  | "configured_num_ctx"
+  | "model_metadata"
+  | "requested"
+  | "reconciled";
+
+export type LlmConsumptionMeasurementSource =
+  | "unmeasured"
+  | "estimated_char_heuristic"
+  | "provider_reported_usage";
+
+/**
+ * Sanitized runtime context-window telemetry attached to `LLMProviderStatusResponse`
+ * (`backend/app/llm/schemas.py:LLMRuntimeContextTelemetry`).
+ */
+export interface LlmRuntimeContextTelemetry {
+  configured_num_ctx_tokens: number | null;
+  declared_model_context_tokens: number | null;
+  requested_context_tokens: number | null;
+  effective_context_window_tokens: number | null;
+  context_window_source: LlmContextWindowSource;
+  max_input_message_chars: number | null;
+  max_messages_per_request: number | null;
+  max_output_tokens: number | null;
+  max_response_bytes: number | null;
+  rag_default_max_context_chunks: number | null;
+  rag_default_max_context_chars: number | null;
+  rag_max_context_chars_limit: number | null;
+  timeout_seconds: number | null;
+  metadata_available: boolean;
+  inference_verified: boolean;
+  estimated_consumption_tokens: number | null;
+  measured_consumption_tokens: number | null;
+  consumption_measurement_source: LlmConsumptionMeasurementSource;
+  context_consumption_verified: false;
+}
+
+/** Full Phase 4 Day 78–92 provider operational readiness snapshot (`GET /api/v1/llm/status`). */
 export interface LlmProviderStatusSnapshot {
   enabled: boolean;
   configured: boolean;
@@ -2573,6 +2615,7 @@ export interface LlmProviderStatusSnapshot {
   inference_verified: boolean | null;
   runtime_context_tokens: number | null;
   declared_context_tokens: number | null;
+  context_telemetry?: LlmRuntimeContextTelemetry | null;
   model_metadata: LlmModelMetadata | null;
   timeout_seconds: number | null;
   max_tokens: number | null;
@@ -2675,6 +2718,12 @@ export interface LlmStructuredFieldIssue {
   message: string;
 }
 
+/** UI citation trust classification preventing client-side alias promotion. */
+export type LlmCitationClassification =
+  | "canonical_allowlisted"
+  | "unresolved_alias_rejected"
+  | "unverified_claim";
+
 /** Normalized result for provisional structured LLM verification calls. */
 export interface LlmStructuredGenerationResult {
   supported: boolean;
@@ -2682,6 +2731,7 @@ export interface LlmStructuredGenerationResult {
   ok: boolean;
   status: LlmStructuredOutputStatus;
   semantically_verified: boolean;
+  action_authorization_granted?: false;
   parsed_output: LlmSecurityAnalysisOutput | null;
   raw_json_preview: string | null;
   missing_fields: string[];
@@ -2695,6 +2745,9 @@ export interface LlmStructuredGenerationResult {
   finish_reason: string | null;
   latency_ms: number | null;
   response_bytes: number | null;
+  context_truncated?: boolean;
+  retrieval_truncated?: boolean;
+  context_budget?: RagContextBudgetMetadata | null;
   error: LlmErrorInfo | null;
 }
 
@@ -2728,6 +2781,42 @@ export interface LlmRagContextChunk {
   provenance_gaps: string[];
 }
 
+export type RagTokenizerCountSource = "unmeasured" | "estimated_char_heuristic";
+
+/**
+ * Bounded context-budget and truncation accounting aligned with backend
+ * `RAGContextBudgetMetadata` (`backend/app/llm/rag_boundary.py`).
+ */
+export interface RagContextBudgetMetadata {
+  eligible_chunk_count: number;
+  retained_chunk_count: number;
+  truncated_chunk_count: number;
+  dropped_chunk_count: number;
+  raw_eligible_chars: number | null;
+  raw_eligible_bytes: number | null;
+  retained_raw_chars: number | null;
+  retained_raw_bytes: number | null;
+  rendered_context_chars: number | null;
+  rendered_context_bytes: number | null;
+  wrapper_overhead_chars: number | null;
+  wrapper_expansion_ratio: number | null;
+  estimated_rag_tokens: number | null;
+  estimated_prompt_overhead_tokens: number | null;
+  chars_per_token_estimate: number | null;
+  actual_tokenizer_count: number | null;
+  tokenizer_count_source: RagTokenizerCountSource;
+  context_consumption_verified: false;
+  prompt_overhead_chars: number | null;
+  reserved_output_tokens: number | null;
+  configured_context_window_tokens: number | null;
+  effective_rag_token_budget: number | null;
+  effective_rendered_char_budget: number | null;
+  effective_rendered_byte_budget: number | null;
+  context_window_source: LlmContextWindowSource | null;
+  context_budget_status: string | null;
+  context_truncated: boolean;
+}
+
 /** Read-only RAG context bundle kept visually/structurally separate from LLM output. */
 export interface LlmRagContextBundle {
   status: RagRetrievalStatus;
@@ -2740,6 +2829,8 @@ export interface LlmRagContextBundle {
   excluded_ineligible_count: number;
   retrieval_truncated: boolean;
   context_truncated: boolean;
+  total_context_chars?: number | null;
+  context_budget?: RagContextBudgetMetadata | null;
   trust_zone: "untrusted_ti_data";
   error_message: string | null;
 }

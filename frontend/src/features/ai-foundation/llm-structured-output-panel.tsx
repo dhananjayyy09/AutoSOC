@@ -25,6 +25,8 @@ import {
   LLM_STRUCTURED_GENERATE_ENDPOINT,
   MAX_LLM_PROMPT_CHARS,
   MAX_LLM_TOKENS,
+  classifyModelEvidenceCitation,
+  isCitationRejectionIssueType,
   submitLlmStructuredGenerationProvisional,
   validateLlmStructuredRequestPayload,
 } from "@/lib/api"
@@ -82,6 +84,12 @@ function getStructuredOutcomeBannerMeta(status: LlmStructuredOutputStatus): {
     case "provider_error":
       return {
         title: "Provider Execution Failure",
+        containerClass: "border-destructive/40 bg-destructive/10",
+        textClass: "text-destructive",
+      }
+    case "semantic_validation_failed":
+      return {
+        title: "Security / Semantic Gate Rejection",
         containerClass: "border-destructive/40 bg-destructive/10",
         textClass: "text-destructive",
       }
@@ -598,6 +606,12 @@ export function LlmStructuredOutputPanel({
                 >
                   Syntactic JSON Only — Untrusted Advisory
                 </Badge>
+                <Badge
+                  variant="outline"
+                  className="max-w-full whitespace-normal break-words text-left border-slate-500/40 bg-slate-500/10 text-slate-300 text-[10px]"
+                >
+                  Action Authorization: Denied (Advisory Only)
+                </Badge>
               </div>
 
               {(scoped.result.parsed_output || scoped.result.raw_json_preview) && (
@@ -635,6 +649,24 @@ export function LlmStructuredOutputPanel({
                 </Button>
               )}
             </div>
+
+            {(scoped.result.context_truncated || scoped.result.retrieval_truncated) && (
+              <div
+                role="alert"
+                aria-label="Structured output partial evidence truncation warning"
+                className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-200"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-semibold">
+                    Partial Evidence Warning — Context Truncated Before Generation
+                  </p>
+                  <p className="text-[11px] break-words">
+                    Retrieved evidence was truncated prior to generation. Validate omitted alerts, detections, and knowledge chunks independently.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {scoped.result.unsafe_directives_detected.length > 0 && (
               <div
@@ -698,6 +730,11 @@ export function LlmStructuredOutputPanel({
                         <Badge variant="outline" className="font-mono text-[10px]">
                           {issue.issue_type}
                         </Badge>
+                        {isCitationRejectionIssueType(issue.issue_type) && (
+                          <Badge variant="destructive" className="text-[10px]">
+                            Rejected Citation
+                          </Badge>
+                        )}
                         <span className="break-words">{issue.message}</span>
                       </li>
                     ))}
@@ -792,7 +829,10 @@ export function LlmStructuredOutputPanel({
                     <span className="text-[11px] text-muted-foreground">Cited Evidence Refs:</span>
                     {scoped.result.parsed_output.evidence_refs.length > 0 ? (
                       scoped.result.parsed_output.evidence_refs.map((refId) => {
-                        const inAllowlist = (attachedEvidenceRefs ?? []).includes(refId)
+                        const citationClass = classifyModelEvidenceCitation(
+                          refId,
+                          attachedEvidenceRefs ?? []
+                        )
                         return (
                           <span key={refId} className="inline-flex max-w-full flex-wrap items-center gap-1">
                             <Badge
@@ -802,37 +842,79 @@ export function LlmStructuredOutputPanel({
                               {refId}
                             </Badge>
                             <Badge
-                              variant="outline"
+                              variant={
+                                citationClass === "unresolved_alias_rejected"
+                                  ? "destructive"
+                                  : "outline"
+                              }
                               className={
-                                inAllowlist
+                                citationClass === "canonical_allowlisted"
                                   ? "border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px]"
-                                  : "border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                                  : citationClass === "unresolved_alias_rejected"
+                                    ? "text-[10px]"
+                                    : "border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
                               }
                             >
-                              {inAllowlist ? "In Request Allowlist" : "Unattached Claim"}
+                              {citationClass === "canonical_allowlisted"
+                                ? "In Request Allowlist"
+                                : citationClass === "unresolved_alias_rejected"
+                                  ? "Unresolved Alias (Rejected)"
+                                  : "Unattached Claim"}
                             </Badge>
                           </span>
                         )
                       })
                     ) : (
-                      <span className="text-[11px] text-muted-foreground">None</span>
+                      <span className="text-[11px] text-muted-foreground">
+                        None (no cited evidence references)
+                      </span>
                     )}
                   </div>
 
                   {scoped.result.parsed_output.mitre_references.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] text-muted-foreground">
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] text-muted-foreground">
                         Model-Claimed MITRE ATT&CK Refs (Verify Against Authoritative KB):
                       </span>
-                      {scoped.result.parsed_output.mitre_references.map((m) => (
-                        <Badge
-                          key={m.technique_id}
-                          variant="secondary"
-                          className="max-w-full whitespace-normal break-words text-left font-mono text-[10px]"
-                        >
-                          {m.technique_id} — {m.technique_name}
-                        </Badge>
-                      ))}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {scoped.result.parsed_output.mitre_references.map((m) => (
+                          <div
+                            key={m.technique_id}
+                            className="inline-flex max-w-full flex-wrap items-center gap-1 rounded border border-border/50 bg-background/40 px-2 py-1"
+                          >
+                            <Badge
+                              variant="secondary"
+                              className="max-w-full whitespace-normal break-words text-left font-mono text-[10px]"
+                            >
+                              {m.technique_id} — {m.technique_name}
+                            </Badge>
+                            {(m.supporting_evidence_refs ?? []).map((supRef) => {
+                              const supClass = classifyModelEvidenceCitation(
+                                supRef,
+                                attachedEvidenceRefs ?? []
+                              )
+                              return (
+                                <Badge
+                                  key={`${m.technique_id}-${supRef}`}
+                                  variant={
+                                    supClass === "unresolved_alias_rejected"
+                                      ? "destructive"
+                                      : "outline"
+                                  }
+                                  className="max-w-full whitespace-normal break-all font-mono text-[10px]"
+                                >
+                                  {supRef}
+                                  {supClass === "unresolved_alias_rejected"
+                                    ? " (Rejected Alias)"
+                                    : supClass === "canonical_allowlisted"
+                                      ? " (Allowlisted)"
+                                      : " (Unverified)"}
+                                </Badge>
+                              )
+                            })}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>

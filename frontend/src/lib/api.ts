@@ -71,6 +71,9 @@ import type {
   IngestedEventRecord,
   LlmAnalysisTask,
   LlmAssessment,
+  LlmCitationClassification,
+  LlmConsumptionMeasurementSource,
+  LlmContextWindowSource,
   LlmErrorInfo,
   LlmMitreReference,
   LlmModelMetadata,
@@ -80,6 +83,7 @@ import type {
   LlmProviderStatusSnapshot,
   LlmRagContextBundle,
   LlmRagContextChunk,
+  LlmRuntimeContextTelemetry,
   LlmSecurityAnalysisOutput,
   LlmStructuredFieldIssue,
   LlmStructuredGenerationRequestPayload,
@@ -101,6 +105,8 @@ import type {
   ObservableProvenance,
   PipelineStatsResponse,
   ProcessFeatures,
+  RagContextBudgetMetadata,
+  RagTokenizerCountSource,
   ReadinessResponse,
   ReadinessResult,
   RecentEventsEnvelope,
@@ -8112,6 +8118,191 @@ function normalizeRagPerDomainDiagnostics(
   return normalized;
 }
 
+const VALID_RAG_TOKENIZER_SOURCES: ReadonlySet<RagTokenizerCountSource> = new Set([
+  "unmeasured",
+  "estimated_char_heuristic",
+]);
+
+function parseOptionalStrictBudgetNonNegInt(
+  value: unknown,
+  max = 10_000_000
+): { ok: true; value: number | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+function parseOptionalStrictBudgetPositiveInt(
+  value: unknown,
+  max = 10_000_000
+): { ok: true; value: number | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+function parseOptionalStrictBudgetFloat(
+  value: unknown,
+  min: number,
+  max: number
+): { ok: true; value: number | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    return { ok: false };
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Strictly normalizes backend `RAGContextBudgetMetadata` (`backend/app/llm/rag_boundary.py`).
+ * Fails closed on fabricated `context_consumption_verified=true`, forbidden keys, or invalid bounds.
+ */
+export function normalizeRagContextBudgetMetadata(
+  raw: unknown
+): { ok: true; value: RagContextBudgetMetadata | null } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return { ok: false };
+
+  if (raw.context_consumption_verified === true) return { ok: false };
+  if (
+    raw.context_consumption_verified !== undefined &&
+    raw.context_consumption_verified !== null &&
+    typeof raw.context_consumption_verified !== "boolean"
+  ) {
+    return { ok: false };
+  }
+  if (
+    raw.context_truncated !== undefined &&
+    raw.context_truncated !== null &&
+    typeof raw.context_truncated !== "boolean"
+  ) {
+    return { ok: false };
+  }
+
+  const eligibleCount = parseOptionalStrictBudgetNonNegInt(raw.eligible_chunk_count, 1000);
+  const retainedCount = parseOptionalStrictBudgetNonNegInt(raw.retained_chunk_count, 1000);
+  const truncatedCount = parseOptionalStrictBudgetNonNegInt(raw.truncated_chunk_count, 1000);
+  const droppedCount = parseOptionalStrictBudgetNonNegInt(raw.dropped_chunk_count, 1000);
+  const rawEligibleChars = parseOptionalStrictBudgetNonNegInt(raw.raw_eligible_chars);
+  const rawEligibleBytes = parseOptionalStrictBudgetNonNegInt(raw.raw_eligible_bytes);
+  const retainedRawChars = parseOptionalStrictBudgetNonNegInt(raw.retained_raw_chars);
+  const retainedRawBytes = parseOptionalStrictBudgetNonNegInt(raw.retained_raw_bytes);
+  const renderedChars = parseOptionalStrictBudgetNonNegInt(raw.rendered_context_chars);
+  const renderedBytes = parseOptionalStrictBudgetNonNegInt(raw.rendered_context_bytes);
+  const wrapperOverheadChars = parseOptionalStrictBudgetNonNegInt(raw.wrapper_overhead_chars);
+  const wrapperRatio = parseOptionalStrictBudgetFloat(raw.wrapper_expansion_ratio, 0, 1000);
+  const estimatedRagTokens = parseOptionalStrictBudgetNonNegInt(
+    raw.estimated_rag_tokens ?? raw.estimated_context_tokens
+  );
+  const estimatedOverheadTokens = parseOptionalStrictBudgetNonNegInt(
+    raw.estimated_prompt_overhead_tokens
+  );
+  const charsPerToken = parseOptionalStrictBudgetFloat(raw.chars_per_token_estimate, 0.5, 16);
+  const actualTokenizer = parseOptionalStrictBudgetNonNegInt(raw.actual_tokenizer_count);
+  const promptOverheadChars = parseOptionalStrictBudgetNonNegInt(raw.prompt_overhead_chars);
+  const reservedOutputTokens = parseOptionalStrictBudgetPositiveInt(raw.reserved_output_tokens, 131_072);
+  const configuredWindowTokens = parseOptionalStrictBudgetPositiveInt(
+    raw.configured_context_window_tokens ?? raw.effective_context_window_tokens,
+    2_097_152
+  );
+  const effectiveRagTokenBudget = parseOptionalStrictBudgetPositiveInt(
+    raw.effective_rag_token_budget,
+    2_097_152
+  );
+  const effectiveRenderedCharBudget = parseOptionalStrictBudgetPositiveInt(
+    raw.effective_rendered_char_budget
+  );
+  const effectiveRenderedByteBudget = parseOptionalStrictBudgetPositiveInt(
+    raw.effective_rendered_byte_budget
+  );
+
+  if (
+    !eligibleCount.ok ||
+    !retainedCount.ok ||
+    !truncatedCount.ok ||
+    !droppedCount.ok ||
+    !rawEligibleChars.ok ||
+    !rawEligibleBytes.ok ||
+    !retainedRawChars.ok ||
+    !retainedRawBytes.ok ||
+    !renderedChars.ok ||
+    !renderedBytes.ok ||
+    !wrapperOverheadChars.ok ||
+    !wrapperRatio.ok ||
+    !estimatedRagTokens.ok ||
+    !estimatedOverheadTokens.ok ||
+    !charsPerToken.ok ||
+    !actualTokenizer.ok ||
+    !promptOverheadChars.ok ||
+    !reservedOutputTokens.ok ||
+    !configuredWindowTokens.ok ||
+    !effectiveRagTokenBudget.ok ||
+    !effectiveRenderedCharBudget.ok ||
+    !effectiveRenderedByteBudget.ok
+  ) {
+    return { ok: false };
+  }
+
+  let tokenizerSource: RagTokenizerCountSource =
+    estimatedRagTokens.value !== null ? "estimated_char_heuristic" : "unmeasured";
+  if (raw.tokenizer_count_source !== undefined && raw.tokenizer_count_source !== null) {
+    if (typeof raw.tokenizer_count_source !== "string") return { ok: false };
+    const norm = raw.tokenizer_count_source.trim().toLowerCase() as RagTokenizerCountSource;
+    if (!VALID_RAG_TOKENIZER_SOURCES.has(norm)) return { ok: false };
+    tokenizerSource = norm;
+  }
+
+  let windowSource: LlmContextWindowSource | null = null;
+  if (raw.context_window_source !== undefined && raw.context_window_source !== null) {
+    if (typeof raw.context_window_source !== "string") return { ok: false };
+    const normWin = raw.context_window_source.trim().toLowerCase() as LlmContextWindowSource;
+    if (!VALID_LLM_CONTEXT_WINDOW_SOURCES.has(normWin)) return { ok: false };
+    windowSource = normWin;
+  }
+
+  const budgetStatus =
+    raw.context_budget_status !== undefined && raw.context_budget_status !== null
+      ? sanitizeSafeIdentifierField(raw.context_budget_status, 64) ?? null
+      : null;
+
+  return {
+    ok: true,
+    value: {
+      eligible_chunk_count: eligibleCount.value ?? 0,
+      retained_chunk_count: retainedCount.value ?? 0,
+      truncated_chunk_count: truncatedCount.value ?? 0,
+      dropped_chunk_count: droppedCount.value ?? 0,
+      raw_eligible_chars: rawEligibleChars.value,
+      raw_eligible_bytes: rawEligibleBytes.value,
+      retained_raw_chars: retainedRawChars.value,
+      retained_raw_bytes: retainedRawBytes.value,
+      rendered_context_chars: renderedChars.value,
+      rendered_context_bytes: renderedBytes.value,
+      wrapper_overhead_chars: wrapperOverheadChars.value,
+      wrapper_expansion_ratio: wrapperRatio.value,
+      estimated_rag_tokens: estimatedRagTokens.value,
+      estimated_prompt_overhead_tokens: estimatedOverheadTokens.value,
+      chars_per_token_estimate: charsPerToken.value,
+      actual_tokenizer_count: actualTokenizer.value,
+      tokenizer_count_source: tokenizerSource,
+      context_consumption_verified: false,
+      prompt_overhead_chars: promptOverheadChars.value,
+      reserved_output_tokens: reservedOutputTokens.value,
+      configured_context_window_tokens: configuredWindowTokens.value,
+      effective_rag_token_budget: effectiveRagTokenBudget.value,
+      effective_rendered_char_budget: effectiveRenderedCharBudget.value,
+      effective_rendered_byte_budget: effectiveRenderedByteBudget.value,
+      context_window_source: windowSource,
+      context_budget_status: budgetStatus,
+      context_truncated: raw.context_truncated === true,
+    },
+  };
+}
+
 export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRecord | null {
   if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) return null;
   const statusRaw = sanitizeSafeIdentifierField(raw.status, 32)?.toLowerCase();
@@ -8199,6 +8390,28 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     }
   }
   const perDomainDiagnostics = normalizeRagPerDomainDiagnostics(raw.per_domain_diagnostics);
+  const budgetResolution = normalizeRagContextBudgetMetadata(raw.context_budget);
+  if (!budgetResolution.ok) {
+    return null;
+  }
+  const totalContextChars = parseOptionalStrictBudgetNonNegInt(raw.total_context_chars);
+  if (!totalContextChars.ok) {
+    return null;
+  }
+  const retrievalTruncated =
+    typeof raw.retrieval_truncated === "boolean" ? raw.retrieval_truncated : null;
+  const contextTruncated =
+    typeof raw.context_truncated === "boolean"
+      ? raw.context_truncated
+      : budgetResolution.value
+        ? budgetResolution.value.context_truncated
+        : null;
+  const effectiveTruncated =
+    truncatedVal !== null
+      ? truncatedVal || Boolean(contextTruncated)
+      : contextTruncated !== null || retrievalTruncated !== null
+        ? Boolean(contextTruncated || retrievalTruncated)
+        : null;
 
   return {
     status: statusRaw as RagRetrievalStatus,
@@ -8212,7 +8425,11 @@ export function normalizeRagRetrievalResult(raw: unknown): RagRetrievalResultRec
     error_message: sanitizeSafeDisplayText(raw.error_message, 256),
     diagnostic_code: sanitizeSafeIdentifierField(raw.diagnostic_code ?? raw.error_code, 64) ?? null,
     diagnostic_message: sanitizeSafeDisplayText(raw.diagnostic_message, 256),
-    truncated: truncatedVal,
+    truncated: effectiveTruncated,
+    ...(retrievalTruncated !== null ? { retrieval_truncated: retrievalTruncated } : {}),
+    ...(contextTruncated !== null ? { context_truncated: contextTruncated } : {}),
+    ...(totalContextChars.value !== null ? { total_context_chars: totalContextChars.value } : {}),
+    ...(budgetResolution.value !== null ? { context_budget: budgetResolution.value } : {}),
     ...(rejectedCount !== null ? { rejected_count: rejectedCount } : {}),
     ...(requestedDomains && requestedDomains.length > 0
       ? { requested_domains: requestedDomains }
@@ -9664,6 +9881,187 @@ function normalizeLlmErrorInfo(raw: unknown): LlmErrorInfo | null {
   };
 }
 
+const VALID_LLM_CONTEXT_WINDOW_SOURCES: ReadonlySet<LlmContextWindowSource> = new Set([
+  "unconfigured",
+  "configured_num_ctx",
+  "model_metadata",
+  "requested",
+  "reconciled",
+]);
+
+const VALID_LLM_CONSUMPTION_MEASUREMENT_SOURCES: ReadonlySet<LlmConsumptionMeasurementSource> =
+  new Set(["unmeasured", "estimated_char_heuristic", "provider_reported_usage"]);
+
+function parseStrictOptionalPositiveIntOrThrow(
+  value: unknown,
+  max: number,
+  fieldName: string
+): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`Malformed response from LLM provider status endpoint: invalid ${fieldName}`);
+  }
+  return value;
+}
+
+function parseStrictOptionalNonNegIntOrThrow(
+  value: unknown,
+  max: number,
+  fieldName: string
+): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
+    throw new Error(`Malformed response from LLM provider status endpoint: invalid ${fieldName}`);
+  }
+  return value;
+}
+
+/**
+ * Strictly normalizes backend `LLMRuntimeContextTelemetry` (`backend/app/llm/schemas.py`).
+ * Rejects fabricated `context_consumption_verified=true`, inconsistent effective bounds,
+ * and `unmeasured` payloads with non-null measured consumption tokens fail-closed.
+ */
+export function normalizeLlmRuntimeContextTelemetry(
+  raw: unknown
+): LlmRuntimeContextTelemetry | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isPlainJsonObject(raw) || hasForbiddenPayloadKeysDeep(raw)) {
+    throw new Error("Malformed response from LLM provider status endpoint");
+  }
+  if (raw.context_consumption_verified === true) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: fabricated context_consumption_verified"
+    );
+  }
+  if (
+    raw.context_consumption_verified !== undefined &&
+    raw.context_consumption_verified !== null &&
+    typeof raw.context_consumption_verified !== "boolean"
+  ) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: invalid context_consumption_verified"
+    );
+  }
+
+  const configuredNumCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.configured_num_ctx_tokens,
+    2_097_152,
+    "configured_num_ctx_tokens"
+  );
+  const declaredModelCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.declared_model_context_tokens,
+    2_097_152,
+    "declared_model_context_tokens"
+  );
+  const requestedCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.requested_context_tokens,
+    2_097_152,
+    "requested_context_tokens"
+  );
+  const effectiveCtx = parseStrictOptionalPositiveIntOrThrow(
+    raw.effective_context_window_tokens,
+    2_097_152,
+    "effective_context_window_tokens"
+  );
+
+  const activeBounds = [configuredNumCtx, declaredModelCtx, requestedCtx].filter(
+    (v): v is number => v !== null
+  );
+  if (effectiveCtx !== null && activeBounds.length > 0 && effectiveCtx > Math.min(...activeBounds)) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: effective_context_window_tokens exceeds bounds"
+    );
+  }
+
+  let contextWindowSource: LlmContextWindowSource = "unconfigured";
+  if (raw.context_window_source !== undefined && raw.context_window_source !== null) {
+    if (typeof raw.context_window_source !== "string") {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid context_window_source"
+      );
+    }
+    const normSrc = raw.context_window_source.trim().toLowerCase() as LlmContextWindowSource;
+    if (!VALID_LLM_CONTEXT_WINDOW_SOURCES.has(normSrc)) {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid context_window_source"
+      );
+    }
+    contextWindowSource = normSrc;
+  }
+
+  const estimatedConsumption = parseStrictOptionalNonNegIntOrThrow(
+    raw.estimated_consumption_tokens,
+    10_000_000,
+    "estimated_consumption_tokens"
+  );
+  const measuredConsumption = parseStrictOptionalNonNegIntOrThrow(
+    raw.measured_consumption_tokens,
+    10_000_000,
+    "measured_consumption_tokens"
+  );
+
+  let measurementSource: LlmConsumptionMeasurementSource = "unmeasured";
+  if (
+    raw.consumption_measurement_source !== undefined &&
+    raw.consumption_measurement_source !== null
+  ) {
+    if (typeof raw.consumption_measurement_source !== "string") {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid consumption_measurement_source"
+      );
+    }
+    const normMeas =
+      raw.consumption_measurement_source.trim().toLowerCase() as LlmConsumptionMeasurementSource;
+    if (!VALID_LLM_CONSUMPTION_MEASUREMENT_SOURCES.has(normMeas)) {
+      throw new Error(
+        "Malformed response from LLM provider status endpoint: invalid consumption_measurement_source"
+      );
+    }
+    measurementSource = normMeas;
+  } else if (measuredConsumption !== null) {
+    measurementSource = "provider_reported_usage";
+  } else if (estimatedConsumption !== null) {
+    measurementSource = "estimated_char_heuristic";
+  }
+
+  if (measurementSource === "unmeasured" && measuredConsumption !== null) {
+    throw new Error(
+      "Malformed response from LLM provider status endpoint: measured_consumption_tokens inconsistent with unmeasured source"
+    );
+  }
+
+  return {
+    configured_num_ctx_tokens: configuredNumCtx,
+    declared_model_context_tokens: declaredModelCtx,
+    requested_context_tokens: requestedCtx,
+    effective_context_window_tokens: effectiveCtx,
+    context_window_source: contextWindowSource,
+    max_input_message_chars: asOptionalStrictPositiveInt(raw.max_input_message_chars, 1_000_000),
+    max_messages_per_request: asOptionalStrictPositiveInt(raw.max_messages_per_request, 1024),
+    max_output_tokens: asOptionalStrictPositiveInt(raw.max_output_tokens, MAX_LLM_TOKENS),
+    max_response_bytes: asOptionalStrictPositiveInt(raw.max_response_bytes, 4_194_304),
+    rag_default_max_context_chunks: asOptionalStrictPositiveInt(
+      raw.rag_default_max_context_chunks,
+      100
+    ),
+    rag_default_max_context_chars: asOptionalStrictPositiveInt(
+      raw.rag_default_max_context_chars,
+      1_000_000
+    ),
+    rag_max_context_chars_limit: asOptionalStrictPositiveInt(
+      raw.rag_max_context_chars_limit,
+      1_000_000
+    ),
+    timeout_seconds: asOptionalStrictFiniteNumber(raw.timeout_seconds, 0.001, 300),
+    metadata_available: raw.metadata_available === true,
+    inference_verified: raw.inference_verified === true,
+    estimated_consumption_tokens: estimatedConsumption,
+    measured_consumption_tokens: measuredConsumption,
+    consumption_measurement_source: measurementSource,
+    context_consumption_verified: false,
+  };
+}
+
 /**
  * Normalizes `GET /api/v1/llm/status` (`LLMProviderStatusResponse`) fail-closed
  * for the Phase 4 AI Foundation status UI while preserving strict invariants.
@@ -9740,29 +10138,17 @@ export function normalizeLlmProviderStatusSnapshot(
       ? sanitizeOperationalText(raw.message, 256)
       : null;
 
-  let contextTelemetry: Record<string, unknown> | null = null;
-  if (raw.context_telemetry !== undefined && raw.context_telemetry !== null) {
-    if (!isPlainJsonObject(raw.context_telemetry)) {
-      throw new Error("Malformed response from LLM provider status endpoint");
-    }
-    if (raw.context_telemetry.context_consumption_verified === true) {
-      throw new Error(
-        "Malformed response from LLM provider status endpoint: fabricated context_consumption_verified"
-      );
-    }
-    contextTelemetry = raw.context_telemetry;
-  }
+  const normalizedTelemetry = normalizeLlmRuntimeContextTelemetry(raw.context_telemetry);
 
   const runtimeContextTokens =
     asOptionalStrictPositiveInt(raw.runtime_context_tokens, 2_097_152) ??
-    asOptionalStrictPositiveInt(
-      contextTelemetry?.configured_num_ctx_tokens ??
-        contextTelemetry?.effective_context_window_tokens,
-      2_097_152
-    );
+    normalizedTelemetry?.configured_num_ctx_tokens ??
+    normalizedTelemetry?.effective_context_window_tokens ??
+    null;
   const declaredContextTokens =
     asOptionalStrictPositiveInt(raw.declared_context_tokens, 2_097_152) ??
-    asOptionalStrictPositiveInt(contextTelemetry?.declared_model_context_tokens, 2_097_152);
+    normalizedTelemetry?.declared_model_context_tokens ??
+    null;
 
   return {
     enabled,
@@ -9780,6 +10166,7 @@ export function normalizeLlmProviderStatusSnapshot(
     inference_verified: inferenceVerified,
     runtime_context_tokens: runtimeContextTokens,
     declared_context_tokens: declaredContextTokens,
+    context_telemetry: normalizedTelemetry,
     model_metadata: modelMetadata,
     timeout_seconds: asOptionalStrictFiniteNumber(raw.timeout_seconds, 0.001, 300),
     max_tokens: asOptionalStrictPositiveInt(raw.max_tokens, MAX_LLM_TOKENS),
@@ -10205,6 +10592,46 @@ function normalizeLlmTokenUsage(raw: unknown): LlmTokenUsage | null {
   };
 }
 
+const UNRESOLVED_CITATION_ALIAS_RE = /^\[?E[1-9]\d*\]?$/i;
+
+const CITATION_REJECTION_ISSUE_TYPES: ReadonlySet<string> = new Set([
+  "unknown_or_fabricated_alias",
+  "duplicate_alias_citation",
+  "cross_tenant_alias_rejected",
+  "invalid_mitre_technique_syntax",
+  "ungrounded_citation",
+  "missing_evidence_ref",
+  "unauthorized_evidence_ref",
+]);
+
+/** Returns true when a citation string is an unexpanded experimental short alias (`[E1]`, `E2`, etc.). */
+export function isUnresolvedCitationAliasToken(refId: string): boolean {
+  return typeof refId === "string" && UNRESOLVED_CITATION_ALIAS_RE.test(refId.trim());
+}
+
+/**
+ * Classifies a model-claimed citation without ever promoting an unresolved alias token
+ * into a trusted canonical evidence reference client-side.
+ */
+export function classifyModelEvidenceCitation(
+  refId: string,
+  allowlist: readonly string[]
+): LlmCitationClassification {
+  const trimmed = typeof refId === "string" ? refId.trim() : "";
+  if (!trimmed || isUnresolvedCitationAliasToken(trimmed)) {
+    return "unresolved_alias_rejected";
+  }
+  return allowlist.includes(trimmed) ? "canonical_allowlisted" : "unverified_claim";
+}
+
+/** Returns true when a backend structured validation issue type indicates a rejected citation or alias. */
+export function isCitationRejectionIssueType(issueType: string): boolean {
+  return (
+    typeof issueType === "string" &&
+    CITATION_REJECTION_ISSUE_TYPES.has(issueType.trim().toLowerCase())
+  );
+}
+
 /**
  * Normalizes backend `StructuredGenerationResult` / `LLMGenerationResponse` payloads fail-closed,
  * separating syntactic JSON compliance from backend semantic verification.
@@ -10220,6 +10647,7 @@ export function normalizeLlmStructuredGenerationResult(
       ok: false,
       status: "invalid_json",
       semantically_verified: false,
+      action_authorization_granted: false,
       parsed_output: null,
       raw_json_preview: null,
       missing_fields: [],
@@ -10236,6 +10664,9 @@ export function normalizeLlmStructuredGenerationResult(
       finish_reason: null,
       latency_ms: null,
       response_bytes: null,
+      context_truncated: false,
+      retrieval_truncated: false,
+      context_budget: null,
       error: {
         category: "malformed_response",
         message: "Response from LLM structured output endpoint was malformed.",
@@ -10373,22 +10804,48 @@ export function normalizeLlmStructuredGenerationResult(
         : "valid"
       : "rejected";
 
-  if (!resolvedOk && (resolvedStatus === "valid" || resolvedStatus === "valid_uncertain")) {
-    if (statusUnexpectedFields.length > 0) resolvedStatus = "unexpected_fields";
+  const budgetCheck = normalizeRagContextBudgetMetadata(raw.context_budget);
+  if (!budgetCheck.ok) {
+    combinedErrors.push("Malformed or fabricated context_budget metadata in structured response.");
+  }
+  const normalizedBudget = budgetCheck.ok ? budgetCheck.value : null;
+
+  if (raw.action_authorization_granted === true) {
+    if (!unsafeDirectives.includes("unauthorized_action_authorization")) {
+      unsafeDirectives.push("unauthorized_action_authorization");
+    }
+    combinedErrors.push(
+      "Blocked unauthorized action_authorization_granted=true claim in model response."
+    );
+  }
+
+  const finalOk =
+    resolvedOk &&
+    budgetCheck.ok &&
+    raw.action_authorization_granted !== true;
+
+  if (!finalOk && (resolvedStatus === "valid" || resolvedStatus === "valid_uncertain")) {
+    if (raw.action_authorization_granted === true) resolvedStatus = "semantic_validation_failed";
+    else if (statusUnexpectedFields.length > 0) resolvedStatus = "unexpected_fields";
     else if (statusMissingFields.length > 0) resolvedStatus = "missing_required_field";
     else resolvedStatus = "schema_validation_failed";
   }
 
-  // Phase 4 invariant: schema-valid LLM output is untrusted advisory data only, never semantically verified truth.
+  // Phase 4 invariants: schema-valid LLM output is untrusted advisory data only,
+  // never semantically verified truth and never action-authorized.
   const semanticallyVerified = false;
+  const contextTruncated =
+    raw.context_truncated === true || normalizedBudget?.context_truncated === true;
+  const retrievalTruncated = raw.retrieval_truncated === true;
 
   return {
     supported: true,
     httpStatus,
-    ok: resolvedOk,
+    ok: finalOk,
     status: resolvedStatus,
     semantically_verified: semanticallyVerified,
-    parsed_output: parsedValidOutput,
+    action_authorization_granted: false,
+    parsed_output: finalOk ? parsedValidOutput : null,
     raw_json_preview: rawPreview,
     missing_fields: statusMissingFields,
     unexpected_fields: statusUnexpectedFields,
@@ -10401,6 +10858,9 @@ export function normalizeLlmStructuredGenerationResult(
     finish_reason: finishReason,
     latency_ms: latencyMs,
     response_bytes: responseBytes,
+    context_truncated: contextTruncated,
+    retrieval_truncated: retrievalTruncated,
+    context_budget: normalizedBudget,
     error: errorInfo,
   };
 }
@@ -10721,8 +11181,12 @@ export function buildLlmRagContextBundleFromRetrieval(
     chunks,
     allowed_evidence_refs: allowedEvidenceRefs,
     excluded_ineligible_count: excludedIneligibleCount,
-    retrieval_truncated: Boolean(retrieval.truncated),
-    context_truncated: false,
+    retrieval_truncated: Boolean(retrieval.retrieval_truncated ?? retrieval.truncated),
+    context_truncated: Boolean(
+      retrieval.context_truncated || retrieval.context_budget?.context_truncated
+    ),
+    total_context_chars: retrieval.total_context_chars ?? null,
+    context_budget: retrieval.context_budget ?? null,
     trust_zone: "untrusted_ti_data",
     error_message: retrieval.error_message ?? null,
   };
