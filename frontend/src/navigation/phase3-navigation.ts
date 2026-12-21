@@ -842,3 +842,101 @@ export function buildDetectionsHref(opts: {
   const qs = sp.toString()
   return qs ? `/detections?${qs}` : "/detections"
 }
+
+export interface AiFoundationHandoffContext {
+  alertId: string | null
+  incidentId: string | null
+  mitreTechnique: string | null
+  mitreTactic: string | null
+  domain: KnowledgeDomain | null
+  iocRef: string | null
+  returnTo: string | null
+  droppedUnsafeParamCount: number
+}
+
+const AI_FOUNDATION_ALLOWED_HANDOFF_KEYS = new Set([
+  "alertId",
+  "incidentId",
+  "mitre_technique",
+  "mitre_tactic",
+  "domain",
+  "ioc_ref",
+  "returnTo",
+])
+
+/**
+ * Builds a bounded, read-only deep link from Alerts/Incidents into `/ai-foundation`.
+ * Never places raw logs, event payloads, prompts, tenant IDs, or tokens in URLs.
+ */
+export function buildAiFoundationHref(opts: {
+  alertId?: string | null
+  incidentId?: string | null
+  mitreTechnique?: string | null
+  mitreTactic?: string | null
+  domain?: KnowledgeDomain | "" | null
+  iocRef?: string | null
+  returnTo?: string | null
+} = {}): string {
+  const sp = new URLSearchParams()
+  const safeAlertId = validateSafeRouteResourceId(opts.alertId, 64)
+  if (safeAlertId) sp.set("alertId", safeAlertId)
+  const safeIncidentId = validateSafeRouteResourceId(opts.incidentId, 64)
+  if (safeIncidentId) sp.set("incidentId", safeIncidentId)
+  const safeTech = normalizeMitreTechniqueIdParam(opts.mitreTechnique)
+  if (safeTech) sp.set("mitre_technique", safeTech)
+  const safeTactic = normalizeMitreTacticQueryParam(opts.mitreTactic)
+  if (safeTactic) sp.set("mitre_tactic", safeTactic)
+  if (opts.domain && VALID_KNOWLEDGE_DOMAINS.has(opts.domain as KnowledgeDomain)) {
+    sp.set("domain", opts.domain)
+  }
+  const safeIocRef = validateSafeUrlSearchToken(opts.iocRef, 128)
+  if (safeIocRef) sp.set("ioc_ref", safeIocRef)
+  const safeReturn = validateSafeInternalReturnPath(opts.returnTo)
+  if (safeReturn) sp.set("returnTo", safeReturn)
+  const qs = sp.toString()
+  return qs ? `/ai-foundation?${qs}` : "/ai-foundation"
+}
+
+/**
+ * Strictly parses read-only `/ai-foundation` handoff parameters, dropping any
+ * unknown, oversized, raw-payload, or tenant-spoofing query parameters fail-closed.
+ */
+export function parseAiFoundationHandoffParams(
+  searchParams: { get(name: string): string | null; forEach?(cb: (val: string, key: string) => void): void } | null | undefined
+): AiFoundationHandoffContext {
+  if (!searchParams) {
+    return {
+      alertId: null,
+      incidentId: null,
+      mitreTechnique: null,
+      mitreTactic: null,
+      domain: null,
+      iocRef: null,
+      returnTo: null,
+      droppedUnsafeParamCount: 0,
+    }
+  }
+  let droppedUnsafeParamCount = 0
+  if (typeof searchParams.forEach === "function") {
+    searchParams.forEach((_val, key) => {
+      if (!AI_FOUNDATION_ALLOWED_HANDOFF_KEYS.has(key)) {
+        droppedUnsafeParamCount += 1
+      }
+    })
+  }
+  const rawDomain = searchParams.get("domain")
+  const domain =
+    rawDomain && VALID_KNOWLEDGE_DOMAINS.has(rawDomain as KnowledgeDomain)
+      ? (rawDomain as KnowledgeDomain)
+      : null
+  return {
+    alertId: validateSafeRouteResourceId(searchParams.get("alertId"), 64),
+    incidentId: validateSafeRouteResourceId(searchParams.get("incidentId"), 64),
+    mitreTechnique: normalizeMitreTechniqueIdParam(searchParams.get("mitre_technique")),
+    mitreTactic: normalizeMitreTacticQueryParam(searchParams.get("mitre_tactic")),
+    domain,
+    iocRef: validateSafeUrlSearchToken(searchParams.get("ioc_ref"), 128),
+    returnTo: validateSafeInternalReturnPath(searchParams.get("returnTo")),
+    droppedUnsafeParamCount,
+  }
+}

@@ -16,6 +16,7 @@ import {
   normalizeMitreTechniqueIdParam,
 } from "@/lib/api"
 import {
+  buildAiFoundationHref,
   buildKnowledgeHref,
   buildMitreHref,
   buildThreatIntelHref,
@@ -479,15 +480,35 @@ export function IncidentDetailPanel({
               )
             })()}
 
-            {/* Phase 2 Boundary Placeholder Notice (Never fabricate AI triage) */}
+            {/* Phase 2 Boundary Placeholder Notice (Never fabricate AI triage) + Read-Only Phase 4 Handoff */}
             <div
               role="note"
-              className="flex items-start gap-2 rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground"
             >
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span>
-                Phase 2 boundary: automated LLM triage summaries (<code className="font-mono">llm_triage_summary</code>) and recommended containment actions remain reserved (<code className="font-mono">null</code> / empty) until Phase 3 (Day 50+).
-              </span>
+              <div className="flex items-start gap-2">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span>
+                  Phase 2 boundary: automated LLM triage summaries (<code className="font-mono">llm_triage_summary</code>) and recommended containment actions remain reserved (<code className="font-mono">null</code> / empty) until Phase 3 (Day 50+). Tenant identity is re-validated server-side on advisory pivots.
+                </span>
+              </div>
+              <Link
+                href={buildAiFoundationHref({
+                  incidentId: incident.incident_id,
+                  mitreTechnique:
+                    (incident.mitre_techniques ?? [])
+                      .map((t) => normalizeMitreTechniqueIdParam(t))
+                      .find((t): t is string => t !== null) ?? null,
+                  mitreTactic:
+                    (incident.mitre_tactics ?? [])
+                      .map((t) => normalizeMitreTacticQueryParam(t))
+                      .find((t): t is string => t !== null) ?? null,
+                  returnTo: `/incidents?incidentId=${encodeURIComponent(incident.incident_id)}`,
+                })}
+                className="inline-flex shrink-0 items-center gap-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Investigate in AI Foundation (Advisory)</span>
+              </Link>
             </div>
 
             {/* Status Workflow Controls */}

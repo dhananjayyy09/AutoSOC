@@ -41,6 +41,8 @@ interface RagContextPanelProps {
   endpoint?: string
   fetcher?: (payload: RagQueryRequestPayload) => Promise<RagRetrievalResponse>
   onAttachEvidenceRefs?: (refs: string[]) => void
+  initialQuery?: string
+  initialDomain?: KnowledgeDomain | null
 }
 
 const DOMAIN_LABELS: Record<KnowledgeDomain, string> = {
@@ -78,14 +80,18 @@ export function RagContextPanel({
   endpoint = KNOWLEDGE_RETRIEVE_ENDPOINT,
   fetcher,
   onAttachEvidenceRefs,
+  initialQuery = "",
+  initialDomain = null,
 }: RagContextPanelProps) {
   const { user, status: authStatus } = useAuth()
   const scopeKey = `${authStatus}:${user?.user_id ?? "anon"}:${user?.tenant_id ?? "none"}`
 
   const [prevScopeKey, setPrevScopeKey] = React.useState(scopeKey)
-  const [queryInput, setQueryInput] = React.useState("")
+  const [queryInput, setQueryInput] = React.useState(() => initialQuery.slice(0, 200))
   const [topKInput, setTopKInput] = React.useState("5")
-  const [selectedDomains, setSelectedDomains] = React.useState<KnowledgeDomain[]>([])
+  const [selectedDomains, setSelectedDomains] = React.useState<KnowledgeDomain[]>(() =>
+    initialDomain ? [initialDomain] : []
+  )
   const [excludeIneligible, setExcludeIneligible] = React.useState(true)
   const [copiedRef, setCopiedRef] = React.useState<string | null>(null)
   const [state, setState] = React.useState<ScopedRagState>(() => emptyRagState(scopeKey))
