@@ -100,6 +100,19 @@ def create_app() -> FastAPI:
     # API v1
     app.include_router(api_v1_router, prefix=settings.API_V1_STR)
 
+    # Controlled staging-only mounting of provisional LLM routes (default False; blocked in production)
+    from app.api.v1.endpoints.llm import (
+        build_unmounted_provisional_llm_router,
+        should_mount_provisional_llm_routes,
+    )
+
+    if should_mount_provisional_llm_routes(settings):
+        app.include_router(
+            build_unmounted_provisional_llm_router(),
+            prefix=f"{settings.API_V1_STR}/llm",
+            tags=["LLM (Staging Provisional)"],
+        )
+
     return app
 
 

@@ -440,8 +440,12 @@ class Settings(BaseSettings):
     LLM_MAX_RESPONSE_BYTES: int = Field(default=262_144, ge=1024, le=4_194_304)
     LLM_OLLAMA_KEEP_ALIVE: Optional[str] = None
     LLM_OLLAMA_NUM_CTX: Optional[int] = Field(default=None, ge=128, le=131_072)
+    # Controlled staging provisional route mounting gate (fail-closed False by default; forbidden in production)
+    LLM_PROVISIONAL_ROUTES_ENABLED: bool = False
+    # Configurable heuristic chars-per-token factor for RAG pre-inference budgeting (CAL-92-01; default 3.5 kept for compatibility)
+    LLM_CONTEXT_CHARS_PER_TOKEN_ESTIMATE: float = Field(default=3.5, gt=0.5, le=16.0)
 
-    @field_validator("LLM_ENABLED", "LLM_STRUCTURED_OUTPUT_ENABLED", mode="before")
+    @field_validator("LLM_ENABLED", "LLM_STRUCTURED_OUTPUT_ENABLED", "LLM_PROVISIONAL_ROUTES_ENABLED", mode="before")
     @classmethod
     def _validate_llm_bool_settings(cls, value: object) -> bool:
         if isinstance(value, bool):
@@ -465,7 +469,7 @@ class Settings(BaseSettings):
             raise ValueError(f"{info.field_name} must be an integer")
         return value
 
-    @field_validator("LLM_TIMEOUT_SECONDS", "LLM_TEMPERATURE", mode="before")
+    @field_validator("LLM_TIMEOUT_SECONDS", "LLM_TEMPERATURE", "LLM_CONTEXT_CHARS_PER_TOKEN_ESTIMATE", mode="before")
     @classmethod
     def _reject_bad_llm_floats(cls, value: object, info: object) -> object:
         if isinstance(value, bool):
@@ -954,6 +958,10 @@ class Settings(BaseSettings):
     def validate_production_settings(self) -> "Settings":
         """Warn about unsafe configuration when running in production."""
         if self.APP_ENV == "production":
+            if self.LLM_PROVISIONAL_ROUTES_ENABLED:
+                raise ValueError(
+                    "LLM_PROVISIONAL_ROUTES_ENABLED cannot be enabled when APP_ENV='production'"
+                )
             if self.DEBUG:
                 logger.warning(
                     "SECURITY WARNING: DEBUG=True is set in production environment. "
