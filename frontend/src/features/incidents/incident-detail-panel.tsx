@@ -480,7 +480,7 @@ export function IncidentDetailPanel({
               )
             })()}
 
-            {/* Phase 4 Read-Only Advisory AI Foundation Handoff (Bounded IDs Only; Zero Raw Logs) */}
+            {/* Phase 2 Boundary Placeholder Notice (Never fabricate AI triage) + Read-Only Phase 4 Handoff */}
             <div
               role="note"
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground"
@@ -488,7 +488,7 @@ export function IncidentDetailPanel({
               <div className="flex items-start gap-2">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span>
-                  Read-only advisory boundary: autonomous LLM triage actions remain disabled. Pivot using bounded identifiers only (tenant identity is re-validated server-side).
+                  Phase 2 boundary: automated LLM triage summaries (<code className="font-mono">llm_triage_summary</code>) and recommended containment actions remain reserved (<code className="font-mono">null</code> / empty) until Phase 3 (Day 50+). Tenant identity is re-validated server-side on advisory pivots.
                 </span>
               </div>
               <Link
