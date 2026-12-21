@@ -468,6 +468,9 @@ class LLMRuntimeService:
         reject_unexpected_fields: bool = True,
         pass_schema_to_provider: bool = True,
         semantic_validator: Optional[Callable[[SchemaT], Tuple[bool, Optional[str]]]] = None,
+        context_truncated: bool = False,
+        retrieval_truncated: bool = False,
+        context_budget: Optional[dict[str, Any]] = None,
     ) -> StructuredGenerationResult:
         """
         Execute bounded generation and strictly parse + validate the JSON output against
@@ -561,9 +564,22 @@ class LLMRuntimeService:
         bounded_req = request.model_copy(update=updates)
 
         raw_resp = await self.generate(bounded_req)
+        trunc_flag = bool(
+            context_truncated
+            or (raw_resp.metadata or {}).get("truncated_by_finish_reason")
+            or raw_resp.finish_reason == "length"
+        )
+        safe_budget = dict(context_budget) if isinstance(context_budget, dict) else None
         if not raw_resp.ok:
-            return build_structured_generation_failure(
+            fail_res = build_structured_generation_failure(
                 raw_resp, schema_name=schema_name
+            )
+            return fail_res.model_copy(
+                update={
+                    "context_truncated": trunc_flag,
+                    "retrieval_truncated": bool(retrieval_truncated),
+                    "context_budget": safe_budget,
+                }
             )
 
         max_json_bytes = (
@@ -595,6 +611,9 @@ class LLMRuntimeService:
             finish_reason=raw_resp.finish_reason,
             latency_ms=raw_resp.latency_ms,
             response_bytes=raw_resp.response_bytes,
+            context_truncated=trunc_flag,
+            retrieval_truncated=bool(retrieval_truncated),
+            context_budget=safe_budget,
             provider_response=raw_resp,
             error=val_res.error,
         )
@@ -612,6 +631,9 @@ class LLMRuntimeService:
         has_non_rag_authoritative_evidence: bool = False,
         scan_text_for_hallucinated_mitre: bool = True,
         mitre_kb: Any = None,
+        context_truncated: bool = False,
+        retrieval_truncated: bool = False,
+        context_budget: Optional[dict[str, Any]] = None,
     ) -> StructuredGenerationResult:
         """
         Generate `LLMSecurityAnalysisOutput` and verify it fail-closed against
@@ -625,6 +647,9 @@ class LLMRuntimeService:
             LLMSecurityAnalysisOutput,
             reject_unexpected_fields=True,
             pass_schema_to_provider=True,
+            context_truncated=context_truncated,
+            retrieval_truncated=retrieval_truncated,
+            context_budget=context_budget,
             semantic_validator=build_security_analysis_semantic_validator(
                 allowed_evidence_refs=allowed_evidence_refs,
                 retrieved_contexts=retrieved_contexts,

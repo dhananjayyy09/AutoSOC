@@ -217,13 +217,14 @@ class LLMGenerationRequest(BaseModel):
     max_tokens: Optional[int] = Field(default=None, ge=1, le=32768)
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     timeout_seconds: Optional[float] = Field(default=None, gt=0.0, le=300.0)
+    requested_context_tokens: Optional[int] = Field(default=None, ge=1, le=131_072)
     json_mode: bool = False
     stop_sequences: Optional[List[str]] = Field(default=None, max_length=16)
     response_schema: Optional[Dict[str, Any]] = None
     response_schema_name: Optional[str] = Field(default=None, min_length=1, max_length=64)
     max_response_bytes: Optional[int] = Field(default=None, ge=1024, le=4_194_304)
 
-    @field_validator("max_tokens", "max_response_bytes", mode="before")
+    @field_validator("max_tokens", "max_response_bytes", "requested_context_tokens", mode="before")
     @classmethod
     def _validate_request_ints(cls, value: Any, info: Any) -> Optional[int]:
         return _reject_bool_or_float_int(value, field_name=info.field_name, allow_none=True)
@@ -337,6 +338,13 @@ class LLMRuntimeContextTelemetry(BaseModel):
     timeout_seconds: float = Field(gt=0.0, le=300.0)
     metadata_available: bool = False
     inference_verified: bool = False
+    estimated_consumption_tokens: Optional[int] = Field(default=None, ge=0)
+    measured_consumption_tokens: Optional[int] = Field(default=None, ge=0)
+    consumption_measurement_source: Literal[
+        "unmeasured",
+        "estimated_char_heuristic",
+        "provider_reported_usage",
+    ] = "unmeasured"
     context_consumption_verified: bool = False
 
     @model_validator(mode="after")
@@ -344,6 +352,10 @@ class LLMRuntimeContextTelemetry(BaseModel):
         if self.context_consumption_verified:
             raise ValueError(
                 "Status telemetry must never claim configured context equals verified consumption"
+            )
+        if self.consumption_measurement_source == "unmeasured" and self.measured_consumption_tokens is not None:
+            raise ValueError(
+                "measured_consumption_tokens must be None when consumption_measurement_source=='unmeasured'"
             )
         bounds = [
             v
@@ -372,6 +384,8 @@ def build_llm_runtime_context_telemetry(
     timeout_seconds: float = 30.0,
     metadata_available: bool = False,
     inference_verified: bool = False,
+    estimated_consumption_tokens: Optional[int] = None,
+    measured_consumption_tokens: Optional[int] = None,
 ) -> LLMRuntimeContextTelemetry:
     """Build sanitized, non-sensitive context telemetry reconciling active context bounds."""
     named_bounds: list[tuple[str, int]] = []
@@ -397,6 +411,16 @@ def build_llm_runtime_context_telemetry(
         effective_ctx = min(v for _k, v in named_bounds)
         source = "reconciled"
 
+    measurement_source: Literal[
+        "unmeasured",
+        "estimated_char_heuristic",
+        "provider_reported_usage",
+    ] = "unmeasured"
+    if measured_consumption_tokens is not None:
+        measurement_source = "provider_reported_usage"
+    elif estimated_consumption_tokens is not None:
+        measurement_source = "estimated_char_heuristic"
+
     return LLMRuntimeContextTelemetry(
         configured_num_ctx_tokens=configured_num_ctx_tokens,
         declared_model_context_tokens=declared_model_context_tokens,
@@ -408,6 +432,9 @@ def build_llm_runtime_context_telemetry(
         timeout_seconds=max(0.001, min(300.0, float(timeout_seconds))),
         metadata_available=bool(metadata_available),
         inference_verified=bool(inference_verified),
+        estimated_consumption_tokens=estimated_consumption_tokens,
+        measured_consumption_tokens=measured_consumption_tokens,
+        consumption_measurement_source=measurement_source,
         context_consumption_verified=False,
     )
 

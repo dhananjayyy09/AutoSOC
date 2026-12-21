@@ -130,14 +130,24 @@ class ProvisionalStructuredGenerateRequest(BaseModel):
     allowed_evidence_refs: List[str] = Field(default_factory=list, max_length=32)
     response_schema_name: Optional[str] = Field(default=None, min_length=1, max_length=64)
     tenant_id: Optional[str] = Field(default=None, max_length=64)
+    context_truncated: bool = False
+    retrieval_truncated: bool = False
+    context_window_tokens: Optional[int] = Field(default=None, ge=1, le=131_072)
 
-    @field_validator("max_tokens", mode="before")
+    @field_validator("max_tokens", "context_window_tokens", mode="before")
     @classmethod
-    def _reject_bool_float_max_tokens(cls, value: Any) -> Any:
+    def _reject_bool_float_max_tokens(cls, value: Any, info: Any) -> Any:
         if value is None:
             return None
         if isinstance(value, (bool, float)) or not isinstance(value, int):
-            raise ValueError("max_tokens must be an integer between 1 and 32768")
+            raise ValueError(f"{info.field_name} must be a strict positive integer")
+        return value
+
+    @field_validator("context_truncated", "retrieval_truncated", mode="before")
+    @classmethod
+    def _strict_truncation_bools(cls, value: Any, info: Any) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must be an explicit boolean")
         return value
 
     @field_validator("temperature", mode="before")
@@ -408,17 +418,23 @@ def build_unmounted_provisional_llm_router(
             model=payload.model,
             max_tokens=payload.max_tokens,
             temperature=payload.temperature,
+            requested_context_tokens=payload.context_window_tokens,
             json_mode=True,
             response_schema_name=payload.response_schema_name,
         )
 
         try:
-            gen_result = await service.generate_security_analysis(
-                bounded_request,
-                allowed_evidence_refs=list(payload.allowed_evidence_refs),
-                expected_tenant_id=effective_tenant,
-                has_non_rag_authoritative_evidence=bool(payload.allowed_evidence_refs),
-            )
+            gen_kwargs: Dict[str, Any] = {
+                "allowed_evidence_refs": list(payload.allowed_evidence_refs),
+                "expected_tenant_id": effective_tenant,
+                "has_non_rag_authoritative_evidence": bool(payload.allowed_evidence_refs),
+            }
+            gsa_params = inspect.signature(service.generate_security_analysis).parameters
+            if "context_truncated" in gsa_params:
+                gen_kwargs["context_truncated"] = bool(payload.context_truncated)
+            if "retrieval_truncated" in gsa_params:
+                gen_kwargs["retrieval_truncated"] = bool(payload.retrieval_truncated)
+            gen_result = await service.generate_security_analysis(bounded_request, **gen_kwargs)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
