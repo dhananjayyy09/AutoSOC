@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import httpx
 from pydantic import ValidationError
 
 from app.api.v1.endpoints import llm as llm_ep
@@ -28,8 +29,13 @@ from app.core.config import Settings, settings
 from app.core.rate_limit import get_rate_limit_redis_service
 from app.llm import (
     DeterministicFixtureLLMProvider,
+    LLMErrorCategoryEnum,
+    LLMGenerationRequest,
+    LLMMessage,
+    LLMProviderStatusEnum,
     LLMRagContextBoundary,
     LLMRuntimeService,
+    OllamaLLMProvider,
 )
 from app.llm.citation_alias import EXPERIMENTAL_CITATION_ALIAS_ENABLED
 from app.services.redis_client import RedisRateLimitOutcome
@@ -202,3 +208,160 @@ def test_day96_default_44_routes_and_telemetry_no_prompt_or_secret_leak(caplog: 
     assert details["can_guarantee_safety"] is False
     assert details["treat_as_untrusted_data"] is True
     assert details["injection_detected"] is True
+
+
+def test_day97_ollama_std_bad_alloc_500_sanitized_fail_closed() -> None:
+    import asyncio
+
+    poison_body = {
+        "error": (
+            "got exception: std::bad_alloc at 0x7fffdeadbeef "
+            "traceback=/internal/mem.cpp prompt=CANARY_DAY97_PROMPT sk-abc1234567890123"
+        )
+    }
+
+    async def _fake_post(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(500, json=poison_body, request=httpx.Request("POST", url))
+
+    provider = OllamaLLMProvider(base_url="http://127.0.0.1:11434", model="llama3.2:1b", timeout_seconds=10.0)
+    with patch.object(httpx.AsyncClient, "post", _fake_post):
+        gen_resp = asyncio.run(
+            provider.generate(LLMGenerationRequest(messages=[LLMMessage(role="user", content="CANARY_DAY97_PROMPT")]))
+        )
+    assert gen_resp.ok is False
+    assert gen_resp.error is not None
+    assert gen_resp.error.category == LLMErrorCategoryEnum.UNAVAILABLE
+    assert gen_resp.error.message == "Ollama server HTTP 500"
+
+    svc = LLMRuntimeService(
+        provider=provider,
+        settings_obj=Settings(_env_file=None, LLM_ENABLED=True, LLM_MODEL="llama3.2:1b", LLM_BASE_URL="http://127.0.0.1:11434"),
+    )
+    app = FastAPI()
+    app.include_router(
+        llm_ep.build_unmounted_provisional_llm_router(llm_service_provider=lambda: svc),
+        prefix="/api/v1/llm",
+    )
+    app.dependency_overrides[get_current_principal] = lambda: AuthenticatedPrincipal(
+        user_id="dj-d97", username="dj_analyst", role=AuthRoleEnum.ANALYST, tenant_id="tenant-alpha"
+    )
+    app.dependency_overrides[get_rate_limit_redis_service] = lambda: _AllowAllRateLimiter()
+
+    with patch.object(httpx.AsyncClient, "post", _fake_post):
+        resp = TestClient(app).post(
+            "/api/v1/llm/generate-structured",
+            json={"task": "triage_explanation", "prompt": "CANARY_DAY97_PROMPT", "allowed_evidence_refs": []},
+        )
+    assert resp.status_code == 503
+    raw_text = resp.text
+    body = resp.json()
+    assert body["provider_response"] is None
+    assert body["action_authorization_granted"] is False
+    for leaked in ("bad_alloc", "deadbeef", "mem.cpp", "CANARY_DAY97_PROMPT", "sk-abc1234567890123"):
+        assert leaked not in raw_text
+
+
+def test_day97_ollama_timeout_and_provider_reported_usage_unverified() -> None:
+    import asyncio
+
+    async def _timeout_post(self: object, url: str, **kwargs: object) -> httpx.Response:
+        raise httpx.ReadTimeout("timeout leaking CANARY_TIMEOUT_PROMPT", request=httpx.Request("POST", url))
+
+    provider = OllamaLLMProvider(base_url="http://127.0.0.1:11434", model="llama3.2:1b", timeout_seconds=1.5, num_ctx=2048)
+    svc = LLMRuntimeService(
+        provider=provider,
+        settings_obj=Settings(_env_file=None, LLM_ENABLED=True, LLM_MODEL="llama3.2:1b", LLM_BASE_URL="http://127.0.0.1:11434"),
+    )
+    app = FastAPI()
+    app.include_router(
+        llm_ep.build_unmounted_provisional_llm_router(llm_service_provider=lambda: svc),
+        prefix="/api/v1/llm",
+    )
+    app.dependency_overrides[get_current_principal] = lambda: AuthenticatedPrincipal(
+        user_id="dj-d97t", username="dj_analyst", role=AuthRoleEnum.ANALYST, tenant_id="tenant-alpha"
+    )
+    app.dependency_overrides[get_rate_limit_redis_service] = lambda: _AllowAllRateLimiter()
+
+    with patch.object(httpx.AsyncClient, "post", _timeout_post):
+        r_to = TestClient(app).post(
+            "/api/v1/llm/generate-structured",
+            json={"task": "triage_explanation", "prompt": "CANARY_TIMEOUT_PROMPT", "allowed_evidence_refs": []},
+        )
+    assert r_to.status_code == 504
+    assert "CANARY_TIMEOUT_PROMPT" not in r_to.text
+    assert r_to.json()["provider_response"] is None
+
+    valid_content = json.dumps(
+        {
+            "assessment": "uncertain",
+            "insufficient_evidence": True,
+            "summary": "Provider usage verification check.",
+            "evidence_refs": [],
+            "confidence": 0.3,
+            "uncertainty_reason": "Synthetic test payload.",
+        }
+    )
+
+    async def _ok_post(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "llama3.2:1b",
+                "message": {"role": "assistant", "content": valid_content},
+                "done": True,
+                "done_reason": "stop",
+                "prompt_eval_count": 237,
+                "eval_count": 62,
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    with patch.object(httpx.AsyncClient, "post", _ok_post):
+        r_ok = asyncio.run(
+            provider.generate(LLMGenerationRequest(messages=[LLMMessage(role="user", content="check usage")]))
+        )
+    assert r_ok.ok is True
+    assert r_ok.usage is not None
+    assert r_ok.usage.prompt_tokens == 237
+    assert r_ok.usage.completion_tokens == 62
+    assert r_ok.metadata["consumption_measurement_source"] == "provider_reported_usage"
+    assert r_ok.metadata["context_consumption_verified"] is False
+
+
+def test_day97_temporary_ollama_and_pg_outage_recovery() -> None:
+    import asyncio
+
+    provider = OllamaLLMProvider(base_url="http://127.0.0.1:11434", model="llama3.2:1b", timeout_seconds=2.0)
+
+    async def _down_get(self: object, url: str, **kwargs: object) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=httpx.Request("GET", url))
+
+    async def _up_get(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"models": [{"name": "llama3.2:1b"}]},
+            request=httpx.Request("GET", url),
+        )
+
+    with patch.object(httpx.AsyncClient, "get", _down_get):
+        st_down = asyncio.run(provider.check_readiness())
+    assert st_down.status == LLMProviderStatusEnum.UNAVAILABLE
+    assert st_down.available is False
+
+    with patch.object(httpx.AsyncClient, "get", _up_get):
+        st_up = asyncio.run(provider.check_readiness())
+    assert st_up.status == LLMProviderStatusEnum.READY
+    assert st_up.available is True
+    assert st_up.context_telemetry.context_consumption_verified is False
+
+    # Verify degraded PG startup/shutdown completes cleanly without crashing unrelated services.
+    with patch.object(settings, "LLM_PROVISIONAL_ROUTES_ENABLED", False), patch(
+        "app.core.lifespan.init_db", return_value=False
+    ), patch("app.api.health.check_db_health", return_value=False):
+        app = main.create_app()
+        with TestClient(app, raise_server_exceptions=False) as client:
+            h = client.get("/health")
+            assert h.status_code == 200
+            rd = client.get("/ready")
+            assert rd.status_code == 503
+            assert rd.json()["detail"]["postgres"] is False
