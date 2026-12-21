@@ -137,11 +137,14 @@ def scan_untrusted_text(text: str) -> List[str]:
 
 
 def _neutralize_boundary_delimiters(text: str) -> str:
-    """Prevent untrusted strings from forging boundary end-delimiters inside JSON blocks."""
-    return (
-        text.replace(EVENT_DATA_END_DELIMITER, "[REDACTED_DELIMITER]")
-        .replace(TI_DATA_END_DELIMITER, "[REDACTED_DELIMITER]")
-    )
+    """
+    Prevent untrusted strings from forging Phase 2 or Phase 4 boundary delimiters
+    inside JSON blocks. Delegates to the fixed-point, case-insensitive, fullwidth,
+    and invisible-char-aware sanitizer (`GAP-D92-01` central reconciliation).
+    """
+    from app.llm.security_evaluation import _neutralize_all_boundary_delimiters
+
+    return _neutralize_all_boundary_delimiters(text)
 
 
 def scan_llm_request_for_injection(

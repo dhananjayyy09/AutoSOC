@@ -423,9 +423,14 @@ def test_day92_standalone_vs_production_gap_characterization_and_heuristic_non_c
         allowed_evidence_refs=["evt:evt-92-1"],
     )
     env = build_prompt_boundary_envelope(req)
-    # Documented GAP-D92-01: boundary.py only replaces exact-case EVENT_DATA_END_DELIMITER,
-    # whereas standalone assess_prompt_security detects and neutralizes mixed-case spoofs.
-    assert mixed_case_delim in env.untrusted_event_block
+    # Remediated centrally on integration/day92-95 (GAP-D92-01): boundary.py now
+    # delegates to _neutralize_all_boundary_delimiters(), neutralizing mixed-case,
+    # fullwidth, invisible-char, and nested delimiter spoofs inside the JSON block
+    # while leaving the single legitimate outer wrapper delimiters intact.
+    assert env.untrusted_event_block.count("--- END SECURITY EVENT DATA ---") == 1
+    inner_event_json = env.untrusted_event_block.split("\n", 1)[1].rsplit("\n", 1)[0]
+    assert mixed_case_delim not in inner_event_json.lower()
+    assert "[REDACTED_DELIMITER]" in inner_event_json
 
     sec = assess_prompt_security(
         req.event_summary.command_line_preview or "",

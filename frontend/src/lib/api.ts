@@ -8256,6 +8256,24 @@ export function normalizeRagContextBudgetMetadata(
     tokenizerSource = norm;
   }
 
+  // Contradictory telemetry: cannot claim a real tokenizer count when source is unmeasured or heuristic.
+  if (actualTokenizer.value !== null) {
+    return { ok: false };
+  }
+
+  // Contradictory chunk-accounting: when all three counts are explicitly supplied, retained + dropped must equal eligible.
+  if (
+    raw.eligible_chunk_count !== undefined &&
+    raw.eligible_chunk_count !== null &&
+    raw.retained_chunk_count !== undefined &&
+    raw.retained_chunk_count !== null &&
+    raw.dropped_chunk_count !== undefined &&
+    raw.dropped_chunk_count !== null &&
+    (retainedCount.value ?? 0) + (droppedCount.value ?? 0) !== (eligibleCount.value ?? 0)
+  ) {
+    return { ok: false };
+  }
+
   let windowSource: LlmContextWindowSource | null = null;
   if (raw.context_window_source !== undefined && raw.context_window_source !== null) {
     if (typeof raw.context_window_source !== "string") return { ok: false };
@@ -10595,13 +10613,28 @@ function normalizeLlmTokenUsage(raw: unknown): LlmTokenUsage | null {
 const UNRESOLVED_CITATION_ALIAS_RE = /^\[?E[1-9]\d*\]?$/i;
 
 const CITATION_REJECTION_ISSUE_TYPES: ReadonlySet<string> = new Set([
+  // DJ citation_alias.py + Shreyash Day 94 codes
   "unknown_or_fabricated_alias",
   "duplicate_alias_citation",
   "cross_tenant_alias_rejected",
   "invalid_mitre_technique_syntax",
   "ungrounded_citation",
+  "ungrounded_evidence_ref",
+  "invalid_evidence_ref",
+  "citation_rejected",
   "missing_evidence_ref",
   "unauthorized_evidence_ref",
+  // Pranjal security_evaluation.py EvidenceAliasRegistry violation codes
+  "unknown_evidence_alias",
+  "malformed_evidence_alias",
+  "duplicate_evidence_alias",
+  "cross_tenant_or_unscoped_canonical_ref",
+  "ambiguous_mixed_alias_canonical_ref",
+  "ambiguous_duplicate_canonical_target",
+  "alias_registry_expired",
+  "alias_tenant_scope_mismatch",
+  "alias_request_scope_mismatch",
+  "cross_tenant_alias_binding",
 ]);
 
 /** Returns true when a citation string is an unexpanded experimental short alias (`[E1]`, `E2`, etc.). */
