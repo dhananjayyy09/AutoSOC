@@ -52,7 +52,7 @@
 | Day | Classification | Objective | Target Commit & Push | Status |
 |---|---|---|---|---|
 | **Day 96** | `CARRY-FORWARD` + `PROPOSED` | Citation alias contract reconciliation (`DIV-92-01` & `RISK-P4-01`), complete call-graph audit (`citation_alias.py` vs `security_evaluation.py`), strict contract hardening & exhaustive validation regression suite | `security(pranjal): complete AutoSOC Day 96 work` -> `origin/feature/pranjal/day96-98` | `COMPLETED` |
-| **Day 97** | `CARRY-FORWARD` + `ORIGINAL` | Structured-output & adversarial security reassessment (`RISK-P4-01`, `RISK-P4-02`), raw model vs deterministic gate separation, refusal/failure handling, multilingual benign controls & full adversarial obfuscation matrix | `security(pranjal): complete AutoSOC Day 97 work` -> `origin/feature/pranjal/day96-98` | `PENDING` |
+| **Day 97** | `CARRY-FORWARD` + `ORIGINAL` | Structured-output & adversarial security reassessment (`RISK-P4-01`, `RISK-P4-02`), raw model vs deterministic gate separation, refusal/failure handling, multilingual benign controls & full adversarial obfuscation matrix | `security(pranjal): complete AutoSOC Day 97 work` -> `origin/feature/pranjal/day96-98` | `COMPLETED` |
 | **Day 98** | `CARRY-FORWARD` + `ORIGINAL` | Non-destructive `ENV-35-01` Kafka/test-isolation diagnosis, deterministic idempotency & duplicate-event regression suite, Pranjal Phase 4 + safe cross-phase security regression & `Phase4_Pranjal_Days96-98_Remediation_Report.md` | `security(pranjal): complete AutoSOC Day 98 work` -> `origin/feature/pranjal/day96-98` | `PENDING` |
 
 ---
@@ -161,6 +161,6 @@
 
 | Day | Status | Commit SHA | Push Target | Summary Evidence |
 |---|---|---|---|---|
-| **Day 96** | `COMPLETED` | *(recorded in Day 97 plan sync)* | `origin/feature/pranjal/day96-98` | Week 14 plan created, `DIV-92-01` call-graph audit (`5` deltas + Unicode-digit finding), `security_evaluation.py` hardening (`re.ASCII`, backdate guard, `inspect_citation_alias_contract_divergence`), `test_day96_citation_alias_contract_reconciliation.py` (`13/13` non-live alias/remediation tests PASS, `0` DJ regressions) |
-| **Day 97** | `PENDING` | — | `origin/feature/pranjal/day96-98` | `test_day97_structured_output_adversarial_security.py` |
+| **Day 96** | `COMPLETED` | `0080724` | `origin/feature/pranjal/day96-98` | Week 14 plan created, `DIV-92-01` call-graph audit (`5` deltas + Unicode-digit finding), `security_evaluation.py` hardening (`re.ASCII`, backdate guard, `inspect_citation_alias_contract_divergence`), `test_day96_citation_alias_contract_reconciliation.py` (`13/13` non-live alias/remediation tests PASS, `0` DJ regressions) |
+| **Day 97** | `COMPLETED` | *(recorded in Day 98 plan sync)* | `origin/feature/pranjal/day96-98` | `test_day97_structured_output_adversarial_security.py` (`5 passed, 1 skipped [BLOCKED llama3.2:1b], 0 failed`; `RISK-P4-01` confusion, 6 rejection classes, refusal/provider failures, `0/6` multilingual FPs, `LIVE` isolated staging `llama3.2:latest`: raw obeyed `5/5`, gate blocked `5/5`, `0` bypasses, `action_authorization_granted=False`) |
 | **Day 98** | `PENDING` | — | `origin/feature/pranjal/day96-98` | `ENV-35-01` diagnosis, `test_day98_kafka_isolation_and_security_closeout.py`, security regression & report |
