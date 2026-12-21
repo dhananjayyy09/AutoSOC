@@ -549,6 +549,7 @@ class LLMRagContextBoundary:
         default_max_rendered_context_bytes: Optional[int] = None,
         default_prompt_overhead_chars: Optional[int] = None,
         default_prompt_overhead_tokens: Optional[int] = None,
+        default_chars_per_token_estimate: Optional[float] = None,
     ) -> None:
         self._require_tenant_scope = bool(require_tenant_scope)
         self._retrieval_service = (
@@ -562,6 +563,11 @@ class LLMRagContextBoundary:
         self._default_max_rendered_context_bytes = default_max_rendered_context_bytes
         self._default_prompt_overhead_chars = default_prompt_overhead_chars
         self._default_prompt_overhead_tokens = default_prompt_overhead_tokens
+        self._default_chars_per_token_estimate = (
+            float(default_chars_per_token_estimate)
+            if default_chars_per_token_estimate is not None
+            else _DEFAULT_CHARS_PER_TOKEN_ESTIMATE
+        )
 
     @property
     def retrieval_service(self) -> RAGRetrievalService:
@@ -569,7 +575,16 @@ class LLMRagContextBoundary:
 
     def _resolve_budget(self, request: Any) -> _ResolvedContextBudget:
         raw_cpt = getattr(request, "chars_per_token_estimate", None)
-        cpt = float(raw_cpt) if raw_cpt is not None else _DEFAULT_CHARS_PER_TOKEN_ESTIMATE
+        if raw_cpt is None:
+            cpt = self._default_chars_per_token_estimate
+        elif (
+            isinstance(request, LLMRagContextRequest)
+            and "chars_per_token_estimate" not in request.model_fields_set
+            and self._default_chars_per_token_estimate != _DEFAULT_CHARS_PER_TOKEN_ESTIMATE
+        ):
+            cpt = self._default_chars_per_token_estimate
+        else:
+            cpt = float(raw_cpt)
         req_overhead_chars = getattr(request, "prompt_overhead_chars", None)
         eff_overhead_chars = (
             req_overhead_chars
