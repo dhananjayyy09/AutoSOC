@@ -330,33 +330,39 @@ export function LlmStructuredOutputPanel({
   )
 
   return (
-    <Card className="w-full border-primary/30" aria-label="Structured LLM output verification">
+    <Card className="min-w-0 w-full border-primary/30" aria-label="Structured LLM output verification">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 basis-60 flex-1 space-y-1">
             <CardTitle className="flex items-center gap-2 text-base">
               <FileJson className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-              <span>Structured Output Contract Bench</span>
+              <span className="break-words">Structured Output Contract Bench</span>
             </CardTitle>
-            <CardDescription className="text-xs">
-              Controlled <code className="font-mono text-[11px]">LLMSecurityAnalysisOutput</code> request validator targeting provisional <code className="font-mono text-[11px]">{endpoint}</code>. Model responses remain untrusted advisory output—never verified security truth and never auto-executed.
+            <CardDescription className="text-xs break-words">
+              Controlled{" "}
+              <code className="font-mono text-[11px] break-all">LLMSecurityAnalysisOutput</code>{" "}
+              request validator targeting provisional{" "}
+              <code className="font-mono text-[11px] break-all">{endpoint}</code>. Model responses remain untrusted advisory output—never verified security truth and never auto-executed.
             </CardDescription>
           </div>
           <div className="flex max-w-full flex-wrap items-center gap-1.5">
             <Badge
               variant="outline"
-              className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+              className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
             >
               AI Advisory (Untrusted)
             </Badge>
-            <Badge variant="outline" className="max-w-full font-mono text-[11px]">
+            <Badge
+              variant="outline"
+              className="max-w-full whitespace-normal break-all text-left font-mono text-[11px]"
+            >
               claim_origin: llm_advisory
             </Badge>
           </div>
         </div>
       </CardHeader>
 
-      <CardContent className="space-y-4">
+      <CardContent className="min-w-0 space-y-4">
         {providerSnapshot && !providerSnapshot.enabled && (
           <div
             role="note"
@@ -380,9 +386,9 @@ export function LlmStructuredOutputPanel({
           </div>
         )}
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3" noValidate>
+        <form onSubmit={(e) => void handleSubmit(e)} className="min-w-0 space-y-3" noValidate>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="llm-structured-task" className="block text-xs font-medium">
                 Analysis Task
               </label>
@@ -399,7 +405,7 @@ export function LlmStructuredOutputPanel({
               </select>
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="llm-structured-model" className="block text-xs font-medium">
                 Model Override (Optional)
               </label>
@@ -415,7 +421,7 @@ export function LlmStructuredOutputPanel({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="llm-structured-max-tokens" className="block text-xs font-medium">
                 Max Tokens (1–{MAX_LLM_TOKENS})
               </label>
@@ -431,7 +437,7 @@ export function LlmStructuredOutputPanel({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label htmlFor="llm-structured-temperature" className="block text-xs font-medium">
                 Temperature (0.0–2.0)
               </label>
@@ -572,15 +578,16 @@ export function LlmStructuredOutputPanel({
           <div
             role="status"
             aria-label="Structured generation endpoint unmounted"
-            className="flex items-start gap-2.5 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"
+            className="flex min-w-0 items-start gap-2.5 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground"
           >
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-            <div className="space-y-0.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
               <p className="font-medium text-foreground">
                 Structured output endpoint pending backend activation (HTTP {scoped.result.httpStatus})
               </p>
-              <p>
-                Backend currently exposes <code className="font-mono">/api/v1/llm/status</code>; <code className="font-mono">{endpoint}</code> returned HTTP {scoped.result.httpStatus}. Zero model results were fabricated.
+              <p className="break-words">
+                Backend currently exposes <code className="font-mono break-all">/api/v1/llm/status</code>;{" "}
+                <code className="font-mono break-all">{endpoint}</code> returned HTTP {scoped.result.httpStatus}. Zero model results were fabricated.
               </p>
             </div>
           </div>
@@ -590,7 +597,7 @@ export function LlmStructuredOutputPanel({
           <div
             role="region"
             aria-label="Structured LLM validation result"
-            className="space-y-3 rounded-md border bg-muted/20 p-3 text-xs"
+            className="min-w-0 space-y-3 rounded-md border bg-muted/20 p-3 text-xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -724,10 +731,13 @@ export function LlmStructuredOutputPanel({
                     {scoped.result.validation_error_details.map((issue, idx) => (
                       <li
                         key={`field-issue-${idx}`}
-                        className="flex flex-wrap items-center gap-1.5 rounded border border-destructive/20 bg-background/40 px-2 py-1"
+                        className="flex min-w-0 flex-wrap items-center gap-1.5 rounded border border-destructive/20 bg-background/40 px-2 py-1"
                       >
-                        <code className="font-mono font-semibold">{issue.field}</code>
-                        <Badge variant="outline" className="font-mono text-[10px]">
+                        <code className="font-mono font-semibold break-all">{issue.field}</code>
+                        <Badge
+                          variant="outline"
+                          className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                        >
                           {issue.issue_type}
                         </Badge>
                         {isCitationRejectionIssueType(issue.issue_type) && (
@@ -735,7 +745,9 @@ export function LlmStructuredOutputPanel({
                             Rejected Citation
                           </Badge>
                         )}
-                        <span className="break-words">{issue.message}</span>
+                        <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                          {issue.message}
+                        </span>
                       </li>
                     ))}
                   </ul>
@@ -760,27 +772,36 @@ export function LlmStructuredOutputPanel({
             )}
 
             {scoped.result.parsed_output && (
-              <div className="space-y-3">
+              <div className="min-w-0 space-y-3">
                 <div
                   role="region"
                   aria-label="Untrusted model generated output"
-                  className="space-y-2.5 rounded border border-border/70 bg-background/60 p-3"
+                  className="min-w-0 space-y-2.5 rounded border border-border/70 bg-background/60 p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-1.5">
-                    <span className="text-[11px] font-semibold text-amber-300">
+                    <span className="min-w-0 text-[11px] font-semibold text-amber-300 break-words">
                       {scoped.result.semantically_verified
                         ? "Semantically Checked Advisory Claim — Confirm Against Authoritative Telemetry"
                         : "Untrusted Model Output (Syntactic Advisory — Not Verified Evidence)"}
                     </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="secondary" className="font-mono text-[11px]">
+                    <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="secondary"
+                        className="max-w-full whitespace-normal break-all text-left font-mono text-[11px]"
+                      >
                         assessment: {scoped.result.parsed_output.assessment}
                       </Badge>
-                      <Badge variant="outline" className="font-mono text-[11px]">
+                      <Badge
+                        variant="outline"
+                        className="max-w-full whitespace-normal break-all text-left font-mono text-[11px]"
+                      >
                         insufficient_evidence: {String(scoped.result.parsed_output.insufficient_evidence)}
                       </Badge>
                       {scoped.result.parsed_output.confidence !== null && (
-                        <Badge variant="outline" className="font-mono text-[11px]">
+                        <Badge
+                          variant="outline"
+                          className="max-w-full whitespace-normal break-all text-left font-mono text-[11px]"
+                        >
                           confidence: {Math.round(scoped.result.parsed_output.confidence * 100)}%
                         </Badge>
                       )}
@@ -922,19 +943,19 @@ export function LlmStructuredOutputPanel({
             )}
 
             {scoped.result.raw_json_preview && (
-              <details className="rounded border border-border/60 bg-background/40 p-2">
+              <details className="min-w-0 rounded border border-border/60 bg-background/40 p-2">
                 <summary className="cursor-pointer rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   Validated JSON Payload Preview
                 </summary>
-                <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                <pre className="mt-2 max-h-48 max-w-full overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] text-foreground">
                   {scoped.result.raw_json_preview}
                 </pre>
               </details>
             )}
 
-            <div className="flex flex-wrap gap-3 font-mono text-[11px] text-muted-foreground">
-              {scoped.result.provider && <span>provider: {scoped.result.provider}</span>}
-              {scoped.result.model && <span>model: {scoped.result.model}</span>}
+            <div className="flex min-w-0 flex-wrap gap-3 font-mono text-[11px] text-muted-foreground">
+              {scoped.result.provider && <span className="break-all">provider: {scoped.result.provider}</span>}
+              {scoped.result.model && <span className="break-all">model: {scoped.result.model}</span>}
               {scoped.result.latency_ms !== null && (
                 <span>latency: {Math.round(scoped.result.latency_ms)}ms</span>
               )}

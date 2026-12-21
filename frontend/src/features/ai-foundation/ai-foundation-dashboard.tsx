@@ -54,46 +54,66 @@ export function AiFoundationDashboard() {
     : ""
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {hasHandoffContext && (
         <div
           role="region"
           aria-label="Read-only alert or incident context handoff"
-          className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5 text-xs"
+          className="flex min-w-0 flex-wrap items-start justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5 text-xs"
         >
-          <div className="min-w-0 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
               <Info className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-              <span>Read-Only Context Handoff (Advisory — Tenant Re-Validated Server-Side)</span>
+              <span className="break-words">
+                Read-Only Context Handoff (Advisory — Tenant Re-Validated Server-Side)
+              </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex max-w-full flex-wrap items-center gap-1.5">
               {handoff.alertId && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Badge
+                  variant="outline"
+                  className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                >
                   alert: {handoff.alertId}
                 </Badge>
               )}
               {handoff.incidentId && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Badge
+                  variant="outline"
+                  className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                >
                   incident: {handoff.incidentId}
                 </Badge>
               )}
               {handoff.mitreTechnique && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Badge
+                  variant="outline"
+                  className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                >
                   technique: {handoff.mitreTechnique}
                 </Badge>
               )}
               {handoff.mitreTactic && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Badge
+                  variant="outline"
+                  className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                >
                   tactic: {handoff.mitreTactic}
                 </Badge>
               )}
               {handoff.iocRef && (
-                <Badge variant="outline" className="font-mono text-[10px]">
+                <Badge
+                  variant="outline"
+                  className="max-w-full whitespace-normal break-all text-left font-mono text-[10px]"
+                >
                   ioc: {handoff.iocRef}
                 </Badge>
               )}
               {handoff.droppedUnsafeParamCount > 0 && (
-                <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]">
+                <Badge
+                  variant="outline"
+                  className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px]"
+                >
                   Dropped {handoff.droppedUnsafeParamCount} disallowed URL param(s)
                 </Badge>
               )}
