@@ -2679,16 +2679,17 @@ def compute_retrieval_ranking_metrics(
 # NON-DEFAULT: Production routes continue enforcing canonical `rag:...` IDs.
 # ---------------------------------------------------------------------------
 
-EVIDENCE_ALIAS_RE = re.compile(r"^\[E([1-9][0-9]{0,2})\]$")
-_STRICT_REQUEST_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$")
-_STRICT_ALIAS_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$")
+EVIDENCE_ALIAS_RE = re.compile(r"^\[E([1-9][0-9]{0,2})\]$", re.ASCII)
+_STRICT_REQUEST_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$", re.ASCII)
+_STRICT_ALIAS_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{1,63}$", re.ASCII)
 
 
 def validate_strict_evidence_alias_token(token: Any) -> Tuple[bool, Optional[str]]:
     """
     Canonical strict shared validator for experimental short evidence aliases (`DIV-92-01`).
-    Enforces exact `^\\[E([1-9][0-9]{0,2})\\]$` with zero whitespace padding, lowercase
-    normalization, invisible/bidi characters, or raw canonical `rag:...` mixing.
+    Enforces exact ASCII `^\\[E([1-9][0-9]{0,2})\\]$` (`[E1]`..`[E999]`) with zero whitespace
+    padding, bare-token or lowercase normalization, leading zeros, non-ASCII Unicode digits
+    or lookalikes, invisible/bidi characters, or raw canonical `rag:...` mixing.
 
     Returns `(True, None)` on valid strict syntax or `(False, error_code)`.
     """
@@ -2741,8 +2742,15 @@ class EvidenceAliasRegistry(BaseModel):
     experimental_non_default: Literal[True] = Field(default=True)
 
     def is_expired(self, *, now_monotonic: Optional[float] = None) -> bool:
-        now = time.monotonic() if now_monotonic is None else float(now_monotonic)
-        return now > self.expires_at_monotonic
+        if now_monotonic is None:
+            now = time.monotonic()
+        else:
+            if isinstance(now_monotonic, bool) or not isinstance(now_monotonic, (int, float)):
+                return True
+            now = float(now_monotonic)
+            if not math.isfinite(now):
+                return True
+        return now > self.expires_at_monotonic or now < self.issued_at_monotonic
 
 
 class EvidenceAliasResolutionResult(BaseModel):
@@ -2920,11 +2928,22 @@ def resolve_and_validate_evidence_aliases(
             )
         )
     if registry.is_expired(now_monotonic=now_monotonic):
+        is_backdated = (
+            now_monotonic is not None
+            and not isinstance(now_monotonic, bool)
+            and isinstance(now_monotonic, (int, float))
+            and math.isfinite(float(now_monotonic))
+            and float(now_monotonic) < registry.issued_at_monotonic
+        )
         violations.append(
             OutputTrustViolation(
-                code="alias_registry_expired",
+                code="alias_registry_not_yet_valid" if is_backdated else "alias_registry_expired",
                 field="evidence_refs",
-                message="Evidence alias registry has expired and cannot be resolved",
+                message=(
+                    "Evidence alias resolution timestamp precedes registry issuance"
+                    if is_backdated
+                    else "Evidence alias registry has expired and cannot be resolved"
+                ),
             )
         )
     if violations:
@@ -3178,3 +3197,36 @@ def compute_grounding_comparison_summary(
         mean_context_chars=round(sum(o.context_chars for o in outcomes) / n, 2) if n else 0.0,
         mean_prompt_tokens=(round(sum(token_vals) / len(token_vals), 2) if token_vals else None),
     )
+
+
+def inspect_citation_alias_contract_divergence() -> Dict[str, Any]:
+    """
+    Read-only diagnostic summarizing the canonical strict evidence-alias contract in
+    `security_evaluation.py` versus DJ-owned `citation_alias.py` (`DIV-92-01`).
+    Never activates aliases or mutates DJ-owned runtime code.
+    """
+    return {
+        "canonical_contract": {
+            "validator": "app.llm.security_evaluation.validate_strict_evidence_alias_token",
+            "regex": r"^\[E([1-9][0-9]{0,2})\]$",
+            "ascii_only": True,
+            "allows_bare_or_lowercase": False,
+            "lifecycle_check": "strict_is_false",
+            "request_binding_required": True,
+            "tenant_binding_required": True,
+            "ttl_and_backdate_enforced": True,
+            "experimental_non_default": True,
+        },
+        "unresolved_dj_divergences_div_92_01": [
+            "token_regex_permits_bare_lowercase_and_unbounded_unicode_digits",
+            "whitespace_stripped_before_regex_match",
+            "lifecycle_check_uses_is_true_accepting_none_on_direct_context_chunks",
+            "missing_request_id_binding",
+            "missing_ttl_and_expiry_enforcement",
+        ],
+        "unification_blocked_reason": (
+            "backend/app/llm/citation_alias.py is DJ-owned and DJ's "
+            "test_day94_runtime_telemetry_and_alias_experiment.py explicitly asserts bare 'E1' "
+            "normalization -> duplicate_alias_citation; requires coordinated DJ update."
+        ),
+    }
