@@ -34,12 +34,20 @@ import type {
   LlmProviderStatusFetchResult,
 } from "@/types"
 
+export interface RagSessionStatusSummary {
+  status: string
+  truncated: boolean
+  chunkCount: number
+}
+
 interface LlmFoundationStatusPanelProps {
   /** Whether to fetch provider status once on mount (never polls in background). */
   autoFetch?: boolean
   endpoint?: string
   fetcher?: (signal?: AbortSignal) => Promise<LlmProviderStatusFetchResult>
   onStatusChange?: (result: LlmProviderStatusFetchResult | null) => void
+  /** Optional session-scoped RAG retrieval status driven strictly by backend responses. */
+  ragRetrievalStatus?: RagSessionStatusSummary | null
 }
 
 interface StateMeta {
@@ -202,6 +210,7 @@ export function LlmFoundationStatusPanel({
   endpoint = AI_PROVIDER_STATUS_ENDPOINT,
   fetcher,
   onStatusChange,
+  ragRetrievalStatus,
 }: LlmFoundationStatusPanelProps) {
   const { user, status: authStatus } = useAuth()
   const scopeKey = `${authStatus}:${user?.user_id ?? "anon"}:${user?.tenant_id ?? "none"}`
@@ -450,10 +459,11 @@ export function LlmFoundationStatusPanel({
                     Ready
                   </Badge>
                 )}
-                {displayState === "metadata_available" && (
+                {(displayState === "metadata_available" ||
+                  (displayState === "ready" && snapshot.inference_verified !== true)) && (
                   <Badge
                     variant="outline"
-                    className="max-w-full border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                    className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
                   >
                     Inference Unverified
                   </Badge>
@@ -621,6 +631,24 @@ export function LlmFoundationStatusPanel({
                   {snapshot.checked_at || "Not reported"}
                 </dd>
               </div>
+              {ragRetrievalStatus !== undefined && (
+                <div className="min-w-0 rounded border border-border/60 bg-background/60 px-2.5 py-1.5 sm:col-span-2 lg:col-span-3">
+                  <dt className="text-[11px] text-muted-foreground">
+                    RAG Retrieval Status (Session)
+                  </dt>
+                  <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
+                    {ragRetrievalStatus === null
+                      ? "Not queried in session"
+                      : `${ragRetrievalStatus.status}${
+                          ragRetrievalStatus.status === "success" || ragRetrievalStatus.status === "empty"
+                            ? ` (${ragRetrievalStatus.chunkCount} chunk${ragRetrievalStatus.chunkCount === 1 ? "" : "s"}${
+                                ragRetrievalStatus.truncated ? " · truncated" : ""
+                              })`
+                            : ""
+                        }`}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             {snapshot.context_telemetry ? (
@@ -688,7 +716,9 @@ export function LlmFoundationStatusPanel({
                     </dd>
                   </div>
                   <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
-                    <dt className="text-[10px] text-muted-foreground">Measured Consumption</dt>
+                    <dt className="text-[10px] text-muted-foreground">
+                      Provider-Reported Usage (Measured)
+                    </dt>
                     <dd className="font-mono text-foreground break-words [overflow-wrap:anywhere]">
                       {snapshot.context_telemetry.measured_consumption_tokens !== null
                         ? `${snapshot.context_telemetry.measured_consumption_tokens} tokens (${snapshot.context_telemetry.consumption_measurement_source})`

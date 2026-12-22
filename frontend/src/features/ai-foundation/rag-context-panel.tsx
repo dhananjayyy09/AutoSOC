@@ -41,6 +41,9 @@ interface RagContextPanelProps {
   endpoint?: string
   fetcher?: (payload: RagQueryRequestPayload) => Promise<RagRetrievalResponse>
   onAttachEvidenceRefs?: (refs: string[]) => void
+  onRetrievalStatusChange?: (
+    status: { status: string; truncated: boolean; chunkCount: number } | null
+  ) => void
   initialQuery?: string
   initialDomain?: KnowledgeDomain | null
 }
@@ -80,6 +83,7 @@ export function RagContextPanel({
   endpoint = KNOWLEDGE_RETRIEVE_ENDPOINT,
   fetcher,
   onAttachEvidenceRefs,
+  onRetrievalStatusChange,
   initialQuery = "",
   initialDomain = null,
 }: RagContextPanelProps) {
@@ -155,6 +159,7 @@ export function RagContextPanel({
     activeAbortRef.current = null
     reqSeqRef.current += 1
     setState({ ...emptyRagState(scopeKey), cancelled: true })
+    onRetrievalStatusChange?.({ status: "cancelled", truncated: false, chunkCount: 0 })
   }
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -227,6 +232,7 @@ export function RagContextPanel({
       }
       if (!response.supported) {
         setState({ ...emptyRagState(capturedScope), unmounted: true })
+        onRetrievalStatusChange?.({ status: "unmounted", truncated: false, chunkCount: 0 })
         return
       }
       if (!response.result) {
@@ -239,12 +245,18 @@ export function RagContextPanel({
             correlationId: response.correlationId ?? undefined,
           },
         })
+        onRetrievalStatusChange?.({ status: "error", truncated: false, chunkCount: 0 })
         return
       }
       const bundle = buildLlmRagContextBundleFromRetrieval(response.result, {
         excludeIneligible,
       })
       setState({ ...emptyRagState(capturedScope), bundle })
+      onRetrievalStatusChange?.({
+        status: bundle.status,
+        truncated: Boolean(bundle.context_truncated || bundle.retrieval_truncated),
+        chunkCount: bundle.chunks.length,
+      })
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -267,6 +279,11 @@ export function RagContextPanel({
             correlationId: err.correlationId,
           },
         })
+        onRetrievalStatusChange?.({
+          status: err.status === 401 ? "unauthorized" : "forbidden",
+          truncated: false,
+          chunkCount: 0,
+        })
         return
       }
       if (err instanceof ApiError && err.status === 503) {
@@ -280,6 +297,7 @@ export function RagContextPanel({
             correlationId: err.correlationId,
           },
         })
+        onRetrievalStatusChange?.({ status: "unavailable", truncated: false, chunkCount: 0 })
         return
       }
       const isMalformed =
@@ -297,6 +315,11 @@ export function RagContextPanel({
           httpStatus: classified.httpStatus ?? null,
           correlationId: classified.correlationId,
         },
+      })
+      onRetrievalStatusChange?.({
+        status: classified.category === "timeout" ? "timeout" : "error",
+        truncated: false,
+        chunkCount: 0,
       })
     }
   }
@@ -700,6 +723,16 @@ export function RagContextPanel({
                       </dd>
                     </div>
                   </dl>
+                </div>
+              )}
+
+            {(scoped.bundle.status === "success" || scoped.bundle.status === "empty") &&
+              !scoped.bundle.context_budget && (
+                <div
+                  role="note"
+                  className="rounded border border-border/50 bg-background/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                >
+                  Context budget metadata: Not supplied by backend (context consumption not verified).
                 </div>
               )}
 

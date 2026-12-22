@@ -1012,9 +1012,31 @@ export function LlmStructuredOutputPanel({
               {scoped.result.response_bytes !== null && (
                 <span>bytes: {scoped.result.response_bytes}</span>
               )}
-              {scoped.result.usage?.total_tokens !== null &&
-                scoped.result.usage?.total_tokens !== undefined && (
-                  <span>tokens: {scoped.result.usage.total_tokens}</span>
+              {scoped.result.usage &&
+                (scoped.result.usage.prompt_tokens !== null ||
+                  scoped.result.usage.completion_tokens !== null ||
+                  scoped.result.usage.total_tokens !== null) && (
+                  <span className="break-words">
+                    provider-reported usage:{" "}
+                    {scoped.result.usage.prompt_tokens !== null
+                      ? `prompt ${scoped.result.usage.prompt_tokens}`
+                      : "prompt —"}
+                    {" / "}
+                    {scoped.result.usage.completion_tokens !== null
+                      ? `completion ${scoped.result.usage.completion_tokens}`
+                      : "completion —"}
+                    {" / "}
+                    {scoped.result.usage.total_tokens !== null
+                      ? `total ${scoped.result.usage.total_tokens}`
+                      : "total —"}{" "}
+                    tokens (Context Consumption: Not Verified)
+                  </span>
+                )}
+              {scoped.result.context_budget?.estimated_rag_tokens !== null &&
+                scoped.result.context_budget?.estimated_rag_tokens !== undefined && (
+                  <span className="break-words text-amber-300">
+                    estimated context: ~{scoped.result.context_budget.estimated_rag_tokens} tokens (Estimate)
+                  </span>
                 )}
             </div>
 
