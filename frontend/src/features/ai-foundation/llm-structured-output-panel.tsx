@@ -217,12 +217,14 @@ export function LlmStructuredOutputPanel({
   const isMountedRef = React.useRef(true)
   const latestScopeKeyRef = React.useRef(scopeKey)
   const activeAbortRef = React.useRef<AbortController | null>(null)
+  const inFlightRef = React.useRef(false)
   const reqSeqRef = React.useRef(0)
 
   React.useEffect(() => {
     latestScopeKeyRef.current = scopeKey
     return () => {
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [scopeKey])
 
@@ -231,6 +233,7 @@ export function LlmStructuredOutputPanel({
     return () => {
       isMountedRef.current = false
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [])
 
@@ -250,14 +253,14 @@ export function LlmStructuredOutputPanel({
   const handleCancel = () => {
     activeAbortRef.current?.abort()
     activeAbortRef.current = null
+    inFlightRef.current = false
     reqSeqRef.current += 1
     setCopiedMetadata(false)
     setState({ ...emptyStructuredState(scopeKey), cancelled: true })
   }
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (scoped.isLoading) return
+  const runStructuredSubmit = async () => {
+    if (scoped.isLoading || inFlightRef.current) return
 
     const parsedMaxTokens = Number(maxTokensInput)
     const parsedTemp = Number(temperatureInput)
@@ -285,6 +288,7 @@ export function LlmStructuredOutputPanel({
     activeAbortRef.current?.abort()
     const controller = new AbortController()
     activeAbortRef.current = controller
+    inFlightRef.current = true
     const seq = ++reqSeqRef.current
     const capturedScope = scopeKey
 
@@ -350,7 +354,16 @@ export function LlmStructuredOutputPanel({
           correlationId: classified.correlationId,
         },
       })
+    } finally {
+      if (reqSeqRef.current === seq) {
+        inFlightRef.current = false
+      }
     }
+  }
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    await runStructuredSubmit()
   }
 
   const outcomeBanner = scoped.result
@@ -584,7 +597,7 @@ export function LlmStructuredOutputPanel({
 
         {scoped.isLoading && (
           <LoadingState
-            text="Running controlled structured-output request..."
+            text="Running controlled structured-output request (up to 65s timeout; local model cold start may take 30s+)..."
             className="h-auto min-h-[150px] p-4 sm:p-6"
           />
         )}
@@ -595,6 +608,13 @@ export function LlmStructuredOutputPanel({
               title={scoped.transportError.title}
               description={scoped.transportError.message}
               correlationId={scoped.transportError.correlationId}
+              onRetry={
+                scoped.transportError.httpStatus === 401 ||
+                scoped.transportError.httpStatus === 403 ||
+                scoped.transportError.httpStatus === 422
+                  ? undefined
+                  : () => void runStructuredSubmit()
+              }
               className="h-auto min-h-[140px] p-4 sm:p-6"
             />
             {scoped.transportError.httpStatus === 401 && (

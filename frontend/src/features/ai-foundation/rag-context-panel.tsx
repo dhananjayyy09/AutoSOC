@@ -115,12 +115,14 @@ export function RagContextPanel({
   const isMountedRef = React.useRef(true)
   const latestScopeKeyRef = React.useRef(scopeKey)
   const activeAbortRef = React.useRef<AbortController | null>(null)
+  const inFlightRef = React.useRef(false)
   const reqSeqRef = React.useRef(0)
 
   React.useEffect(() => {
     latestScopeKeyRef.current = scopeKey
     return () => {
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [scopeKey])
 
@@ -129,6 +131,7 @@ export function RagContextPanel({
     return () => {
       isMountedRef.current = false
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [])
 
@@ -157,14 +160,14 @@ export function RagContextPanel({
   const handleCancel = () => {
     activeAbortRef.current?.abort()
     activeAbortRef.current = null
+    inFlightRef.current = false
     reqSeqRef.current += 1
     setState({ ...emptyRagState(scopeKey), cancelled: true })
     onRetrievalStatusChange?.({ status: "cancelled", truncated: false, chunkCount: 0 })
   }
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (scoped.isLoading) return
+  const runRetrieveSubmit = async () => {
+    if (scoped.isLoading || inFlightRef.current) return
 
     const trimmedQuery = queryInput.trim()
     if (!trimmedQuery) {
@@ -213,6 +216,7 @@ export function RagContextPanel({
     activeAbortRef.current?.abort()
     const controller = new AbortController()
     activeAbortRef.current = controller
+    inFlightRef.current = true
     const seq = ++reqSeqRef.current
     const capturedScope = scopeKey
 
@@ -321,7 +325,16 @@ export function RagContextPanel({
         truncated: false,
         chunkCount: 0,
       })
+    } finally {
+      if (reqSeqRef.current === seq) {
+        inFlightRef.current = false
+      }
     }
+  }
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    await runRetrieveSubmit()
   }
 
   return (
@@ -496,6 +509,11 @@ export function RagContextPanel({
               title={scoped.requestError.title}
               description={scoped.requestError.message}
               correlationId={scoped.requestError.correlationId}
+              onRetry={
+                scoped.requestError.httpStatus === 401 || scoped.requestError.httpStatus === 403
+                  ? undefined
+                  : () => void runRetrieveSubmit()
+              }
               className="h-auto min-h-[140px] p-4 sm:p-6"
             />
             {scoped.requestError.httpStatus === 401 && (

@@ -237,6 +237,7 @@ export function LlmFoundationStatusPanel({
   const isMountedRef = React.useRef(true)
   const latestScopeKeyRef = React.useRef(scopeKey)
   const onStatusChangeRef = React.useRef(onStatusChange)
+  const inFlightRef = React.useRef(false)
   React.useEffect(() => {
     latestScopeKeyRef.current = scopeKey
   }, [scopeKey])
@@ -262,6 +263,7 @@ export function LlmFoundationStatusPanel({
     const controller = new AbortController()
     const capturedScope = scopeKey
     const capturedTick = refreshTick
+    inFlightRef.current = true
 
     Promise.resolve(
       fetcher
@@ -276,6 +278,7 @@ export function LlmFoundationStatusPanel({
         ) {
           return
         }
+        inFlightRef.current = false
         setState({
           scopeKey: capturedScope,
           completedTick: capturedTick,
@@ -292,6 +295,7 @@ export function LlmFoundationStatusPanel({
         ) {
           return
         }
+        inFlightRef.current = false
         setState({
           scopeKey: capturedScope,
           completedTick: capturedTick,
@@ -301,11 +305,15 @@ export function LlmFoundationStatusPanel({
         onStatusChangeRef.current?.(null)
       })
 
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      inFlightRef.current = false
+    }
   }, [shouldFetch, scopeKey, refreshTick, endpoint, fetcher])
 
   const handleRefresh = () => {
-    if (isLoading) return
+    if (isLoading || inFlightRef.current) return
+    inFlightRef.current = true
     setManualFetchStarted(true)
     setRefreshTick((t) => t + 1)
   }
