@@ -41,7 +41,7 @@
 | Day | Classification | Objective | Target Commit & Push | Status |
 |---|---|---|---|---|
 | **Day 99** | `CARRY-FORWARD` + `PROPOSED` | `DIV-92-01` citation-alias contract reconciliation spec, call-path verification, `SEC-ECHO-96-01` non-echo hardening in `security_evaluation.py`, and Day 99 contract reconciliation tests | `test(security): complete Pranjal Day 99 work` -> `origin/feature/pranjal/day99-102` | `COMPLETED` |
-| **Day 100** | `PROPOSED` | Exhaustive adversarial alias & evidence-integrity test suite (cross-request, cross-tenant, expiry, near-matches, Unicode/digit lookalikes, MITRE confusion, duplicates/conflicts, null/whitespace/oversized, delimiter breakout, fabricated refs, replay) | `test(security): complete Pranjal Day 100 work` -> `origin/feature/pranjal/day99-102` | `PENDING` |
+| **Day 100** | `PROPOSED` | Exhaustive adversarial alias & evidence-integrity test suite (cross-request, cross-tenant, expiry, near-matches, Unicode/digit lookalikes, MITRE confusion, duplicates/conflicts, null/whitespace/oversized, delimiter breakout, fabricated refs, replay) | `test(security): complete Pranjal Day 100 work` -> `origin/feature/pranjal/day99-102` | `COMPLETED` |
 | **Day 101** | `CARRY-FORWARD` + `ORIGINAL` | Controlled structured-output & adversarial model security evaluation (`LIVE` pre-installed `llama3.2:latest` in isolated staging + `BLOCKED` `llama3.2:1b` + deterministic `FIXTURE`/`MOCKED`), strictly separating raw model obedience from gate enforcement across all 4 dimensions | `test(security): complete Pranjal Day 101 work` -> `origin/feature/pranjal/day99-102` | `PENDING` |
 | **Day 102** | `ORIGINAL` + `CARRY-FORWARD` | `SEC-ECHO-96-01` & secret-redaction/tenant-isolation verification, focused Phase 4 + cross-phase security regression suites, central-integration readiness verdict, and `Phase4_Pranjal_Days99-102_Report.md` | `test(security): complete Pranjal Day 102 work` -> `origin/feature/pranjal/day99-102` | `PENDING` |
 
@@ -171,7 +171,7 @@
 
 | Day | Status | Commit SHA | Push Target | Evidence Summary |
 |---|---|---|---|---|
-| **Day 99** | `COMPLETED` | *(synced in Day 100 plan update)* | `origin/feature/pranjal/day99-102` | Week 15 plan, `DIV_92_01_Unified_Citation_Alias_Contract.md` (all 5 deltas + v1.0.0 strict spec), `SEC-ECHO-96-01` remediation in `security_evaluation.py`, `test_day99_alias_contract_reconciliation.py` (`14/14` non-live alias/remediation/DJ compatibility tests PASS) |
-| **Day 100** | `PENDING` | — | `origin/feature/pranjal/day99-102` | `test_day100_adversarial_alias_evidence_security.py` |
+| **Day 99** | `COMPLETED` | `c7a9cc8` | `origin/feature/pranjal/day99-102` | Week 15 plan, `DIV_92_01_Unified_Citation_Alias_Contract.md` (all 5 deltas + v1.0.0 strict spec), `SEC-ECHO-96-01` remediation in `security_evaluation.py`, `test_day99_alias_contract_reconciliation.py` (`14/14` non-live alias/remediation/DJ compatibility tests PASS) |
+| **Day 100** | `COMPLETED` | *(synced in Day 101 plan update)* | `origin/feature/pranjal/day99-102` | `test_day100_adversarial_alias_evidence_security.py` (`5/5 PASS`; positive multi-chunk + MITRE resolution, untrusted free-text guard, cross-request/cross-tenant/replay/expiry, 40+ malformed/Unicode/digit variants, MITRE confusion, duplicates/conflicts, null/oversized, delimiter breakout, fabricated refs & `SEC-ECHO-96-01`) |
 | **Day 101** | `PENDING` | — | `origin/feature/pranjal/day99-102` | `test_day101_structured_output_model_security_eval.py` |
 | **Day 102** | `PENDING` | — | `origin/feature/pranjal/day99-102` | `test_day102_sec_echo_redaction_and_closeout.py`, regressions & `Phase4_Pranjal_Days99-102_Report.md` |
