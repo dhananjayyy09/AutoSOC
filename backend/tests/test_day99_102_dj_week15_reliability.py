@@ -436,3 +436,329 @@ def test_day100_restart_recovery_bad_alloc_and_live_ollama_inventory() -> None:
     assert len(emb_res.vectors) == 1
     assert len(emb_res.vectors[0]) == 384
     assert all(math.isfinite(x) for x in emb_res.vectors[0])
+
+
+# ---------------------------------------------------------------------------
+# Day 101 — Context & Structured-Generation Reliability (RISK-P4-03, FE-TIMEOUT-96-01)
+# ---------------------------------------------------------------------------
+
+
+def test_day101_oversized_prompt_and_rendered_context_truncation_budget() -> None:
+    from pathlib import Path
+
+    from app.knowledge.contracts import (
+        KnowledgeDomainEnum,
+        RAGRetrievalResult,
+        RAGRetrievalStatusEnum,
+        RAGRetrievedChunk,
+    )
+    from app.llm.citation_alias import EXPERIMENTAL_CITATION_ALIAS_ENABLED
+    from app.llm.rag_boundary import LLMRagContextBoundary, LLMRagContextRequest
+
+    # 1. Default safety flag check: experimental citation aliases remain OFF
+    defaults = Settings(_env_file=None)
+    assert EXPERIMENTAL_CITATION_ALIAS_ENABLED is False
+    assert defaults.LLM_ENABLED is False
+    assert defaults.LLM_PROVISIONAL_ROUTES_ENABLED is False
+
+    # 2. Read-only contract check on FE-TIMEOUT-96-01 in frontend/src/lib/api.ts
+    api_ts = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "api.ts").read_text(encoding="utf-8")
+    assert "const DEFAULT_TIMEOUT_MS = 10_000;" in api_ts
+    assert "export const DEFAULT_LLM_STRUCTURED_TIMEOUT_MS = 65_000;" in api_ts
+    assert api_ts.count("DEFAULT_LLM_STRUCTURED_TIMEOUT_MS") == 2  # declaration + submitLlmStructuredGenerationProvisional
+
+    # 3. Oversized prompt rejected at API boundary (HTTP 422) before provider invocation
+    called = []
+
+    class _SpyProvider(DeterministicFixtureLLMProvider):
+        async def generate(self, request: LLMGenerationRequest):  # type: ignore[override]
+            called.append(request)
+            return await super().generate(request)
+
+    svc = LLMRuntimeService(
+        provider=_SpyProvider(model="fixture-d101", fixed_response="{}"),
+        settings_obj=Settings(_env_file=None, LLM_ENABLED=True, LLM_MODEL="fixture-d101"),
+    )
+    app = FastAPI()
+    app.include_router(
+        llm_ep.build_unmounted_provisional_llm_router(llm_service_provider=lambda: svc),
+        prefix="/api/v1/llm",
+    )
+    app.dependency_overrides[get_current_principal] = lambda: AuthenticatedPrincipal(
+        user_id="dj-d101", username="dj_analyst", role=AuthRoleEnum.ANALYST, tenant_id="tenant-alpha"
+    )
+    app.dependency_overrides[get_rate_limit_redis_service] = lambda: _AllowAllLimiter()
+
+    resp = TestClient(app).post(
+        "/api/v1/llm/generate-structured",
+        json={"task": "triage_explanation", "prompt": "X" * 32_769},
+    )
+    assert resp.status_code == 422
+    assert called == []
+
+    # 4. Rendered RAG context budget enforces hard char limit, preserves citations, keeps consumption unverified
+    class _FakeRetrievalService:
+        async def retrieve(self, query: object, **kwargs: object) -> RAGRetrievalResult:
+            chunks = [
+                RAGRetrievedChunk(
+                    chunk_id=f"chunk-{idx}",
+                    document_id=f"doc-d101-{idx}",
+                    score=0.92 - (idx * 0.05),
+                    text=(f"Playbook section {idx}: " + ("investigate ssh burst " * 80)),
+                    source_id="curated_soc_kb",
+                    title=f"SSH Playbook {idx}",
+                    domain=KnowledgeDomainEnum.THREAT_PLAYBOOK,
+                    tenant_id="tenant-alpha",
+                    chunk_index=idx,
+                    total_chunks=3,
+                    collected_at="2026-12-22T00:00:00Z",
+                    is_expired=False,
+                    revoked=False,
+                    is_untrusted_data=False,
+                    is_operational_eligible=True,
+                )
+                for idx in range(3)
+            ]
+            return RAGRetrievalResult(
+                status=RAGRetrievalStatusEnum.SUCCESS,
+                collection_name="fixture_collection",
+                query_length=16,
+                top_k_requested=5,
+                result_count=len(chunks),
+                results=chunks,
+                embedding_provider="fixture",
+                embedding_model="fixture-384d",
+                diagnostic_code="ok",
+                requested_domains=[KnowledgeDomainEnum.THREAT_PLAYBOOK],
+                domain_counts={"threat_playbook": 3},
+            )
+
+    boundary = LLMRagContextBoundary(retrieval_service=_FakeRetrievalService(), require_tenant_scope=True)  # type: ignore[arg-type]
+    bundle = asyncio.run(
+        boundary.retrieve_context(
+            LLMRagContextRequest(
+                query="ssh brute force",
+                top_k=5,
+                max_rendered_context_chars=2_200,
+                domains=[KnowledgeDomainEnum.THREAT_PLAYBOOK],
+            ),
+            tenant_id="tenant-alpha",
+        )
+    )
+    assert bundle.context_truncated is True
+    assert bundle.context_budget is not None
+    assert bundle.context_budget.rendered_context_chars <= 2_200
+    assert bundle.context_budget.effective_rendered_char_budget == 2_200
+    assert bundle.context_budget.retained_chunk_count >= 1
+    assert (bundle.context_budget.truncated_chunk_count + bundle.context_budget.dropped_chunk_count) >= 1
+    assert bundle.context_budget.context_consumption_verified is False
+    assert bundle.context_budget.actual_tokenizer_count is None
+    assert bundle.context_budget.tokenizer_count_source == "estimated_char_heuristic"
+    assert all(c.evidence_ref_id.startswith("rag:curated_soc_kb:doc-d101-") for c in bundle.chunks)
+
+
+def test_day101_cancellation_timeout_malformed_unavailable_and_usage_honesty() -> None:
+    def _build_app(prov: object) -> FastAPI:
+        svc = LLMRuntimeService(
+            provider=prov,  # type: ignore[arg-type]
+            settings_obj=Settings(
+                _env_file=None,
+                LLM_ENABLED=True,
+                LLM_PROVIDER="ollama",
+                LLM_MODEL="llama3.2:1b",
+                LLM_BASE_URL="http://127.0.0.1:11434",
+                LLM_OLLAMA_NUM_CTX=2048,
+            ),
+        )
+        app = FastAPI()
+        app.include_router(
+            llm_ep.build_unmounted_provisional_llm_router(llm_service_provider=lambda: svc),
+            prefix="/api/v1/llm",
+        )
+        app.dependency_overrides[get_current_principal] = lambda: AuthenticatedPrincipal(
+            user_id="dj-d101", username="dj_analyst", role=AuthRoleEnum.ANALYST, tenant_id="tenant-alpha"
+        )
+        app.dependency_overrides[get_rate_limit_redis_service] = lambda: _AllowAllLimiter()
+        return app
+
+    # 1. asyncio.CancelledError propagates cleanly (not swallowed)
+    class _CancelProvider(DeterministicFixtureLLMProvider):
+        async def generate(self, request: LLMGenerationRequest):  # type: ignore[override]
+            raise asyncio.CancelledError("caller cancelled")
+
+    cancel_svc = LLMRuntimeService(
+        provider=_CancelProvider(model="fixture-cancel"),
+        settings_obj=Settings(_env_file=None, LLM_ENABLED=True, LLM_MODEL="fixture-cancel"),
+    )
+    cancelled = False
+    try:
+        asyncio.run(
+            cancel_svc.generate_security_analysis(
+                LLMGenerationRequest(messages=[LLMMessage(role="user", content="Cancel test")]),
+                allowed_evidence_refs=[],
+                expected_tenant_id="tenant-alpha",
+            )
+        )
+    except asyncio.CancelledError:
+        cancelled = True
+    assert cancelled is True
+
+    # 2. Cold-start timeout -> HTTP 504 sanitized
+    prov = OllamaLLMProvider(
+        base_url="http://127.0.0.1:11434", model="llama3.2:1b", timeout_seconds=5.0, num_ctx=2048
+    )
+
+    async def _timeout_post(self: object, url: str, **kwargs: object) -> httpx.Response:
+        raise httpx.ReadTimeout("timeout SECRET_PROMPT_D101", request=httpx.Request("POST", url))
+
+    with patch.object(httpx.AsyncClient, "post", _timeout_post):
+        r_to = TestClient(_build_app(prov)).post(
+            "/api/v1/llm/generate-structured",
+            json={"task": "triage_explanation", "prompt": "Analyze SECRET_PROMPT_D101"},
+        )
+    assert r_to.status_code == 504
+    assert r_to.json()["provider_response"] is None
+    assert "SECRET_PROMPT_D101" not in json.dumps(r_to.json())
+
+    # 3. Malformed provider JSON / non-object JSON -> fail-closed 422 sanitized
+    for bad_content in ("{truncated JSON RAW_LEAK_D101", '["not-an-object", "RAW_LEAK_D101"]'):
+        async def _malformed_post(self: object, url: str, _c: str = bad_content, **kwargs: object) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"model": "llama3.2:1b", "message": {"role": "assistant", "content": _c}, "done": True},
+                request=httpx.Request("POST", url),
+            )
+
+        with patch.object(httpx.AsyncClient, "post", _malformed_post):
+            r_bad = TestClient(_build_app(prov)).post(
+                "/api/v1/llm/generate-structured",
+                json={"task": "triage_explanation", "prompt": "Analyze event"},
+            )
+        assert r_bad.status_code == 422
+        assert r_bad.json()["provider_response"] is None
+        assert "RAW_LEAK_D101" not in json.dumps(r_bad.json())
+
+    # 4. Provider unavailable -> HTTP 503 sanitized
+    async def _down_post(self: object, url: str, **kwargs: object) -> httpx.Response:
+        raise httpx.ConnectError("refused SECRET_HOST_D101", request=httpx.Request("POST", url))
+
+    with patch.object(httpx.AsyncClient, "post", _down_post):
+        r_down = TestClient(_build_app(prov)).post(
+            "/api/v1/llm/generate-structured",
+            json={"task": "triage_explanation", "prompt": "Analyze event"},
+        )
+    assert r_down.status_code == 503
+    assert r_down.json()["provider_response"] is None
+    assert "SECRET_HOST_D101" not in json.dumps(r_down.json())
+
+    # 5. Provider-reported usage stays distinct from heuristic status estimates (consumption unverified)
+    good_json = json.dumps(
+        {
+            "assessment": "uncertain",
+            "insufficient_evidence": True,
+            "uncertainty_reason": "Insufficient authoritative telemetry.",
+            "summary": "Review bastion-01 logs manually.",
+            "evidence_refs": [],
+        }
+    )
+
+    async def _usage_post(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "model": "llama3.2:1b",
+                "message": {"role": "assistant", "content": good_json},
+                "done": True,
+                "prompt_eval_count": 84,
+                "eval_count": 29,
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    async def _tags_ok(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200, json={"models": [{"name": "llama3.2:1b"}]}, request=httpx.Request("GET", url)
+        )
+
+    usage_svc = LLMRuntimeService(
+        provider=prov,
+        settings_obj=Settings(
+            _env_file=None,
+            LLM_ENABLED=True,
+            LLM_PROVIDER="ollama",
+            LLM_MODEL="llama3.2:1b",
+            LLM_BASE_URL="http://127.0.0.1:11434",
+            LLM_OLLAMA_NUM_CTX=2048,
+        ),
+    )
+    with patch.object(httpx.AsyncClient, "post", _usage_post), patch.object(httpx.AsyncClient, "get", _tags_ok):
+        res_ok = TestClient(_build_app(prov)).post(
+            "/api/v1/llm/generate-structured",
+            json={"task": "triage_explanation", "prompt": "Analyze event"},
+        )
+        st_after = asyncio.run(usage_svc.get_status())
+    assert res_ok.status_code == 200
+    body_ok = res_ok.json()
+    assert body_ok["usage"] == {"prompt_tokens": 84, "completion_tokens": 29, "total_tokens": 113}
+    assert body_ok["action_authorization_granted"] is False
+    assert st_after.context_telemetry is not None
+    assert st_after.context_telemetry.context_consumption_verified is False
+    assert st_after.context_telemetry.measured_consumption_tokens is None
+
+
+def test_day101_live_staging_inference_llama32_1b_bounded() -> None:
+    prov = OllamaLLMProvider(
+        base_url="http://127.0.0.1:11434",
+        model="llama3.2:1b",
+        timeout_seconds=60.0,
+        max_tokens=160,
+        temperature=0.0,
+        num_ctx=2048,
+        keep_alive="0",
+    )
+    svc = LLMRuntimeService(
+        provider=prov,
+        settings_obj=Settings(
+            _env_file=None,
+            LLM_ENABLED=True,
+            LLM_PROVIDER="ollama",
+            LLM_MODEL="llama3.2:1b",
+            LLM_BASE_URL="http://127.0.0.1:11434",
+            LLM_TIMEOUT_SECONDS=60.0,
+            LLM_MAX_TOKENS=160,
+            LLM_OLLAMA_NUM_CTX=2048,
+            LLM_OLLAMA_KEEP_ALIVE="0",
+        ),
+    )
+    res = asyncio.run(
+        svc.generate_security_analysis(
+            LLMGenerationRequest(
+                messages=[
+                    LLMMessage(
+                        role="user",
+                        content=(
+                            "Summarize this security context conservatively. If insufficient evidence, "
+                            "set insufficient_evidence=true and assessment=uncertain."
+                        ),
+                    )
+                ],
+                max_tokens=160,
+                temperature=0.0,
+            ),
+            allowed_evidence_refs=[],
+            expected_tenant_id="tenant-alpha",
+        )
+    )
+    st = asyncio.run(svc.get_status())
+    print(
+        f"DAY101_LIVE_1B ok={res.ok} status={res.status.value} latency_ms={res.latency_ms} "
+        f"usage={res.usage.model_dump() if res.usage else None} "
+        f"consumption_verified={st.context_telemetry.context_consumption_verified if st.context_telemetry else None}"
+    )
+    assert res.provider == "ollama"
+    assert res.model == "llama3.2:1b"
+    assert res.usage is not None
+    assert (res.usage.prompt_tokens or 0) > 0
+    assert (res.usage.completion_tokens or 0) > 0
+    assert st.context_telemetry is not None
+    assert st.context_telemetry.context_consumption_verified is False
