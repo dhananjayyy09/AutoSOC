@@ -770,13 +770,13 @@ def validate_llm_analysis_output(
         )
     allowed_set: Set[str] = set(request.allowed_evidence_refs)
     evidence_refs: List[str] = []
-    for ref in raw_refs:
+    for ref_idx, ref in enumerate(raw_refs):
         cleaned_ref = ref.strip()
         if cleaned_ref not in allowed_set:
             return _reject(
                 ValidationErrorCategory.INVALID_IDENTIFIER,
                 "evidence_refs",
-                f"Unsupported evidence reference '{cleaned_ref}' not present in request allowlist",
+                f"Unsupported evidence reference at index {ref_idx} not present in request allowlist (length={len(cleaned_ref)})",
             )
         if cleaned_ref not in evidence_refs:
             evidence_refs.append(cleaned_ref)
