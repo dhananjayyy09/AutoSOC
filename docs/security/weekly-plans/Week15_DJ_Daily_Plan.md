@@ -112,14 +112,21 @@
 
 | Day | Status | Primary Deliverables | Commit SHA | Push Status |
 |---|---|---|---|---|
-| **Day 99** | `IN_PROGRESS` | `Week15_DJ_Daily_Plan.md`, `SEC-ECHO-96-01` remediation across `security_evaluation.py` / `contracts.py` / `endpoints/llm.py`, Day 99 regression tests | *(pending)* | *(pending)* |
-| **Day 100** | `PENDING` | Ollama 4-model audit, 384d live embed check, missing/incompatible/recovery/resilience tests | *(pending)* | *(pending)* |
-| **Day 101** | `PENDING` | `FE-TIMEOUT-96-01` alignment check, `RISK-P4-03` rendered budget/truncation/cancellation/malformed tests, live staging inference | *(pending)* | *(pending)* |
-| **Day 102** | `PENDING` | Phase 1–4 regression run, governance audit, `Phase4_DJ_Days99-102_Report.md` | *(pending)* | *(pending)* |
+| **Day 99** | `COMPLETED` | `Week15_DJ_Daily_Plan.md`, `SEC-ECHO-96-01` remediation across `security_evaluation.py` (8 reflection sites) / `contracts.py` / `endpoints/llm.py`, Day 99 tests (`2 passed in 24.26s`, prior 16/16 security tests passed) | `dbc3945` | Pushed `origin/feature/dj/day99-102` |
+| **Day 100** | `COMPLETED` | Ollama `0.40.25` 4-model audit (`llama3.2:latest` present on disk, `ENV-89-01` resolved), live 384d `all-minilm:latest` finite non-fixture vector check, missing/embed-only/768d/`std::bad_alloc`/timeout/recovery tests (`2 passed in 40.48s`) | `9d34a7a` | Pushed `origin/feature/dj/day99-102` |
+| **Day 101** | `COMPLETED` | `FE-TIMEOUT-96-01` read-only alignment (`10_000 ms` vs `65_000 ms`), `RISK-P4-03` oversized/rendered-budget/truncation/cancellation/504/422/503/usage-honesty tests, live bounded `llama3.2:1b` (`keep_alive=0`, `35344.65 ms`, `49+29=78` tokens, `consumption_verified=False`, `3 passed in 72.23s`) | `df72711` | Pushed `origin/feature/dj/day99-102` |
+| **Day 102** | `COMPLETED` | `compileall` Exit `0`, `verify.py` `4/4` OK, Batch A `54 passed`, Batch B `10 passed` (`3` deselected), Batch C `3 passed` (`13` deselected), governance/SQL/import audit (`44` default OpenAPI paths, all flags `False`, `13` untouched SQL migrations), `Phase4_DJ_Days99-102_Report.md` | *(this Day 102 commit)* | Pushed on Day 102 completion |
+
+### Day 102 Verification Summary
+
+- `backend/app/db/migrations/`: `13` SQL files (`001–012` + `014_add_sch71_01_native_tenant_id_columns.sql`), zero edits.
+- Default safety flags (`Settings(_env_file=None)`): all `False` (including `EXPERIMENTAL_CITATION_ALIAS_ENABLED=False` in `app.llm.citation_alias`).
+- `DEFAULT_OPENAPI_PATHS=44`; provisional endpoints unmounted by default; `PROHIBITED_IMPORTS=[]`; `autosoc_staging_demo_v1` Qdrant collection preserved untouched.
+- Final DJ window status: **`DJ_COMPLETE_WITH_DOCUMENTED_LIMITATIONS`** (`RAM-HOST-01`, `DIV-92-01`, `SCH-71-01`, `CAL-92-01`, deferred live `test_day97` `3.2B` probes, and omitted broader legacy Phase 1–2 suites documented in `docs/security/integration/Phase4_DJ_Days99-102_Report.md`).
 
 ---
 
 ## 4. Risks & Advisory Continuity (`Days 103–105` — `DO NOT IMPLEMENT NOW`)
 
-- **Risks:** `RAM-HOST-01` (`486 MB` free RAM on 8 GB host when testing `3.2B` `llama3.2:latest` alongside Docker + OS), `DIV-92-01` (alias registry unification pending coordinated review with Pranjal), `SCH-71-01` (DDL gated), `CAL-92-01` (default `3.5` vs staging `2.8`).
-- **Advisory Days 103–105 (not authorized here):** Continue Phase 4 backend reliability/provider compatibility evaluation, coordinate citation-alias unification (`DIV-92-01`) after Pranjal's security review, and reassess context-consumption evidence and remaining legacy Phase 1–2 regression coverage.
+- **Risks:** `RAM-HOST-01` (`258–806 MB` free RAM observed on 8 GB host when Docker + OS run alongside Ollama; `3.2B` `llama3.2:latest` live load deferred), `DIV-92-01` (alias registry unification pending coordinated review with Pranjal), `SCH-71-01` (DDL gated), `CAL-92-01` (default `3.5` vs staging `2.8`).
+- **Advisory Days 103–105 (not authorized here):** Re-run live `test_day97` `3.2B` adversarial probes on a host with >=4 GB free RAM, coordinate citation-alias unification (`DIV-92-01`) with Pranjal, evaluate broader Phase 1–2 legacy regression suites, and continue Phase 4 runtime/provider compatibility assessment.
