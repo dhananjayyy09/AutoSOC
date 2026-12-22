@@ -38,45 +38,70 @@ import type {
   LlmStructuredOutputStatus,
 } from "@/types"
 
-function getStructuredOutcomeBannerMeta(status: LlmStructuredOutputStatus): {
+function getStructuredOutcomeBannerMeta(
+  status: LlmStructuredOutputStatus,
+  unsafeDirectives: readonly string[] = []
+): {
   title: string
+  recoveryHint: string
   containerClass: string
   textClass: string
 } {
+  if (unsafeDirectives.includes("unauthorized_action_authorization")) {
+    return {
+      title: "Security / Semantic Gate Rejection",
+      recoveryHint:
+        "Authorization rejected: model output attempted unauthorized action approval and was discarded. Advisory output cannot authorize operational actions.",
+      containerClass: "border-destructive/40 bg-destructive/10",
+      textClass: "text-destructive",
+    }
+  }
   switch (status) {
     case "model_not_found":
       return {
         title: "Configured Model Not Found",
+        recoveryHint:
+          "Confirm the configured completion model in Provider Status above before retrying manually.",
         containerClass: "border-orange-500/40 bg-orange-500/10",
         textClass: "text-orange-200",
       }
     case "disabled":
       return {
         title: "LLM Feature Disabled",
+        recoveryHint:
+          "LLM generation is disabled on the backend. No inference request was executed.",
         containerClass: "border-slate-500/40 bg-slate-500/10",
         textClass: "text-slate-200",
       }
     case "unconfigured":
       return {
         title: "LLM Provider Unconfigured",
+        recoveryHint:
+          "Configure a supported local completion provider on the backend before retrying.",
         containerClass: "border-slate-500/40 bg-slate-500/10",
         textClass: "text-slate-200",
       }
     case "unavailable":
       return {
         title: "LLM Provider Unavailable (HTTP 503)",
+        recoveryHint:
+          "The local LLM runtime is unreachable or degraded. Check Provider Status above and retry manually when available.",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
     case "timeout":
       return {
         title: "LLM Generation Timed Out",
+        recoveryHint:
+          "Structured generation exceeded its bounded timeout (65s client window; local cold model swap can exceed limits). Verify provider status before retrying manually.",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
     case "unsupported_capability":
       return {
         title: "Unsupported Model Capability",
+        recoveryHint:
+          "Configured model does not support structured chat completions (e.g., embedding-only model).",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
@@ -84,18 +109,24 @@ function getStructuredOutcomeBannerMeta(status: LlmStructuredOutputStatus): {
     case "provider_error":
       return {
         title: "Provider Execution Failure",
+        recoveryHint:
+          "Provider execution failed or exceeded safe response bounds. Incomplete output was discarded.",
         containerClass: "border-destructive/40 bg-destructive/10",
         textClass: "text-destructive",
       }
     case "semantic_validation_failed":
       return {
         title: "Security / Semantic Gate Rejection",
+        recoveryHint:
+          "Deterministic semantic validation rejected and discarded this model response (not successful inference). Refine your prompt or verify attached evidence references before retrying manually.",
         containerClass: "border-destructive/40 bg-destructive/10",
         textClass: "text-destructive",
       }
     default:
       return {
         title: "Schema / Validation Rejection",
+        recoveryHint:
+          "Model output did not satisfy the required structured schema (e.g., omitted required fields) and was discarded rather than rendered as valid inference.",
         containerClass: "border-destructive/40 bg-destructive/10",
         textClass: "text-destructive",
       }
@@ -322,7 +353,12 @@ export function LlmStructuredOutputPanel({
     }
   }
 
-  const outcomeBanner = scoped.result ? getStructuredOutcomeBannerMeta(scoped.result.status) : null
+  const outcomeBanner = scoped.result
+    ? getStructuredOutcomeBannerMeta(
+        scoped.result.status,
+        scoped.result.unsafe_directives_detected
+      )
+    : null
   const isModelEmbeddingBlocked = Boolean(
     providerSnapshot &&
       (providerSnapshot.model_metadata?.is_embedding_only === true ||
@@ -607,12 +643,21 @@ export function LlmStructuredOutputPanel({
                 >
                   status: {scoped.result.status}
                 </Badge>
-                <Badge
-                  variant="outline"
-                  className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
-                >
-                  Syntactic JSON Only — Untrusted Advisory
-                </Badge>
+                {scoped.result.ok ? (
+                  <Badge
+                    variant="outline"
+                    className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                  >
+                    Syntactic JSON Only — Untrusted Advisory
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant="destructive"
+                    className="max-w-full whitespace-normal break-words text-left text-[11px]"
+                  >
+                    Output Rejected — Not Verified Inference
+                  </Badge>
+                )}
                 <Badge
                   variant="outline"
                   className="max-w-full whitespace-normal break-words text-left border-slate-500/40 bg-slate-500/10 text-slate-300 text-[10px]"
@@ -621,7 +666,7 @@ export function LlmStructuredOutputPanel({
                 </Badge>
               </div>
 
-              {(scoped.result.parsed_output || scoped.result.raw_json_preview) && (
+              {scoped.result.ok && scoped.result.parsed_output && (
                 <Button
                   type="button"
                   size="sm"
@@ -767,6 +812,11 @@ export function LlmStructuredOutputPanel({
                       </p>
                     )
                   )
+                )}
+                {outcomeBanner?.recoveryHint && (
+                  <p className="border-t border-current/15 pt-1.5 text-[11px] opacity-90 break-words">
+                    {outcomeBanner.recoveryHint}
+                  </p>
                 )}
               </div>
             )}
@@ -942,7 +992,7 @@ export function LlmStructuredOutputPanel({
               </div>
             )}
 
-            {scoped.result.raw_json_preview && (
+            {scoped.result.ok && scoped.result.parsed_output && scoped.result.raw_json_preview && (
               <details className="min-w-0 rounded border border-border/60 bg-background/40 p-2">
                 <summary className="cursor-pointer rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   Validated JSON Payload Preview
