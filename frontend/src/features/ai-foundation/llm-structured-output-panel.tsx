@@ -596,10 +596,15 @@ export function LlmStructuredOutputPanel({
         )}
 
         {scoped.isLoading && (
-          <LoadingState
-            text="Running controlled structured-output request (up to 65s timeout; local model cold start may take 30s+)..."
-            className="h-auto min-h-[150px] p-4 sm:p-6"
-          />
+          <div className="space-y-1.5">
+            <LoadingState
+              text="Running controlled structured-output request..."
+              className="h-auto min-h-[150px] p-4 sm:p-6"
+            />
+            <p className="text-center text-[11px] text-muted-foreground">
+              Bounded up to 65s timeout; local model cold start may take 30s+. Use Cancel Request above to abort.
+            </p>
+          </div>
         )}
 
         {!scoped.isLoading && scoped.transportError && (
@@ -1032,6 +1037,10 @@ export function LlmStructuredOutputPanel({
               {scoped.result.response_bytes !== null && (
                 <span>bytes: {scoped.result.response_bytes}</span>
               )}
+              {scoped.result.usage?.total_tokens !== null &&
+                scoped.result.usage?.total_tokens !== undefined && (
+                  <span>tokens: {scoped.result.usage.total_tokens}</span>
+                )}
               {scoped.result.usage &&
                 (scoped.result.usage.prompt_tokens !== null ||
                   scoped.result.usage.completion_tokens !== null ||
