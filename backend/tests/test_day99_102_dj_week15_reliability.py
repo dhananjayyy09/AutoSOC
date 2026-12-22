@@ -10,20 +10,29 @@ Day 99 (`SEC-ECHO-96-01`):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import httpx
 
 from app.api.v1.endpoints import llm as llm_ep
 from app.auth.rbac import AuthRoleEnum, AuthenticatedPrincipal, get_current_principal
 from app.core.config import Settings
 from app.core.rate_limit import get_rate_limit_redis_service
+from app.knowledge.contracts import EmbeddingDimensionMismatchError
+from app.knowledge.embeddings import LocalOllamaEmbeddingAdapter
 from app.llm import (
     DeterministicFixtureLLMProvider,
+    LLMErrorCategoryEnum,
+    LLMGenerationRequest,
+    LLMMessage,
+    LLMProviderStatusEnum,
     LLMRuntimeService,
+    OllamaLLMProvider,
 )
 from app.llm.contracts import validate_llm_analysis_output
 from app.llm.security_evaluation import (
@@ -244,3 +253,186 @@ def test_day99_contracts_mitre_extra_keys_and_alias_errors_do_not_echo_raw_token
     assert "[E1]" not in alias_blob
     assert "[E99]" not in alias_blob
     assert {"duplicate_evidence_alias", "unknown_evidence_alias"}.issubset({v.code for v in alias_res.violations})
+
+
+# ---------------------------------------------------------------------------
+# Day 100 — Runtime & Provider Resilience (ENV-89-01, RAM-HOST-01)
+# ---------------------------------------------------------------------------
+
+
+def test_day100_missing_model_embedding_only_and_768d_mismatch_rejected() -> None:
+    # 1. Missing completion model produces explicit ERROR + MODEL_NOT_FOUND category
+    missing_prov = OllamaLLMProvider(
+        base_url="http://127.0.0.1:11434", model="uninstalled-model:99b", timeout_seconds=5.0
+    )
+
+    async def _tags_without_target(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"models": [{"name": "all-minilm:latest"}, {"name": "llama3.2:1b"}]},
+            request=httpx.Request("GET", url),
+        )
+
+    with patch.object(httpx.AsyncClient, "get", _tags_without_target):
+        st_missing = asyncio.run(missing_prov.check_readiness())
+    assert st_missing.status == LLMProviderStatusEnum.ERROR
+    assert st_missing.error is not None
+    assert st_missing.error.category == LLMErrorCategoryEnum.MODEL_NOT_FOUND
+    assert st_missing.available is False
+    assert st_missing.provider_available is True
+    assert st_missing.model_available is False
+    assert st_missing.inference_verified is False
+
+    # 2. Embedding-only model rejected before calling /api/chat
+    chat_calls = []
+
+    async def _tags_with_embed(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"models": [{"name": "all-minilm:latest"}]},
+            request=httpx.Request("GET", url),
+        )
+
+    async def _show_embed_only(self: object, url: str, **kwargs: object) -> httpx.Response:
+        if url.endswith("/api/chat"):
+            chat_calls.append(url)
+        return httpx.Response(
+            200,
+            json={
+                "details": {"family": "bert", "parameter_size": "23M"},
+                "capabilities": ["embedding"],
+                "model_info": {"bert.embedding_length": 384, "bert.context_length": 512},
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    emb_prov = OllamaLLMProvider(
+        base_url="http://127.0.0.1:11434", model="all-minilm:latest", timeout_seconds=5.0
+    )
+    with patch.object(httpx.AsyncClient, "get", _tags_with_embed), patch.object(
+        httpx.AsyncClient, "post", _show_embed_only
+    ):
+        st_emb = asyncio.run(emb_prov.check_readiness(probe_metadata=True))
+    assert st_emb.model_available is True
+    assert st_emb.model_supports_completion is False
+    assert st_emb.status == LLMProviderStatusEnum.ERROR
+    assert st_emb.error is not None
+    assert st_emb.error.category == LLMErrorCategoryEnum.UNSUPPORTED_CAPABILITY
+    assert chat_calls == []
+
+    # 3. 768d embedding vector rejected cleanly against 384d collection config
+    async def _fake_768_embed(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"model": "nomic-embed-text:latest", "embeddings": [[0.01] * 768]},
+            request=httpx.Request("POST", url),
+        )
+
+    adapter = LocalOllamaEmbeddingAdapter(
+        base_url="http://127.0.0.1:11434",
+        model_name="nomic-embed-text:latest",
+        vector_size=384,
+        timeout_seconds=5.0,
+        api_mode="embed",
+    )
+    with patch.object(httpx.AsyncClient, "post", _fake_768_embed):
+        try:
+            asyncio.run(adapter.embed_texts(["test 768d mismatch"]))
+            raise AssertionError("Expected EmbeddingDimensionMismatchError for 768 != 384")
+        except EmbeddingDimensionMismatchError as exc:
+            assert exc.expected_dimension == 384
+            assert exc.observed_dimension == 768
+
+
+def test_day100_restart_recovery_bad_alloc_and_live_ollama_inventory() -> None:
+    import math
+
+    prov = OllamaLLMProvider(
+        base_url="http://127.0.0.1:11434", model="llama3.2:latest", timeout_seconds=5.0, num_ctx=2048
+    )
+
+    async def _down(self: object, url: str, **kwargs: object) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=httpx.Request("GET", url))
+
+    async def _up_missing(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(200, json={"models": [{"name": "all-minilm:latest"}]}, request=httpx.Request("GET", url))
+
+    async def _up_ready(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(200, json={"models": [{"name": "llama3.2:latest"}]}, request=httpx.Request("GET", url))
+
+    with patch.object(httpx.AsyncClient, "get", _down):
+        assert asyncio.run(prov.check_readiness()).status == LLMProviderStatusEnum.UNAVAILABLE
+    with patch.object(httpx.AsyncClient, "get", _up_missing):
+        st_m = asyncio.run(prov.check_readiness())
+        assert st_m.status == LLMProviderStatusEnum.ERROR
+        assert st_m.error is not None and st_m.error.category == LLMErrorCategoryEnum.MODEL_NOT_FOUND
+    with patch.object(httpx.AsyncClient, "get", _up_ready):
+        rec = asyncio.run(prov.check_readiness())
+        assert rec.status == LLMProviderStatusEnum.READY
+        assert rec.inference_verified is False
+
+    # Runtime service enriches status with unverified context telemetry
+    svc_settings = Settings(
+        _env_file=None,
+        LLM_ENABLED=True,
+        LLM_PROVIDER="ollama",
+        LLM_MODEL="llama3.2:latest",
+        LLM_BASE_URL="http://127.0.0.1:11434",
+        LLM_OLLAMA_NUM_CTX=2048,
+    )
+    svc = LLMRuntimeService(settings_obj=svc_settings, provider=prov)
+    with patch.object(httpx.AsyncClient, "get", _up_ready):
+        svc_st = asyncio.run(svc.get_status())
+    assert svc_st.status == LLMProviderStatusEnum.READY
+    assert svc_st.inference_verified is False
+    assert svc_st.context_telemetry is not None
+    assert svc_st.context_telemetry.context_consumption_verified is False
+
+    # Sanitized std::bad_alloc + cold-start ReadTimeout handling
+    async def _bad_alloc(self: object, url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            500, json={"error": "std::bad_alloc 0xdeadbeef SECRET_PROMPT_D100"}, request=httpx.Request("POST", url)
+        )
+
+    with patch.object(httpx.AsyncClient, "post", _bad_alloc):
+        r500 = asyncio.run(prov.generate(LLMGenerationRequest(messages=[LLMMessage(role="user", content="SECRET_PROMPT_D100")])))
+    assert r500.ok is False and r500.error is not None
+    assert r500.error.category == LLMErrorCategoryEnum.UNAVAILABLE
+    assert r500.error.retryable is True
+    assert r500.error.message == "Ollama server HTTP 500"
+    assert "std::bad_alloc" not in r500.error.message
+    assert "SECRET_PROMPT_D100" not in r500.error.message
+
+    async def _cold_timeout(self: object, url: str, **kwargs: object) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out SECRET_PROMPT_D100", request=httpx.Request("POST", url))
+
+    with patch.object(httpx.AsyncClient, "post", _cold_timeout):
+        rt = asyncio.run(prov.generate(LLMGenerationRequest(messages=[LLMMessage(role="user", content="SECRET_PROMPT_D100")])))
+    assert rt.ok is False and rt.error is not None
+    assert rt.error.category == LLMErrorCategoryEnum.TIMEOUT
+    assert rt.error.retryable is True
+    assert "SECRET_PROMPT_D100" not in rt.error.message
+
+    # LIVE check against host Ollama 127.0.0.1:11434 (readiness metadata only — no heavy 3.2B load)
+    live_st = asyncio.run(svc.get_status())
+    assert live_st.provider_available is True
+    assert live_st.model_available is True
+    assert live_st.status == LLMProviderStatusEnum.READY
+    assert live_st.inference_verified is False
+    assert live_st.context_telemetry is not None
+    assert live_st.context_telemetry.context_consumption_verified is False
+
+    # LIVE 384d vector check on all-minilm:latest (finite non-fixture values)
+    emb_live = LocalOllamaEmbeddingAdapter(
+        base_url="http://127.0.0.1:11434",
+        model_name="all-minilm:latest",
+        vector_size=384,
+        timeout_seconds=20.0,
+        api_mode="embed",
+    )
+    emb_res = asyncio.run(emb_live.embed_texts(["Day 100 live 384d compatibility check"]))
+    assert emb_res.is_deterministic_fixture is False
+    assert emb_res.vector_size == 384
+    assert len(emb_res.vectors) == 1
+    assert len(emb_res.vectors[0]) == 384
+    assert all(math.isfinite(x) for x in emb_res.vectors[0])
