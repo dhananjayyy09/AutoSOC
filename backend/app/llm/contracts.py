@@ -289,6 +289,13 @@ class LLMSecurityAnalysisOutput(BaseModel):
     )
 
     if PYDANTIC_V2:
+        @field_validator("insufficient_evidence", mode="before")
+        @classmethod
+        def _reject_non_bool_insufficient_evidence(cls, value: Any) -> Any:
+            if not isinstance(value, bool):
+                raise ValueError("insufficient_evidence must be an explicit JSON boolean")
+            return value
+
         @field_validator("confidence", mode="before")
         @classmethod
         def _reject_bool_or_nonfinite_confidence(cls, value: Any) -> Any:
