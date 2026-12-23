@@ -7,7 +7,10 @@ import { ArrowLeft, Info } from "lucide-react"
 import { useAuth } from "@/features/auth"
 import { Badge } from "@/components/ui/badge"
 import { parseAiFoundationHandoffParams } from "@/navigation/phase3-navigation"
-import { LlmFoundationStatusPanel } from "./llm-foundation-status-panel"
+import {
+  LlmFoundationStatusPanel,
+  type RagSessionStatusSummary,
+} from "./llm-foundation-status-panel"
 import { RagContextPanel } from "./rag-context-panel"
 import { LlmStructuredOutputPanel } from "./llm-structured-output-panel"
 import type { LlmProviderStatusSnapshot } from "@/types"
@@ -20,6 +23,8 @@ export function AiFoundationDashboard() {
   const [providerSnapshot, setProviderSnapshot] =
     React.useState<LlmProviderStatusSnapshot | null>(null)
   const [attachedEvidenceRefs, setAttachedEvidenceRefs] = React.useState<string[]>([])
+  const [ragRetrievalStatus, setRagRetrievalStatus] =
+    React.useState<RagSessionStatusSummary | null>(null)
   const [dismissedHandoffScope, setDismissedHandoffScope] = React.useState<string | null>(null)
 
   if (scopeKey !== prevScopeKey) {
@@ -28,6 +33,7 @@ export function AiFoundationDashboard() {
     if (hadAuthSession) {
       setProviderSnapshot(null)
       setAttachedEvidenceRefs([])
+      setRagRetrievalStatus(null)
       setDismissedHandoffScope(scopeKey)
     }
   }
@@ -132,6 +138,7 @@ export function AiFoundationDashboard() {
       )}
 
       <LlmFoundationStatusPanel
+        ragRetrievalStatus={ragRetrievalStatus}
         onStatusChange={(res) =>
           setProviderSnapshot(res?.supported && res.data ? res.data : null)
         }
@@ -144,6 +151,7 @@ export function AiFoundationDashboard() {
             initialQuery={seededQuery}
             initialDomain={hasHandoffContext ? handoff.domain : null}
             onAttachEvidenceRefs={(refs) => setAttachedEvidenceRefs(refs)}
+            onRetrievalStatusChange={(nextStatus) => setRagRetrievalStatus(nextStatus)}
           />
         </div>
         <div className="min-w-0 lg:col-span-6">

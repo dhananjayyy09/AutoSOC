@@ -5,6 +5,7 @@ import { LlmStructuredOutputPanel, RagContextPanel } from "@/features/ai-foundat
 import {
   ApiClient,
   ApiError,
+  DEFAULT_LLM_STRUCTURED_TIMEOUT_MS,
   KNOWLEDGE_RETRIEVE_ENDPOINT,
   LLM_STRUCTURED_GENERATE_ENDPOINT,
   clearAuthAccessToken,
@@ -174,7 +175,7 @@ describe("Day 80 RagContextPanel & LlmStructuredOutputPanel", () => {
     expect(reqSpy).toHaveBeenCalledWith(
       LLM_STRUCTURED_GENERATE_ENDPOINT,
       expect.objectContaining({ method: "POST" }),
-      undefined
+      DEFAULT_LLM_STRUCTURED_TIMEOUT_MS
     )
 
     // Schema rejection with extra unexpected keys & missing field

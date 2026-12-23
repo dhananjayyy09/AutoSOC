@@ -41,6 +41,9 @@ interface RagContextPanelProps {
   endpoint?: string
   fetcher?: (payload: RagQueryRequestPayload) => Promise<RagRetrievalResponse>
   onAttachEvidenceRefs?: (refs: string[]) => void
+  onRetrievalStatusChange?: (
+    status: { status: string; truncated: boolean; chunkCount: number } | null
+  ) => void
   initialQuery?: string
   initialDomain?: KnowledgeDomain | null
 }
@@ -80,6 +83,7 @@ export function RagContextPanel({
   endpoint = KNOWLEDGE_RETRIEVE_ENDPOINT,
   fetcher,
   onAttachEvidenceRefs,
+  onRetrievalStatusChange,
   initialQuery = "",
   initialDomain = null,
 }: RagContextPanelProps) {
@@ -111,12 +115,14 @@ export function RagContextPanel({
   const isMountedRef = React.useRef(true)
   const latestScopeKeyRef = React.useRef(scopeKey)
   const activeAbortRef = React.useRef<AbortController | null>(null)
+  const inFlightRef = React.useRef(false)
   const reqSeqRef = React.useRef(0)
 
   React.useEffect(() => {
     latestScopeKeyRef.current = scopeKey
     return () => {
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [scopeKey])
 
@@ -125,6 +131,7 @@ export function RagContextPanel({
     return () => {
       isMountedRef.current = false
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [])
 
@@ -153,13 +160,14 @@ export function RagContextPanel({
   const handleCancel = () => {
     activeAbortRef.current?.abort()
     activeAbortRef.current = null
+    inFlightRef.current = false
     reqSeqRef.current += 1
     setState({ ...emptyRagState(scopeKey), cancelled: true })
+    onRetrievalStatusChange?.({ status: "cancelled", truncated: false, chunkCount: 0 })
   }
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (scoped.isLoading) return
+  const runRetrieveSubmit = async () => {
+    if (scoped.isLoading || inFlightRef.current) return
 
     const trimmedQuery = queryInput.trim()
     if (!trimmedQuery) {
@@ -208,6 +216,7 @@ export function RagContextPanel({
     activeAbortRef.current?.abort()
     const controller = new AbortController()
     activeAbortRef.current = controller
+    inFlightRef.current = true
     const seq = ++reqSeqRef.current
     const capturedScope = scopeKey
 
@@ -227,6 +236,7 @@ export function RagContextPanel({
       }
       if (!response.supported) {
         setState({ ...emptyRagState(capturedScope), unmounted: true })
+        onRetrievalStatusChange?.({ status: "unmounted", truncated: false, chunkCount: 0 })
         return
       }
       if (!response.result) {
@@ -239,12 +249,18 @@ export function RagContextPanel({
             correlationId: response.correlationId ?? undefined,
           },
         })
+        onRetrievalStatusChange?.({ status: "error", truncated: false, chunkCount: 0 })
         return
       }
       const bundle = buildLlmRagContextBundleFromRetrieval(response.result, {
         excludeIneligible,
       })
       setState({ ...emptyRagState(capturedScope), bundle })
+      onRetrievalStatusChange?.({
+        status: bundle.status,
+        truncated: Boolean(bundle.context_truncated || bundle.retrieval_truncated),
+        chunkCount: bundle.chunks.length,
+      })
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -267,6 +283,11 @@ export function RagContextPanel({
             correlationId: err.correlationId,
           },
         })
+        onRetrievalStatusChange?.({
+          status: err.status === 401 ? "unauthorized" : "forbidden",
+          truncated: false,
+          chunkCount: 0,
+        })
         return
       }
       if (err instanceof ApiError && err.status === 503) {
@@ -280,6 +301,7 @@ export function RagContextPanel({
             correlationId: err.correlationId,
           },
         })
+        onRetrievalStatusChange?.({ status: "unavailable", truncated: false, chunkCount: 0 })
         return
       }
       const isMalformed =
@@ -298,7 +320,21 @@ export function RagContextPanel({
           correlationId: classified.correlationId,
         },
       })
+      onRetrievalStatusChange?.({
+        status: classified.category === "timeout" ? "timeout" : "error",
+        truncated: false,
+        chunkCount: 0,
+      })
+    } finally {
+      if (reqSeqRef.current === seq) {
+        inFlightRef.current = false
+      }
     }
+  }
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    await runRetrieveSubmit()
   }
 
   return (
@@ -473,6 +509,11 @@ export function RagContextPanel({
               title={scoped.requestError.title}
               description={scoped.requestError.message}
               correlationId={scoped.requestError.correlationId}
+              onRetry={
+                scoped.requestError.httpStatus === 401 || scoped.requestError.httpStatus === 403
+                  ? undefined
+                  : () => void runRetrieveSubmit()
+              }
               className="h-auto min-h-[140px] p-4 sm:p-6"
             />
             {scoped.requestError.httpStatus === 401 && (
@@ -700,6 +741,16 @@ export function RagContextPanel({
                       </dd>
                     </div>
                   </dl>
+                </div>
+              )}
+
+            {(scoped.bundle.status === "success" || scoped.bundle.status === "empty") &&
+              !scoped.bundle.context_budget && (
+                <div
+                  role="note"
+                  className="rounded border border-border/50 bg-background/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                >
+                  Context budget metadata: Not supplied by backend (context consumption not verified).
                 </div>
               )}
 

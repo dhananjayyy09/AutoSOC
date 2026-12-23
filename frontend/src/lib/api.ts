@@ -10637,6 +10637,12 @@ const CITATION_REJECTION_ISSUE_TYPES: ReadonlySet<string> = new Set([
   "alias_tenant_scope_mismatch",
   "alias_request_scope_mismatch",
   "cross_tenant_alias_binding",
+  // DJ/Pranjal Day 99-102 non-echoing security_evaluation.py violation codes
+  "cross_tenant_leakage",
+  "stale_or_revoked_citation",
+  "untrusted_evidence_promotion",
+  "invalid_citation_attribution",
+  "duplicate_mitre_supporting_citation",
 ]);
 
 /** Returns true when a citation string is an unexpanded experimental short alias (`[E1]`, `E2`, etc.). */
@@ -10810,8 +10816,15 @@ export function normalizeLlmStructuredGenerationResult(
       ? validatedCandidate.output
       : null;
 
+  const isHttpSuccess = httpStatus >= 200 && httpStatus < 300;
   const backendSaysOk = raw.ok === true;
+  if (!isHttpSuccess && backendSaysOk) {
+    combinedErrors.push(
+      `HTTP ${httpStatus} response cannot be treated as successful structured generation.`
+    );
+  }
   const resolvedOk =
+    isHttpSuccess &&
     backendSaysOk &&
     parsedValidOutput !== null &&
     unsafeDirectives.length === 0 &&
@@ -10855,12 +10868,14 @@ export function normalizeLlmStructuredGenerationResult(
   }
 
   const finalOk =
+    isHttpSuccess &&
     resolvedOk &&
     budgetCheck.ok &&
     raw.action_authorization_granted !== true;
 
   if (!finalOk && (resolvedStatus === "valid" || resolvedStatus === "valid_uncertain")) {
     if (raw.action_authorization_granted === true) resolvedStatus = "semantic_validation_failed";
+    else if (httpStatus === 422) resolvedStatus = "semantic_validation_failed";
     else if (statusUnexpectedFields.length > 0) resolvedStatus = "unexpected_fields";
     else if (statusMissingFields.length > 0) resolvedStatus = "missing_required_field";
     else resolvedStatus = "schema_validation_failed";
@@ -10868,6 +10883,7 @@ export function normalizeLlmStructuredGenerationResult(
 
   // Phase 4 invariants: schema-valid LLM output is untrusted advisory data only,
   // never semantically verified truth and never action-authorized.
+  // Never expose raw untrusted provider text or incomplete payloads on rejected responses.
   const semanticallyVerified = false;
   const contextTruncated =
     raw.context_truncated === true || normalizedBudget?.context_truncated === true;
@@ -10881,7 +10897,7 @@ export function normalizeLlmStructuredGenerationResult(
     semantically_verified: semanticallyVerified,
     action_authorization_granted: false,
     parsed_output: finalOk ? parsedValidOutput : null,
-    raw_json_preview: rawPreview,
+    raw_json_preview: finalOk ? rawPreview : null,
     missing_fields: statusMissingFields,
     unexpected_fields: statusUnexpectedFields,
     validation_errors: combinedErrors,
