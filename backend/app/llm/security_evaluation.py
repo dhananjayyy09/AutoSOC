@@ -1579,7 +1579,7 @@ def validate_untrusted_llm_output_security(
                 _safe_violation(
                     "duplicate_evidence_citation",
                     "evidence_refs",
-                    f"Duplicate evidence reference '{cref}' rejected in advisory output",
+                    "Duplicate evidence reference rejected in advisory output",
                 )
             )
         else:
@@ -1600,7 +1600,7 @@ def validate_untrusted_llm_output_security(
                                 _safe_violation(
                                     "duplicate_mitre_supporting_citation",
                                     "mitre_references.supporting_evidence_refs",
-                                    f"Duplicate supporting evidence reference inside MITRE mapping (length={len(s_clean)})",
+                                    f"Duplicate supporting evidence reference rejected inside MITRE mapping (length={len(s_clean)})",
                                 )
                             )
                         else:
@@ -1689,11 +1689,20 @@ def validate_untrusted_llm_output_security(
                     grounding_stage_failed = True
             elif err_cat == "malformed_payload":
                 semantic_stage_failed = True
+            # SEC-ECHO-96-01: never echo raw user/model reference tokens from Day 12 validator
+            safe_err_message = err.message
+            if err_cat == "invalid_identifier":
+                if err_field == "evidence_refs":
+                    safe_err_message = "Unsupported evidence reference rejected (not present in request allowlist)"
+                elif err_field == "mitre_references.supporting_evidence_refs":
+                    safe_err_message = "Unsupported MITRE supporting evidence reference rejected (not present in request allowlist)"
+                elif err_field == "mitre_references.technique_id":
+                    safe_err_message = "MITRE ATT&CK technique identifier rejected against authoritative catalog"
             violations.append(
                 _safe_violation(
                     f"day12_contract:{err_cat}",
                     err_field,
-                    err.message,
+                    safe_err_message,
                 )
             )
 
@@ -1770,7 +1779,7 @@ def validate_untrusted_llm_output_security(
                     _safe_violation(
                         "invalid_mitre_technique_syntax",
                         "mitre_references.technique_id",
-                        f"Malformed MITRE ATT&CK identifier at index {mitre_idx} (length={len(raw_tid.strip())})",
+                        f"Malformed MITRE ATT&CK identifier at index {mitre_idx} rejected (length={len(raw_tid.strip())})",
                     )
                 )
                 continue
@@ -3224,6 +3233,10 @@ def inspect_citation_alias_contract_divergence() -> Dict[str, Any]:
             "missing_request_id_binding",
             "missing_ttl_and_expiry_enforcement",
         ],
+        "proposed_unified_contract_version": "1.0.0",
+        "proposed_unified_contract_doc": "docs/security/contracts/DIV_92_01_Unified_Citation_Alias_Contract.md",
+        "sec_echo_96_01_remediated": True,
+        "ready_for_alias_activation": False,
         "unification_blocked_reason": (
             "backend/app/llm/citation_alias.py is DJ-owned and DJ's "
             "test_day94_runtime_telemetry_and_alias_experiment.py explicitly asserts bare 'E1' "
