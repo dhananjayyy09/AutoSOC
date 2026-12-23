@@ -543,8 +543,11 @@ def build_unmounted_provisional_llm_router(
             body["error"]["message"] = scrub_llm_error_message(body["error"].get("message"))
         if isinstance(body.get("validation_errors"), list):
             for issue in body["validation_errors"]:
-                if isinstance(issue, dict) and isinstance(issue.get("message"), str):
-                    issue["message"] = scrub_llm_error_message(issue["message"])
+                if isinstance(issue, dict):
+                    if isinstance(issue.get("field"), str):
+                        issue["field"] = scrub_llm_error_message(issue["field"])[:128]
+                    if isinstance(issue.get("message"), str):
+                        issue["message"] = scrub_llm_error_message(issue["message"])
         body["action_authorization_granted"] = False
 
         headers = correlation_headers(request)

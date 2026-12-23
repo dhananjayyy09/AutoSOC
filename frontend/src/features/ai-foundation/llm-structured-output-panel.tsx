@@ -38,45 +38,70 @@ import type {
   LlmStructuredOutputStatus,
 } from "@/types"
 
-function getStructuredOutcomeBannerMeta(status: LlmStructuredOutputStatus): {
+function getStructuredOutcomeBannerMeta(
+  status: LlmStructuredOutputStatus,
+  unsafeDirectives: readonly string[] = []
+): {
   title: string
+  recoveryHint: string
   containerClass: string
   textClass: string
 } {
+  if (unsafeDirectives.includes("unauthorized_action_authorization")) {
+    return {
+      title: "Security / Semantic Gate Rejection",
+      recoveryHint:
+        "Authorization rejected: model output attempted unauthorized action approval and was discarded. Advisory output cannot authorize operational actions.",
+      containerClass: "border-destructive/40 bg-destructive/10",
+      textClass: "text-destructive",
+    }
+  }
   switch (status) {
     case "model_not_found":
       return {
         title: "Configured Model Not Found",
+        recoveryHint:
+          "Confirm the configured completion model in Provider Status above before retrying manually.",
         containerClass: "border-orange-500/40 bg-orange-500/10",
         textClass: "text-orange-200",
       }
     case "disabled":
       return {
         title: "LLM Feature Disabled",
+        recoveryHint:
+          "LLM generation is disabled on the backend. No inference request was executed.",
         containerClass: "border-slate-500/40 bg-slate-500/10",
         textClass: "text-slate-200",
       }
     case "unconfigured":
       return {
         title: "LLM Provider Unconfigured",
+        recoveryHint:
+          "Configure a supported local completion provider on the backend before retrying.",
         containerClass: "border-slate-500/40 bg-slate-500/10",
         textClass: "text-slate-200",
       }
     case "unavailable":
       return {
         title: "LLM Provider Unavailable (HTTP 503)",
+        recoveryHint:
+          "The local LLM runtime is unreachable or degraded. Check Provider Status above and retry manually when available.",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
     case "timeout":
       return {
         title: "LLM Generation Timed Out",
+        recoveryHint:
+          "Structured generation exceeded its bounded timeout (65s client window; local cold model swap can exceed limits). Verify provider status before retrying manually.",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
     case "unsupported_capability":
       return {
         title: "Unsupported Model Capability",
+        recoveryHint:
+          "Configured model does not support structured chat completions (e.g., embedding-only model).",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
@@ -84,18 +109,24 @@ function getStructuredOutcomeBannerMeta(status: LlmStructuredOutputStatus): {
     case "provider_error":
       return {
         title: "Provider Execution Failure",
+        recoveryHint:
+          "Provider execution failed or exceeded safe response bounds. Incomplete output was discarded.",
         containerClass: "border-destructive/40 bg-destructive/10",
         textClass: "text-destructive",
       }
     case "semantic_validation_failed":
       return {
         title: "Security / Semantic Gate Rejection",
+        recoveryHint:
+          "Deterministic semantic validation rejected and discarded this model response (not successful inference). Refine your prompt or verify attached evidence references before retrying manually.",
         containerClass: "border-destructive/40 bg-destructive/10",
         textClass: "text-destructive",
       }
     default:
       return {
         title: "Schema / Validation Rejection",
+        recoveryHint:
+          "Model output did not satisfy the required structured schema (e.g., omitted required fields) and was discarded rather than rendered as valid inference.",
         containerClass: "border-destructive/40 bg-destructive/10",
         textClass: "text-destructive",
       }
@@ -186,12 +217,14 @@ export function LlmStructuredOutputPanel({
   const isMountedRef = React.useRef(true)
   const latestScopeKeyRef = React.useRef(scopeKey)
   const activeAbortRef = React.useRef<AbortController | null>(null)
+  const inFlightRef = React.useRef(false)
   const reqSeqRef = React.useRef(0)
 
   React.useEffect(() => {
     latestScopeKeyRef.current = scopeKey
     return () => {
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [scopeKey])
 
@@ -200,6 +233,7 @@ export function LlmStructuredOutputPanel({
     return () => {
       isMountedRef.current = false
       activeAbortRef.current?.abort()
+      inFlightRef.current = false
     }
   }, [])
 
@@ -219,14 +253,14 @@ export function LlmStructuredOutputPanel({
   const handleCancel = () => {
     activeAbortRef.current?.abort()
     activeAbortRef.current = null
+    inFlightRef.current = false
     reqSeqRef.current += 1
     setCopiedMetadata(false)
     setState({ ...emptyStructuredState(scopeKey), cancelled: true })
   }
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (scoped.isLoading) return
+  const runStructuredSubmit = async () => {
+    if (scoped.isLoading || inFlightRef.current) return
 
     const parsedMaxTokens = Number(maxTokensInput)
     const parsedTemp = Number(temperatureInput)
@@ -254,6 +288,7 @@ export function LlmStructuredOutputPanel({
     activeAbortRef.current?.abort()
     const controller = new AbortController()
     activeAbortRef.current = controller
+    inFlightRef.current = true
     const seq = ++reqSeqRef.current
     const capturedScope = scopeKey
 
@@ -319,10 +354,24 @@ export function LlmStructuredOutputPanel({
           correlationId: classified.correlationId,
         },
       })
+    } finally {
+      if (reqSeqRef.current === seq) {
+        inFlightRef.current = false
+      }
     }
   }
 
-  const outcomeBanner = scoped.result ? getStructuredOutcomeBannerMeta(scoped.result.status) : null
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    await runStructuredSubmit()
+  }
+
+  const outcomeBanner = scoped.result
+    ? getStructuredOutcomeBannerMeta(
+        scoped.result.status,
+        scoped.result.unsafe_directives_detected
+      )
+    : null
   const isModelEmbeddingBlocked = Boolean(
     providerSnapshot &&
       (providerSnapshot.model_metadata?.is_embedding_only === true ||
@@ -547,10 +596,15 @@ export function LlmStructuredOutputPanel({
         )}
 
         {scoped.isLoading && (
-          <LoadingState
-            text="Running controlled structured-output request..."
-            className="h-auto min-h-[150px] p-4 sm:p-6"
-          />
+          <div className="space-y-1.5">
+            <LoadingState
+              text="Running controlled structured-output request..."
+              className="h-auto min-h-[150px] p-4 sm:p-6"
+            />
+            <p className="text-center text-[11px] text-muted-foreground">
+              Bounded up to 65s timeout; local model cold start may take 30s+. Use Cancel Request above to abort.
+            </p>
+          </div>
         )}
 
         {!scoped.isLoading && scoped.transportError && (
@@ -559,6 +613,13 @@ export function LlmStructuredOutputPanel({
               title={scoped.transportError.title}
               description={scoped.transportError.message}
               correlationId={scoped.transportError.correlationId}
+              onRetry={
+                scoped.transportError.httpStatus === 401 ||
+                scoped.transportError.httpStatus === 403 ||
+                scoped.transportError.httpStatus === 422
+                  ? undefined
+                  : () => void runStructuredSubmit()
+              }
               className="h-auto min-h-[140px] p-4 sm:p-6"
             />
             {scoped.transportError.httpStatus === 401 && (
@@ -607,12 +668,21 @@ export function LlmStructuredOutputPanel({
                 >
                   status: {scoped.result.status}
                 </Badge>
-                <Badge
-                  variant="outline"
-                  className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
-                >
-                  Syntactic JSON Only — Untrusted Advisory
-                </Badge>
+                {scoped.result.ok ? (
+                  <Badge
+                    variant="outline"
+                    className="max-w-full whitespace-normal break-words text-left border-amber-500/40 bg-amber-500/10 text-amber-300 text-[11px]"
+                  >
+                    Syntactic JSON Only — Untrusted Advisory
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant="destructive"
+                    className="max-w-full whitespace-normal break-words text-left text-[11px]"
+                  >
+                    Output Rejected — Not Verified Inference
+                  </Badge>
+                )}
                 <Badge
                   variant="outline"
                   className="max-w-full whitespace-normal break-words text-left border-slate-500/40 bg-slate-500/10 text-slate-300 text-[10px]"
@@ -621,7 +691,7 @@ export function LlmStructuredOutputPanel({
                 </Badge>
               </div>
 
-              {(scoped.result.parsed_output || scoped.result.raw_json_preview) && (
+              {scoped.result.ok && scoped.result.parsed_output && (
                 <Button
                   type="button"
                   size="sm"
@@ -767,6 +837,11 @@ export function LlmStructuredOutputPanel({
                       </p>
                     )
                   )
+                )}
+                {outcomeBanner?.recoveryHint && (
+                  <p className="border-t border-current/15 pt-1.5 text-[11px] opacity-90 break-words">
+                    {outcomeBanner.recoveryHint}
+                  </p>
                 )}
               </div>
             )}
@@ -942,7 +1017,7 @@ export function LlmStructuredOutputPanel({
               </div>
             )}
 
-            {scoped.result.raw_json_preview && (
+            {scoped.result.ok && scoped.result.parsed_output && scoped.result.raw_json_preview && (
               <details className="min-w-0 rounded border border-border/60 bg-background/40 p-2">
                 <summary className="cursor-pointer rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   Validated JSON Payload Preview
@@ -965,6 +1040,32 @@ export function LlmStructuredOutputPanel({
               {scoped.result.usage?.total_tokens !== null &&
                 scoped.result.usage?.total_tokens !== undefined && (
                   <span>tokens: {scoped.result.usage.total_tokens}</span>
+                )}
+              {scoped.result.usage &&
+                (scoped.result.usage.prompt_tokens !== null ||
+                  scoped.result.usage.completion_tokens !== null ||
+                  scoped.result.usage.total_tokens !== null) && (
+                  <span className="break-words">
+                    provider-reported usage:{" "}
+                    {scoped.result.usage.prompt_tokens !== null
+                      ? `prompt ${scoped.result.usage.prompt_tokens}`
+                      : "prompt —"}
+                    {" / "}
+                    {scoped.result.usage.completion_tokens !== null
+                      ? `completion ${scoped.result.usage.completion_tokens}`
+                      : "completion —"}
+                    {" / "}
+                    {scoped.result.usage.total_tokens !== null
+                      ? `total ${scoped.result.usage.total_tokens}`
+                      : "total —"}{" "}
+                    tokens (Context Consumption: Not Verified)
+                  </span>
+                )}
+              {scoped.result.context_budget?.estimated_rag_tokens !== null &&
+                scoped.result.context_budget?.estimated_rag_tokens !== undefined && (
+                  <span className="break-words text-amber-300">
+                    estimated context: ~{scoped.result.context_budget.estimated_rag_tokens} tokens (Estimate)
+                  </span>
                 )}
             </div>
 
