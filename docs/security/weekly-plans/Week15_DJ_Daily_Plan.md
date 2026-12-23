@@ -130,3 +130,20 @@
 
 - **Risks:** `RAM-HOST-01` (`258–806 MB` free RAM observed on 8 GB host when Docker + OS run alongside Ollama; `3.2B` `llama3.2:latest` live load deferred), `DIV-92-01` (alias registry unification pending coordinated review with Pranjal), `SCH-71-01` (DDL gated), `CAL-92-01` (default `3.5` vs staging `2.8`).
 - **Advisory Days 103–105 (not authorized here):** Re-run live `test_day97` `3.2B` adversarial probes on a host with >=4 GB free RAM, coordinate citation-alias unification (`DIV-92-01`) with Pranjal, evaluate broader Phase 1–2 legacy regression suites, and continue Phase 4 runtime/provider compatibility assessment.
+
+---
+
+## 5. Preserved Continuation Window: Days 103–105 (`feature/dj/day103-105`)
+
+- **Authorized Baseline:** `develop` / `origin/develop @ af35cceefd51f56ee6cff6427b0cede10c865bed` (integrating `integration/day99-102 @ 9f1c59e` including `a2c560a` and `TYPE-COERCE-101-01` fix).
+- **Daily Objectives:**
+  - **Day 103:** Complete all five `DIV-92-01` requirements + raw-token redaction (`citation_alias.py:186` and all sibling error strings) inside `backend/app/llm/citation_alias.py`; add `backend/tests/test_day103_citation_alias_strict_contract.py` and `Phase4_DJ_Day103_Report.md`.
+  - **Day 104:** Update `inspect_citation_alias_contract_divergence()` + the 4 divergence-locking tests (`test_day99`, `test_day96`, `test_phase4_pranjal_remediation`, `test_day94`) + `test_day92_95_central_integration.py` caller signatures; investigate Qdrant HTTP `503` using an isolated temporary collection (never modifying `autosoc_staging_demo_v1`); investigate `CAL-92-01` (`3.5` vs `2.8` against live Ollama `prompt_eval_count`); publish `Phase4_DJ_Day104_Report.md`.
+  - **Day 105:** Execute full Phase 1–4 regression + `SEC-ECHO-96-01` + `DIV-92-01` + TTL/cross-request/lifecycle/Qdrant isolated checks + governance audit; publish `Phase4_DJ_Day105_Report.md`.
+- **Immutable Safety Flags:** `EXPERIMENTAL_CITATION_ALIAS_ENABLED=False`, `LLM_ENABLED=False`, `LLM_PROVISIONAL_ROUTES_ENABLED=False`, `KNOWLEDGE_RAG_ENABLED=False`; zero DDL/migrations; zero edits to `ChangeLog.md`/`Decisions.md`/`Flow.md`/`autosoc_staging_demo_v1`.
+
+| Day | Status | Primary Deliverables | Commit SHA |
+|---|---|---|---|
+| **Day 103** | `IN_PROGRESS` | `citation_alias.py` strict v1.0.0 contract, `test_day103_citation_alias_strict_contract.py`, `Phase4_DJ_Day103_Report.md` | *(this Day 103 commit)* |
+| **Day 104** | `PENDING` | Security/alias test migration, `security_evaluation.py` diagnostic update, isolated Qdrant `503` RCA, `CAL-92-01` calibration, `Phase4_DJ_Day104_Report.md` | *(pending)* |
+| **Day 105** | `PENDING` | Full regression, governance audit, `Phase4_DJ_Day105_Report.md` | *(pending)* |
