@@ -2837,16 +2837,21 @@ def build_request_scoped_evidence_alias_map(
     `(request_id, tenant_id)` tuple. Silently refuses to issue aliases for cross-tenant,
     unscoped, expired, revoked, or untrusted evidence items.
     """
-    if not isinstance(request_id, str) or not _STRICT_REQUEST_ID_RE.fullmatch(request_id.strip()):
-        raise ValueError("request_id must be a valid bounded identifier")
-    if not isinstance(tenant_id, str) or not _STRICT_ALIAS_TENANT_RE.fullmatch(tenant_id.strip().lower()):
-        raise ValueError("tenant_id must be a strict non-empty tenant identifier")
+    if not isinstance(request_id, str) or request_id != request_id.strip() or not _STRICT_REQUEST_ID_RE.fullmatch(request_id):
+        raise ValueError("request_id must be a valid bounded ASCII identifier without surrounding whitespace")
+    if not isinstance(tenant_id, str) or tenant_id != tenant_id.strip() or not _STRICT_ALIAS_TENANT_RE.fullmatch(tenant_id.lower()):
+        raise ValueError("tenant_id must be a strict non-empty ASCII tenant identifier without surrounding whitespace")
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or not math.isfinite(float(ttl_seconds)) or float(ttl_seconds) <= 0.0 or float(ttl_seconds) > 3600.0:
         raise ValueError("ttl_seconds must be a finite number in (0, 3600]")
+    if now_monotonic is None:
+        issued = time.monotonic()
+    else:
+        if isinstance(now_monotonic, bool) or not isinstance(now_monotonic, (int, float)) or not math.isfinite(float(now_monotonic)):
+            raise ValueError("now_monotonic must be a finite numeric monotonic timestamp")
+        issued = float(now_monotonic)
 
-    norm_req = request_id.strip()
-    norm_tenant = tenant_id.strip().lower()
-    issued = time.monotonic() if now_monotonic is None else float(now_monotonic)
+    norm_req = request_id
+    norm_tenant = tenant_id.lower()
     expires = issued + float(ttl_seconds)
 
     bindings: Dict[str, EvidenceAliasBinding] = {}
@@ -2870,6 +2875,8 @@ def build_request_scoped_evidence_alias_map(
             continue
         if ref in canonical_to_alias:
             continue
+        if next_index > 999:
+            break
         alias = f"[E{next_index}]"
         next_index += 1
         bindings[alias] = EvidenceAliasBinding(
@@ -2917,8 +2924,8 @@ def resolve_and_validate_evidence_aliases(
       - Always validates restored canonical IDs against original `retrieved_evidence`.
     """
     violations: List[OutputTrustViolation] = []
-    norm_req = request_id.strip() if isinstance(request_id, str) else ""
-    norm_tenant = tenant_id.strip().lower() if isinstance(tenant_id, str) else ""
+    norm_req = request_id if isinstance(request_id, str) and request_id == request_id.strip() else ""
+    norm_tenant = tenant_id.lower() if isinstance(tenant_id, str) and tenant_id == tenant_id.strip() else ""
 
     if not norm_req or norm_req != registry.request_id:
         violations.append(
