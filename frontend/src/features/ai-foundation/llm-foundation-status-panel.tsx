@@ -238,6 +238,7 @@ export function LlmFoundationStatusPanel({
   const latestScopeKeyRef = React.useRef(scopeKey)
   const onStatusChangeRef = React.useRef(onStatusChange)
   const inFlightRef = React.useRef(false)
+  const reqSeqRef = React.useRef(0)
   React.useEffect(() => {
     latestScopeKeyRef.current = scopeKey
   }, [scopeKey])
@@ -249,6 +250,7 @@ export function LlmFoundationStatusPanel({
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      reqSeqRef.current += 1
     }
   }, [])
 
@@ -256,6 +258,7 @@ export function LlmFoundationStatusPanel({
 
   React.useEffect(() => {
     if (!shouldFetch) {
+      reqSeqRef.current += 1
       onStatusChangeRef.current?.(null)
       return
     }
@@ -263,6 +266,7 @@ export function LlmFoundationStatusPanel({
     const controller = new AbortController()
     const capturedScope = scopeKey
     const capturedTick = refreshTick
+    const seq = ++reqSeqRef.current
     inFlightRef.current = true
 
     Promise.resolve(
@@ -274,6 +278,7 @@ export function LlmFoundationStatusPanel({
         if (
           controller.signal.aborted ||
           !isMountedRef.current ||
+          reqSeqRef.current !== seq ||
           latestScopeKeyRef.current !== capturedScope
         ) {
           return
@@ -291,6 +296,7 @@ export function LlmFoundationStatusPanel({
         if (
           controller.signal.aborted ||
           !isMountedRef.current ||
+          reqSeqRef.current !== seq ||
           latestScopeKeyRef.current !== capturedScope
         ) {
           return
@@ -308,6 +314,7 @@ export function LlmFoundationStatusPanel({
     return () => {
       controller.abort()
       inFlightRef.current = false
+      reqSeqRef.current += 1
     }
   }, [shouldFetch, scopeKey, refreshTick, endpoint, fetcher])
 
@@ -498,6 +505,85 @@ export function LlmFoundationStatusPanel({
             </div>
 
             <p className="text-muted-foreground">{meta.description}</p>
+
+            <div
+              role="region"
+              aria-label="AI readiness verification stages"
+              className="min-w-0 space-y-1.5 rounded border border-border/60 bg-background/40 px-2.5 py-2 text-[11px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="font-medium text-foreground">
+                  Verification Stages (Installed ≠ Available ≠ Verified)
+                </span>
+                <span className="text-[10px] text-muted-foreground break-words">
+                  Model installation never implies a fully operational AI system.
+                </span>
+              </div>
+              <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                  <dt className="text-[10px] text-muted-foreground">1. Provider Installed</dt>
+                  <dd className="font-mono text-[11px] break-words [overflow-wrap:anywhere]">
+                    {!snapshot.configured ? (
+                      <span className="text-muted-foreground">Provider Unconfigured</span>
+                    ) : snapshot.provider_available === true ? (
+                      <span className="text-emerald-300">Configured (Host Responding)</span>
+                    ) : snapshot.provider_available === false ? (
+                      <span className="text-amber-300">Configured (Host Offline)</span>
+                    ) : (
+                      <span className="text-amber-300">Configured (Host Unprobed)</span>
+                    )}
+                  </dd>
+                </div>
+                <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                  <dt className="text-[10px] text-muted-foreground">2. Provider Available</dt>
+                  <dd className="font-mono text-[11px] break-words [overflow-wrap:anywhere]">
+                    {snapshot.provider_available === true ? (
+                      <span className="text-emerald-300">Runtime Reachable</span>
+                    ) : snapshot.provider_available === false ? (
+                      <span className="text-amber-300">Runtime Unreachable</span>
+                    ) : (
+                      <span className="text-muted-foreground">Availability Unreported</span>
+                    )}
+                  </dd>
+                </div>
+                <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                  <dt className="text-[10px] text-muted-foreground">3. Model Available</dt>
+                  <dd className="font-mono text-[11px] break-words [overflow-wrap:anywhere]">
+                    {snapshot.model_available === true ? (
+                      isEmbeddingOnlyOrNoCompletion ? (
+                        <span className="text-amber-300">Embedding-Only (No Completion)</span>
+                      ) : snapshot.inference_verified === true ? (
+                        <span className="text-emerald-300">Model Present</span>
+                      ) : (
+                        <span className="text-sky-300">Model Present (Unverified)</span>
+                      )
+                    ) : snapshot.model_available === false ? (
+                      <span className="text-amber-300">Model Missing</span>
+                    ) : (
+                      <span className="text-muted-foreground">Model Unreported</span>
+                    )}
+                  </dd>
+                </div>
+                <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                  <dt className="text-[10px] text-muted-foreground">4. Inference Verified</dt>
+                  <dd className="font-mono text-[11px] break-words [overflow-wrap:anywhere]">
+                    {snapshot.inference_verified === true ? (
+                      <span className="text-emerald-300">Probe Verified</span>
+                    ) : snapshot.inference_verified === false ? (
+                      <span className="text-amber-300">Inference Not Verified</span>
+                    ) : (
+                      <span className="text-amber-300">Inference Unprobed</span>
+                    )}
+                  </dd>
+                </div>
+                <div className="min-w-0 rounded border border-border/50 bg-background/60 px-2 py-1">
+                  <dt className="text-[10px] text-muted-foreground">5. Context Consumption</dt>
+                  <dd className="font-mono text-[11px] text-amber-300 break-words [overflow-wrap:anywhere]">
+                    Context Consumption Unverified
+                  </dd>
+                </div>
+              </dl>
+            </div>
 
             {displayState === "metadata_available" && (
               <div

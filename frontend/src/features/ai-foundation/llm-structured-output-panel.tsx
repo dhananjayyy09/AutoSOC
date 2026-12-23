@@ -197,12 +197,12 @@ export function LlmStructuredOutputPanel({
   if (scopeKey !== prevScopeKey) {
     const hadAuthSession = prevScopeKey.startsWith("authenticated:")
     setPrevScopeKey(scopeKey)
+    setState(emptyStructuredState(scopeKey))
     if (hadAuthSession) {
       setPromptInput("")
       setModelInput("")
       setEvidenceRefsInput("")
       setCopiedMetadata(false)
-      setState(emptyStructuredState(scopeKey))
     }
   }
 
@@ -224,7 +224,9 @@ export function LlmStructuredOutputPanel({
     latestScopeKeyRef.current = scopeKey
     return () => {
       activeAbortRef.current?.abort()
+      activeAbortRef.current = null
       inFlightRef.current = false
+      reqSeqRef.current += 1
     }
   }, [scopeKey])
 
@@ -233,7 +235,9 @@ export function LlmStructuredOutputPanel({
     return () => {
       isMountedRef.current = false
       activeAbortRef.current?.abort()
+      activeAbortRef.current = null
       inFlightRef.current = false
+      reqSeqRef.current += 1
     }
   }, [])
 
