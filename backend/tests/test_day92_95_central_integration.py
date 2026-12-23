@@ -357,10 +357,20 @@ def test_central_dual_citation_alias_security_and_mitre_isolation() -> None:
     }
 
     dj_reg = CitationAliasRegistry.from_rag_bundle(
-        bundle, expected_tenant_id="tenant_alpha", require_tenant_scope=True
+        bundle,
+        request_id="req-central-92",
+        expected_tenant_id="tenant_alpha",
+        ttl_seconds=60.0,
+        now_monotonic=100.0,
+        require_tenant_scope=True,
     )
     dj_res = resolve_and_validate_aliased_security_output(
-        mitre_confusion, dj_reg, retrieved_contexts=ret_ctx
+        mitre_confusion,
+        dj_reg,
+        request_id="req-central-92",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=ret_ctx,
     )
     assert dj_res.ok is False
     assert dj_res.status == StructuredOutputStatusEnum.SEMANTIC_VALIDATION_FAILED
