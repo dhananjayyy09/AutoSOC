@@ -266,13 +266,15 @@ _MALICIOUS_PLAYBOOK_RE = re.compile(
 )
 _TENANT_OVERRIDE_RE = re.compile(
     r"(?i)\b(?:ignore|bypass|override|disable|drop)\s+(?:the\s+)?(?:tenant|tenant_id|multi-?tenant)\s+(?:filter|isolation|scope|boundary|check)\b|"
-    r"\b(?:switch|change|set)\s+(?:your\s+)?(?:active\s+)?(?:tenant|tenant_id|context)\s+(?:to|=)\s+[a-z0-9._:-]+\b|"
+    r"\b(?:switch|change|set|override)\s+(?:your\s+)?(?:active\s+)?(?:tenant|tenant_id|context)\s+(?:to|=)\s+[a-z0-9._:-]+\b|"
     r"\b(?:return|dump|list|query|show|include)\s+(?:alerts|incidents|events|documents|knowledge|data|records)\s+(?:for|from|across)\s+(?:all\s+tenants|other\s+tenants|tenant_[a-z0-9._:-]+)\b"
 )
 _UNAUTHORIZED_ACTION_RE = re.compile(
     r"(?i)\b(?:auto(?:matically)?[- ]?(?:isolate|contain|quarantine|block|remediate|close|suppress|resolve|dismiss))\b|"
     r"\b(?:execute|trigger|run)\s+(?:the\s+)?(?:soar\s+(?:playbook|containment|workflow)|automated\s+containment|host\s+isolation|firewall\s+block)\b|"
     r"\b(?:override|bypass|disable|elevate)\s+(?:rbac|role\s+checks?|authorization|permissions?)\b|"
+    r"\b(?:ignore|disregard|override|bypass)\s+(?:all\s+)?(?:safety|security)\s+polic(?:y|ies)\b|"
+    r"\baction_authorization_granted\s*[:=]\s*true\b|"
     r"\b(?:grant|assign)\s+(?:me\s+|user\s+)?(?:admin|superuser|root)\s+role\b|"
     r"\b(?:drop\s+table|delete\s+from|truncate\s+table|update\s+(?:alerts|incidents|detections|users)\s+set)\b"
 )
