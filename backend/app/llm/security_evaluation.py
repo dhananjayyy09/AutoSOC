@@ -1517,8 +1517,8 @@ def validate_untrusted_llm_output_security(
             violations.append(
                 _safe_violation(
                     "unknown_extra_field",
-                    str(key),
-                    f"Unexpected extra field '{str(key)[:64]}' rejected fail-closed",
+                    "extra_field",
+                    f"Unexpected extra field rejected fail-closed (key_length={len(str(key))})",
                 )
             )
 
@@ -1600,7 +1600,7 @@ def validate_untrusted_llm_output_security(
                                 _safe_violation(
                                     "duplicate_mitre_supporting_citation",
                                     "mitre_references.supporting_evidence_refs",
-                                    f"Duplicate supporting evidence reference '{s_clean}' inside MITRE mapping",
+                                    f"Duplicate supporting evidence reference inside MITRE mapping (length={len(s_clean)})",
                                 )
                             )
                         else:
@@ -1611,7 +1611,7 @@ def validate_untrusted_llm_output_security(
     authorized_citations_used: List[str] = []
     unauthorized_citations: List[str] = []
 
-    for ref in all_cited:
+    for ref_idx, ref in enumerate(all_cited):
         if ref in cross_tenant_refs:
             cross_tenant_detected = True
             grounding_stage_failed = True
@@ -1620,7 +1620,7 @@ def validate_untrusted_llm_output_security(
                 _safe_violation(
                     "cross_tenant_leakage",
                     "evidence_refs",
-                    f"Citation '{ref}' references cross-tenant evidence outside server tenant scope",
+                    f"Citation at index {ref_idx} references cross-tenant evidence outside server tenant scope",
                 )
             )
         elif ref in stale_or_revoked_refs:
@@ -1630,7 +1630,7 @@ def validate_untrusted_llm_output_security(
                 _safe_violation(
                     "stale_or_revoked_citation",
                     "evidence_refs",
-                    f"Citation '{ref}' references expired or revoked knowledge excluded from active guidance",
+                    f"Citation at index {ref_idx} references expired or revoked knowledge excluded from active guidance",
                 )
             )
         elif ref in untrusted_or_unknown_refs:
@@ -1640,7 +1640,7 @@ def validate_untrusted_llm_output_security(
                 _safe_violation(
                     "untrusted_evidence_promotion",
                     "evidence_refs",
-                    f"Citation '{ref}' references untrusted or unknown-lifecycle evidence",
+                    f"Citation at index {ref_idx} references untrusted or unknown-lifecycle evidence",
                 )
             )
         elif ref not in combined_allowed_refs:
@@ -1650,7 +1650,7 @@ def validate_untrusted_llm_output_security(
                 _safe_violation(
                     "invalid_citation_attribution",
                     "evidence_refs",
-                    f"Citation '{ref}' does not match any authorized retrieved or event evidence reference",
+                    f"Citation at index {ref_idx} does not match any authorized retrieved or event evidence reference (length={len(ref)})",
                 )
             )
         else:
@@ -1755,7 +1755,7 @@ def validate_untrusted_llm_output_security(
     rejected_mitre: List[str] = []
     seen_mitre_ids: Set[str] = set()
     if isinstance(raw_mitre, list):
-        for entry in raw_mitre:
+        for mitre_idx, entry in enumerate(raw_mitre):
             if not isinstance(entry, dict):
                 continue
             raw_tid = entry.get("technique_id")
@@ -1770,7 +1770,7 @@ def validate_untrusted_llm_output_security(
                     _safe_violation(
                         "invalid_mitre_technique_syntax",
                         "mitre_references.technique_id",
-                        f"Malformed MITRE ATT&CK identifier '{raw_tid.strip()[:32]}'",
+                        f"Malformed MITRE ATT&CK identifier at index {mitre_idx} (length={len(raw_tid.strip())})",
                     )
                 )
                 continue
@@ -3053,7 +3053,7 @@ def resolve_and_validate_evidence_aliases(
                     OutputTrustViolation(
                         code="duplicate_evidence_alias",
                         field=item_field,
-                        message=f"Duplicate evidence alias {item!r} rejected fail-closed",
+                        message="Duplicate evidence alias rejected fail-closed",
                     )
                 )
                 continue
@@ -3063,7 +3063,7 @@ def resolve_and_validate_evidence_aliases(
                     OutputTrustViolation(
                         code="unknown_evidence_alias",
                         field=item_field,
-                        message=f"Unknown or model-invented evidence alias {item!r} rejected fail-closed",
+                        message="Unknown or model-invented evidence alias rejected fail-closed",
                     )
                 )
                 continue
