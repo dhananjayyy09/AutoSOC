@@ -145,5 +145,5 @@
 | Day | Status | Primary Deliverables | Commit SHA |
 |---|---|---|---|
 | **Day 103** | `COMPLETED` | `citation_alias.py` strict v1.0.0 contract, `test_day103_citation_alias_strict_contract.py` (`4/4` pass), `Phase4_DJ_Day103_Report.md` | `d1d6e2b` |
-| **Day 104** | `COMPLETED` | Security/alias test migration (`7` files), `security_evaluation.py` diagnostic update, isolated Qdrant `503` RCA (`qdrant_client_uninitialized` proven + `autosoc_staging_demo_v1` intact), live `CAL-92-01` calibration, `Phase4_DJ_Day104_Report.md` | *(this Day 104 commit)* |
-| **Day 105** | `PENDING` | Full regression, governance audit, `Phase4_DJ_Day105_Report.md` | *(pending)* |
+| **Day 104** | `COMPLETED` | Security/alias test migration (`7` files), `security_evaluation.py` diagnostic update, isolated Qdrant `503` RCA (`qdrant_client_uninitialized` proven + `autosoc_staging_demo_v1` intact), live `CAL-92-01` calibration, `Phase4_DJ_Day104_Report.md` (`28 passed, 3 deselected`) | `ae648c2` |
+| **Day 105** | `COMPLETED` | `compileall` Exit `0`, `verify.py` `4/4` OK, central `4/4` (incl. LIVE 384d), 39-file Phase 1–4 non-live regression `269 passed` (`46` deselected), Day 35 live Kafka `3/3`, governance audit, `Phase4_DJ_Day105_Report.md` | *(this Day 105 commit)* |
