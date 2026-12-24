@@ -3226,20 +3226,12 @@ def inspect_citation_alias_contract_divergence() -> Dict[str, Any]:
             "ttl_and_backdate_enforced": True,
             "experimental_non_default": True,
         },
-        "unresolved_dj_divergences_div_92_01": [
-            "token_regex_permits_bare_lowercase_and_unbounded_unicode_digits",
-            "whitespace_stripped_before_regex_match",
-            "lifecycle_check_uses_is_true_accepting_none_on_direct_context_chunks",
-            "missing_request_id_binding",
-            "missing_ttl_and_expiry_enforcement",
-        ],
+        "unresolved_dj_divergences_div_92_01": [],
+        "div_92_01_remediated": True,
         "proposed_unified_contract_version": "1.0.0",
         "proposed_unified_contract_doc": "docs/security/contracts/DIV_92_01_Unified_Citation_Alias_Contract.md",
         "sec_echo_96_01_remediated": True,
         "ready_for_alias_activation": False,
-        "unification_blocked_reason": (
-            "backend/app/llm/citation_alias.py is DJ-owned and DJ's "
-            "test_day94_runtime_telemetry_and_alias_experiment.py explicitly asserts bare 'E1' "
-            "normalization -> duplicate_alias_citation; requires coordinated DJ update."
-        ),
+        "unification_blocked_reason": None,
+        "activation_requires_project_owner_approval": True,
     }

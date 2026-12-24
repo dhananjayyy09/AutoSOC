@@ -206,10 +206,21 @@ def test_pranjal_div_92_01_strict_alias_validator_and_dual_module_matrix() -> No
         chunks=[direct_chunk],
         allowed_evidence_refs=[direct_chunk.evidence_ref_id],
     )
-    dj_reg = CitationAliasRegistry.from_rag_bundle(direct_bundle, expected_tenant_id="tenant_alpha")
-    assert dj_reg.allowed_aliases == ["[E1]"]  # DIV-92-01 delta: DJ checks `is True`; Pranjal requires `is False`
+    dj_reg = CitationAliasRegistry.from_rag_bundle(
+        direct_bundle,
+        request_id="req-p4-1",
+        expected_tenant_id="tenant_alpha",
+        ttl_seconds=60.0,
+        now_monotonic=100.0,
+    )
+    assert dj_reg.allowed_aliases == []  # Day 103 DIV-92-01 remediation: DJ now enforces strict `is False`
     assert resolve_and_validate_aliased_security_output(
-        mitre_bad, dj_reg, retrieved_contexts=[_ev("doc-a1")]
+        mitre_bad,
+        dj_reg,
+        request_id="req-p4-1",
+        tenant_id="tenant_alpha",
+        now_monotonic=110.0,
+        retrieved_contexts=[_ev("doc-a1")],
     ).ok is False
 
 

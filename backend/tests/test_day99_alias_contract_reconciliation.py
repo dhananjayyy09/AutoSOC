@@ -101,9 +101,9 @@ def test_day99_unified_contract_spec_and_div_92_01_five_deltas() -> None:
     assert diag["sec_echo_96_01_remediated"] is True
     assert diag["ready_for_alias_activation"] is False
     deltas = diag["unresolved_dj_divergences_div_92_01"]
-    assert len(deltas) == 5
-    for delta_id in deltas:
-        assert delta_id in doc_text
+    assert deltas == []
+    assert diag["div_92_01_remediated"] is True
+    assert diag["ready_for_alias_activation"] is False
 
     # Confirm actual production call paths keep alias feature disabled (zero route wiring)
     for prod_rel in (
@@ -116,12 +116,13 @@ def test_day99_unified_contract_spec_and_div_92_01_five_deltas() -> None:
         assert "CitationAliasRegistry" not in src
         assert "EvidenceAliasRegistry" not in src
 
-    # Confirm DJ's citation_alias.py still exhibits the documented divergence untouched
-    assert dj_normalize_alias_token("E1") == "[E1]"
-    assert dj_normalize_alias_token("[e1]") == "[E1]"
-    assert dj_normalize_alias_token(" [E1] ") == "[E1]"
-    assert dj_normalize_alias_token("[E1\u0662]") is not None  # Arabic-Indic digit accepted by DJ \d*
-    assert not hasattr(CitationAliasRegistry, "is_expired")
+    # Confirm DJ's citation_alias.py now enforces the unified strict DIV-92-01 contract (Day 103)
+    assert dj_normalize_alias_token("E1") is None
+    assert dj_normalize_alias_token("[e1]") is None
+    assert dj_normalize_alias_token(" [E1] ") is None
+    assert dj_normalize_alias_token("[E1\u0662]") is None  # Arabic-Indic digit rejected
+    assert dj_normalize_alias_token("[E1]") == "[E1]"
+    assert hasattr(CitationAliasRegistry, "is_expired")
 
 
 def test_day99_strict_contract_request_tenant_ttl_and_token_format() -> None:
