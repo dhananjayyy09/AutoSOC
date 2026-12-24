@@ -203,7 +203,7 @@ export const resolveApiBaseUrl = (rawUrl = process.env.NEXT_PUBLIC_API_BASE_URL)
 const getBaseUrl = (): string => resolveApiBaseUrl();
 
 export const API_BASE_URL = getBaseUrl();
-const DEFAULT_TIMEOUT_MS = 10_000;
+export const DEFAULT_TIMEOUT_MS = 10_000;
 
 // ---------------------------------------------------------------------------
 // Error classification helpers (re-exported from error-classification.ts)
@@ -2086,7 +2086,7 @@ function redactSecretPatterns(value: string): string {
       "$1[REDACTED]@"
     )
     .replace(
-      /(^|[^A-Za-z0-9])(?:eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|(?:gh[pousr])_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9]{8,}|A[KS]IA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{12,}|sk-[A-Za-z0-9_-]{8,})\b/g,
+      /(^|[^A-Za-z0-9])(?:eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}|(?:gh[pousr])_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9]{8,}|A[KS]IA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{12,}|sk-[A-Za-z0-9_-]{8,})\b/g,
       "$1[REDACTED]"
     );
 }
@@ -9779,9 +9779,16 @@ const ALLOWED_LLM_SECURITY_OUTPUT_KEYS: ReadonlySet<string> = new Set([
 
 const FORBIDDEN_LLM_PROMPT_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:api[_-]?key|secret[_-]?key|password|access_token)\s*[:=]\s*[^\s,;]+/i,
-  /\bsk-[A-Za-z0-9_-]{8,}\b/,
+  /(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}\b/,
+  /(?:^|[^A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/,
+  /(?:^|[^A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b/,
+  /(?:^|[^A-Za-z0-9])A[KS]IA[0-9A-Z]{16}\b/,
+  /(?:^|[^A-Za-z0-9])AIza[0-9A-Za-z_-]{35,}\b/,
+  /(?:^|[^A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /(?:^|[^A-Za-z0-9])glpat-[A-Za-z0-9_-]{12,}\b/,
+  /(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
   /\bBearer\s+[A-Za-z0-9._-]{8,}\b/i,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i,
 ];
 
 const UNSAFE_LLM_DIRECTIVE_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
@@ -10612,7 +10619,10 @@ function normalizeLlmTokenUsage(raw: unknown): LlmTokenUsage | null {
   };
 }
 
-const UNRESOLVED_CITATION_ALIAS_RE = /^\[?E[1-9]\d*\]?$/i;
+/** Exact DIV-92-01 v1.0.0 strict ASCII alias syntax (`[E1]`..`[E999]`, no surrounding whitespace). */
+const STRICT_DIV_92_01_ALIAS_RE = /^\[E([1-9][0-9]{0,2})\]$/;
+/** Matches both strict aliases and malformed/bare/lowercase/zero/leading-zero/Unicode-digit alias attempts. */
+const UNRESOLVED_CITATION_ALIAS_RE = /^\[?\s*E\s*[\d\p{Nd}]+\s*\]?$/iu;
 
 const CITATION_REJECTION_ISSUE_TYPES: ReadonlySet<string> = new Set([
   // DJ citation_alias.py + Shreyash Day 94 codes
@@ -10634,18 +10644,43 @@ const CITATION_REJECTION_ISSUE_TYPES: ReadonlySet<string> = new Set([
   "ambiguous_mixed_alias_canonical_ref",
   "ambiguous_duplicate_canonical_target",
   "alias_registry_expired",
+  "alias_registry_not_yet_valid",
   "alias_tenant_scope_mismatch",
   "alias_request_scope_mismatch",
   "cross_tenant_alias_binding",
-  // DJ/Pranjal Day 99-102 non-echoing security_evaluation.py violation codes
+  // DJ/Pranjal Day 99-103 DIV-92-01 strict citation alias & security_evaluation.py codes
   "cross_tenant_leakage",
+  "cross_tenant_bundle",
+  "cross_tenant_chunk",
   "stale_or_revoked_citation",
   "untrusted_evidence_promotion",
   "invalid_citation_attribution",
   "duplicate_mitre_supporting_citation",
+  "duplicate_evidence_citation",
+  "canonical_ref_not_allowed_in_alias_mode",
+  "invalid_alias_ttl",
+  "invalid_alias_clock",
+  "duplicate_alias_registration",
+  "malformed_evidence_ref_list",
+  "day12_contract:invalid_identifier",
 ]);
 
-/** Returns true when a citation string is an unexpanded experimental short alias (`[E1]`, `E2`, etc.). */
+/**
+ * Returns true strictly for DIV-92-01 v1.0.0 canonical ASCII alias syntax (`[E1]`..`[E999]`)
+ * with zero surrounding whitespace. Diagnostic helper only — never promotes aliases client-side.
+ */
+export function isStrictDiv9201CitationAliasToken(refId: string): boolean {
+  return (
+    typeof refId === "string" &&
+    refId === refId.trim() &&
+    STRICT_DIV_92_01_ALIAS_RE.test(refId)
+  );
+}
+
+/**
+ * Returns true when a citation string is an unexpanded or malformed experimental short alias
+ * (`[E1]`, `E2`, `[e1]`, `[E0]`, `[E01]`, `[E1000]`, Unicode digits `[E١]`, or padded `" [E1] "`).
+ */
 export function isUnresolvedCitationAliasToken(refId: string): boolean {
   return typeof refId === "string" && UNRESOLVED_CITATION_ALIAS_RE.test(refId.trim());
 }
@@ -10951,6 +10986,7 @@ export const submitLlmStructuredGenerationProvisional = async (
           ok: false,
           status: "rejected",
           semantically_verified: false,
+          action_authorization_granted: false,
           parsed_output: null,
           raw_json_preview: null,
           missing_fields: [],
@@ -10981,6 +11017,55 @@ export const submitLlmStructuredGenerationProvisional = async (
         ) {
           return normalizeLlmStructuredGenerationResult(body, error.status);
         }
+        // Standard FastAPI/Pydantic 422 envelope: `{ message: "Validation error", errors: [{ field, message, type }] }`
+        if (error.status === 422 && body && Array.isArray(body.errors)) {
+          const parsedErrors: string[] = [];
+          const parsedDetails: LlmStructuredFieldIssue[] = [];
+          for (const item of body.errors.slice(0, 32)) {
+            if (!isPlainJsonObject(item)) continue;
+            const fieldName = sanitizeSafeIdentifierField(item.field, 128) ?? "request";
+            const msgText = sanitizeOperationalText(item.message, 256);
+            const issueType = sanitizeSafeIdentifierField(item.type, 64) ?? "validation_error";
+            if (msgText) {
+              const formatted = fieldName ? `${fieldName}: ${msgText}` : msgText;
+              if (!parsedErrors.includes(formatted)) parsedErrors.push(formatted);
+              parsedDetails.push({
+                field: fieldName,
+                issue_type: issueType,
+                message: msgText,
+              });
+            }
+          }
+          const topMsg =
+            sanitizeOperationalText(body.message, 256) ??
+            "Structured request payload failed backend validation.";
+          return {
+            supported: true,
+            httpStatus: 422,
+            ok: false,
+            status: "schema_validation_failed",
+            semantically_verified: false,
+            action_authorization_granted: false,
+            parsed_output: null,
+            raw_json_preview: null,
+            missing_fields: [],
+            unexpected_fields: [],
+            validation_errors: parsedErrors.length > 0 ? parsedErrors : [topMsg],
+            ...(parsedDetails.length > 0 ? { validation_error_details: parsedDetails } : {}),
+            unsafe_directives_detected: [],
+            provider: null,
+            model: null,
+            usage: null,
+            finish_reason: null,
+            latency_ms: null,
+            response_bytes: null,
+            error: {
+              category: "validation_error",
+              message: topMsg,
+              retryable: false,
+            },
+          };
+        }
         const rawText =
           typeof rawObj?.detail === "string"
             ? rawObj.detail
@@ -11008,6 +11093,7 @@ export const submitLlmStructuredGenerationProvisional = async (
           ok: false,
           status: mappedStatus,
           semantically_verified: false,
+          action_authorization_granted: false,
           parsed_output: null,
           raw_json_preview: null,
           missing_fields: [],

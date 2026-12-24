@@ -28,6 +28,7 @@ import {
   buildLlmRagContextBundleFromRetrieval,
   hasUnsafeControlChars,
   queryKnowledgeRetrieveProvisional,
+  sanitizeOperationalText,
   validateRagQueryRequest,
 } from "@/lib/api"
 import type {
@@ -103,12 +104,12 @@ export function RagContextPanel({
   if (scopeKey !== prevScopeKey) {
     const hadAuthSession = prevScopeKey.startsWith("authenticated:")
     setPrevScopeKey(scopeKey)
+    setState(emptyRagState(scopeKey))
     if (hadAuthSession) {
       setQueryInput("")
       setSelectedDomains([])
       setExcludeIneligible(true)
       setCopiedRef(null)
-      setState(emptyRagState(scopeKey))
     }
   }
 
@@ -122,7 +123,9 @@ export function RagContextPanel({
     latestScopeKeyRef.current = scopeKey
     return () => {
       activeAbortRef.current?.abort()
+      activeAbortRef.current = null
       inFlightRef.current = false
+      reqSeqRef.current += 1
     }
   }, [scopeKey])
 
@@ -131,7 +134,9 @@ export function RagContextPanel({
     return () => {
       isMountedRef.current = false
       activeAbortRef.current?.abort()
+      activeAbortRef.current = null
       inFlightRef.current = false
+      reqSeqRef.current += 1
     }
   }, [])
 
@@ -291,12 +296,24 @@ export function RagContextPanel({
         return
       }
       if (err instanceof ApiError && err.status === 503) {
+        const rawErrObj =
+          err.data && typeof err.data === "object" && !Array.isArray(err.data)
+            ? (err.data as Record<string, unknown>)
+            : null
+        const rawDetail =
+          typeof rawErrObj?.detail === "string"
+            ? rawErrObj.detail
+            : typeof rawErrObj?.message === "string"
+              ? rawErrObj.message
+              : null
+        const safeDetail = sanitizeOperationalText(rawDetail, 256)
         setState({
           ...emptyRagState(capturedScope),
           requestError: {
             title: "Knowledge Retrieval Unavailable (HTTP 503)",
             message:
-              err.message || "Knowledge retrieval service is currently unavailable or disabled (HTTP 503).",
+              safeDetail ||
+              "Knowledge retrieval service is currently unavailable or disabled (HTTP 503).",
             httpStatus: err.status,
             correlationId: err.correlationId,
           },

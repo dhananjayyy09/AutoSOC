@@ -191,7 +191,8 @@ def test_div_92_01_cal_92_01_and_frontend_contract_alignment() -> None:
     assert EXPERIMENTAL_CITATION_ALIAS_ENABLED is False
     diag = inspect_citation_alias_contract_divergence()
     assert diag["ready_for_alias_activation"] is False
-    assert len(diag["unresolved_dj_divergences_div_92_01"]) == 5
+    assert diag["unresolved_dj_divergences_div_92_01"] == []
+    assert diag["div_92_01_remediated"] is True
 
     for rel in (
         "backend/main.py",

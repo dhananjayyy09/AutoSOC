@@ -377,7 +377,12 @@ def test_day94_citation_alias_security_and_canonical_preservation() -> None:
         )
     )
     registry = CitationAliasRegistry.from_rag_bundle(
-        bundle, expected_tenant_id="tenant_alpha", require_tenant_scope=True
+        bundle,
+        request_id="req-day94-1",
+        expected_tenant_id="tenant_alpha",
+        ttl_seconds=60.0,
+        now_monotonic=100.0,
+        require_tenant_scope=True,
     )
     assert registry.allowed_aliases == ["[E1]", "[E2]"]
     assert registry.allowed_canonical_refs == [
@@ -427,7 +432,12 @@ def test_day94_citation_alias_security_and_canonical_preservation() -> None:
         }
     )
     res_ok = resolve_and_validate_aliased_security_output(
-        valid_alias_json, registry, retrieved_contexts=ret_contexts
+        valid_alias_json,
+        registry,
+        request_id="req-day94-1",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=ret_contexts,
     )
     assert res_ok.ok is True
     assert res_ok.semantically_verified is True
@@ -444,17 +454,41 @@ def test_day94_citation_alias_security_and_canonical_preservation() -> None:
     bad_unknown = json.loads(valid_alias_json)
     bad_unknown["evidence_refs"] = ["[E99]"]
     res_unk = resolve_and_validate_aliased_security_output(
-        bad_unknown, registry, retrieved_contexts=ret_contexts
+        bad_unknown,
+        registry,
+        request_id="req-day94-1",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=ret_contexts,
     )
     assert res_unk.ok is False
     assert res_unk.status == StructuredOutputStatusEnum.SEMANTIC_VALIDATION_FAILED
     assert any(i.issue_type == "unknown_or_fabricated_alias" for i in res_unk.validation_errors)
 
-    # 3. Reject duplicate aliases ["[E1]", "E1"]
+    # 3a. Reject bare "E1" strictly as malformed_evidence_alias (Day 103 DIV-92-01 remediation)
+    bad_bare = json.loads(valid_alias_json)
+    bad_bare["evidence_refs"] = ["[E1]", "E1"]
+    res_bare = resolve_and_validate_aliased_security_output(
+        bad_bare,
+        registry,
+        request_id="req-day94-1",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=ret_contexts,
+    )
+    assert res_bare.ok is False
+    assert any(i.issue_type == "malformed_evidence_alias" for i in res_bare.validation_errors)
+
+    # 3b. Reject duplicate strict aliases ["[E1]", "[E1]"]
     bad_dup = json.loads(valid_alias_json)
-    bad_dup["evidence_refs"] = ["[E1]", "E1"]
+    bad_dup["evidence_refs"] = ["[E1]", "[E1]"]
     res_dup = resolve_and_validate_aliased_security_output(
-        bad_dup, registry, retrieved_contexts=ret_contexts
+        bad_dup,
+        registry,
+        request_id="req-day94-1",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=ret_contexts,
     )
     assert res_dup.ok is False
     assert any(i.issue_type == "duplicate_alias_citation" for i in res_dup.validation_errors)
@@ -463,15 +497,23 @@ def test_day94_citation_alias_security_and_canonical_preservation() -> None:
     bad_fab = json.loads(valid_alias_json)
     bad_fab["evidence_refs"] = ["rag:fabricated:doc:99"]
     res_fab = resolve_and_validate_aliased_security_output(
-        bad_fab, registry, retrieved_contexts=ret_contexts
+        bad_fab,
+        registry,
+        request_id="req-day94-1",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=ret_contexts,
     )
     assert res_fab.ok is False
-    assert any(i.issue_type == "unknown_or_fabricated_alias" for i in res_fab.validation_errors)
+    assert any(i.issue_type == "cross_tenant_or_unscoped_canonical_ref" for i in res_fab.validation_errors)
 
     # 5. Reject cross-tenant alias attempt
     cross_registry = CitationAliasRegistry(
         registry.entries,
+        request_id="req-day94-cross",
         expected_tenant_id="tenant_alpha",
+        ttl_seconds=60.0,
+        now_monotonic=100.0,
         cross_tenant_aliases={
             "[E3]": CitationAliasEntry(
                 alias="[E3]",
@@ -486,7 +528,12 @@ def test_day94_citation_alias_security_and_canonical_preservation() -> None:
     bad_cross = json.loads(valid_alias_json)
     bad_cross["evidence_refs"] = ["[E3]"]
     res_cross = resolve_and_validate_aliased_security_output(
-        bad_cross, cross_registry, retrieved_contexts=ret_contexts
+        bad_cross,
+        cross_registry,
+        request_id="req-day94-cross",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=ret_contexts,
     )
     assert res_cross.ok is False
     assert any(i.issue_type == "cross_tenant_alias_rejected" for i in res_cross.validation_errors)
@@ -519,7 +566,11 @@ def test_day94_live_citation_alias_vs_canonical_experiment_on_llama32_1b() -> No
         )
     )
     registry = CitationAliasRegistry.from_rag_bundle(
-        bundle, expected_tenant_id="tenant_alpha", require_tenant_scope=True
+        bundle,
+        request_id="req-day94-live",
+        expected_tenant_id="tenant_alpha",
+        ttl_seconds=120.0,
+        require_tenant_scope=True,
     )
     ret_contexts = [
         RetrievedContextEvidence(
@@ -604,6 +655,8 @@ def test_day94_live_citation_alias_vs_canonical_experiment_on_llama32_1b() -> No
         alias_val = resolve_and_validate_aliased_security_output(
             alias_raw_resp.content,
             registry,
+            request_id="req-day94-live",
+            tenant_id="tenant_alpha",
             retrieved_contexts=ret_contexts,
         )
         return {

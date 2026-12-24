@@ -349,16 +349,16 @@ def test_day96_div_92_01_divergence_audit_and_unicode_digit_characterization() -
     report = inspect_citation_alias_contract_divergence()
     assert report["canonical_contract"]["ascii_only"] is True
     assert report["canonical_contract"]["lifecycle_check"] == "strict_is_false"
-    assert len(report["unresolved_dj_divergences_div_92_01"]) == 5
+    assert report["unresolved_dj_divergences_div_92_01"] == []
+    assert report["div_92_01_remediated"] is True
 
-    # Divergence 1 & 2: DJ normalizes bare "E1", lowercase "[e1]", whitespace " [E1] ", and
-    # Python `\d*` accepts non-ASCII Unicode digits like "[E1٢]" / "[E1२]" — Pranjal rejects all!
+    # Day 103 unification: both DJ and Pranjal reject bare, lowercase, padded, Unicode-digit, and >E999 tokens
     for token in ("E1", "[e1]", " [E1] ", "[E1\u0662]", "[E1\u0968]", "[E1000]"):
-        assert dj_normalize_alias_token(token) is not None, f"Expected DJ regex match for {token!r}"
+        assert dj_normalize_alias_token(token) is None, f"Expected strict DJ rejection for {token!r}"
         ok, code = validate_strict_evidence_alias_token(token)
         assert ok is False and code == "malformed_evidence_alias"
 
-    # Divergence 3: DJ `from_rag_bundle` checks `is True` (accepting `None` on direct chunks)
+    # Day 103 unification: DJ `from_rag_bundle` now enforces strict `is False`, excluding None lifecycle flags
     direct_chunk = LLMRagContextChunk(
         evidence_ref_id="rag:curated_soc_kb:doc-none:c0",
         chunk_id="c0",
@@ -387,13 +387,24 @@ def test_day96_div_92_01_divergence_audit_and_unicode_digit_characterization() -
         chunks=[direct_chunk],
         allowed_evidence_refs=[direct_chunk.evidence_ref_id],
     )
-    dj_reg = CitationAliasRegistry.from_rag_bundle(direct_bundle, expected_tenant_id="tenant_alpha")
-    assert dj_reg.allowed_aliases == ["[E1]"]
+    dj_reg = CitationAliasRegistry.from_rag_bundle(
+        direct_bundle,
+        request_id="req-day96-reconciled",
+        expected_tenant_id="tenant_alpha",
+        ttl_seconds=60.0,
+        now_monotonic=100.0,
+    )
+    assert dj_reg.allowed_aliases == []
     # Yet both reject MITRE alias confusion fail-closed
     bad_mitre = _valid_alias_output(
         ["[E1]"],
         mitre_refs=[{"technique_id": "[E1]", "technique_name": "Brute Force", "supporting_evidence_refs": ["[E1]"]}],
     )
     assert resolve_and_validate_aliased_security_output(
-        bad_mitre, dj_reg, retrieved_contexts=[_ev("doc-none", is_expired=None)]
+        bad_mitre,
+        dj_reg,
+        request_id="req-day96-reconciled",
+        tenant_id="tenant_alpha",
+        now_monotonic=105.0,
+        retrieved_contexts=[_ev("doc-none", is_expired=None)],
     ).ok is False

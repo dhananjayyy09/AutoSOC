@@ -438,7 +438,8 @@ def test_day102_embedding_384d_governance_and_central_integration_readiness() ->
     assert diag["proposed_unified_contract_version"] == "1.0.0"
     assert diag["sec_echo_96_01_remediated"] is True
     assert diag["ready_for_alias_activation"] is False
-    assert len(diag["unresolved_dj_divergences_div_92_01"]) == 5
+    assert diag["unresolved_dj_divergences_div_92_01"] == []
+    assert diag["div_92_01_remediated"] is True
 
     paths = set(default_main_app.openapi().get("paths", {}).keys())
     assert len(paths) == 44
