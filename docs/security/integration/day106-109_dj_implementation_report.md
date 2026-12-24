@@ -61,5 +61,29 @@
 - **Verification Commands & Results (`task-16445`, Exit `0`, `19s`):**
   - `..\.venv\Scripts\python.exe -m py_compile app/llm/ollama_adapter.py tests/test_day107_provider_timeout_semantics.py` -> Exit `0` (`STATIC`)
   - `..\.venv\Scripts\python.exe -m pytest tests/test_day107_provider_timeout_semantics.py -v --tb=short` -> Exit `0`, **`3 passed, 0 failed`** (`15.56s`, `MOCKED` + `LIVE` closed loopback `127.0.0.1:11439` returning `HTTP 503`)
-- **Commit SHA:** *(this Day 107 commit)*
+- **Commit SHA:** `ba9aa88` *(pushed to `origin/feature/dj/day106-109`)*
 - **Limitations:** None on timeout classification logic; no automatic retries performed by backend or adapter.
+
+---
+
+## Day 108 — Qdrant Lifespan & RAG Reliability Verification
+
+- **Objective:** Verify real FastAPI startup/shutdown Qdrant client lifecycle, uninitialized-client HTTP `503` fail-closed behavior on `/api/v1/knowledge/retrieve`, live `all-minilm:latest` `384`-dimension retrieval with tenant/expiry/revocation/untrusted filtering, `768`-dimension mismatch rejection, empty-retrieval honesty, bounded context truncation metadata (`context_consumption_verified=False`), and strict preservation of pre-existing Qdrant collections (`autosoc_staging_demo_v1`, `autosoc_pranjal_day60_db64d514`).
+- **Files Added:**
+  - Added: [test_day108_qdrant_lifespan_rag_reliability.py](file:///C:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/tests/test_day108_qdrant_lifespan_rag_reliability.py)
+- **Verification Cases & Results:**
+  1. `test_day108_missing_qdrant_client_returns_safe_503_and_unconfigured_status` (`MOCKED`/`FIXTURE`): uninitialized `QdrantService` (`client is None`) -> `RAGRetrievalStatusEnum.UNAVAILABLE`, `result_count=0`, zero fallback/traceback; real unmounted `build_unmounted_knowledge_router` `POST /api/v1/knowledge/retrieve` -> **`HTTP 503`** with `error_code` and zero traceback; `GET /api/v1/knowledge/status` -> `HTTP 200` with `overall_state != "healthy"`. **PASSED**.
+  2. `test_day108_live_fastapi_lifespan_connect_and_shutdown_cleanup` (`LIVE`): `with TestClient(create_app())` -> `global_qsvc.client is not None`, `GET /ready` returned `qdrant is True`, and after lifespan exit `global_qsvc.client is None`. Pre-existing collections matched before/after (`autosoc_pranjal_day60_db64d514`, `autosoc_staging_demo_v1`). **PASSED**.
+     - *Initial attempt note (`task-16481`):* failed solely because the test initially requested `/api/v1/health/ready` (`404`) instead of root `/ready`; updated to `/ready` and asserted `readiness.get("qdrant") is True`. In that run, PostgreSQL startup logged a transient `TimeoutError` (`dependency_timeout`) under low host RAM (`582 MB` free / `7,880 MB` total); Redis, Qdrant, and Kafka connected cleanly.
+  3. `test_day108_live_isolated_qdrant_rag_filtering_384d_768d_and_truncation` (`LIVE`): temporary collection `autosoc_dj108_rag_tmp_<hex>` created with real `all-minilm:latest` `384d` embeddings (`is_deterministic_fixture=False`); verified:
+     - Active-only retrieval for `tenant-alpha` (`doc-alpha-expired`, `doc-alpha-revoked`, `doc-beta-secret` excluded).
+     - `LLMRagContextBoundary` (`max_rendered_context_chars=1200`) included only `doc-alpha-active` (`doc-alpha-untrusted` excluded), set `context_truncated=True`, kept `rendered_context_chars <= 1200`, `context_consumption_verified=False`, and `actual_tokenizer_count=None`.
+     - `tenant-gamma` returned `EMPTY` (`result_count=0`, `diagnostic_code="empty_retrieval"`).
+     - `768d` embedding mismatch returned `ERROR` (`result_count=0`, `diagnostic_code="embedding_dimension_mismatch"`).
+     - Temp collection deleted in `finally:`; post-run `GET /collections` confirmed exact preservation of `autosoc_pranjal_day60_db64d514` and `autosoc_staging_demo_v1`. **PASSED**.
+- **Verification Commands & Results (`task-16489`, Exit `0`, `24s`):**
+  - `..\.venv\Scripts\python.exe -m py_compile tests/test_day108_qdrant_lifespan_rag_reliability.py` -> Exit `0` (`STATIC`)
+  - `..\.venv\Scripts\python.exe -m pytest tests/test_day108_qdrant_lifespan_rag_reliability.py -v --tb=short` -> Exit `0`, **`3 passed, 3 warnings` (`19.44s`, `MOCKED` + `LIVE`)**
+  - `Invoke-RestMethod http://127.0.0.1:6333/collections` -> `["autosoc_pranjal_day60_db64d514", "autosoc_staging_demo_v1"]` (`0` leftover temp collections)
+- **Commit SHA:** *(this Day 108 commit)*
+- **Limitations:** Host memory dropped to `582 MB` free / `7,880 MB` total (`RAM-HOST-01`); `3` non-blocking `httpx` `DeprecationWarning` messages emitted during `all-minilm:latest` embed calls.
