@@ -34,5 +34,32 @@
   - `..\.venv\Scripts\python.exe -m py_compile app/llm/context_calibration.py tests/test_day106_context_budget_calibration.py` -> Exit `0` (`STATIC`)
   - `..\.venv\Scripts\python.exe -m pytest tests/test_day106_context_budget_calibration.py -v --tb=short` -> Exit `0`, **`3 passed, 0 failed`** (`18.05s`, `FIXTURE`)
   - Live `llama3.2:1b` measurement script -> Exit `0`, `5/5` samples measured (`LIVE`)
-- **Commit SHA:** *(this Day 106 commit)*
+- **Commit SHA:** `78d954d` *(pushed to `origin/feature/dj/day106-109`)*
 - **Limitations:** `llama3.2:latest` (`3.2B`) tokenizer comparison deferred under `RAM-HOST-01` (`737 MB` free / `7,880 MB` total); no external/paid tokenizer introduced.
+
+---
+
+## Day 107 — Provider Timeout and Error Semantics (`PROVIDER-TIMEOUT-01`)
+
+- **Objective:** Replace uniform `httpx.TimeoutException` handling with split connect/read/write/pool timeouts (`connect = min(effective_timeout, 5.0)`) and deterministic classification across all 8 failure modes so unreachable providers return `HTTP 503` (`UNAVAILABLE`) while post-connect timeouts return `HTTP 504` (`TIMEOUT`).
+- **Files Inspected & Modified:**
+  - Modified: [ollama_adapter.py](file:///C:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/app/llm/ollama_adapter.py) — added `_build_ollama_timeout()` and explicit `httpx.ConnectTimeout` -> `LLMErrorCategoryEnum.UNAVAILABLE` handling across `/api/show`, `/api/tags`, and `/api/chat`. Zero retry loops added (`1` attempt per request); `async with httpx.AsyncClient(...)` releases sockets on cancel/timeout.
+  - Added: [test_day107_provider_timeout_semantics.py](file:///C:/Users/ALG/Documents/vs%20code/pro/autosoc/backend/tests/test_day107_provider_timeout_semantics.py).
+- **Chosen HTTP Status & Retryability Mapping:**
+
+| Failure Mode | Internal `error.category` | HTTP Status | `retryable` | Rationale |
+|---|---|---:|---|---|
+| Connection refused (`ConnectError`) | `unavailable` | `503` | `True` | Provider process/port unreachable |
+| DNS / socket failure (`gaierror`) | `unavailable` | `503` | `True` | Upstream host unresolvable/unreachable |
+| Connection timeout (`ConnectTimeout`) | `unavailable` | `503` | `True` | Failed TCP handshake (e.g., Windows loopback RST > `2.0s`), not slow inference |
+| Read/write/pool timeout (`ReadTimeout` / `TimeoutException`) | `timeout` | `504` | `True` | Provider accepted connection but exceeded deadline |
+| Provider HTTP `500`/`503` | `unavailable` | `503` | `True` | Upstream server failure/OOM (`std::bad_alloc` scrubbed) |
+| Invalid provider HTTP JSON | `malformed_response` | `503` | `False` | Upstream violated response schema; do not auto-retry |
+| Malformed structured model output | `schema_validation_failed` / `invalid_json` | `422` | `False` | Deterministic gate rejected output (`provider_response=None`) |
+| Cancellation (`CancelledError`) | *(re-raised)* | *(caller)* | — | Clean abort & socket release without swallowing |
+
+- **Verification Commands & Results (`task-16445`, Exit `0`, `19s`):**
+  - `..\.venv\Scripts\python.exe -m py_compile app/llm/ollama_adapter.py tests/test_day107_provider_timeout_semantics.py` -> Exit `0` (`STATIC`)
+  - `..\.venv\Scripts\python.exe -m pytest tests/test_day107_provider_timeout_semantics.py -v --tb=short` -> Exit `0`, **`3 passed, 0 failed`** (`15.56s`, `MOCKED` + `LIVE` closed loopback `127.0.0.1:11439` returning `HTTP 503`)
+- **Commit SHA:** *(this Day 107 commit)*
+- **Limitations:** None on timeout classification logic; no automatic retries performed by backend or adapter.

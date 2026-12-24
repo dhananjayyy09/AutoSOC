@@ -10,8 +10,8 @@
 
 | Day | Objective | Primary Files | Status | Commit SHA |
 |---|---|---|---|---|
-| **Day 106** | Context Budget Calibration (`CAL-92-01`) | `backend/app/llm/context_calibration.py`, `backend/tests/test_day106_context_budget_calibration.py`, `day106-109_dj_implementation_report.md` | `COMPLETED` | *(this Day 106 commit)* |
-| **Day 107** | Provider Timeout & Error Semantics (`PROVIDER-TIMEOUT-01`) | `backend/app/llm/ollama_adapter.py`, `backend/tests/test_day107_provider_timeout_semantics.py`, report | `PENDING` | *(pending)* |
+| **Day 106** | Context Budget Calibration (`CAL-92-01`) | `backend/app/llm/context_calibration.py`, `backend/tests/test_day106_context_budget_calibration.py`, `day106-109_dj_implementation_report.md` | `COMPLETED` | `78d954d` |
+| **Day 107** | Provider Timeout & Error Semantics (`PROVIDER-TIMEOUT-01`) | `backend/app/llm/ollama_adapter.py`, `backend/tests/test_day107_provider_timeout_semantics.py`, report | `COMPLETED` | *(this Day 107 commit)* |
 | **Day 108** | Qdrant Lifespan & RAG Reliability | `backend/tests/test_day108_qdrant_lifespan_rag_reliability.py`, report | `PENDING` | *(pending)* |
 | **Day 109** | Backend Consolidation & Phase 1–4 Regression | Full regression execution, security audit, report | `PENDING` | *(pending)* |
 
