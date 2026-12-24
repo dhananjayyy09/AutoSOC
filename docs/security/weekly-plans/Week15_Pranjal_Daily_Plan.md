@@ -159,11 +159,18 @@
 
 ---
 
-## 4. Advisory-Only Next-Days Plan (`Days 103–105` — `DO NOT IMPLEMENT`)
+## 4. Days 103–105 Execution Plan (`feature/pranjal/day103-105`, branched atop DJ Day 103–105 @ `279f092`)
 
-- **Day 103 (`PROPOSED — ADVISORY ONLY`):** Support central integration of the unified `DIV-92-01` strict citation-alias contract once DJ aligns `citation_alias.py` and updates `test_day94_runtime_telemetry_and_alias_experiment.py`.
-- **Day 104 (`PROPOSED — ADVISORY ONLY`):** Extend adversarial evaluation of structured output and evidence grounding across multi-document conflicting-verdict scenarios.
-- **Day 105 (`CARRY-FORWARD — ADVISORY ONLY`):** Reassess citation reliability and small-model schema failure modes (`RISK-P4-01` / `RISK-P4-02`) ahead of Week 16 Phase 4 closeout.
+> **Coordinated Baseline Note:** Prior Days 99–102 integrated into `develop @ af35cce` (descending from `integration/day99-102 @ a2c560a` + `9f1c59e`). DJ pushed `DIV-92-01` migration on `origin/feature/dj/day103-105 @ 279f092` (`d1d6e2b`, `ae648c2`, `e9798a4`, `279f092`). Pranjal's `feature/pranjal/day103-105` branches cleanly atop `279f092` (with upstream unset and zero edits to DJ-owned files) so all unified-contract tests execute live without merge conflicts.
+
+| Day | Objective | Target Commit | Status |
+|---|---|---|---|
+| **Day 103** | Verify DJ's `DIV-92-01` migration, audit all 4 updated divergence-locking test files (`test_day99`, `test_day96`, `test_phase4_pranjal_remediation`, `test_day94`), add 12-requirement dual-registry parity suite (`test_day103_pranjal_div92_01_unified_contract.py`), and publish `Phase4_Pranjal_Day103_Report.md` | `test(security): complete Pranjal Day 103 DIV-92-01 security contract regression` | `COMPLETED` |
+| **Day 104** | Adversarial prompt-injection, deterministic gate (`action_authorization_granted=False`), `SEC-ECHO-96-01` 8-format × 6-surface audit, `RISK-P4-01/02/03`, and RAM-guarded model evaluation (`test_day104_adversarial_security_and_sec_echo_eval.py` + `Phase4_Pranjal_Day104_Report.md`) | `test(security): complete Pranjal Day 104 adversarial security evaluation` | `COMPLETED` |
+| **Day 105** | Qdrant/knowledge security review (`test_day105_qdrant_security_and_regression_closeout.py`, preserving `autosoc_staging_demo_v1`), 9-category Phase 1–4 security regression execution with exact commands/exit codes/classifications, and `Phase4_Pranjal_Day105_Report.md` | `test(security): complete Pranjal Day 105 security regression and evidence closeout` | `COMPLETED` |
+
+### Advisory-Only Next-Days Plan (`Days 106–107` — `DO NOT IMPLEMENT`)
+- Cross-developer citation security review, further adversarial model testing, live security verification, and consolidated threat evaluation evidence (requires separate authorization).
 
 ---
 
@@ -174,4 +181,7 @@
 | **Day 99** | `COMPLETED` | `c7a9cc8` | `origin/feature/pranjal/day99-102` | Week 15 plan, `DIV_92_01_Unified_Citation_Alias_Contract.md` (all 5 deltas + v1.0.0 strict spec), `SEC-ECHO-96-01` remediation in `security_evaluation.py`, `test_day99_alias_contract_reconciliation.py` (`14/14` non-live alias/remediation/DJ compatibility tests PASS) |
 | **Day 100** | `COMPLETED` | `7ed846e` | `origin/feature/pranjal/day99-102` | `test_day100_adversarial_alias_evidence_security.py` (`5/5 PASS`; positive multi-chunk + MITRE resolution, untrusted free-text guard, cross-request/cross-tenant/replay/expiry, 40+ malformed/Unicode/digit variants, MITRE confusion, duplicates/conflicts, null/oversized, delimiter breakout, fabricated refs & `SEC-ECHO-96-01`) |
 | **Day 101** | `COMPLETED` | `fdbc2e4` | `origin/feature/pranjal/day99-102` | `test_day101_structured_output_model_security_eval.py` (`2 passed, 1 skipped [BLOCKED llama3.2:1b]`; all 9 structured-output/adversarial classes, `TYPE-COERCE-101-01` characterized, `LIVE` isolated staging `llama3.2:latest`: raw obeyed `6/6`, deterministic gate rejected `6/6` [`HTTP 422`], unauthorized actions `0/6`, cross-tenant/secret exposure `0/6` [`SEC-ECHO-96-01` verified live]) |
-| **Day 102** | `COMPLETED` | *(Day 102 closeout commit on `feature/pranjal/day99-102`)* | `origin/feature/pranjal/day99-102` | `test_day102_sec_echo_redaction_and_closeout.py` (`3/3 PASS`), unfiltered Days 99–102 suite (`13 passed, 1 skipped [BLOCKED llama3.2:1b], exit 0`), unified 36-file Phase 1–4 security regression (`257 passed, 0 failed, exit 0`), `compileall` exit `0`, `backend/verify.py` (`4/4 OK`), `Phase4_Pranjal_Days99-102_Report.md` (`PRANJAL_COMPLETE_WITH_DOCUMENTED_LIMITATIONS`) |
+| **Day 102** | `COMPLETED` | `10749b6` | `origin/feature/pranjal/day99-102` | `test_day102_sec_echo_redaction_and_closeout.py` (`3/3 PASS`), unfiltered Days 99–102 suite (`13 passed, 1 skipped [BLOCKED llama3.2:1b], exit 0`), unified 36-file Phase 1–4 security regression (`257 passed, 0 failed, exit 0`), `compileall` exit `0`, `backend/verify.py` (`4/4 OK`), `Phase4_Pranjal_Days99-102_Report.md` (`PRANJAL_COMPLETE_WITH_DOCUMENTED_LIMITATIONS`) |
+| **Day 103** | `COMPLETED` | `5eb912c` | `origin/feature/pranjal/day103-105` | Hardened `security_evaluation.py` whitespace/clock/999-cap parity, `test_day103_pranjal_div92_01_unified_contract.py`, `27/27` citation-alias tests PASS across all 7 suites, `Phase4_Pranjal_Day103_Report.md` |
+| **Day 104** | `COMPLETED` | `5d28032` | `origin/feature/pranjal/day103-105` | Hardened `security_evaluation.py` pre-inference authz/tenant patterns (`0/6` multilingual FPs), `test_day104_adversarial_security_and_sec_echo_eval.py` (`SEC-ECHO-96-01` 8×6 verified, live 384d `all-minilm:latest`, RAM-guarded `BLOCKED` `2768.7 MB` free), `Phase4_Pranjal_Day104_Report.md` |
+| **Day 105** | `COMPLETED` | *(Day 105 closeout commit on `feature/pranjal/day103-105`)* | `origin/feature/pranjal/day103-105` | `test_day105_qdrant_security_and_regression_closeout.py` (4/4 PASS, live ephemeral Qdrant + 503 fail-closed audit, `autosoc_staging_demo_v1` untouched), Run A (`11 passed, 2 skipped [BLOCKED], exit 0`), Run B DJ/central (`14 passed, exit 0`), Run C 42-file Phase 1–4 security regression (`278 passed, 0 failed, exit 0`), `verify.py` (`4/4 OK`), `Phase4_Pranjal_Day105_Report.md` |
