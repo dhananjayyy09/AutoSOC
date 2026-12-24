@@ -12,8 +12,8 @@
 |---|---|---|---|---|
 | **Day 106** | Context Budget Calibration (`CAL-92-01`) | `backend/app/llm/context_calibration.py`, `backend/tests/test_day106_context_budget_calibration.py`, `day106-109_dj_implementation_report.md` | `COMPLETED` | `78d954d` |
 | **Day 107** | Provider Timeout & Error Semantics (`PROVIDER-TIMEOUT-01`) | `backend/app/llm/ollama_adapter.py`, `backend/tests/test_day107_provider_timeout_semantics.py`, report | `COMPLETED` | `ba9aa88` |
-| **Day 108** | Qdrant Lifespan & RAG Reliability | `backend/tests/test_day108_qdrant_lifespan_rag_reliability.py`, report | `COMPLETED` | *(this Day 108 commit)* |
-| **Day 109** | Backend Consolidation & Phase 1–4 Regression | Full regression execution, security audit, report | `PENDING` | *(pending)* |
+| **Day 108** | Qdrant Lifespan & RAG Reliability | `backend/tests/test_day108_qdrant_lifespan_rag_reliability.py`, report | `COMPLETED` | `e0e9591` |
+| **Day 109** | Backend Consolidation & Phase 1–4 Regression | `compileall`, `verify.py`, governance audit, 53-file suite (`241 passed`), Day 108 live (`3 passed`), Day 35 non-live (`9 passed`), Day 35 live (`BLOCKED`), report | `COMPLETED` | *(this Day 109 commit)* |
 
 ## Advisory Only (`Days 110–112` — Not Started / Not Authorized)
 - Final Phase 4 central integration, reproducibility audit for context calibration, live-model testing on a `>= 4 GB` free RAM host, and Phase 4 exit-readiness evidence package.
