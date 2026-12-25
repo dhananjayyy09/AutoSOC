@@ -770,6 +770,9 @@ export function LlmFoundationStatusPanel({
                             : ""
                         }`}
                   </dd>
+                  <p className="mt-0.5 text-[10px] text-muted-foreground break-words">
+                    Retrieval status reflects backend search availability only — never verified model context consumption.
+                  </p>
                 </div>
               )}
             </dl>
@@ -865,8 +868,8 @@ export function LlmFoundationStatusPanel({
                     <dd className="font-mono text-amber-300 break-words">Not Verified</dd>
                   </div>
                 </dl>
-                <p className="text-[10px] text-muted-foreground">
-                  Configured, declared, or estimated context limits do not prove actual model token consumption.
+                <p className="text-[10px] text-muted-foreground break-words">
+                  Configured, declared, or heuristic estimated context limits do not prove actual model token consumption and may underestimate structured JSON, IOC, or hash payloads.
                 </p>
               </div>
             ) : (
