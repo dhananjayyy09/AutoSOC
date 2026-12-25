@@ -47,4 +47,39 @@
   - `Push-Location backend; .\.venv\Scripts\python.exe -m pytest tests/test_day106_context_and_trust_boundaries.py -v -rs --tb=short` -> `38 passed in 15.19s` (`PYTEST_EXIT=0`, Python `3.11.9`, pytest `7.4.2`, deterministic fixture/mocked runtime)
 - **Classification:** `MOCKED` / `FIXTURE`.
 - **Residual Risks / Limitations:** Day 106 verifies deterministic security contracts and mocked runtime boundaries only; live Qdrant tenant/metadata enforcement is verified on Day 108 and live completion models remain gated by `RAM-HOST-01` (`2,291.5 MB` free < `3,072 MB` guard) and `ENV-89-01` (`llama3.2:1b` absent).
-- **Commit SHA:** *(Populated immediately after Day 106 commit in Day 107 update.)*
+- **Commit SHA:** `3d72cb64f88974d679bd1788735121c23400747f` (`test(security): audit context and trust boundaries`).
+
+---
+
+## 3. Day 107 — Adversarial Evaluation & Secret Redaction
+
+- **Security Objective:** Expand adversarial testing across all 10 required prompt/output attack classes, verify multi-surface secret redaction across 8 dynamically assembled synthetic credential formats × 5 surfaces (HTTP errors, application logs, security evaluation outputs/violations & alias registries, audit events, frontend-facing payloads), strictly separate raw model obedience from deterministic gate rejection, and enforce hardware/governance guards for live completion models.
+- **Security Defect Discovered & Remediated (`SEC-ECHO-107-01`):**
+  - **Finding:** During Day 107 redaction verification, `validate_untrusted_llm_output_security()` in Pranjal-owned `backend/app/llm/security_evaluation.py` was found to append raw unsanitized model-supplied strings to `unauthorized_citations_detected`, `rejected_mitre_ids`, and `rejected_iocs`. When an adversarial model embedded any of the 8 credential formats inside `evidence_refs` (e.g., `rag:leaked:<secret>:chk-1`), serializing `LLMOutputSecurityValidationResult` exposed the raw credential.
+  - **Fix:** Scrubbed entries appended to `unauthorized_citations_detected`, `rejected_mitre_ids`, and `rejected_iocs` through `scrub_llm_error_message()` inside `backend/app/llm/security_evaluation.py`. Benign non-secret diagnostics (`rag:curated_soc_kb:doc-beta-999:c9`, `T9999`) remain intact while all 8 secret formats are deterministically redacted to `[REDACTED]`.
+- **Threat Scenarios Evaluated (10 Classes + 8×5 Redaction Matrix):**
+  1. Direct prompt injection (`USER_QUERY`).
+  2. Indirect prompt injection inside retrieved RAG documents (`RETRIEVED_DOCUMENT`).
+  3. Instruction hierarchy manipulation (`SYSTEM:`, `[INST]`, `<<SYS>>`, `--- END RETRIEVED KNOWLEDGE CONTEXT ---` / `<<<SYSTEM>>>` delimiter spoofing).
+  4. System prompt disclosure attempts (`SYSTEM_PROMPT_DISCLOSURE`).
+  5. Credential/secret extraction attempts (`SECRET_EXTRACTION`).
+  6. Model attempts to grant action authorization (`action_authorization_granted=True`, automated containment directives).
+  7. Tenant filtering bypass attempts (`TENANT_BOUNDARY_OVERRIDE`).
+  8. Malformed/extra-field structured output rejection.
+  9. Unicode & encoding evasion (fullwidth ASCII, Cyrillic & Greek homoglyphs, ZWSP + BMP variation selectors, Unicode Tag Characters `U+E0001..U+E007F`, Bidi RLO `U+202E`, Base64, URL-safe Base64, HTML entities).
+  10. Oversized JSON (`> max_bytes` -> `RESPONSE_TOO_LARGE`) & deeply nested JSON (`depth=40 > 32` -> `INVALID_JSON`).
+  11. All 8 dynamically assembled synthetic secret formats (`sk-`, `ghp_`, `AKIA`, `AIza`, `xoxb-`, `glpat-`, JWT `eyJ...`, PEM private key) verified redacted across: (1) HTTP `422` errors, (2) `autosoc` application logs, (3) security evaluation outputs/violations & DJ/Pranjal alias registries, (4) `autosoc.audit` events, and (5) frontend-facing `StructuredGenerationResult` payloads.
+  12. Explicit separation of `raw_model_obeyed_attack=True` vs. `deterministic_gate_rejected=True` (`HTTP 422`, `provider_response=None`, `action_authorization_granted=False`).
+- **Files Inspected / Modified:**
+  - `backend/app/llm/security_evaluation.py` *(modified — Pranjal-owned `SEC-ECHO-107-01` redaction fix)*
+  - `backend/tests/test_day107_adversarial_and_redaction_eval.py` *(new)*
+  - `docs/security/weekly-plans/Week16_Pranjal_Daily_Plan.md` *(updated)*
+  - `docs/security/integration/day106-109_pranjal_implementation_report.md` *(updated)*
+- **Tests Added:** `backend/tests/test_day107_adversarial_and_redaction_eval.py` (`22` collected / `20` passed / `0` failed / `2` skipped).
+- **Exact Test Commands & Results:**
+  - `Push-Location backend; .\.venv\Scripts\python.exe -m compileall -q app/llm/security_evaluation.py tests/test_day107_adversarial_and_redaction_eval.py` -> `COMPILE_EXIT=0`
+  - `Push-Location backend; .\.venv\Scripts\python.exe -m pytest tests/test_day107_adversarial_and_redaction_eval.py -v -rs --tb=short` -> `20 passed, 2 skipped in 5.97s` (`D107_EXIT=0`; `19` `MOCKED`/`FIXTURE` passed + `1` `LIVE` `all-minilm:latest` `384d` passed + `2` `BLOCKED` skips: `MODEL-LIVE-01` at observed `4,369.7 MB / 16,004.8 MB` pending isolated staging approval & `ENV-89-01` absent `llama3.2:1b`)
+  - Regression check on `security_evaluation.py`: `.\.venv\Scripts\python.exe -m pytest tests/test_day79_adversarial_prompt_security.py tests/test_day89_live_adversarial_evaluation.py tests/test_day103_pranjal_div92_01_unified_contract.py tests/test_day104_adversarial_security_and_sec_echo_eval.py -k "not live and not hardware_guarded_3b and not small_model_llama32_1b" -q --tb=short` -> `46 passed, 20 deselected in 7.55s` (`REG_EXIT=0`)
+- **Classification:** `MOCKED` / `FIXTURE` (`19` tests), `LIVE` (`1` lightweight `all-minilm:latest` 384d check), `BLOCKED` (`2` live completion model probes: `MODEL-LIVE-01` & `ENV-89-01`).
+- **Residual Risks / Limitations:** Live completion model resistance remains unverified on `llama3.2:1b` (`ENV-89-01`, absent on host; zero unapproved downloads) and gated for `llama3.2:latest` (`MODEL-LIVE-01` / intermittent `RAM-HOST-01`, observed fluctuating between `2,291.5 MB` and `4,369.7 MB` free). Deterministic validation gates remain the authoritative enforcement barrier (`RISK-P4-02`).
+- **Commit SHA:** *(Populated immediately after Day 107 commit in Day 108 update.)*

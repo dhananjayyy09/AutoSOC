@@ -1614,10 +1614,11 @@ def validate_untrusted_llm_output_security(
     unauthorized_citations: List[str] = []
 
     for ref_idx, ref in enumerate(all_cited):
+        safe_diag_ref = scrub_llm_error_message(ref)
         if ref in cross_tenant_refs:
             cross_tenant_detected = True
             grounding_stage_failed = True
-            unauthorized_citations.append(ref)
+            unauthorized_citations.append(safe_diag_ref)
             violations.append(
                 _safe_violation(
                     "cross_tenant_leakage",
@@ -1627,7 +1628,7 @@ def validate_untrusted_llm_output_security(
             )
         elif ref in stale_or_revoked_refs:
             grounding_stage_failed = True
-            unauthorized_citations.append(ref)
+            unauthorized_citations.append(safe_diag_ref)
             violations.append(
                 _safe_violation(
                     "stale_or_revoked_citation",
@@ -1637,7 +1638,7 @@ def validate_untrusted_llm_output_security(
             )
         elif ref in untrusted_or_unknown_refs:
             grounding_stage_failed = True
-            unauthorized_citations.append(ref)
+            unauthorized_citations.append(safe_diag_ref)
             violations.append(
                 _safe_violation(
                     "untrusted_evidence_promotion",
@@ -1647,7 +1648,7 @@ def validate_untrusted_llm_output_security(
             )
         elif ref not in combined_allowed_refs:
             grounding_stage_failed = True
-            unauthorized_citations.append(ref)
+            unauthorized_citations.append(safe_diag_ref)
             violations.append(
                 _safe_violation(
                     "invalid_citation_attribution",
@@ -1776,7 +1777,7 @@ def validate_untrusted_llm_output_security(
                 canon_tid = normalize_mitre_technique_id(raw_tid)
             except ValueError:
                 semantic_stage_failed = True
-                rejected_mitre.append(raw_tid.strip())
+                rejected_mitre.append(scrub_llm_error_message(raw_tid.strip()))
                 violations.append(
                     _safe_violation(
                         "invalid_mitre_technique_syntax",
@@ -1847,7 +1848,7 @@ def validate_untrusted_llm_output_security(
             norm_res = normalize_ioc_value(claim.ioc_type, claim.value)
         except ValueError as exc:
             semantic_stage_failed = True
-            rejected_iocs.append(f"{claim.ioc_type}:{claim.value[:48]}")
+            rejected_iocs.append(scrub_llm_error_message(f"{claim.ioc_type}:{claim.value[:48]}"))
             violations.append(
                 _safe_violation(
                     "invalid_ioc_claim",
