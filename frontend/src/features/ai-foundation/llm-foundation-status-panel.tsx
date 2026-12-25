@@ -135,6 +135,7 @@ interface PanelErrorState {
   title: string
   message: string
   httpStatus: number | null
+  retryable: boolean
   correlationId?: string
 }
 
@@ -170,6 +171,7 @@ function mapStatusFailure(err: unknown): PanelErrorState {
         title: "Authentication Required",
         message: "Sign in to inspect backend LLM provider readiness (HTTP 401).",
         httpStatus: 401,
+        retryable: false,
         correlationId: err.correlationId,
       }
     }
@@ -178,6 +180,25 @@ function mapStatusFailure(err: unknown): PanelErrorState {
         title: "Access Denied",
         message: "Your role does not permit inspecting LLM provider status (HTTP 403).",
         httpStatus: 403,
+        retryable: false,
+        correlationId: err.correlationId,
+      }
+    }
+    if (err.status === 422) {
+      return {
+        title: "Invalid Provider Status Request (HTTP 422)",
+        message: "Backend rejected the LLM provider status request (HTTP 422).",
+        httpStatus: 422,
+        retryable: false,
+        correlationId: err.correlationId,
+      }
+    }
+    if (err.status === 504) {
+      return {
+        title: "Provider Status Timed Out (HTTP 504)",
+        message: "Provider accepted the connection but exceeded its read timeout (HTTP 504).",
+        httpStatus: 504,
+        retryable: true,
         correlationId: err.correlationId,
       }
     }
@@ -187,6 +208,7 @@ function mapStatusFailure(err: unknown): PanelErrorState {
       title: "Invalid Provider Status Response",
       message: "Backend returned a malformed or unrecognizable LLM status payload.",
       httpStatus: null,
+      retryable: false,
     }
   }
   const classified = classifyApiFailure(err, "Unable to fetch LLM provider operational status.")
@@ -201,6 +223,10 @@ function mapStatusFailure(err: unknown): PanelErrorState {
           : "Unable to Check LLM Provider Status",
     message: classified.userMessage,
     httpStatus: resolvedStatus,
+    retryable:
+      classified.category === "timeout" ||
+      classified.category === "network" ||
+      (resolvedStatus !== null && resolvedStatus >= 500),
     correlationId: classified.correlationId,
   }
 }
@@ -406,7 +432,10 @@ export function LlmFoundationStatusPanel({
               description={panelError.message}
               correlationId={panelError.correlationId}
               onRetry={
-                panelError.httpStatus === 401 || panelError.httpStatus === 403
+                panelError.httpStatus === 401 ||
+                panelError.httpStatus === 403 ||
+                panelError.httpStatus === 422 ||
+                !panelError.retryable
                   ? undefined
                   : handleRefresh
               }

@@ -1,0 +1,60 @@
+# AutoSOC — Week 16 Shreyash Weekly & Daily Implementation Plan (Phase 4: AI / LLM Foundation)
+
+- **Project:** AutoSOC — An Explainable Multi-Agent AI Platform for Autonomous Security Operations and Threat Hunting
+- **Phase & Week:** Phase 4 — AI / LLM Foundation (`Weeks 12–16`, `Days 78–112`) | **Week 16, Days 106–109** *(Immutable 36-week / 11-phase roadmap preserved; Days 106–109 do NOT declare Phase 4 complete; Days 110–112 are advisory only)*
+- **Developer / Owner:** Shreyash *(Frontend Architecture, Dashboard, API Integration, Visualization, Responsive Behavior & Browser E2E)*
+- **Feature Branch:** `feature/shreyash/day106-109` *(branched cleanly from `develop` / `origin/develop @ cf32022a857d035ca426d10b1696759eea6344c6`, descending directly from `integration/day103-105 @ 22b650bc3b77ecf1f8d2cc366f98f348ce184be5` and `932b47a`)*
+- **Prior Weekly Plans Preserved (Untouched):** [`Week15_Shreyash_Daily_Plan.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/weekly-plans/Week15_Shreyash_Daily_Plan.md). DJ's (`Week16_DJ_Daily_Plan.md`) and Pranjal's plans remain untouched.
+- **Read-Only Backend Coordination (`STATIC`):** Inspected `origin/feature/dj/day106-109` (`3747a2d`) strictly read-only confirming DJ's finalized `PROVIDER-TIMEOUT-01` HTTP error mapping (`ConnectError`/`gaierror`/`ConnectTimeout` -> `503` `unavailable` `retryable=True`; `ReadTimeout`/`TimeoutException` -> `504` `timeout` `retryable=True`; invalid provider JSON -> `503` `malformed_response` `retryable=False`; malformed model output -> `422` `retryable=False`), `CAL-92-01` calibration findings (heuristic estimates underestimate high-entropy ASCII/JSON by up to `-57.81%`, `context_consumption_verified=False` permanently), and Day 108 Qdrant lifespan / empty / `embedding_dimension_mismatch` / truncation diagnostics.
+
+---
+
+## 1. Governance & Scope Boundaries
+
+- Work strictly on `feature/shreyash/day106-109`; zero commits/pushes/merges to `develop`, `main`, or integration branches; zero force-pushes.
+- Zero modifications to `ChangeLog.md`, `Decisions.md`, `Flow.md`, `backend/`, approval-gated SQL migrations, or DJ/Pranjal files.
+- Zero production AI activation, zero OpenAI integration, zero unapproved model downloads, zero Phase 5 functionality, zero direct browser calls to Ollama (`:11434`) or Qdrant (`:6333`), zero secrets in `localStorage`/`sessionStorage`/`document.cookie`.
+- Strict evidence honesty: separate `STATIC`, `MOCKED`, `FIXTURE`, `LIVE`, and `BLOCKED`; never represent mocked network interception or Jest results as live browser verification.
+
+---
+
+## 2. Week 16 Active Execution Schedule (Days 106–109)
+
+### Day 106 — Backend Error Contract & Frontend Reliability (`PROVIDER-TIMEOUT-01`) `[COMPLETED]`
+- **Objective:** Align frontend API error normalization and safe diagnostics with DJ's finalized provider timeout and failure classification (`401`, `403`, `422`, `503` unavailable / connect-timeout / malformed provider JSON, `504` read timeout) without inventing unsupported error codes or leaking credentials, raw provider output, stack traces, or internal service URLs.
+- **Exact Source Files:** `frontend/src/lib/api.ts`, `frontend/src/features/ai-foundation/llm-foundation-status-panel.tsx`, `frontend/src/features/ai-foundation/llm-structured-output-panel.tsx`, `frontend/src/__tests__/day106-provider-error-contract.test.tsx`.
+- **Verification Commands:** `npx tsc --noEmit`, `npm run lint`, focused Day 106 + Day 103 + Day 101 + Day 99 + Day 94 + Day 79 Jest suites.
+- **Commit Target:** `fix(frontend): align provider error handling`
+
+### Day 107 — AI Foundation Dashboard & RAG Diagnostics `[IN_PROGRESS]`
+- **Objective:** Refine AI Foundation status, structured-output, and RAG panels so `timeout` (`HTTP 504`) and `invalid_query` (`HTTP 422`) are visually and semantically distinct from `unavailable` (`HTTP 503`), retrieval availability is clearly distinguished from actual context consumption (including `CAL-92-01` heuristic warning), `embedding_dimension_mismatch` and `qdrant_unavailable` diagnostics render cleanly, and empty retrieval remains an explicit empty state.
+- **Exact Source Files:** `frontend/src/features/ai-foundation/rag-context-panel.tsx`, `frontend/src/features/ai-foundation/llm-foundation-status-panel.tsx`, `frontend/src/features/ai-foundation/llm-structured-output-panel.tsx`, `frontend/src/__tests__/day107-ai-foundation-rag-diagnostics.test.tsx`.
+- **Verification Commands:** `npx tsc --noEmit`, `npm run lint`, focused Day 107 + Day 104 + Day 100 + Day 93 + Day 92 + Day 87 + Day 85 Jest suites.
+- **Commit Target:** `feat(frontend): improve ai foundation diagnostics`
+
+### Day 108 — Tenant Concurrency, Auth Expiration & Responsive/A11y Verification `[PENDING]`
+- **Objective:** Verify rapid tenant switching (`A -> B -> C -> B`), A-to-B-to-A switching, out-of-order responses within the same tenant, component unmount mid-request, cancellation not overwritten by stale arrival, failed tenant-scoped retrieval isolation, authentication expiration (`authenticated -> unauthenticated` / `401`) mid-request, plus responsive layout (`360px`, `768px`, `1024px`, `1366px`) and accessibility checks.
+- **Exact Source Files:** `frontend/src/__tests__/day108-tenant-concurrency-responsive-a11y.test.tsx` (plus any verified concurrency/a11y fix if exposed).
+- **Verification Commands:** `npx tsc --noEmit`, `npm run lint`, focused Day 108 + Day 104 + Day 101 + Day 97 + Day 96 + Day 90 + Day 89 + Day 84 + Day 81 Jest suites.
+- **Commit Target:** `test(frontend): verify tenant concurrency and responsive behavior`
+
+### Day 109 — Live Browser E2E, Full Frontend Regression, Production Build & Report Consolidation `[PENDING]`
+- **Objective:** Execute complete unintercepted live staging browser E2E (`staging-ai-foundation-e2e.cjs` + restricted `read_only` RBAC `HTTP 403` live check where host RAM safely allows without loading local LLM), honestly mark hardware/service-blocked live cases as `BLOCKED`, run complete `npx tsc --noEmit`, `npm run lint`, `npm test -- --runInBand --no-cache`, and `npm run build`, and consolidate [`docs/security/integration/day106-109_shreyash_implementation_report.md`](file:///c:/Users/ACER/Downloads/AutoSoc/docs/security/integration/day106-109_shreyash_implementation_report.md).
+- **Exact Source Files:** `docs/security/integration/day106-109_shreyash_implementation_report.md`, `docs/security/weekly-plans/Week16_Shreyash_Daily_Plan.md`.
+- **Commit Target:** `test(frontend): consolidate phase four browser verification`
+
+---
+
+## 3. Advisory Only — Days 110–112 *(NOT IMPLEMENTED — NOT AUTHORIZED)*
+
+- Final frontend integration and cross-stack regression (`integration/day106-109`).
+- Live browser E2E closeout on a host with `>= 4 GB` free RAM, active Ollama, and lifespan-connected Qdrant.
+- Phase 4 dashboard and evidence presentation review.
+- Final Phase 4 acceptance documentation prior to Project Owner gate for Phase 5.
+
+---
+
+## 4. Daily Execution & Verification Log (Days 106–109)
+
+- **Preflight (`STATIC` + `LIVE`, `task-4510`):** Verified `develop` == `origin/develop @ cf32022` (ancestor `22b650b` confirmed), clean tree, branched `feature/shreyash/day106-109`. Read-only audit of `origin/feature/dj/day106-109 @ 3747a2d` confirmed DJ's finalized `PROVIDER-TIMEOUT-01` (`503` vs `504`), `CAL-92-01` calibration, and Day 108 Qdrant diagnostics. Host runtime: `903.6 MB` free physical RAM / `7,484.8 MB` total (`15,408.3 MB` free virtual), Ollama `INSTALLED_BUT_UNAVAILABLE` (`0.40.21`, `:11434` down), Qdrant `:6333` down, all ports free.
+- **Day 106 Completion (`[COMPLETED]`, `task-4545`):** Aligned `frontend/src/lib/api.ts`, `frontend/src/hooks/error-classification.ts`, `llm-foundation-status-panel.tsx`, and `llm-structured-output-panel.tsx` with DJ's `PROVIDER-TIMEOUT-01` error contract (`401`/`403`/`422`/`503` ConnectError+DNS+ConnectTimeout+malformed_response/`504` ReadTimeout), added `sanitizeProviderDiagnosticMessage()` stripping internal service URLs (`:11434`, `:6333`), credentials, and stack traces, fixed missing-status `503`/`504`/`422` normalization, added `day106-provider-error-contract.test.tsx`, verified `tsc=0`, `lint=0`, and `8/8` focused Jest suites (`40/40` tests, `20.811 s`, `MOCKED`/`FIXTURE`).
