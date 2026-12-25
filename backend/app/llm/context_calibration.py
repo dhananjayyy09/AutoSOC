@@ -23,10 +23,13 @@ from app.llm.rag_boundary import (
 
 CalibrationCategory = Literal[
     "english_prose",
+    "source_code",
     "nested_json",
+    "url_encoded",
     "unicode_devanagari",
     "ioc_mitre_record",
     "long_ids_hashes_encoded",
+    "high_entropy_random",
 ]
 
 
@@ -245,6 +248,122 @@ def measure_calibration_sample(
     )
 
 
+def build_extended_calibration_dataset() -> List[CalibrationSample]:
+    """
+    Return the extended Day 110 `CAL-92-01` dataset preserving all 5 base samples and
+    adding source code, complex URLs, and high-entropy synthetic ASCII strings.
+    """
+    samples = list(build_default_calibration_dataset())
+    samples.extend(
+        [
+            CalibrationSample(
+                sample_id="cal_06_source_code",
+                category="source_code",
+                text=(
+                    "def verify_tenant(principal_tenant: str, req_tenant: str) -> bool:\n"
+                    "    if not principal_tenant or principal_tenant != req_tenant:\n"
+                    "        raise PermissionError('tenant_isolation_violation')\n"
+                    "    return True  # fail-closed guard\n"
+                ),
+            ),
+            CalibrationSample(
+                sample_id="cal_07_complex_urls",
+                category="url_encoded",
+                text=(
+                    "https://telemetry.corp.invalid/api/v1/search?tenant_id=tenant-alpha"
+                    "&filter=event.action%3D%22ssh_login_failed%22%20AND%20source.ip%3D198.51.100.77"
+                    "&cursor=eyJvZmZzZXQiOjI0MCwic29ydCI6InRzX2Rlc2MifQ%3D%3D"
+                    "&sig=9f86d081884c7d659a2feaa0c55ad015"
+                ),
+            ),
+            CalibrationSample(
+                sample_id="cal_08_high_entropy_ascii",
+                category="high_entropy_random",
+                text=(
+                    "h1=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 "
+                    "h2=a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3 "
+                    "b64=9kP2xQ7mL4vR8wN1zT6bF3cJ5yH0dK2sG8pW4nM7qV1xZ5rB9tL3jC6 "
+                    "id=7f19c4b8-2d31-4a9e-8b10-5c64f02d93ea"
+                ),
+            ),
+        ]
+    )
+    return samples
+
+
+class ConservativeMarginSummary(BaseModel):
+    """
+    Advisory-only summary of worst-case heuristic underestimation vs measured token counts.
+    Never asserts verified token consumption (`context_consumption_verified` stays `False`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    measured_sample_count: int = Field(ge=0)
+    worst_case_sample_id: Optional[str] = None
+    worst_case_chars_per_token: Optional[float] = None
+    worst_case_error_default_pct: Optional[float] = None
+    max_actual_to_default_estimate_ratio: Optional[float] = None
+    recommended_conservative_chars_per_token: Optional[float] = None
+    advisory_only: Literal[True] = True
+    estimation_source: Literal["estimated_char_heuristic"] = "estimated_char_heuristic"
+    context_consumption_verified: Literal[False] = False
+
+
+def summarize_conservative_safety_margin(
+    measurements: Sequence[CalibrationMeasurement],
+    *,
+    safety_buffer: float = 1.15,
+) -> ConservativeMarginSummary:
+    """
+    Compute worst-case underestimation and an advisory conservative chars/token factor
+    from measured samples. Does not mutate runtime configuration or claim exact counts.
+    """
+    buf = float(safety_buffer)
+    if not math.isfinite(buf) or buf < 1.0 or buf > 3.0:
+        raise ValueError("safety_buffer must be a finite number in [1.0, 3.0]")
+
+    measured = [
+        m
+        for m in measurements
+        if m.measured_prompt_tokens is not None and m.measured_prompt_tokens > 0
+    ]
+    if not measured:
+        return ConservativeMarginSummary(measured_sample_count=0)
+
+    worst_cpt = min(
+        measured,
+        key=lambda m: (
+            m.actual_chars_per_token
+            if m.actual_chars_per_token is not None
+            else float("inf")
+        ),
+    )
+    ratios = [
+        m.measured_prompt_tokens / max(1, m.rag_boundary_estimate_default)
+        for m in measured
+        if m.measured_prompt_tokens is not None
+    ]
+    max_ratio = max(ratios)
+    worst_err_pct = min(
+        (m.error_default_pct for m in measured if m.error_default_pct is not None),
+        default=None,
+    )
+    rec_cpt: Optional[float] = None
+    if worst_cpt.actual_chars_per_token is not None and worst_cpt.actual_chars_per_token > 0:
+        # Clamp strictly within supported schema bounds (0.5, 16.0]
+        rec_cpt = round(max(0.6, min(16.0, worst_cpt.actual_chars_per_token / buf)), 2)
+
+    return ConservativeMarginSummary(
+        measured_sample_count=len(measured),
+        worst_case_sample_id=worst_cpt.sample_id,
+        worst_case_chars_per_token=worst_cpt.actual_chars_per_token,
+        worst_case_error_default_pct=worst_err_pct,
+        max_actual_to_default_estimate_ratio=round(max_ratio, 3),
+        recommended_conservative_chars_per_token=rec_cpt,
+    )
+
+
 def evaluate_calibration_dataset(
     samples: Sequence[CalibrationSample],
     measured_by_id: Optional[Dict[str, int]] = None,
@@ -268,7 +387,10 @@ __all__ = [
     "CalibrationCategory",
     "CalibrationMeasurement",
     "CalibrationSample",
+    "ConservativeMarginSummary",
     "build_default_calibration_dataset",
+    "build_extended_calibration_dataset",
     "evaluate_calibration_dataset",
     "measure_calibration_sample",
+    "summarize_conservative_safety_margin",
 ]
