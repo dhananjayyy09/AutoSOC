@@ -40,7 +40,8 @@ import type {
 
 function getStructuredOutcomeBannerMeta(
   status: LlmStructuredOutputStatus,
-  unsafeDirectives: readonly string[] = []
+  unsafeDirectives: readonly string[] = [],
+  errorCategory?: string | null
 ): {
   title: string
   recoveryHint: string
@@ -85,7 +86,7 @@ function getStructuredOutcomeBannerMeta(
       return {
         title: "LLM Provider Unavailable (HTTP 503)",
         recoveryHint:
-          "The local LLM runtime is unreachable or degraded. Check Provider Status above and retry manually when available.",
+          "The local LLM provider could not be reached (connection refused, DNS error, or connect timeout). Check Provider Status above and retry manually when available.",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
@@ -93,7 +94,7 @@ function getStructuredOutcomeBannerMeta(
       return {
         title: "LLM Generation Timed Out",
         recoveryHint:
-          "Structured generation exceeded its bounded timeout (65s client window; local cold model swap can exceed limits). Verify provider status before retrying manually.",
+          "Provider accepted the connection but exceeded its read/inference deadline (HTTP 504 / 65s client window). Verify provider status before retrying manually.",
         containerClass: "border-amber-500/40 bg-amber-500/10",
         textClass: "text-amber-200",
       }
@@ -107,13 +108,21 @@ function getStructuredOutcomeBannerMeta(
       }
     case "response_too_large":
     case "provider_error":
-      return {
-        title: "Provider Execution Failure",
-        recoveryHint:
-          "Provider execution failed or exceeded safe response bounds. Incomplete output was discarded.",
-        containerClass: "border-destructive/40 bg-destructive/10",
-        textClass: "text-destructive",
-      }
+      return errorCategory === "malformed_response"
+        ? {
+            title: "Malformed Provider Response (HTTP 503)",
+            recoveryHint:
+              "Upstream provider returned an invalid or non-JSON HTTP response (not retryable automatically). Incomplete output was discarded.",
+            containerClass: "border-destructive/40 bg-destructive/10",
+            textClass: "text-destructive",
+          }
+        : {
+            title: "Provider Execution Failure",
+            recoveryHint:
+              "Provider execution failed or exceeded safe response bounds. Incomplete output was discarded.",
+            containerClass: "border-destructive/40 bg-destructive/10",
+            textClass: "text-destructive",
+          }
     case "semantic_validation_failed":
       return {
         title: "Security / Semantic Gate Rejection",
@@ -373,7 +382,8 @@ export function LlmStructuredOutputPanel({
   const outcomeBanner = scoped.result
     ? getStructuredOutcomeBannerMeta(
         scoped.result.status,
-        scoped.result.unsafe_directives_detected
+        scoped.result.unsafe_directives_detected,
+        scoped.result.error?.category ?? null
       )
     : null
   const isModelEmbeddingBlocked = Boolean(
@@ -620,7 +630,8 @@ export function LlmStructuredOutputPanel({
               onRetry={
                 scoped.transportError.httpStatus === 401 ||
                 scoped.transportError.httpStatus === 403 ||
-                scoped.transportError.httpStatus === 422
+                scoped.transportError.httpStatus === 422 ||
+                scoped.transportError.title === "Malformed Structured Output Response"
                   ? undefined
                   : () => void runStructuredSubmit()
               }

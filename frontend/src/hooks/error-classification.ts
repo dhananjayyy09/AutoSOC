@@ -152,6 +152,7 @@ export function classifyApiFailure(
       return {
         category: "http",
         label: "HTTP 409",
+        httpStatus: 409,
         userMessage: resolvedMessage,
         correlationId: httpErr.correlationId,
         isConflict: true,
@@ -161,6 +162,7 @@ export function classifyApiFailure(
       return {
         category: "validation",
         label: "Validation Error",
+        httpStatus: 422,
         userMessage:
           httpErr.userMessage ??
           "The submitted payload failed validation. Please review your input and try again.",
@@ -215,6 +217,7 @@ export function classifyApiFailure(
       return {
         category: "server",
         label: serverLabel,
+        httpStatus: httpErr.status,
         userMessage:
           httpErr.userMessage ??
           "The server encountered an unexpected error. Please try again later.",
@@ -224,6 +227,7 @@ export function classifyApiFailure(
     return {
       category: "http",
       label: `HTTP ${httpErr.status}`,
+      httpStatus: httpErr.status,
       userMessage: httpErr.userMessage ?? `Unexpected error (HTTP ${httpErr.status}).`,
       correlationId: httpErr.correlationId,
     };

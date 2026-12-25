@@ -34,6 +34,18 @@ from app.llm.schemas import (
 logger = logging.getLogger("autosoc")
 
 _DEFAULT_MAX_RESPONSE_BYTES = 262_144
+_MAX_CONNECT_TIMEOUT_SECONDS = 5.0
+
+
+def _build_ollama_timeout(effective_timeout: float) -> httpx.Timeout:
+    """
+    Build split connect/read/write/pool timeouts (`PROVIDER-TIMEOUT-01`) so unreachable
+    endpoints fail fast and classify cleanly as UNAVAILABLE (503) instead of hanging or
+    being conflated with post-connect inference ReadTimeout (504).
+    """
+    total = max(0.1, float(effective_timeout))
+    connect_s = min(total, _MAX_CONNECT_TIMEOUT_SECONDS)
+    return httpx.Timeout(connect=connect_s, read=total, write=total, pool=connect_s)
 
 _KNOWN_EMBEDDING_ONLY_MODEL_TOKENS: Tuple[str, ...] = (
     "all-minilm",
@@ -275,9 +287,10 @@ class OllamaLLMProvider:
                 retryable=False,
             )
 
+        timeout_cfg = _build_ollama_timeout(effective_timeout)
         try:
             async with httpx.AsyncClient(
-                timeout=effective_timeout, follow_redirects=False
+                timeout=timeout_cfg, follow_redirects=False
             ) as client:
                 resp = await client.post(
                     f"{self._base_url}/api/show",
@@ -285,6 +298,12 @@ class OllamaLLMProvider:
                 )
         except asyncio.CancelledError:
             raise
+        except httpx.ConnectTimeout:
+            return None, LLMErrorInfo(
+                category=LLMErrorCategoryEnum.UNAVAILABLE,
+                message=f"Ollama server connection timed out after {timeout_cfg.connect:.1f}s",
+                retryable=True,
+            )
         except httpx.TimeoutException:
             return None, LLMErrorInfo(
                 category=LLMErrorCategoryEnum.TIMEOUT,
@@ -432,13 +451,37 @@ class OllamaLLMProvider:
                 checked_at=now,
             )
 
+        timeout_cfg = _build_ollama_timeout(effective_timeout)
         try:
             async with httpx.AsyncClient(
-                timeout=effective_timeout, follow_redirects=False
+                timeout=timeout_cfg, follow_redirects=False
             ) as client:
                 resp = await client.get(f"{self._base_url}/api/tags")
         except asyncio.CancelledError:
             raise
+        except httpx.ConnectTimeout:
+            return LLMProviderStatusResponse(
+                enabled=True,
+                configured=True,
+                provider=self.provider_id,
+                model=self._model,
+                base_url=self._base_url,
+                status=LLMProviderStatusEnum.UNAVAILABLE,
+                available=False,
+                provider_available=False,
+                model_available=None,
+                inference_verified=False,
+                timeout_seconds=effective_timeout,
+                max_tokens=self._max_tokens,
+                temperature=self._temperature,
+                capabilities=self._capabilities,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNAVAILABLE,
+                    message=f"Ollama server connection timed out after {timeout_cfg.connect:.1f}s",
+                    retryable=True,
+                ),
+                checked_at=now,
+            )
         except httpx.TimeoutException:
             return LLMProviderStatusResponse(
                 enabled=True,
@@ -897,14 +940,35 @@ class OllamaLLMProvider:
         elif request.json_mode:
             body["format"] = "json"
 
+        timeout_cfg = _build_ollama_timeout(effective_timeout)
         start = time.perf_counter()
         try:
             async with httpx.AsyncClient(
-                timeout=effective_timeout, follow_redirects=False
+                timeout=timeout_cfg, follow_redirects=False
             ) as client:
                 resp = await client.post(f"{self._base_url}/api/chat", json=body)
         except asyncio.CancelledError:
             raise
+        except httpx.ConnectTimeout:
+            elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+            logger.warning(
+                "Ollama connect timeout provider=%s model=%s connect_timeout_s=%.1f",
+                self.provider_id,
+                scrub_llm_error_message(target_model),
+                float(timeout_cfg.connect),
+            )
+            return LLMGenerationResponse(
+                provider=self.provider_id,
+                model=target_model,
+                ok=False,
+                latency_ms=elapsed_ms,
+                structured_output_requested=structured_requested,
+                error=LLMErrorInfo(
+                    category=LLMErrorCategoryEnum.UNAVAILABLE,
+                    message=f"Ollama server connection timed out after {timeout_cfg.connect:.1f}s",
+                    retryable=True,
+                ),
+            )
         except httpx.TimeoutException:
             elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
             logger.warning(
