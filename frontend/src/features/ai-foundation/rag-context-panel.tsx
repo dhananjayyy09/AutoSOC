@@ -80,6 +80,76 @@ function emptyRagState(scopeKey: string): ScopedRagState {
   }
 }
 
+function getRagFailureBannerMeta(
+  status: string,
+  diagnosticCode: string | null | undefined
+): {
+  heading: string
+  defaultMessage: string
+  containerClass: string
+  iconClass: string
+  allowManualRetry: boolean
+} {
+  if (status === "timeout") {
+    return {
+      heading: "Knowledge Retrieval Timed Out (HTTP 504)",
+      defaultMessage:
+        "Knowledge retrieval exceeded its backend timeout deadline (distinct from service unavailability). Retry manually when ready.",
+      containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+      iconClass: "text-amber-300",
+      allowManualRetry: true,
+    }
+  }
+  if (status === "invalid_query") {
+    return {
+      heading: "Invalid Knowledge Retrieval Query (HTTP 422)",
+      defaultMessage:
+        "Backend rejected the retrieval query or filter parameters. Review the query and filters before resubmitting.",
+      containerClass: "border-destructive/40 bg-destructive/10 text-destructive",
+      iconClass: "text-destructive",
+      allowManualRetry: false,
+    }
+  }
+  if (status === "disabled") {
+    return {
+      heading: "Knowledge Retrieval Disabled — Retrieval unavailable or disabled (disabled)",
+      defaultMessage: "Knowledge retrieval feature is disabled on the backend.",
+      containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+      iconClass: "text-amber-300",
+      allowManualRetry: false,
+    }
+  }
+  if (status === "unconfigured") {
+    return {
+      heading:
+        "Knowledge Retrieval Unconfigured — Retrieval unavailable or disabled (unconfigured)",
+      defaultMessage: "Knowledge retrieval provider is unconfigured.",
+      containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+      iconClass: "text-amber-300",
+      allowManualRetry: false,
+    }
+  }
+  if (status === "error") {
+    return {
+      heading: "Knowledge Retrieval Failed — Retrieval unavailable or disabled (error)",
+      defaultMessage:
+        diagnosticCode === "embedding_dimension_mismatch"
+          ? "Embedding dimension mismatch between the configured model and vector collection."
+          : "Backend retrieval failed cleanly without returning fabricated records.",
+      containerClass: "border-destructive/40 bg-destructive/10 text-destructive",
+      iconClass: "text-destructive",
+      allowManualRetry: diagnosticCode !== "embedding_dimension_mismatch",
+    }
+  }
+  return {
+    heading: "Knowledge Retrieval Unavailable — Retrieval unavailable or disabled (unavailable)",
+    defaultMessage: "Backend retrieval service is currently unavailable.",
+    containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+    iconClass: "text-amber-300",
+    allowManualRetry: true,
+  }
+}
+
 export function RagContextPanel({
   endpoint = KNOWLEDGE_RETRIEVE_ENDPOINT,
   fetcher,
@@ -583,41 +653,50 @@ export function RagContextPanel({
               )}
             </div>
 
-            {scoped.bundle.status !== "success" && scoped.bundle.status !== "empty" && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
-              >
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <p className="font-medium">
-                      {scoped.bundle.status === "disabled"
-                        ? "Knowledge Retrieval Disabled — "
-                        : scoped.bundle.status === "unconfigured"
-                          ? "Knowledge Retrieval Unconfigured — "
-                          : scoped.bundle.status === "error"
-                            ? "Knowledge Retrieval Failed — "
-                            : "Knowledge Retrieval Unavailable — "}
-                      Retrieval unavailable or disabled ({scoped.bundle.status})
-                    </p>
-                    {scoped.bundle.diagnostic_code && (
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {scoped.bundle.diagnostic_code}
-                      </Badge>
-                    )}
+            {scoped.bundle.status !== "success" &&
+              scoped.bundle.status !== "empty" && (() => {
+                const failureMeta = getRagFailureBannerMeta(
+                  scoped.bundle.status,
+                  scoped.bundle.diagnostic_code
+                )
+                return (
+                  <div
+                    role="alert"
+                    className={`flex items-start gap-2 rounded-md border p-3 text-xs ${failureMeta.containerClass}`}
+                  >
+                    <ShieldAlert
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${failureMeta.iconClass}`}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-medium">{failureMeta.heading}</p>
+                        {scoped.bundle.diagnostic_code && (
+                          <Badge variant="outline" className="font-mono text-[10px]">
+                            {scoped.bundle.diagnostic_code}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="break-words">
+                        {scoped.bundle.error_message || failureMeta.defaultMessage}
+                      </p>
+                      {failureMeta.allowManualRetry && (
+                        <div className="pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void runRetrieveSubmit()}
+                            className="h-7 text-[11px]"
+                          >
+                            Retry Retrieval
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <p className="break-words">
-                    {scoped.bundle.error_message ||
-                      (scoped.bundle.status === "disabled"
-                        ? "Knowledge retrieval feature is disabled on the backend."
-                        : scoped.bundle.status === "unconfigured"
-                          ? "Knowledge retrieval provider is unconfigured."
-                          : "Backend retrieval did not execute.")}
-                  </p>
-                </div>
-              </div>
-            )}
+                )
+              })()}
 
             {(scoped.bundle.status === "success" || scoped.bundle.status === "empty") &&
               (scoped.bundle.context_truncated || scoped.bundle.retrieval_truncated) && (
@@ -758,6 +837,9 @@ export function RagContextPanel({
                       </dd>
                     </div>
                   </dl>
+                  <p className="text-[10px] text-muted-foreground break-words">
+                    Retrieval availability does not verify model context consumption. Heuristic character/byte token estimates can underestimate structured JSON, IOC, or hash payloads.
+                  </p>
                 </div>
               )}
 
@@ -767,7 +849,7 @@ export function RagContextPanel({
                   role="note"
                   className="rounded border border-border/50 bg-background/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
                 >
-                  Context budget metadata: Not supplied by backend (context consumption not verified).
+                  Context budget metadata: Not supplied by backend (retrieval availability does not verify context consumption).
                 </div>
               )}
 
@@ -775,7 +857,7 @@ export function RagContextPanel({
             (scoped.bundle.status === "success" && scoped.bundle.chunks.length === 0) ? (
               <EmptyState
                 title="No matching knowledge chunks"
-                description="Backend retrieval returned zero matching chunks for the current query and filter scope."
+                description="Retrieval service is available, but backend returned zero matching chunks for the current query and filter scope."
                 className="h-auto min-h-[140px] p-4 sm:p-6"
               />
             ) : null}

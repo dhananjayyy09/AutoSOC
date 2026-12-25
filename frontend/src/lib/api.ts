@@ -2110,6 +2110,192 @@ export function redactSensitiveText(value: string): string {
 }
 
 /**
+ * Sanitizes provider/RAG diagnostic error text so credentials, internal service URLs
+ * (`:11434`, `:6333`, loopback/internal hostnames), and stack traces are never exposed to users.
+ */
+const INTERNAL_SERVICE_URL_RE =
+  /\bhttps?:\/\/[^\s,;)"']*(?::(?:11434|6333|5432|6379|9092)|(?:127\.0\.0\.1|localhost|internal-ollama|ollama|qdrant)(?:[:/][^\s,;)"']*)?)/gi;
+const STACK_TRACE_LINE_RE =
+  /(?:traceback\s*\(most recent call last\)|^\s*File\s+"[^"]+",\s*line\s+\d+|\bat\s+[A-Za-z0-9_$.<>]+\s*\([^)]+:\d+:\d+\))/i;
+
+export function sanitizeProviderDiagnosticMessage(
+  value: unknown,
+  maxLength = 256
+): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const firstLineRaw = trimmed.split(/\r?\n/)[0]?.trim() ?? "";
+  if (!firstLineRaw) return null;
+  if (STACK_TRACE_LINE_RE.test(firstLineRaw)) {
+    return "Internal service error occurred.";
+  }
+  const withoutUrls = redactSensitiveText(firstLineRaw).replace(
+    INTERNAL_SERVICE_URL_RE,
+    "[internal-service-url]"
+  );
+  return sanitizeOperationalText(withoutUrls, maxLength);
+}
+
+export type LlmProviderHttpErrorKind =
+  | "authentication_required"
+  | "authorization_denied"
+  | "validation_rejected"
+  | "provider_unavailable"
+  | "malformed_provider_response"
+  | "provider_timeout"
+  | "client_timeout"
+  | "network_error"
+  | "malformed_response"
+  | "unexpected_error";
+
+export interface ClassifiedLlmProviderError {
+  kind: LlmProviderHttpErrorKind;
+  title: string;
+  message: string;
+  httpStatus: number | null;
+  retryable: boolean;
+  requiresSignIn: boolean;
+  correlationId?: string;
+}
+
+/**
+ * Classifies LLM/RAG transport and HTTP failures according to DJ's finalized PROVIDER-TIMEOUT-01
+ * backend contract:
+ *   - 401 -> authentication_required (sign-in required, non-retryable)
+ *   - 403 -> authorization_denied (RBAC denied, non-retryable)
+ *   - 422 -> validation_rejected (non-retryable)
+ *   - 503 -> provider_unavailable (connect refused/DNS/connect timeout/offline) or
+ *            malformed_provider_response (when backend error.category === "malformed_response", retryable=false)
+ *   - 504 -> provider_timeout (post-connect read/write/pool timeout, retryable=true)
+ */
+export function classifyLlmProviderHttpError(
+  err: unknown,
+  fallbackMessage = "Unable to complete AI foundation request."
+): ClassifiedLlmProviderError {
+  if (err instanceof ApiError) {
+    if (err.status === 401) {
+      return {
+        kind: "authentication_required",
+        title: "Authentication Required",
+        message: "Sign in to access AI foundation endpoints (HTTP 401).",
+        httpStatus: 401,
+        retryable: false,
+        requiresSignIn: true,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 403) {
+      return {
+        kind: "authorization_denied",
+        title: "Access Denied",
+        message: "Your current role does not permit this AI foundation action (HTTP 403).",
+        httpStatus: 403,
+        retryable: false,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 422) {
+      return {
+        kind: "validation_rejected",
+        title: "Validation Rejected (HTTP 422)",
+        message: "Request or structured output failed deterministic validation (HTTP 422).",
+        httpStatus: 422,
+        retryable: false,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 504) {
+      return {
+        kind: "provider_timeout",
+        title: "Provider Request Timed Out (HTTP 504)",
+        message: "Provider accepted the connection but exceeded its response deadline (HTTP 504).",
+        httpStatus: 504,
+        retryable: true,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 503) {
+      const dataObj = isPlainJsonObject(err.data) ? err.data : null;
+      const errObj = dataObj && isPlainJsonObject(dataObj.error) ? dataObj.error : null;
+      const rawCat =
+        typeof errObj?.category === "string" ? errObj.category.trim().toLowerCase() : "";
+      const isMalformedProvider = rawCat === "malformed_response";
+      const safeDetail = sanitizeProviderDiagnosticMessage(
+        errObj?.message ??
+          (typeof dataObj?.detail === "string" ? dataObj.detail : null) ??
+          (typeof dataObj?.message === "string" ? dataObj.message : null),
+        256
+      );
+      return {
+        kind: isMalformedProvider ? "malformed_provider_response" : "provider_unavailable",
+        title: isMalformedProvider
+          ? "Malformed Provider Response (HTTP 503)"
+          : "LLM Service Unavailable (HTTP 503)",
+        message:
+          safeDetail ??
+          (isMalformedProvider
+            ? "Upstream provider returned an invalid JSON payload (HTTP 503)."
+            : "Configured provider is currently unreachable or unavailable (HTTP 503)."),
+        httpStatus: 503,
+        retryable: isMalformedProvider
+          ? false
+          : typeof errObj?.retryable === "boolean"
+            ? errObj.retryable
+            : true,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+  }
+  if (err instanceof Error && /Malformed response/i.test(err.message)) {
+    return {
+      kind: "malformed_response",
+      title: "Malformed Response",
+      message: "Backend returned a malformed or incomplete AI foundation payload.",
+      httpStatus: null,
+      retryable: false,
+      requiresSignIn: false,
+    };
+  }
+  const classified = classifyApiFailure(err, fallbackMessage);
+  if (classified.category === "timeout") {
+    return {
+      kind: "client_timeout",
+      title: "Request Timed Out",
+      message: classified.userMessage,
+      httpStatus: null,
+      retryable: true,
+      requiresSignIn: false,
+      correlationId: classified.correlationId,
+    };
+  }
+  if (classified.category === "network") {
+    return {
+      kind: "network_error",
+      title: "Network Error",
+      message: classified.userMessage,
+      httpStatus: null,
+      retryable: true,
+      requiresSignIn: false,
+      correlationId: classified.correlationId,
+    };
+  }
+  return {
+    kind: "unexpected_error",
+    title: classified.label || "Unexpected Error",
+    message: classified.userMessage,
+    httpStatus: classified.httpStatus ?? null,
+    retryable: false,
+    requiresSignIn: false,
+    correlationId: classified.correlationId,
+  };
+}
+
+/**
  * Sanitizes operational text/messages so credentials, bearer tokens, URL auth,
  * provider keys, and multi-line exception traces are never surfaced in UI telemetry.
  */
@@ -9639,7 +9825,7 @@ export const queryKnowledgeRetrieveProvisional = async (
               : typeof errBody?.message === "string"
                 ? errBody.message
                 : error.statusText || error.message;
-      const safeDetail = sanitizeSafeDisplayText(rawDetail, 256);
+      const safeDetail = sanitizeProviderDiagnosticMessage(rawDetail, 256);
       const safeErrorCode = errBody
         ? sanitizeSafeIdentifierField(
             errDetailObj?.diagnostic_code ?? errDetailObj?.error_code ?? errBody.error_code,
@@ -9898,13 +10084,18 @@ function normalizeLlmProviderCapabilities(raw: unknown): LlmProviderCapabilities
 function normalizeLlmErrorInfo(raw: unknown): LlmErrorInfo | null {
   if (!isPlainJsonObject(raw)) return null;
   const rawMsg = typeof raw.message === "string" ? raw.message : null;
-  const safeMsg = sanitizeOperationalText(rawMsg, 256);
+  const safeMsg = sanitizeProviderDiagnosticMessage(rawMsg, 256);
   const safeCat = sanitizeSafeIdentifierField(raw.category, 64) ?? "error";
   if (!safeMsg) return null;
   return {
     category: safeCat,
     message: safeMsg,
-    retryable: typeof raw.retryable === "boolean" ? raw.retryable : false,
+    retryable:
+      safeCat === "malformed_response"
+        ? false
+        : typeof raw.retryable === "boolean"
+          ? raw.retryable
+          : false,
   };
 }
 
@@ -10885,7 +11076,21 @@ export function normalizeLlmStructuredGenerationResult(
         parsedValidOutput?.assessment === "uncertain"
         ? "valid_uncertain"
         : "valid"
-      : "rejected";
+      : httpStatus === 504 || errorInfo?.category === "timeout"
+        ? "timeout"
+        : errorInfo?.category === "malformed_response"
+          ? "provider_error"
+          : httpStatus === 503 || errorInfo?.category === "unavailable"
+            ? "unavailable"
+            : errorInfo?.category === "model_not_found"
+              ? "model_not_found"
+              : errorInfo?.category === "disabled"
+                ? "disabled"
+                : errorInfo?.category === "unconfigured"
+                  ? "unconfigured"
+                  : httpStatus === 422
+                    ? "semantic_validation_failed"
+                    : "rejected";
 
   const budgetCheck = normalizeRagContextBudgetMetadata(raw.context_budget);
   if (!budgetCheck.ok) {
@@ -11074,7 +11279,7 @@ export const submitLlmStructuredGenerationProvisional = async (
               : typeof body?.detail === "string"
                 ? body.detail
                 : error.message;
-        const safeMsg = sanitizeOperationalText(rawText, 256);
+        const safeMsg = sanitizeProviderDiagnosticMessage(rawText, 256);
         const classified503Status =
           error.status === 503 ? classifyUnavailableDetailStatus(safeMsg) : null;
         const mappedStatus: LlmStructuredOutputStatus =
@@ -11180,7 +11385,7 @@ export const queryLlmContextProvisional = async (
               : typeof errBody?.message === "string"
                 ? errBody.message
                 : error.statusText || error.message;
-      const safeDetail = sanitizeSafeDisplayText(rawDetail, 256);
+      const safeDetail = sanitizeProviderDiagnosticMessage(rawDetail, 256);
       const safeErrorCode = errBody
         ? sanitizeSafeIdentifierField(
             errDetailObj?.diagnostic_code ?? errDetailObj?.error_code ?? errBody.error_code,
