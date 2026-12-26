@@ -164,12 +164,28 @@ function BoolStatusText({
   return <span className="text-muted-foreground">Not reported</span>
 }
 
-function mapStatusFailure(err: unknown): PanelErrorState {
+function hasExpiredAuthDetail(err: ApiError): boolean {
+  const data = err.data
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false
+  const rec = data as Record<string, unknown>
+  const detail =
+    typeof rec.detail === "string"
+      ? rec.detail
+      : typeof rec.message === "string"
+        ? rec.message
+        : ""
+  return /expired/i.test(detail)
+}
+
+function mapStatusFailure(err: unknown, isSessionExpired = false): PanelErrorState {
   if (err instanceof ApiError) {
     if (err.status === 401) {
+      const expired = isSessionExpired || hasExpiredAuthDetail(err)
       return {
-        title: "Authentication Required",
-        message: "Sign in to inspect backend LLM provider readiness (HTTP 401).",
+        title: expired ? "Authentication Expired (HTTP 401)" : "Authentication Required",
+        message: expired
+          ? "Your operator session expired. Sign in again to inspect backend LLM provider readiness (HTTP 401)."
+          : "Sign in to inspect backend LLM provider readiness (HTTP 401).",
         httpStatus: 401,
         retryable: false,
         correlationId: err.correlationId,
@@ -238,7 +254,9 @@ export function LlmFoundationStatusPanel({
   onStatusChange,
   ragRetrievalStatus,
 }: LlmFoundationStatusPanelProps) {
-  const { user, status: authStatus } = useAuth()
+  const { user, status: authStatus, lastUnauthenticatedReason } = useAuth()
+  const isSessionExpired =
+    authStatus === "unauthenticated" && lastUnauthenticatedReason === "session_expired"
   const scopeKey = `${authStatus}:${user?.user_id ?? "anon"}:${user?.tenant_id ?? "none"}`
   const [prevAuthStatus, setPrevAuthStatus] = React.useState(authStatus)
   const [signedOutAfterAuth, setSignedOutAfterAuth] = React.useState(false)
@@ -262,12 +280,16 @@ export function LlmFoundationStatusPanel({
 
   const isMountedRef = React.useRef(true)
   const latestScopeKeyRef = React.useRef(scopeKey)
+  const latestExpiredRef = React.useRef(isSessionExpired)
   const onStatusChangeRef = React.useRef(onStatusChange)
   const inFlightRef = React.useRef(false)
   const reqSeqRef = React.useRef(0)
   React.useEffect(() => {
     latestScopeKeyRef.current = scopeKey
   }, [scopeKey])
+  React.useEffect(() => {
+    latestExpiredRef.current = isSessionExpired
+  }, [isSessionExpired])
   React.useEffect(() => {
     onStatusChangeRef.current = onStatusChange
   }, [onStatusChange])
@@ -332,7 +354,7 @@ export function LlmFoundationStatusPanel({
           scopeKey: capturedScope,
           completedTick: capturedTick,
           result: null,
-          panelError: mapStatusFailure(err),
+          panelError: mapStatusFailure(err, latestExpiredRef.current),
         })
         onStatusChangeRef.current?.(null)
       })
@@ -399,7 +421,27 @@ export function LlmFoundationStatusPanel({
       </CardHeader>
 
       <CardContent className="space-y-3">
-        {!isLoading && !panelError && !result && (
+        {!isLoading && !panelError && !result && isSessionExpired && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            aria-atomic="true"
+            aria-label="LLM provider status session expired"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+          >
+            <span>
+              Authentication Expired: your operator session expired. Sign in again to inspect AI foundation status.
+            </span>
+            <Link
+              href="/login?next=%2Fai-foundation&reason=session_expired"
+              className="shrink-0 rounded px-1 font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Sign In Again
+            </Link>
+          </div>
+        )}
+
+        {!isLoading && !panelError && !result && !isSessionExpired && (
           <div
             role="status"
             aria-label="LLM provider status idle"
@@ -444,10 +486,16 @@ export function LlmFoundationStatusPanel({
             {panelError.httpStatus === 401 && (
               <div className="flex justify-center">
                 <Link
-                  href="/login?next=%2Fai-foundation"
+                  href={
+                    panelError.title.includes("Expired")
+                      ? "/login?next=%2Fai-foundation&reason=session_expired"
+                      : "/login?next=%2Fai-foundation"
+                  }
                   className="rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  Sign In to Inspect AI Status
+                  {panelError.title.includes("Expired")
+                    ? "Sign In Again"
+                    : "Sign In to Inspect AI Status"}
                 </Link>
               </div>
             )}
