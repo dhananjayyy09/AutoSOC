@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 import http.server
 import json
 import math
+import socket
 import threading
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -246,32 +247,43 @@ def _start_mock_ollama_server() -> Tuple[http.server.ThreadingHTTPServer, int, D
     }
 
     class _Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
+
+        def finish(self) -> None:
+            # Graceful TCP half-close reduces Windows loopback RST (WinError 64 / 10054)
+            # during rapid ThreadingHTTPServer -> httpx tear-down.
+            try:
+                self.wfile.flush()
+            except OSError:
+                pass
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            super().finish()
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/api/tags":
                 if state["mode"] == "malformed_json":
-                    self.send_response(200)
-                    self.end_headers()
-                    self.wfile.write(b"{not-json")
+                    self._write_json_bytes(200, b"{not-json")
                     return
                 body = json.dumps({"models": [{"name": "all-minilm:latest"}]}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                self._write_json_bytes(200, body)
                 return
-            self.send_response(404)
-            self.end_headers()
+            self._write_json_bytes(404, b'{"error":"not found"}')
 
         def _write_json_bytes(self, status_code: int, raw_body: bytes) -> None:
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw_body)))
+            self.send_header("Connection", "close")
             self.end_headers()
             try:
                 self.wfile.write(raw_body)
+                self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 return
 

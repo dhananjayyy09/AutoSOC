@@ -182,7 +182,7 @@ export function LlmStructuredOutputPanel({
   attachedEvidenceRefs,
   submitter,
 }: LlmStructuredOutputPanelProps) {
-  const { user, status: authStatus } = useAuth()
+  const { user, status: authStatus, lastUnauthenticatedReason } = useAuth()
   const scopeKey = `${authStatus}:${user?.user_id ?? "anon"}:${user?.tenant_id ?? "none"}`
 
   const [prevScopeKey, setPrevScopeKey] = React.useState(scopeKey)
@@ -333,13 +333,33 @@ export function LlmStructuredOutputPanel({
         return
       }
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        const rawErrObj =
+          err.data && typeof err.data === "object" && !Array.isArray(err.data)
+            ? (err.data as Record<string, unknown>)
+            : null
+        const rawDetail =
+          typeof rawErrObj?.detail === "string"
+            ? rawErrObj.detail
+            : typeof rawErrObj?.message === "string"
+              ? rawErrObj.message
+              : ""
+        const expired401 =
+          err.status === 401 &&
+          (lastUnauthenticatedReason === "session_expired" || /expired/i.test(rawDetail))
         setState({
           ...emptyStructuredState(capturedScope),
           transportError: {
-            title: err.status === 401 ? "Authentication Required" : "Access Denied",
+            title:
+              err.status === 401
+                ? expired401
+                  ? "Authentication Expired (HTTP 401)"
+                  : "Authentication Required"
+                : "Access Denied",
             message:
               err.status === 401
-                ? "Sign in to submit structured AI validation requests (HTTP 401)."
+                ? expired401
+                  ? "Your operator session expired. Sign in again to submit structured AI validation requests (HTTP 401)."
+                  : "Sign in to submit structured AI validation requests (HTTP 401)."
                 : "Your role does not permit structured AI validation requests (HTTP 403).",
             httpStatus: err.status,
             correlationId: err.correlationId,
@@ -640,10 +660,16 @@ export function LlmStructuredOutputPanel({
             {scoped.transportError.httpStatus === 401 && (
               <div className="flex justify-center">
                 <Link
-                  href="/login?next=%2Fai-foundation"
+                  href={
+                    scoped.transportError.title.includes("Expired")
+                      ? "/login?next=%2Fai-foundation&reason=session_expired"
+                      : "/login?next=%2Fai-foundation"
+                  }
                   className="rounded px-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  Sign In to Test Structured Generation
+                  {scoped.transportError.title.includes("Expired")
+                    ? "Sign In Again"
+                    : "Sign In to Test Structured Generation"}
                 </Link>
               </div>
             )}
@@ -783,6 +809,8 @@ export function LlmStructuredOutputPanel({
               scoped.result.error) && (
               <div
                 role="alert"
+                aria-live="assertive"
+                aria-atomic="true"
                 className={`space-y-1.5 rounded border p-2.5 ${outcomeBanner?.containerClass ?? "border-destructive/40 bg-destructive/10"} ${outcomeBanner?.textClass ?? "text-destructive"}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
