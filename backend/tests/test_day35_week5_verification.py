@@ -7,6 +7,7 @@ failure-isolation compatibility, and Week 6 EventFeatures readiness) suites.
 """
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
@@ -196,16 +197,36 @@ def _make_raw_contract(envelope_dict: Dict[str, Any]) -> RawKafkaMessageContract
     )
 
 
-async def _subscribe_at_latest(consumer: Any, topics: List[str]) -> None:
-    """Subscribe a Kafka consumer at `latest` and wait until partition assignment settles."""
-    await asyncio.to_thread(consumer.subscribe, list(topics))
+async def _subscribe_at_latest(
+    consumer: Any,
+    topics: List[str],
+    *,
+    deadline_seconds: float = 15.0,
+    per_call_timeout_seconds: float = 5.0,
+) -> None:
+    """Subscribe a Kafka consumer at `latest` and wait until partition assignment settles with bounded timeouts."""
+    deadline = time.monotonic() + max(0.1, float(deadline_seconds))
+    await asyncio.wait_for(
+        asyncio.to_thread(consumer.subscribe, list(topics)),
+        timeout=max(0.1, float(per_call_timeout_seconds)),
+    )
     expected = set(topics)
     for _ in range(30):
-        await asyncio.to_thread(consumer.poll, 0.25)
-        assigned = await asyncio.to_thread(consumer.assignment)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        call_timeout = max(0.1, min(float(per_call_timeout_seconds), remaining))
+        try:
+            await asyncio.wait_for(asyncio.to_thread(consumer.poll, 0.25), timeout=call_timeout)
+            assigned = await asyncio.wait_for(asyncio.to_thread(consumer.assignment), timeout=call_timeout)
+        except asyncio.TimeoutError:
+            break
         if expected.issubset({tp.topic for tp in assigned}):
-            # One extra poll ensures initial latest-offset positioning finishes
-            await asyncio.to_thread(consumer.poll, 0.1)
+            # One extra bounded poll ensures initial latest-offset positioning finishes
+            try:
+                await asyncio.wait_for(asyncio.to_thread(consumer.poll, 0.1), timeout=call_timeout)
+            except asyncio.TimeoutError:
+                pass
             return
     raise AssertionError(f"Timed out waiting for Kafka partition assignment on {topics}")
 
@@ -687,7 +708,7 @@ def test_day35_live_kafka_all_topics_routing_manual_commit_idempotency_and_dlq()
                 for c in (raw_consumer, dlq_consumer):
                     if c is not None:
                         try:
-                            await asyncio.to_thread(c.close)
+                            await asyncio.wait_for(asyncio.to_thread(c.close), timeout=5.0)
                         except Exception:
                             pass
                 if live_redis.client is not None:
