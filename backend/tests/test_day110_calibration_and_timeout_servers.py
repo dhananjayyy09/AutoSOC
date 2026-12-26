@@ -139,10 +139,9 @@ def test_day110_extended_calibration_reproduces_high_entropy_underestimation_and
     assert m_adv.error_default_tokens is not None and m_adv.error_default_tokens < -400
     assert m_adv.context_consumption_verified is False
 
-    with pytest.raises(ValueError, match="safety_buffer"):
-        summarize_conservative_safety_margin(results, safety_buffer=0.5)
-    with pytest.raises(ValueError, match="safety_buffer"):
-        summarize_conservative_safety_margin(results, safety_buffer=float("nan"))
+    for bad_buf in (True, False, "1.15", None, 0.5, 3.5, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="safety_buffer"):
+            summarize_conservative_safety_margin(results, safety_buffer=bad_buf)  # type: ignore[arg-type]
 
     # Empty measured list produces safe unmeasured summary
     empty_margin = summarize_conservative_safety_margin([])

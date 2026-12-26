@@ -319,6 +319,8 @@ def summarize_conservative_safety_margin(
     Compute worst-case underestimation and an advisory conservative chars/token factor
     from measured samples. Does not mutate runtime configuration or claim exact counts.
     """
+    if isinstance(safety_buffer, bool) or not isinstance(safety_buffer, (int, float)):
+        raise ValueError("safety_buffer must be a finite number in [1.0, 3.0]")
     buf = float(safety_buffer)
     if not math.isfinite(buf) or buf < 1.0 or buf > 3.0:
         raise ValueError("safety_buffer must be a finite number in [1.0, 3.0]")
