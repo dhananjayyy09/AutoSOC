@@ -1848,12 +1848,15 @@ def validate_untrusted_llm_output_security(
             norm_res = normalize_ioc_value(claim.ioc_type, claim.value)
         except ValueError as exc:
             semantic_stage_failed = True
-            rejected_iocs.append(scrub_llm_error_message(f"{claim.ioc_type}:{claim.value[:48]}"))
+            # SEC-ECHO-111-01: redact BEFORE slicing so long tokens (e.g. 3-part JWTs) cannot bypass redaction
+            scrubbed_ioc_val = scrub_llm_error_message(claim.value)
+            scrubbed_exc_msg = scrub_llm_error_message(str(exc))
+            rejected_iocs.append(f"{claim.ioc_type}:{scrubbed_ioc_val[:48]}")
             violations.append(
                 _safe_violation(
                     "invalid_ioc_claim",
                     "candidate_iocs",
-                    f"Invalid IOC claim ({claim.ioc_type}): {str(exc)[:120]}",
+                    f"Invalid IOC claim ({claim.ioc_type}): {scrubbed_exc_msg[:120]}",
                 )
             )
             continue

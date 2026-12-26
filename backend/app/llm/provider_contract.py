@@ -50,8 +50,13 @@ _SENSITIVE_HEADER_NAMES: FrozenSet[str] = frozenset(
     }
 )
 
+# SEC-ECHO-111-02: match full `Authorization: Bearer/Basic/Token/Digest <cred>` before generic `key: value`
 _SECRET_PATTERN_RE = re.compile(
-    r"(?i)(bearer\s+\S+|(?:api[_-]?key|x-api-key|token|secret|password|authorization|cookie)\s*[:=]\s*[^\s,;]+)"
+    r"(?i)("
+    r"(?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token|digest)\s+\S+"
+    r"|bearer\s+\S+"
+    r"|(?:api[_-]?key|x-api-key|token|secret|password|authorization|cookie)\s*[:=]\s*[^\s,;]+"
+    r")"
 )
 _FALLBACK_TOKEN_PREFIX_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:"
