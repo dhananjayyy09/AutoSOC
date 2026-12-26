@@ -45,9 +45,9 @@
 | **Day 107** | `ORIGINAL` + `CARRY-FORWARD` | Adversarial Evaluation (10 attack classes) & Secret Redaction across 8 formats × 5 surfaces + RAM-guarded model boundary separation + `SEC-ECHO-107-01` fix | `test(security): expand adversarial and redaction coverage` | `COMPLETED` (`20 passed, 2 skipped`, `993deb0`) |
 | **Day 108** | `ORIGINAL` + `CARRY-FORWARD` | Qdrant Tenant Isolation, Ephemeral Live Retrieval, Evidence Integrity, Adversarial Metadata, Dimension Mismatch & `503` Fail-Closed Audit | `test(security): verify qdrant tenant isolation` | `COMPLETED` (`38/38 passed`, `fce5b93`) |
 | **Day 109** | `ORIGINAL` + `CARRY-FORWARD` | Phase 1–4 Security Regression Consolidation, Provider Timeout/Failure Security Checks, Final Report & 8-Column Security Risk Register | `test(security): consolidate phase four security regression` | `COMPLETED` (`Run A: 104 passed/2 skipped`; `Run B: 36 passed`; `Run C: 516 passed`; `verify.py: 4/4 OK`) |
-| **Day 110** | `ADVISORY-ONLY` *(Not Executed)* | Central Week 16 Integration Support & Cross-Layer Security Re-Verification (awaiting PO authorization) | N/A | `PLANNED (NOT EXECUTED)` |
-| **Day 111** | `ADVISORY-ONLY` *(Not Executed)* | Phase 4 Security Gate Audit & Hardware-Qualified Live Model Benchmark (pending `RAM-HOST-01` / `MODEL-LIVE-01` resolution) | N/A | `PLANNED (NOT EXECUTED)` |
-| **Day 112** | `ADVISORY-ONLY` *(Not Executed)* | Formal Phase 4 Closeout Signoff Package & Phase 5 Entry Security Pre-Conditions (no Phase 5 implementation) | N/A | `PLANNED (NOT EXECUTED)` |
+| **Day 110** | `ORIGINAL` + `CARRY-FORWARD` | Security Regression, DJ Context-Estimator Review (`CAL-92-01`), Truncation Metadata Survival (5 Classes + Dropped-Chunk Citation Pruning) & High-Entropy Trust Boundaries | `test(security): verify context trust boundaries and entropy calibration` | `COMPLETED` (`5/5 passed`) |
+| **Day 111** | `ORIGINAL` + `CARRY-FORWARD` | Independent `SEC-ECHO-107-01` & `SEC-ECHO-96-01` Multi-Surface Secret Redaction Verification (8 Formats + Creds/Headers/ConnStrings) & 10-Scenario Adversarial Evaluation | `test(security): verify secret redaction and adversarial output assurance` | `IN_PROGRESS` |
+| **Day 112** | `ORIGINAL` + `CARRY-FORWARD` | Phase 4 Security Assurance Closeout, `DAY61-WINERR64-01` Independent Verification, Full Phase 1–4 Regression, Updated Risk Register & Final Attestation | `test(security): finalize phase four security assurance and attestation` | `PENDING` |
 
 ---
 
