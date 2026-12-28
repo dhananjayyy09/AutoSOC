@@ -10,10 +10,10 @@
 
 | Day | Plan Doc | Objective | Owned Modules & Tests | Status |
 |---|---|---|---|---|
-| **Day 113** | [Day113_DJ_Implementation.md](../daily-plans/week17/Day113_DJ_Implementation.md) | Architecture audit, shared contracts & lifecycle state machine | `backend/app/agents/contracts.py`, `lifecycle.py`, `test_day113_agent_architecture_contracts.py` | `IN_PROGRESS` |
-| **Day 114** | [Day114_DJ_Implementation.md](../daily-plans/week17/Day114_DJ_Implementation.md) | Bounded supervisor, controlled registry & deterministic routing | `backend/app/agents/registry.py`, `supervisor.py`, `test_day114_supervisor_and_registry.py` | `PENDING` |
-| **Day 115** | [Day115_DJ_Implementation.md](../daily-plans/week17/Day115_DJ_Implementation.md) | Agent communication, validation, idempotency, retries & isolation | `backend/app/agents/communication.py`, `test_day115_agent_communication_reliability.py` | `PENDING` |
-| **Day 116** | [Day116_DJ_Implementation.md](../daily-plans/week17/Day116_DJ_Implementation.md) | Specialist interface integration, Phase 4 regression & closeout report | `backend/app/agents/integration.py`, `__init__.py`, `test_day116_orchestration_integration.py`, `day113-116_dj_implementation_report.md` | `PENDING` |
+| **Day 113** | [Day113_DJ_Implementation.md](../daily-plans/week17/Day113_DJ_Implementation.md) | Architecture audit, shared contracts & lifecycle state machine | `backend/app/agents/contracts.py`, `lifecycle.py`, `test_day113_agent_architecture_contracts.py` | `COMPLETED` (`ff34858`) |
+| **Day 114** | [Day114_DJ_Implementation.md](../daily-plans/week17/Day114_DJ_Implementation.md) | Bounded supervisor, controlled registry & deterministic routing | `backend/app/agents/registry.py`, `supervisor.py`, `test_day114_supervisor_and_registry.py` | `COMPLETED` (`f8547e4`) |
+| **Day 115** | [Day115_DJ_Implementation.md](../daily-plans/week17/Day115_DJ_Implementation.md) | Agent communication, validation, idempotency, retries & isolation | `backend/app/agents/communication.py`, `test_day115_agent_communication_reliability.py` | `COMPLETED` (`f718e22`) |
+| **Day 116** | [Day116_DJ_Implementation.md](../daily-plans/week17/Day116_DJ_Implementation.md) | Specialist interface integration, Phase 4 regression & closeout report | `backend/app/agents/integration.py`, `__init__.py`, `test_day116_orchestration_integration.py`, `day113-116_dj_implementation_report.md` | `COMPLETED` *(this commit)* |
 
 ## Advisory Only (`Days 117–118` — NOT Started / NOT Authorized)
 - Central integration of DJ, Pranjal, and Shreyash Week 17 branches into `integration/day113-116`, API router authorization design for provisional `/api/v1/agents` and `/api/v1/investigations`, and Phase 5 Week 18 planning.
