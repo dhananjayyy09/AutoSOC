@@ -37,8 +37,17 @@ from app.agents.specialists.contracts import (
     validate_specialist_request_security,
 )
 
+from app.agents.specialists.triage_ti_ioc import (
+    AlertTriageSpecialist,
+    IOCInvestigationSpecialist,
+    ThreatIntelSpecialist,
+)
+
 __all__ = [
     "AGENT_TO_SUPPORTED_TASK_TYPE",
+    "AlertTriageSpecialist",
+    "IOCInvestigationSpecialist",
+    "ThreatIntelSpecialist",
     "SPECIALIST_CONTRACT_SCHEMA_VERSION",
     "SPECIALIST_TIMEOUT_BUDGETS_SECONDS",
     "EvidenceSufficiencyStatusEnum",

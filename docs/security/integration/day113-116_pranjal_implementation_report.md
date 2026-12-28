@@ -35,4 +35,15 @@
 - **Test Commands & Exact Results:**
   - `Push-Location backend; .\.venv\Scripts\python.exe -m compileall -q app/agents/specialists tests/test_day113_specialist_agent_contracts.py` -> `COMPILE_EXIT=0` (`STATIC`)
   - `Push-Location backend; .\.venv\Scripts\python.exe -m pytest tests/test_day113_specialist_agent_contracts.py -v -rs --tb=short` -> **`5 passed in 12.81s`** (`D113_EXIT=0`, `STATIC` + `FIXTURE`)
-- **Commit SHA:** *(Populated immediately after Day 113 commit in Day 114 update.)*
+- **Commit SHA:** `65bd25c6a2b09c37ce6adfd62bfdc14e8f4b5188` (`feat(agents): define security specialist contracts and validation boundaries`).
+
+---
+
+## 3. Day 114 — Triage, Threat Intelligence & IOC Specialist Logic
+
+- **Scope Completed:** Implemented `AlertTriageSpecialist`, `ThreatIntelSpecialist`, and `IOCInvestigationSpecialist` (`backend/app/agents/specialists/triage_ti_ioc.py`) strictly reusing Phase 2–4 enricher, IOC canonicalizer, `IOCObservationRegistry`, and `MitreAttackKnowledgeBase` without new external feeds, credentials, or fabricated verdicts.
+- **Files Changed:** `backend/app/agents/specialists/triage_ti_ioc.py`, `backend/app/agents/specialists/__init__.py`, `backend/tests/test_day114_triage_ti_ioc_specialists.py`, `docs/security/daily-plans/week17/Day114_Pranjal_Implementation.md`, `docs/security/weekly-plans/Week17_Pranjal_Daily_Plan.md`, `docs/security/integration/day113-116_pranjal_implementation_report.md`.
+- **Test Commands & Exact Results:**
+  - `Push-Location backend; .\.venv\Scripts\python.exe -m compileall -q app/agents/specialists tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py` -> `COMPILE_EXIT=0` (`STATIC`)
+  - `Push-Location backend; .\.venv\Scripts\python.exe -m pytest tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py -v -rs --tb=short` -> **`9 passed in 9.20s`** (`D114_EXIT=0`, `STATIC` + `FIXTURE`)
+- **Commit SHA:** *(Populated immediately after Day 114 commit in Day 115 update.)*

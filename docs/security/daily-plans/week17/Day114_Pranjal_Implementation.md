@@ -3,7 +3,7 @@
 
 - **Developer:** Pranjal
 - **Branch:** `feature/pranjal/day113-116`
-- **Status:** `PLANNED` *(created prior to implementation per Section 8)*
+- **Status:** `COMPLETED` (`4/4` Day 114 tests + `5/5` Day 113 tests passed)
 
 ---
 
@@ -22,14 +22,22 @@
 
 ---
 
-## 2. Actual Execution Evidence *(Populated Upon Day 114 Completion)*
-- **Scope Completed:** *(pending execution)*
-- **Files Changed:** *(pending execution)*
-- **Security Behavior Implemented:** *(pending execution)*
-- **Test Commands & Exact Results:** *(pending execution)*
-- **Adversarial Scenarios Tested:** *(pending execution)*
-- **Tenant-Isolation Verification:** *(pending execution)*
-- **Known Limitations:** *(pending execution)*
-- **Git Status & Commit SHA:** *(pending execution)*
-- **Cross-Developer Dependencies:** Aligned to `Phase5_Specialist_Agent_Coordination_Contract.md` for DJ orchestrator dispatch and Shreyash unavailable/inconclusive status rendering.
-- **Advisory Next-Day Recommendation:** Implement Day 115 `LogAnalysisSpecialist`, `ThreatHuntingSpecialist`, and `MitreContextSpecialist`.
+## 2. Actual Execution Evidence (`2026-12-28`)
+1. **Scope Completed:** Implemented bounded `AlertTriageSpecialist`, `ThreatIntelSpecialist`, and `IOCInvestigationSpecialist` in `backend/app/agents/specialists/triage_ti_ioc.py`, exported via `backend/app/agents/specialists/__init__.py`, and verified with `backend/tests/test_day114_triage_ti_ioc_specialists.py`.
+2. **Files Changed:**
+   - `backend/app/agents/specialists/triage_ti_ioc.py` *(new)*
+   - `backend/app/agents/specialists/__init__.py` *(updated exports)*
+   - `backend/tests/test_day114_triage_ti_ioc_specialists.py` *(new)*
+   - `docs/security/daily-plans/week17/Day114_Pranjal_Implementation.md` *(updated)*
+   - `docs/security/weekly-plans/Week17_Pranjal_Daily_Plan.md` *(updated)*
+   - `docs/security/integration/day113-116_pranjal_implementation_report.md` *(updated)*
+3. **Security Behavior Implemented:** Reused Day 9 `DeterministicEventEnricher`, Phase 3 `normalize_ioc_value` / `compute_canonical_ioc_id` / `IOCObservationRegistry`, and `MitreAttackKnowledgeBase` without duplicating logic or adding external feeds/credentials. Preserved deterministic alert severity untouched despite embedded injection; preserved original TI source IDs & timestamps (`first_seen`, `last_seen`, `ingested_at`); cleanly separated `CONFIRMED` vs `UNAVAILABLE` (disabled TI -> `verdict=unknown`, `confidence=None`) vs `INCONCLUSIVE` (multi-source conflict & expired observations); rejected forged RFC 1918 malicious claims (`FORGED_IOC_REPUTATION`) and malformed IOCs (`INVALID_INPUT`) fail-closed.
+4. **Test Commands & Exact Results:**
+   - `Push-Location backend; .\.venv\Scripts\python.exe -m compileall -q app/agents/specialists tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py` -> `COMPILE_EXIT=0` (`STATIC`)
+   - `Push-Location backend; .\.venv\Scripts\python.exe -m pytest tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py -v -rs --tb=short` -> **`9 passed in 9.20s`** (`D114_EXIT=0`, `STATIC` + `FIXTURE`)
+5. **Adversarial Scenarios:** Prompt injection attempting severity downgrade inside alert event message; empty alert triage payload; disabled/unavailable TI source; conflicting multi-source domain verdicts (`malicious` vs `benign`); expired IP observation (`2025`); forged `claimed_verdict="malicious"` on RFC 1918 IP `10.0.0.15`; malformed IP `999.999.999.999`.
+6. **Tenant-Isolation Verification:** Alert and event `tenant_id` checked strictly against `security_context.tenant_id`; cross-tenant RAG bundles and mismatched `requested_tenant_id` rejected fail-closed (`TENANT_ISOLATION_VIOLATION`).
+7. **Known Limitations:** Live external TI provider lookups remain intentionally disabled (`allow_live_ti_lookups=False`, `TI_ENABLED=False`); specialists operate strictly on approved local/fixture/configured TI observations.
+8. **Git Status & Commit SHA:** Committed on `feature/pranjal/day113-116` (`feat(agents): implement triage threat intel and ioc specialist logic` — exact SHA recorded in Day 115 update and consolidated report).
+9. **Cross-Developer Dependencies:** All 3 specialists implement `SecuritySpecialistProtocol` aligned with `Phase5_Specialist_Agent_Coordination_Contract.md` for DJ orchestration and Shreyash unavailable/inconclusive UI states.
+10. **Advisory Next-Day Recommendation:** Implement Day 115 `LogAnalysisSpecialist`, `ThreatHuntingSpecialist`, and `MitreContextSpecialist`.
