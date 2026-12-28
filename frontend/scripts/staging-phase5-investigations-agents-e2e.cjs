@@ -486,9 +486,15 @@ async function main() {
 
   const networkAudit = tracker.getAuditSummary();
 
+  const routesMountedLive = agentsGetRes.status === 200 && invGetRes.status === 200;
+
   const output = {
     EVIDENCE_CLASS: "LIVE",
     fetchInterceptionUsed: false,
+    liveBackendInvestigationExecution: routesMountedLive ? "VERIFIED_LIVE" : "BLOCKED",
+    liveExecutionBlocker: routesMountedLive
+      ? null
+      : "Phase 5 HTTP routes (/api/v1/agents, /api/v1/investigations) remain unmounted (HTTP 404). Honest 404 UI verification proves frontend resilience only, NOT live backend investigation execution.",
     agentsRoute: {
       redirectedToLogin,
       loginStatus: login1Res.status,

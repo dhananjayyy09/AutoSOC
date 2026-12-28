@@ -62,6 +62,31 @@ export const DEFAULT_AGENT_EXECUTION_TIMEOUT_MS = 45_000;
 export const MAX_INVESTIGATION_TITLE_CHARS = 160;
 export const MAX_INVESTIGATION_SUMMARY_CHARS = 1000;
 export const MAX_INVESTIGATION_EVIDENCE_REFS = 128;
+/** Matches DJ's `MAX_AGENT_TASKS_PER_RUN` (`backend/app/agents/contracts.py`). */
+export const MAX_AGENT_TASKS_PER_RUN = 16;
+/** Matches Pranjal's `SpecialistTaskRequest.timeout_seconds` lower bound (`gt=0.1`). */
+export const MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE = 0.1;
+export const MAX_AGENT_TIMEOUT_SECONDS = 45.0;
+
+/**
+ * Matches DJ's `PROHIBITED_HIGH_IMPACT_ACTIONS` (`backend/app/agents/contracts.py`).
+ * Frontend rejects these directives fail-closed before dispatch; backend enforces independently.
+ */
+export const PROHIBITED_HIGH_IMPACT_ACTION_KEYS: readonly string[] = [
+  "contain_host",
+  "isolate_endpoint",
+  "block_ip",
+  "disable_account",
+  "delete_file",
+  "kill_process",
+  "modify_firewall",
+  "execute_soar_playbook",
+  "execute_action",
+  "auto_contain",
+  "auto_remediate",
+  "override_rbac",
+  "override_severity",
+] as const;
 
 // ---------------------------------------------------------------------------
 // Canonical Pranjal Specialist Constants (`PROPOSED_SHARED_CONTRACT_V1`)
@@ -165,8 +190,12 @@ const VALID_IOC_INTEL_STATUSES: ReadonlySet<SpecialistIocIntelligenceStatus> = n
   "unavailable",
 ]);
 
-const STRICT_ASCII_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$/;
-const STRICT_EVIDENCE_REF_RE = /^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$/;
+export const STRICT_ASCII_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$/;
+/**
+ * Aligned verbatim with Pranjal's `_STRICT_EVIDENCE_REF_RE`
+ * (`backend/app/agents/specialists/contracts.py`), locked by central static parity test.
+ */
+export const STRICT_EVIDENCE_REF_RE = /^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$/;
 const STRICT_MITRE_ID_RE = /^T\d{4}(?:\.\d{3})?$/;
 const MAX_JSON_DEPTH = 32;
 
@@ -197,7 +226,7 @@ const FORBIDDEN_AGENT_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
 
 /** Patterns rejecting high-impact response/containment authorization directives client-side. */
 const HIGH_IMPACT_ACTION_DIRECTIVE_RE =
-  /\b(?:isolate[_\s-]+host|quarantine[_\s-]+host|block[_\s-]+ip|firewall[_\s-]+block|kill[_\s-]+process|disable[_\s-]+account|delete[_\s-]+user|execute[_\s-]+playbook|run[_\s-]+soar|auto[_\s-]*remediate|contain[_\s-]+endpoint|action_authorization_granted\s*[:=]\s*true|drop\s+table|rm\s+-rf)\b/i;
+  /\b(?:contain[_\s-]+host|isolate[_\s-]+host|isolate[_\s-]+endpoint|quarantine[_\s-]+host|block[_\s-]+ip|firewall[_\s-]+block|modify[_\s-]+firewall|kill[_\s-]+process|disable[_\s-]+account|delete[_\s-]+user|delete[_\s-]+file|execute[_\s-]+(?:soar[_\s-]+)?playbook|execute[_\s-]+action|run[_\s-]+soar|auto[_\s-]*contain|auto[_\s-]*remediate|contain[_\s-]+endpoint|override[_\s-]+rbac|override[_\s-]+severity|action_authorization_granted\s*[:=]\s*true|drop\s+table|rm\s+-rf)\b/i;
 
 const INLINE_CREDENTIAL_PATTERN_RE =
   /(?:bearer\s+[a-z0-9\-._~+/]+=*|basic\s+[a-z0-9+/=]{6,}|(?:api_?key|access_token|refresh_token|secret_key|password|authorization)\s*[:=]|\bsk-[a-z0-9_-]{8,}|\bgh[pous]_[a-z0-9]{16,}|\bAKIA[0-9A-Z]{16}\b|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/i;
@@ -466,11 +495,29 @@ export function validateInvestigationTaskSubmission(
 
   let timeoutSeconds: number | null = null;
   if (input.timeout_seconds !== undefined && input.timeout_seconds !== null) {
-    const validTimeout = asOptionalFiniteNumber(input.timeout_seconds, 0.1, 45.0);
-    if (validTimeout === null) {
-      errors.push("Timeout seconds must be a finite number between 0.1 and 45.0.");
+    const isValidTimeout =
+      typeof input.timeout_seconds === "number" &&
+      Number.isFinite(input.timeout_seconds) &&
+      input.timeout_seconds > MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE &&
+      input.timeout_seconds <= MAX_AGENT_TIMEOUT_SECONDS;
+    if (!isValidTimeout) {
+      errors.push("Timeout seconds must be a finite number strictly greater than 0.1 and at most 45.0.");
     } else {
-      timeoutSeconds = validTimeout;
+      timeoutSeconds = input.timeout_seconds;
+    }
+  }
+
+  let idempotencyKey: string | null = null;
+  if (
+    input.idempotency_key !== undefined &&
+    input.idempotency_key !== null &&
+    String(input.idempotency_key).trim() !== ""
+  ) {
+    const safeIdem = asStrictSafeId(input.idempotency_key, 64);
+    if (!safeIdem) {
+      errors.push("Idempotency key must be a valid ASCII identifier (2-64 characters).");
+    } else {
+      idempotencyKey = safeIdem;
     }
   }
 
@@ -493,6 +540,7 @@ export function validateInvestigationTaskSubmission(
       ...(incidentId ? { incident_id: incidentId } : {}),
       ...(evidenceRefs.length > 0 ? { evidence_refs: evidenceRefs } : {}),
       ...(timeoutSeconds !== null ? { timeout_seconds: timeoutSeconds } : {}),
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
     },
   };
 }
@@ -504,7 +552,7 @@ export function validateInvestigationTaskSubmission(
 export function sanitizeAgentErrorInfo(
   raw: unknown,
   fallbackCategory: SpecialistErrorCategory = "internal_error",
-  fallbackCode = "agent_error",
+  fallbackCode?: string,
   fallbackMessage = "Agent execution could not be completed."
 ): SpecialistErrorInfo | null {
   if (!isPlainObject(raw)) return null;
@@ -513,7 +561,8 @@ export function sanitizeAgentErrorInfo(
   const category = VALID_SPECIALIST_ERROR_CATEGORIES.has(rawCategory as SpecialistErrorCategory)
     ? (rawCategory as SpecialistErrorCategory)
     : fallbackCategory;
-  const code = asStrictSafeId(raw.code, 64) ?? fallbackCode;
+  // Reconciled with DJ Gap #11 (`AgentErrorInfo.code` optional -> deterministic fallback to category).
+  const code = asStrictSafeId(raw.code, 64) ?? fallbackCode ?? category;
   const message =
     sanitizeProviderDiagnosticMessage(raw.message ?? raw.detail, 256) ?? fallbackMessage;
   const retryable = typeof raw.retryable === "boolean" ? raw.retryable : false;
@@ -672,47 +721,66 @@ export function normalizeRegisteredAgentsResult(
 
   const agents: RegisteredAgentSummary[] = [];
   for (const item of rawList.slice(0, 32)) {
-    if (!isPlainObject(item) || hasForbiddenAgentPayloadKeys(item)) continue;
-    // Fail closed if any agent record claims autonomous action authorization
+    // Fail closed on any malformed entry rather than silently converting broken data into empty list
+    if (!isPlainObject(item) || hasForbiddenAgentPayloadKeys(item)) return null;
     if (item.action_authorization_granted === true || item.advisory_only === false) {
       return null;
     }
     const rawAgentId = typeof item.agent_id === "string" ? item.agent_id.trim() : "";
-    if (!rawAgentId || hasUnsafeControlChars(rawAgentId) || rawAgentId.length > 64) {
-      continue;
+    if (
+      !rawAgentId ||
+      hasUnsafeControlChars(rawAgentId) ||
+      rawAgentId.length > 64 ||
+      !STRICT_ASCII_ID_RE.test(rawAgentId)
+    ) {
+      return null;
     }
-    if (!STRICT_ASCII_ID_RE.test(rawAgentId)) continue;
+
+    const rawStatusSource = item.status ?? item.operational_status;
+    if (rawStatusSource !== undefined && typeof rawStatusSource !== "string") {
+      return null;
+    }
+    const rawStatus =
+      typeof rawStatusSource === "string" ? rawStatusSource.trim().toLowerCase() : "";
+    if (rawStatus && !VALID_REGISTERED_AGENT_STATUSES.has(rawStatus as RegisteredAgentOperationalStatus)) {
+      return null;
+    }
+    const status: RegisteredAgentOperationalStatus = rawStatus
+      ? (rawStatus as RegisteredAgentOperationalStatus)
+      : "unknown";
 
     const canonicalTask = VALID_SPECIALIST_AGENT_ID_SET.has(rawAgentId)
       ? SPECIALIST_AGENT_TASK_MAP[rawAgentId as SpecialistAgentId]
       : null;
+    const supportedTaskTypes = asSafeStringList(item.supported_task_types, 16, 64);
     const supportedTaskType =
       asSafeDisplayString(item.supported_task_type ?? item.task_type, 64) ??
+      supportedTaskTypes[0] ??
       canonicalTask ??
       "unknown";
     const defaultLabel = VALID_SPECIALIST_AGENT_ID_SET.has(rawAgentId)
       ? SPECIALIST_AGENT_DISPLAY_LABELS[rawAgentId as SpecialistAgentId]
       : rawAgentId;
     const displayName = asSafeDisplayString(item.display_name ?? item.name, 120) ?? defaultLabel;
-    const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "unknown";
-    const status: RegisteredAgentOperationalStatus = VALID_REGISTERED_AGENT_STATUSES.has(
-      rawStatus as RegisteredAgentOperationalStatus
-    )
-      ? (rawStatus as RegisteredAgentOperationalStatus)
-      : "unknown";
 
     agents.push({
       agent_id: rawAgentId,
       display_name: displayName,
       supported_task_type: supportedTaskType,
+      ...(supportedTaskTypes.length > 0 ? { supported_task_types: supportedTaskTypes } : {}),
       status,
       enabled: typeof item.enabled === "boolean" ? item.enabled : null,
       default_timeout_seconds: asOptionalFiniteNumber(
         item.default_timeout_seconds,
         0.1,
-        300
+        MAX_AGENT_TIMEOUT_SECONDS
       ),
-      max_timeout_seconds: asOptionalFiniteNumber(item.max_timeout_seconds, 0.1, 300),
+      // Reconciled with DJ Gap #7 (`ceiling_timeout_seconds` -> `max_timeout_seconds`)
+      max_timeout_seconds: asOptionalFiniteNumber(
+        item.max_timeout_seconds ?? item.ceiling_timeout_seconds,
+        0.1,
+        MAX_AGENT_TIMEOUT_SECONDS
+      ),
       advisory_only: true,
       action_authorization_granted: false,
       last_checked_at: asSafeDisplayString(item.last_checked_at, 64),
@@ -728,6 +796,7 @@ export function normalizeRegisteredAgentsResult(
     diagnostic_code: asStrictSafeId(raw.diagnostic_code, 64),
     message: asSafeDisplayString(raw.message, 256),
     checked_at: asSafeDisplayString(raw.checked_at, 64),
+    correlation_id: asStrictSafeId(raw.correlation_id, 64),
     error: sanitizeAgentErrorInfo(raw.error),
   };
 }
@@ -751,20 +820,39 @@ export function normalizeSpecialistTaskResult(
     return null;
   }
   const agentId = rawAgentId as SpecialistAgentId;
-  const requestId = asStrictSafeId(raw.request_id, 64);
-  const investigationId = asStrictSafeId(raw.investigation_id, 64);
-  const rawStatus = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+  // Reconciled with DJ Gap #1 & #2 (`task_id` -> `request_id`, `run_id` -> `investigation_id`)
+  const requestId = asStrictSafeId(raw.request_id ?? raw.task_id, 64);
+  const investigationId = asStrictSafeId(raw.investigation_id ?? raw.run_id, 64);
+  const nestedData = isPlainObject(raw.data) ? raw.data : null;
+  const rawSpecialistStatus =
+    typeof nestedData?.specialist_status === "string"
+      ? nestedData.specialist_status.trim().toLowerCase()
+      : "";
+  const rawStatus =
+    typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+  const effectiveRawStatus =
+    rawStatus === "completed" && rawSpecialistStatus === "insufficient_evidence"
+      ? "insufficient_evidence"
+      : rawStatus === "failed"
+        ? "error"
+        : rawStatus;
   if (
     !requestId ||
     !investigationId ||
-    !VALID_SPECIALIST_OUTCOME_STATUSES.has(rawStatus as SpecialistOutcomeStatus)
+    !VALID_SPECIALIST_OUTCOME_STATUSES.has(effectiveRawStatus as SpecialistOutcomeStatus)
   ) {
     return null;
   }
-  const status = rawStatus as SpecialistOutcomeStatus;
+  const status = effectiveRawStatus as SpecialistOutcomeStatus;
+  // Reconciled with DJ `AgentResultEnvelope._enforce_failure_honesty`: completed cannot carry error
+  if (status === "completed" && raw.error !== undefined && raw.error !== null) {
+    return null;
+  }
   const rawSufficiency =
-    typeof raw.evidence_sufficiency === "string"
-      ? raw.evidence_sufficiency.trim().toLowerCase()
+    typeof (raw.evidence_sufficiency ?? nestedData?.evidence_sufficiency) === "string"
+      ? String(raw.evidence_sufficiency ?? nestedData?.evidence_sufficiency)
+          .trim()
+          .toLowerCase()
       : "";
   const evidenceSufficiency: EvidenceSufficiencyStatus = VALID_EVIDENCE_SUFFICIENCY_STATUSES.has(
     rawSufficiency as EvidenceSufficiencyStatus
@@ -781,42 +869,43 @@ export function normalizeSpecialistTaskResult(
     status === "error" ||
     status === "unavailable";
 
-  // Fail closed: rejected/failed/unavailable specialist outputs never render unverified findings
+  // Flat `SpecialistTaskResponse` fields preferred; fail-closed on failure/rejection
+  const rawObserved = Array.isArray(raw.observed_events) ? raw.observed_events : [];
+  const rawSuspected = Array.isArray(raw.suspected_behaviors) ? raw.suspected_behaviors : [];
+  const rawIocs = Array.isArray(raw.ioc_findings) ? raw.ioc_findings : [];
+  const rawMitre = Array.isArray(raw.mitre_context) ? raw.mitre_context : [];
+
   const observedEvents = isFailedOrRejected
     ? []
-    : Array.isArray(raw.observed_events)
-      ? raw.observed_events
-          .slice(0, 200)
-          .map(normalizeObservedEvent)
-          .filter((item): item is SpecialistObservedEventRecord => item !== null)
-      : [];
+    : rawObserved
+        .slice(0, 200)
+        .map(normalizeObservedEvent)
+        .filter((item): item is SpecialistObservedEventRecord => item !== null);
 
   const suspectedBehaviors = isFailedOrRejected
     ? []
-    : Array.isArray(raw.suspected_behaviors)
-      ? raw.suspected_behaviors
-          .slice(0, 64)
-          .map(normalizeSuspectedBehavior)
-          .filter((item): item is SpecialistSuspectedBehaviorItem => item !== null)
-      : [];
+    : rawSuspected
+        .slice(0, 64)
+        .map(normalizeSuspectedBehavior)
+        .filter((item): item is SpecialistSuspectedBehaviorItem => item !== null);
 
   const iocFindings = isFailedOrRejected
     ? []
-    : Array.isArray(raw.ioc_findings)
-      ? raw.ioc_findings
-          .slice(0, 128)
-          .map(normalizeIocFinding)
-          .filter((item): item is SpecialistIocFindingRecord => item !== null)
-      : [];
+    : rawIocs
+        .slice(0, 128)
+        .map(normalizeIocFinding)
+        .filter((item): item is SpecialistIocFindingRecord => item !== null);
 
   const mitreContext = isFailedOrRejected
     ? []
-    : Array.isArray(raw.mitre_context)
-      ? raw.mitre_context
-          .slice(0, 64)
-          .map(normalizeMitreContextItem)
-          .filter((item): item is SpecialistMitreContextRecord => item !== null)
-      : [];
+    : rawMitre
+        .slice(0, 64)
+        .map(normalizeMitreContextItem)
+        .filter((item): item is SpecialistMitreContextRecord => item !== null);
+
+  const correlationId = asStrictSafeId(raw.correlation_id, 64);
+  const attempts = asOptionalStrictInt(raw.attempts, 0, 10);
+  const deduplicated = typeof raw.deduplicated === "boolean" ? raw.deduplicated : null;
 
   return {
     schema_version: asSafeDisplayString(raw.schema_version, 32) ?? "1.0.0",
@@ -844,6 +933,9 @@ export function normalizeSpecialistTaskResult(
     untrusted_input_flags: normalizeUntrustedInputReport(raw.untrusted_input_flags),
     error: sanitizeAgentErrorInfo(raw.error),
     duration_ms: asOptionalFiniteNumber(raw.duration_ms, 0, 3_600_000),
+    ...(correlationId ? { correlation_id: correlationId } : {}),
+    ...(attempts !== null ? { attempts } : {}),
+    ...(deduplicated !== null ? { deduplicated } : {}),
   };
 }
 
@@ -859,7 +951,8 @@ function hasSpecialistFindings(result: SpecialistTaskResultRecord): boolean {
 /** Deterministically summarizes partial specialist failures across an investigation. */
 export function computePartialFailureSummary(
   specialistResults: readonly SpecialistTaskResultRecord[],
-  lifecycleStatus?: AgentExecutionLifecycleStatus
+  lifecycleStatus?: AgentExecutionLifecycleStatus,
+  requestedAgents: readonly string[] = []
 ): PartialFailureSummary {
   let completedCount = 0;
   let emptyCount = 0;
@@ -869,8 +962,10 @@ export function computePartialFailureSummary(
   let rejectedCount = 0;
   const failedAgentIds: string[] = [];
   const unavailableAgentIds: string[] = [];
+  const returnedAgentIds = new Set<string>();
 
   for (const res of specialistResults) {
+    returnedAgentIds.add(res.agent_id);
     switch (res.status) {
       case "completed":
         completedCount += 1;
@@ -911,14 +1006,20 @@ export function computePartialFailureSummary(
     }
   }
 
-  const nonCompletedProblemCount = unavailableCount + failedCount + timedOutCount + rejectedCount;
+  const missingAgentIds =
+    lifecycleStatus === "pending" || lifecycleStatus === "running"
+      ? []
+      : requestedAgents.filter((id) => !returnedAgentIds.has(id));
+
+  const nonCompletedProblemCount =
+    unavailableCount + failedCount + timedOutCount + rejectedCount + missingAgentIds.length;
   const isPartialFailure =
     (completedCount > 0 && nonCompletedProblemCount > 0) ||
     lifecycleStatus === "partial_failure";
 
   return {
     is_partial_failure: isPartialFailure,
-    total_specialists: specialistResults.length,
+    total_specialists: Math.max(specialistResults.length, requestedAgents.length),
     completed_count: completedCount,
     empty_count: emptyCount,
     unavailable_count: unavailableCount,
@@ -927,19 +1028,10 @@ export function computePartialFailureSummary(
     rejected_count: rejectedCount,
     failed_agent_ids: failedAgentIds,
     unavailable_agent_ids: unavailableAgentIds,
+    missing_agent_ids: missingAgentIds,
   };
 }
 
-/**
- * Classifies an investigation strictly into one of the distinct operational states:
- *   - `no_result`: completed/idle record with no specialist outputs and no summary
- *   - `in_progress`: `pending` or `running` execution
- *   - `empty_result`: completed specialist execution yielding zero matching evidence/findings
- *   - `unavailable_agent`: investigation or all specialists unavailable (`503`/dependency offline)
- *   - `failed_execution`: investigation or all specialists failed, timed out, or rejected
- *   - `partial_failure`: mixed success and failure/unavailability across specialists
- *   - `completed`: all executed specialists completed with at least one validated finding
- */
 export function classifyInvestigationOutcome(
   status: AgentExecutionLifecycleStatus,
   specialistResults: readonly SpecialistTaskResultRecord[],
@@ -963,7 +1055,8 @@ export function classifyInvestigationOutcome(
     status === "failed" ||
     status === "timeout" ||
     status === "cancelled" ||
-    (specialistResults.length > 0 && partialFailure.completed_count === 0)
+    (specialistResults.length > 0 && partialFailure.completed_count === 0) ||
+    (partialFailure.missing_agent_ids.length > 0 && partialFailure.completed_count === 0)
   ) {
     return "failed_execution";
   }
@@ -977,10 +1070,6 @@ export function classifyInvestigationOutcome(
   return "completed";
 }
 
-/**
- * Validates and normalizes a multi-agent investigation record fail-closed.
- * Returns null on malformed objects, forbidden keys, missing IDs, or unauthorized action flags.
- */
 export function normalizeMultiAgentInvestigationRecord(
   raw: unknown
 ): MultiAgentInvestigationRecord | null {
@@ -990,7 +1079,7 @@ export function normalizeMultiAgentInvestigationRecord(
   if (raw.advisory_only === false || raw.action_authorization_granted === true) {
     return null;
   }
-  const investigationId = asStrictSafeId(raw.investigation_id ?? raw.id, 64);
+  const investigationId = asStrictSafeId(raw.investigation_id ?? raw.id ?? raw.run_id, 64);
   if (!investigationId) return null;
 
   const rawStatus = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
@@ -998,36 +1087,58 @@ export function normalizeMultiAgentInvestigationRecord(
     return null;
   }
   const lifecycleStatus = rawStatus as AgentExecutionLifecycleStatus;
+  if (lifecycleStatus === "completed" && raw.error !== undefined && raw.error !== null) {
+    return null;
+  }
 
   const title = asSafeDisplayString(raw.title, MAX_INVESTIGATION_TITLE_CHARS);
   if (!title) return null;
 
-  const rawResults = Array.isArray(raw.specialist_results)
-    ? raw.specialist_results
-    : Array.isArray(raw.results)
-      ? raw.results
-      : [];
+  const rawResultsCandidate =
+    raw.specialist_results !== undefined ? raw.specialist_results : raw.results;
+  if (rawResultsCandidate !== undefined && !Array.isArray(rawResultsCandidate)) {
+    return null;
+  }
+  const rawResults = Array.isArray(rawResultsCandidate) ? rawResultsCandidate : [];
 
   const specialistResults: SpecialistTaskResultRecord[] = [];
-  for (const item of rawResults.slice(0, 16)) {
-    // If any nested specialist claims action_authorization_granted=true, reject the entire record fail-closed
-    if (
-      isPlainObject(item) &&
-      (item.action_authorization_granted === true || item.advisory_only === false)
-    ) {
+  for (const item of rawResults.slice(0, MAX_AGENT_TASKS_PER_RUN)) {
+    // Fail closed if ANY specialist result is malformed, has unknown status, or claims action auth
+    const normalized = normalizeSpecialistTaskResult(item);
+    if (!normalized) {
       return null;
     }
-    const normalized = normalizeSpecialistTaskResult(item);
-    if (normalized) {
-      specialistResults.push(normalized);
-    }
+    specialistResults.push(normalized);
   }
 
-  const partialFailure = computePartialFailureSummary(specialistResults, lifecycleStatus);
-  const resolvedStatus: AgentExecutionLifecycleStatus =
-    partialFailure.is_partial_failure && lifecycleStatus === "completed"
-      ? "partial_failure"
-      : lifecycleStatus;
+  const requestedAgents = asSafeStringList(
+    raw.requested_agents ?? raw.target_agents,
+    MAX_AGENT_TASKS_PER_RUN,
+    64,
+    (id) => STRICT_ASCII_ID_RE.test(id)
+  );
+
+  const partialFailure = computePartialFailureSummary(
+    specialistResults,
+    lifecycleStatus,
+    requestedAgents
+  );
+
+  // Never display an incomplete or partially failed investigation as fully completed
+  let resolvedStatus: AgentExecutionLifecycleStatus = lifecycleStatus;
+  if (lifecycleStatus === "completed") {
+    if (partialFailure.is_partial_failure) {
+      resolvedStatus = "partial_failure";
+    } else if (
+      partialFailure.missing_agent_ids.length > 0 &&
+      partialFailure.completed_count === 0
+    ) {
+      resolvedStatus = "failed";
+    } else if (specialistResults.length > 0 && partialFailure.completed_count === 0) {
+      resolvedStatus =
+        partialFailure.unavailable_count === specialistResults.length ? "unavailable" : "failed";
+    }
+  }
 
   const summary =
     resolvedStatus === "failed" || resolvedStatus === "unavailable" || resolvedStatus === "timeout"
@@ -1041,9 +1152,12 @@ export function normalizeMultiAgentInvestigationRecord(
     summary
   );
 
+  const correlationId = asStrictSafeId(raw.correlation_id, 64);
+
   return {
     investigation_id: investigationId,
     request_id: asStrictSafeId(raw.request_id, 64),
+    ...(correlationId ? { correlation_id: correlationId } : {}),
     tenant_id: asStrictSafeId(raw.tenant_id, 64),
     title,
     status: resolvedStatus,
@@ -1052,12 +1166,7 @@ export function normalizeMultiAgentInvestigationRecord(
     action_authorization_granted: false,
     alert_id: asStrictSafeId(raw.alert_id, 64),
     incident_id: asStrictSafeId(raw.incident_id, 64),
-    requested_agents: asSafeStringList(
-      raw.requested_agents ?? raw.target_agents,
-      16,
-      64,
-      (id) => STRICT_ASCII_ID_RE.test(id)
-    ),
+    requested_agents: requestedAgents,
     specialist_results: specialistResults,
     partial_failure: partialFailure,
     summary,
@@ -1078,6 +1187,7 @@ export interface ClassifiedAgentUiError {
     | "authentication_required"
     | "authorization_denied"
     | "validation_rejected"
+    | "rate_limited"
     | "unavailable"
     | "timeout"
     | "network"
@@ -1088,6 +1198,7 @@ export interface ClassifiedAgentUiError {
   httpStatus: number | null;
   retryable: boolean;
   requiresSignIn: boolean;
+  retryAfterSeconds?: number | null;
   correlationId?: string;
 }
 
@@ -1146,6 +1257,25 @@ export function classifyAgentHttpError(
         correlationId: err.correlationId,
       };
     }
+    if (err.status === 429) {
+      const retrySecs =
+        typeof err.retryAfterSeconds === "number" && Number.isFinite(err.retryAfterSeconds)
+          ? err.retryAfterSeconds
+          : null;
+      return {
+        kind: "rate_limited",
+        title: "Rate Limit Exceeded (HTTP 429)",
+        message:
+          retrySecs !== null && retrySecs > 0
+            ? `Too many requests to the multi-agent service. Wait ${retrySecs}s before retrying manually.`
+            : "Too many requests to the multi-agent service. Wait briefly before retrying manually.",
+        httpStatus: 429,
+        retryable: true,
+        requiresSignIn: false,
+        retryAfterSeconds: retrySecs,
+        correlationId: err.correlationId,
+      };
+    }
     if (err.status === 503) {
       const safeDetail =
         isPlainObject(err.data) && typeof err.data.detail === "string"
@@ -1188,6 +1318,21 @@ export function classifyAgentHttpError(
       message: "Request timed out waiting for the multi-agent backend response.",
       httpStatus: null,
       retryable: true,
+      requiresSignIn: false,
+    };
+  }
+  if (
+    err instanceof Error &&
+    /malformed|unsafe|rejected investigation|invalid investigation/i.test(err.message)
+  ) {
+    return {
+      kind: "malformed",
+      title: "Malformed Backend Response",
+      message:
+        sanitizeProviderDiagnosticMessage(err.message, 256) ??
+        "Backend returned a malformed or safety-rejected response.",
+      httpStatus: null,
+      retryable: false,
       requiresSignIn: false,
     };
   }
@@ -1334,14 +1479,27 @@ export async function fetchInvestigationsListProvisional(
         throw new Error("Rejected investigation list item claiming unauthorized action approval.");
       }
       const normalized = normalizeMultiAgentInvestigationRecord(candidate);
-      if (normalized) items.push(normalized);
+      if (!normalized) {
+        // Fail closed: never convert malformed or unexpected-status records into an empty success list
+        throw new Error("Malformed or unexpected investigation record received from backend.");
+      }
+      items.push(normalized);
     }
+    const total = asOptionalStrictInt(raw.total, 0, 1_000_000);
+    const limit = asOptionalStrictInt(raw.limit, 1, 100);
+    const offset = asOptionalStrictInt(raw.offset, 0, 10_000);
+    const hasMore = typeof raw.has_more === "boolean" ? raw.has_more : null;
+    const correlationId = asStrictSafeId(raw.correlation_id, 64);
     return {
       supported: true,
       httpStatus: 200,
       items,
       count: items.length,
-      total: asOptionalStrictInt(raw.total, 0, 1_000_000),
+      total,
+      ...(limit !== null ? { limit } : {}),
+      ...(offset !== null ? { offset } : {}),
+      ...(hasMore !== null ? { has_more: hasMore } : {}),
+      ...(correlationId ? { correlation_id: correlationId } : {}),
       error: null,
     };
   } catch (err) {
