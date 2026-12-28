@@ -1,0 +1,1559 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Info,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Search,
+  Send,
+  ServerOff,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { EmptyState } from "@/components/ui/empty-state"
+import { LoadingState } from "@/components/ui/loading-state"
+import { AgentsRegistryPanel } from "@/features/agents"
+import { useAuth } from "@/features/auth"
+import {
+  AGENTS_REGISTRY_ENDPOINT_PROVISIONAL,
+  INVESTIGATIONS_ENDPOINT_PROVISIONAL,
+  MAX_INVESTIGATION_SUMMARY_CHARS,
+  MAX_INVESTIGATION_TITLE_CHARS,
+  SPECIALIST_AGENT_DISPLAY_LABELS,
+  SPECIALIST_AGENT_IDS,
+  SPECIALIST_AGENT_TASK_MAP,
+  classifyAgentHttpError,
+  fetchInvestigationDetailProvisional,
+  fetchInvestigationsListProvisional,
+  submitInvestigationTaskProvisional,
+  validateInvestigationTaskSubmission,
+  type ClassifiedAgentUiError,
+} from "@/lib/agents-api"
+import { isAbortError } from "@/lib/api"
+import { cn } from "@/lib/utils"
+import type {
+  AgentExecutionLifecycleStatus,
+  AgentsRegistryFetchResult,
+  MultiAgentInvestigationDetailResult,
+  MultiAgentInvestigationRecord,
+  MultiAgentInvestigationSubmitResult,
+  MultiAgentInvestigationTaskSubmission,
+  MultiAgentInvestigationsListResult,
+  MultiAgentResultClassification,
+  SpecialistAgentId,
+  SpecialistOutcomeStatus,
+  SpecialistTaskResultRecord,
+} from "@/types"
+
+interface MultiAgentInvestigationsDashboardProps {
+  agentsEndpoint?: string
+  investigationsEndpoint?: string
+  agentsFetcher?: (signal?: AbortSignal) => Promise<AgentsRegistryFetchResult>
+  listFetcher?: (signal?: AbortSignal) => Promise<MultiAgentInvestigationsListResult>
+  detailFetcher?: (
+    investigationId: string,
+    signal?: AbortSignal
+  ) => Promise<MultiAgentInvestigationDetailResult>
+  submitter?: (
+    payload: MultiAgentInvestigationTaskSubmission,
+    signal?: AbortSignal
+  ) => Promise<MultiAgentInvestigationSubmitResult>
+}
+
+interface StatusBadgeMeta {
+  label: string
+  className: string
+}
+
+const LIFECYCLE_STATUS_BADGE: Record<AgentExecutionLifecycleStatus, StatusBadgeMeta> = {
+  pending: {
+    label: "Pending",
+    className: "border-slate-500/40 bg-slate-500/10 text-slate-300",
+  },
+  running: {
+    label: "Running",
+    className: "border-sky-500/40 bg-sky-500/10 text-sky-300",
+  },
+  completed: {
+    label: "Completed",
+    className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+  },
+  partial_failure: {
+    label: "Partial Failure",
+    className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  },
+  failed: {
+    label: "Failed",
+    className: "border-red-500/40 bg-red-500/10 text-red-300",
+  },
+  unavailable: {
+    label: "Unavailable",
+    className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  },
+  timeout: {
+    label: "Timed Out",
+    className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  },
+  cancelled: {
+    label: "Cancelled",
+    className: "border-slate-500/40 bg-slate-500/10 text-slate-300",
+  },
+}
+
+const SPECIALIST_STATUS_BADGE: Record<SpecialistOutcomeStatus, StatusBadgeMeta> = {
+  completed: {
+    label: "Completed",
+    className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+  },
+  insufficient_evidence: {
+    label: "Insufficient Evidence",
+    className: "border-slate-500/40 bg-slate-500/10 text-slate-200",
+  },
+  unavailable: {
+    label: "Unavailable",
+    className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  },
+  rejected: {
+    label: "Rejected",
+    className: "border-red-500/40 bg-red-500/10 text-red-300",
+  },
+  unsupported_task: {
+    label: "Unsupported Task",
+    className: "border-red-500/40 bg-red-500/10 text-red-300",
+  },
+  timeout: {
+    label: "Timed Out",
+    className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+  },
+  error: {
+    label: "Execution Error",
+    className: "border-red-500/40 bg-red-500/10 text-red-300",
+  },
+}
+
+function getOutcomeBannerMeta(classification: MultiAgentResultClassification): {
+  title: string
+  description: string
+  isAlert: boolean
+  containerClass: string
+  Icon: React.ComponentType<{ className?: string }>
+} {
+  switch (classification) {
+    case "no_result":
+      return {
+        title: "No Result Recorded",
+        description:
+          "No specialist outputs were returned for this investigation record yet. No findings have been fabricated.",
+        isAlert: false,
+        containerClass: "border-slate-500/40 bg-slate-500/10 text-slate-200",
+        Icon: Info,
+      }
+    case "in_progress":
+      return {
+        title: "Investigation In Progress",
+        description:
+          "Execution is pending or running on the backend. Refresh status manually to retrieve completed specialist results.",
+        isAlert: false,
+        containerClass: "border-sky-500/40 bg-sky-500/10 text-sky-200",
+        Icon: Clock,
+      }
+    case "empty_result":
+      return {
+        title: "Empty Investigation Result",
+        description:
+          "Specialist execution completed with zero matching security findings or insufficient evidence. No indicators or behaviors were fabricated.",
+        isAlert: false,
+        containerClass: "border-slate-500/40 bg-slate-500/10 text-slate-200",
+        Icon: Search,
+      }
+    case "unavailable_agent":
+      return {
+        title: "Unavailable Agent",
+        description:
+          "Required specialist agents or backend dependencies were unavailable. Retry manually once dependencies recover.",
+        isAlert: true,
+        containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+        Icon: ServerOff,
+      }
+    case "failed_execution":
+      return {
+        title: "Failed Execution",
+        description:
+          "Investigation execution failed, timed out, or was rejected by security validation. Incomplete or invalid output was discarded.",
+        isAlert: true,
+        containerClass: "border-destructive/40 bg-destructive/10 text-destructive",
+        Icon: XCircle,
+      }
+    case "partial_failure":
+      return {
+        title: "Partially Completed Investigation",
+        description:
+          "One or more specialist agents completed while others failed, timed out, or were unavailable. Review each specialist status individually.",
+        isAlert: true,
+        containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+        Icon: AlertTriangle,
+      }
+    case "completed":
+    default:
+      return {
+        title: "Investigation Completed (Advisory Only)",
+        description:
+          "Validated specialist outputs are advisory findings only and require analyst review. Frontend controls cannot authorize response actions.",
+        isAlert: false,
+        containerClass: "border-emerald-500/40 bg-emerald-500/10 text-emerald-200",
+        Icon: CheckCircle2,
+      }
+  }
+}
+
+interface ScopedWorkspaceState {
+  scopeKey: string
+  registryResult: AgentsRegistryFetchResult | null
+  listCompletedTick: number
+  listResult: MultiAgentInvestigationsListResult | null
+  listError: ClassifiedAgentUiError | null
+  selectedInvestigation: MultiAgentInvestigationRecord | null
+  isDetailLoading: boolean
+  detailError: ClassifiedAgentUiError | null
+  isSubmitting: boolean
+  submitCancelled: boolean
+  submitResult: MultiAgentInvestigationSubmitResult | null
+  submitError: ClassifiedAgentUiError | null
+  clientValidationErrors: string[]
+}
+
+function createEmptyWorkspaceState(scopeKey: string): ScopedWorkspaceState {
+  return {
+    scopeKey,
+    registryResult: null,
+    listCompletedTick: -1,
+    listResult: null,
+    listError: null,
+    selectedInvestigation: null,
+    isDetailLoading: false,
+    detailError: null,
+    isSubmitting: false,
+    submitCancelled: false,
+    submitResult: null,
+    submitError: null,
+    clientValidationErrors: [],
+  }
+}
+
+function AgentErrorAlertBanner({
+  error,
+  onRetry,
+}: {
+  error: ClassifiedAgentUiError
+  onRetry?: () => void
+}) {
+  const loginHref =
+    error.kind === "session_expired"
+      ? "/login?next=%2Finvestigations&reason=session_expired"
+      : "/login?next=%2Finvestigations"
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      aria-atomic="true"
+      className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-semibold text-destructive">
+          <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{error.title}</span>
+        </div>
+        {error.httpStatus && (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            HTTP {error.httpStatus}
+          </Badge>
+        )}
+      </div>
+      <p className="break-words text-foreground/90">{error.message}</p>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        {error.requiresSignIn && (
+          <Link
+            href={loginHref}
+            className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {error.kind === "session_expired" ? "Sign In Again" : "Sign In"}
+          </Link>
+        )}
+        {error.retryable && onRetry && (
+          <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+            Retry
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function SpecialistResultCard({ result }: { result: SpecialistTaskResultRecord }) {
+  const badge = SPECIALIST_STATUS_BADGE[result.status] ?? SPECIALIST_STATUS_BADGE.error
+  const agentLabel =
+    SPECIALIST_AGENT_DISPLAY_LABELS[result.agent_id] ?? result.agent_id
+  const isFailureState =
+    result.status === "unavailable" ||
+    result.status === "rejected" ||
+    result.status === "unsupported_task" ||
+    result.status === "timeout" ||
+    result.status === "error"
+  const totalFindings =
+    result.observed_events.length +
+    result.suspected_behaviors.length +
+    result.ioc_findings.length +
+    result.mitre_context.length
+
+  return (
+    <div
+      aria-label={`Specialist result for ${result.agent_id}`}
+      className="min-w-0 space-y-3 rounded-md border border-border bg-card/50 p-3 text-xs"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="break-words font-semibold text-foreground">{agentLabel}</div>
+          <div className="break-all font-mono text-[11px] text-muted-foreground">
+            {result.agent_id} · task: {result.task_type}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="outline" className={cn("text-[10px]", badge.className)}>
+            {badge.label}
+          </Badge>
+          <Badge variant="outline" className="font-mono text-[10px]">
+            evidence: {result.evidence_sufficiency}
+          </Badge>
+          {result.duration_ms !== null && (
+            <Badge variant="secondary" className="font-mono text-[10px]">
+              {Math.round(result.duration_ms)} ms
+            </Badge>
+          )}
+        </div>
+      </div>
+
+      {result.untrusted_input_flags?.injection_detected && (
+        <div
+          role="status"
+          className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+        >
+          Untrusted input patterns were neutralized in telemetry. Treat all displayed text strictly
+          as passive data.
+        </div>
+      )}
+
+      {isFailureState ? (
+        <div
+          role="alert"
+          aria-live="assertive"
+          aria-atomic="true"
+          className="space-y-1 rounded border border-destructive/40 bg-destructive/10 p-2.5 text-destructive"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+            <span>
+              {result.status === "unavailable"
+                ? "Specialist Unavailable"
+                : result.status === "timeout"
+                  ? "Specialist Timed Out"
+                  : result.status === "unsupported_task"
+                    ? "Unsupported Specialist Task"
+                    : "Specialist Execution Failed"}
+            </span>
+            {result.error?.category && (
+              <Badge variant="outline" className="font-mono text-[10px]">
+                {result.error.category}
+              </Badge>
+            )}
+          </div>
+          <p className="break-words text-foreground/90">
+            {result.error?.message ??
+              "Specialist execution did not return validated findings. No placeholder findings were fabricated."}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {result.summary && (
+            <p className="break-words text-foreground/90">{result.summary}</p>
+          )}
+
+          {totalFindings === 0 && (
+            <p className="text-muted-foreground">
+              No findings returned by this specialist for the provided evidence scope.
+            </p>
+          )}
+
+          {result.observed_events.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="font-semibold text-foreground">
+                Observed Events ({result.observed_events.length} factual record(s))
+              </h4>
+              <ul className="space-y-1.5">
+                {result.observed_events.map((evt) => (
+                  <li
+                    key={`${evt.event_id}-${evt.evidence_ref}`}
+                    className="rounded border border-border/80 bg-background/60 p-2"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                      <span>{evt.event_id}</span>
+                      {evt.host && <span>· host: {evt.host}</span>}
+                      {evt.source_ip && <span>· src: {evt.source_ip}</span>}
+                      {evt.destination_ip && <span>· dst: {evt.destination_ip}</span>}
+                      {evt.timestamp && <span>· {evt.timestamp}</span>}
+                    </div>
+                    <p className="mt-1 break-words text-foreground">{evt.sanitized_summary}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {result.suspected_behaviors.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="font-semibold text-foreground">
+                Suspected Behaviors ({result.suspected_behaviors.length} analytical hypothesis —
+                human verification required)
+              </h4>
+              <ul className="space-y-1.5">
+                {result.suspected_behaviors.map((hyp) => (
+                  <li
+                    key={hyp.hypothesis_id}
+                    className="space-y-1 rounded border border-border/80 bg-background/60 p-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="break-words font-medium text-foreground">{hyp.title}</span>
+                      <Badge variant="outline" className="text-[10px]">
+                        Human Verification Required
+                      </Badge>
+                    </div>
+                    <p className="break-words text-muted-foreground">{hyp.description}</p>
+                    {hyp.mitre_technique_ids.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {hyp.mitre_technique_ids.map((tid) => (
+                          <Badge key={tid} variant="secondary" className="font-mono text-[10px]">
+                            {tid}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {result.ioc_findings.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="font-semibold text-foreground">
+                IOC Findings ({result.ioc_findings.length})
+              </h4>
+              <ul className="space-y-1.5">
+                {result.ioc_findings.map((ioc) => (
+                  <li
+                    key={ioc.canonical_ioc_id}
+                    className="space-y-1 rounded border border-border/80 bg-background/60 p-2"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary" className="font-mono text-[10px]">
+                        {ioc.ioc_type}
+                      </Badge>
+                      <span className="break-all font-mono text-foreground">
+                        {ioc.canonical_value}
+                      </span>
+                      <Badge variant="outline" className="text-[10px]">
+                        verdict: {ioc.verdict}
+                      </Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        intel: {ioc.intelligence_status}
+                      </Badge>
+                      {ioc.has_source_conflict && (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300"
+                        >
+                          Source Conflict
+                        </Badge>
+                      )}
+                    </div>
+                    {ioc.conflict_summary && (
+                      <p className="break-words text-amber-200">{ioc.conflict_summary}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {result.mitre_context.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="font-semibold text-foreground">
+                MITRE ATT&amp;CK Context ({result.mitre_context.length})
+              </h4>
+              <ul className="space-y-1">
+                {result.mitre_context.map((item) => (
+                  <li
+                    key={item.technique_id}
+                    className="flex flex-wrap items-center gap-1.5 rounded border border-border/80 bg-background/60 p-2"
+                  >
+                    <Badge variant="secondary" className="font-mono text-[10px]">
+                      {item.technique_id}
+                    </Badge>
+                    <span className="break-words font-medium text-foreground">
+                      {item.technique_name}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      ({item.source_version})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function MultiAgentInvestigationsDashboard({
+  agentsEndpoint = AGENTS_REGISTRY_ENDPOINT_PROVISIONAL,
+  investigationsEndpoint = INVESTIGATIONS_ENDPOINT_PROVISIONAL,
+  agentsFetcher,
+  listFetcher,
+  detailFetcher,
+  submitter,
+}: MultiAgentInvestigationsDashboardProps) {
+  const {
+    user,
+    status: authStatus,
+    lastUnauthenticatedReason,
+    canMutateAlertsAndIncidents,
+  } = useAuth()
+  const scopeKey = `${authStatus}:${user?.user_id ?? "anon"}:${user?.tenant_id ?? "none"}`
+  const [prevScopeKey, setPrevScopeKey] = React.useState(scopeKey)
+  const [state, setState] = React.useState<ScopedWorkspaceState>(() =>
+    createEmptyWorkspaceState(scopeKey)
+  )
+  const [listRefreshTick, setListRefreshTick] = React.useState(0)
+
+  // Controlled submission form inputs (cleared on user/tenant/session switch)
+  const [titleInput, setTitleInput] = React.useState("")
+  const [summaryInput, setSummaryInput] = React.useState("")
+  const [alertIdInput, setAlertIdInput] = React.useState("")
+  const [incidentIdInput, setIncidentIdInput] = React.useState("")
+  const [evidenceRefsInput, setEvidenceRefsInput] = React.useState("")
+  const [selectedAgents, setSelectedAgents] = React.useState<SpecialistAgentId[]>([
+    "agent.security.triage",
+  ])
+
+  if (scopeKey !== prevScopeKey) {
+    const hadSession = prevScopeKey.startsWith("authenticated:")
+    setPrevScopeKey(scopeKey)
+    setState(createEmptyWorkspaceState(scopeKey))
+    if (hadSession) {
+      setTitleInput("")
+      setSummaryInput("")
+      setAlertIdInput("")
+      setIncidentIdInput("")
+      setEvidenceRefsInput("")
+      setSelectedAgents(["agent.security.triage"])
+    }
+  }
+
+  const isMountedRef = React.useRef(true)
+  const latestScopeRef = React.useRef(scopeKey)
+  const listReqSeqRef = React.useRef(0)
+  const detailReqSeqRef = React.useRef(0)
+  const submitReqSeqRef = React.useRef(0)
+  const listAbortRef = React.useRef<AbortController | null>(null)
+  const detailAbortRef = React.useRef<AbortController | null>(null)
+  const submitAbortRef = React.useRef<AbortController | null>(null)
+  const listFetcherRef = React.useRef(listFetcher)
+  const detailFetcherRef = React.useRef(detailFetcher)
+  const submitterRef = React.useRef(submitter)
+
+  React.useEffect(() => {
+    listFetcherRef.current = listFetcher
+  }, [listFetcher])
+
+  React.useEffect(() => {
+    detailFetcherRef.current = detailFetcher
+  }, [detailFetcher])
+
+  React.useEffect(() => {
+    submitterRef.current = submitter
+  }, [submitter])
+
+  React.useEffect(() => {
+    latestScopeRef.current = scopeKey
+    return () => {
+      listAbortRef.current?.abort()
+      detailAbortRef.current?.abort()
+      submitAbortRef.current?.abort()
+      listAbortRef.current = null
+      detailAbortRef.current = null
+      submitAbortRef.current = null
+      listReqSeqRef.current += 1
+      detailReqSeqRef.current += 1
+      submitReqSeqRef.current += 1
+    }
+  }, [scopeKey])
+
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      listAbortRef.current?.abort()
+      detailAbortRef.current?.abort()
+      submitAbortRef.current?.abort()
+    }
+  }, [])
+
+  // Fetch investigations list once per scope/manual refresh
+  React.useEffect(() => {
+    listAbortRef.current?.abort()
+    const controller = new AbortController()
+    listAbortRef.current = controller
+    const seq = ++listReqSeqRef.current
+    const activeScope = scopeKey
+    const activeTick = listRefreshTick
+
+    const loadList = async () => {
+      try {
+        const res = listFetcherRef.current
+          ? await listFetcherRef.current(controller.signal)
+          : await fetchInvestigationsListProvisional(
+              { limit: 20 },
+              investigationsEndpoint,
+              { signal: controller.signal }
+            )
+        if (
+          !isMountedRef.current ||
+          controller.signal.aborted ||
+          listReqSeqRef.current !== seq ||
+          latestScopeRef.current !== activeScope
+        ) {
+          return
+        }
+        setState((prev) => {
+          const base =
+            prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)
+          const nextSelected =
+            base.selectedInvestigation ?? (res.supported && res.items.length > 0 ? res.items[0] : null)
+          return {
+            ...base,
+            listCompletedTick: activeTick,
+            listResult: res,
+            listError: null,
+            selectedInvestigation: nextSelected,
+          }
+        })
+      } catch (err) {
+        if (
+          !isMountedRef.current ||
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          listReqSeqRef.current !== seq ||
+          latestScopeRef.current !== activeScope
+        ) {
+          return
+        }
+        const classified = classifyAgentHttpError(
+          err,
+          "Unable to load multi-agent investigations.",
+          lastUnauthenticatedReason === "session_expired"
+        )
+        setState((prev) => ({
+          ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+          listCompletedTick: activeTick,
+          listResult: null,
+          listError: classified,
+        }))
+      }
+    }
+
+    void loadList()
+    return () => {
+      controller.abort()
+    }
+  }, [scopeKey, investigationsEndpoint, listRefreshTick, lastUnauthenticatedReason])
+
+  const scoped = state.scopeKey === scopeKey ? state : createEmptyWorkspaceState(scopeKey)
+  const isListLoading = scoped.listCompletedTick !== listRefreshTick
+
+  const handleRefreshInvestigationDetail = async (investigationId: string) => {
+    detailAbortRef.current?.abort()
+    const controller = new AbortController()
+    detailAbortRef.current = controller
+    const seq = ++detailReqSeqRef.current
+    const activeScope = scopeKey
+
+    setState((prev) => ({
+      ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+      isDetailLoading: true,
+      detailError: null,
+    }))
+
+    try {
+      const res = detailFetcherRef.current
+        ? await detailFetcherRef.current(investigationId, controller.signal)
+        : await fetchInvestigationDetailProvisional(investigationId, investigationsEndpoint, {
+            signal: controller.signal,
+          })
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        detailReqSeqRef.current !== seq ||
+        latestScopeRef.current !== activeScope
+      ) {
+        return
+      }
+      if (!res.supported) {
+        setState((prev) => ({
+          ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+          isDetailLoading: false,
+          detailError: {
+            kind: "unavailable",
+            title: `Investigation Detail Endpoint Pending (HTTP ${res.httpStatus})`,
+            message: "Backend investigation detail endpoint is not mounted yet.",
+            httpStatus: res.httpStatus,
+            retryable: false,
+            requiresSignIn: false,
+          },
+        }))
+        return
+      }
+      if (res.error) {
+        setState((prev) => ({
+          ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+          isDetailLoading: false,
+          detailError: {
+            kind: res.httpStatus === 504 ? "timeout" : "unavailable",
+            title:
+              res.httpStatus === 504
+                ? "Investigation Refresh Timed Out (HTTP 504)"
+                : res.httpStatus === 503
+                  ? "Investigation Service Unavailable (HTTP 503)"
+                  : "Investigation Detail Unavailable",
+            message: res.error?.message ?? "Unable to refresh investigation details.",
+            httpStatus: res.httpStatus,
+            retryable: res.error?.retryable ?? false,
+            requiresSignIn: false,
+          },
+        }))
+        return
+      }
+      setState((prev) => ({
+        ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+        isDetailLoading: false,
+        detailError: null,
+        selectedInvestigation: res.investigation ?? prev.selectedInvestigation,
+      }))
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        isAbortError(err) ||
+        detailReqSeqRef.current !== seq ||
+        latestScopeRef.current !== activeScope
+      ) {
+        return
+      }
+      const classified = classifyAgentHttpError(
+        err,
+        "Unable to refresh investigation status.",
+        lastUnauthenticatedReason === "session_expired"
+      )
+      setState((prev) => ({
+        ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+        isDetailLoading: false,
+        detailError: classified,
+      }))
+    }
+  }
+
+  const handleToggleAgent = (agentId: SpecialistAgentId) => {
+    setSelectedAgents((prev) =>
+      prev.includes(agentId) ? prev.filter((id) => id !== agentId) : [...prev, agentId]
+    )
+  }
+
+  const handleCancelSubmit = () => {
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = null
+    submitReqSeqRef.current += 1
+    setState((prev) => ({
+      ...(prev.scopeKey === scopeKey ? prev : createEmptyWorkspaceState(scopeKey)),
+      isSubmitting: false,
+      submitCancelled: true,
+    }))
+  }
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    if (!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting) return
+
+    const parsedEvidenceRefs = evidenceRefsInput
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+
+    const candidate: MultiAgentInvestigationTaskSubmission = {
+      title: titleInput,
+      summary: summaryInput,
+      target_agents: selectedAgents,
+      ...(selectedAgents.length === 1
+        ? { task_type: SPECIALIST_AGENT_TASK_MAP[selectedAgents[0]] }
+        : {}),
+      ...(alertIdInput.trim() ? { alert_id: alertIdInput.trim() } : {}),
+      ...(incidentIdInput.trim() ? { incident_id: incidentIdInput.trim() } : {}),
+      ...(parsedEvidenceRefs.length > 0 ? { evidence_refs: parsedEvidenceRefs } : {}),
+    }
+
+    const validation = validateInvestigationTaskSubmission(candidate)
+    if (!validation.ok) {
+      setState((prev) => ({
+        ...(prev.scopeKey === scopeKey ? prev : createEmptyWorkspaceState(scopeKey)),
+        clientValidationErrors: validation.errors,
+        submitError: null,
+        submitResult: null,
+        submitCancelled: false,
+      }))
+      return
+    }
+
+    submitAbortRef.current?.abort()
+    const controller = new AbortController()
+    submitAbortRef.current = controller
+    const seq = ++submitReqSeqRef.current
+    const activeScope = scopeKey
+
+    setState((prev) => ({
+      ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+      isSubmitting: true,
+      submitCancelled: false,
+      submitError: null,
+      submitResult: null,
+      clientValidationErrors: [],
+    }))
+
+    try {
+      const res = submitterRef.current
+        ? await submitterRef.current(validation.payload, controller.signal)
+        : await submitInvestigationTaskProvisional(validation.payload, investigationsEndpoint, {
+            signal: controller.signal,
+          })
+
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        submitReqSeqRef.current !== seq ||
+        latestScopeRef.current !== activeScope
+      ) {
+        return
+      }
+
+      setState((prev) => {
+        const base =
+          prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)
+        const nextItems =
+          res.ok && res.investigation && base.listResult?.supported
+            ? [
+                res.investigation,
+                ...base.listResult.items.filter(
+                  (item) => item.investigation_id !== res.investigation?.investigation_id
+                ),
+              ]
+            : base.listResult?.items ?? []
+        return {
+          ...base,
+          isSubmitting: false,
+          submitResult: res,
+          submitError: null,
+          selectedInvestigation:
+            res.ok && res.investigation ? res.investigation : base.selectedInvestigation,
+          listResult: base.listResult?.supported
+            ? {
+                ...base.listResult,
+                items: nextItems,
+                count: nextItems.length,
+              }
+            : base.listResult,
+        }
+      })
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        controller.signal.aborted ||
+        submitReqSeqRef.current !== seq ||
+        latestScopeRef.current !== activeScope
+      ) {
+        return
+      }
+      const classified = classifyAgentHttpError(
+        err,
+        "Unable to submit multi-agent investigation task.",
+        lastUnauthenticatedReason === "session_expired"
+      )
+      setState((prev) => ({
+        ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
+        isSubmitting: false,
+        submitError: classified,
+      }))
+    }
+  }
+
+  const backendEndpointVerified =
+    scoped.listResult?.supported === true || scoped.registryResult?.supported === true
+  const canSubmitRole = canMutateAlertsAndIncidents
+  const registeredAgentsById = React.useMemo(() => {
+    const map = new Map<string, { status: string; display_name: string }>()
+    for (const agent of scoped.registryResult?.agents ?? []) {
+      map.set(agent.agent_id, {
+        status: agent.status,
+        display_name: agent.display_name,
+      })
+    }
+    return map
+  }, [scoped.registryResult])
+
+  const selectableAgentIds: SpecialistAgentId[] = React.useMemo(() => {
+    const backendIds = (scoped.registryResult?.agents ?? [])
+      .map((a) => a.agent_id)
+      .filter((id): id is SpecialistAgentId =>
+        (SPECIALIST_AGENT_IDS as readonly string[]).includes(id)
+      )
+    return backendIds.length > 0 ? backendIds : [...SPECIALIST_AGENT_IDS]
+  }, [scoped.registryResult])
+
+  const activeInvestigation = scoped.selectedInvestigation
+  const activeOutcomeMeta = activeInvestigation
+    ? getOutcomeBannerMeta(activeInvestigation.classification)
+    : null
+
+  return (
+    <div className="min-w-0 space-y-6">
+      <AgentsRegistryPanel
+        endpoint={agentsEndpoint}
+        compact
+        returnPath="/investigations"
+        fetcher={agentsFetcher}
+        onRegistryChange={(res) => {
+          setState((prev) => ({
+            ...(prev.scopeKey === scopeKey ? prev : createEmptyWorkspaceState(scopeKey)),
+            registryResult: res,
+          }))
+        }}
+      />
+
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Left column: Bounded Multi-Agent Task Submission */}
+        <Card
+          aria-label="Multi-agent investigation submission"
+          className="min-w-0 lg:col-span-5"
+        >
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+              <Send className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <span>Submit Advisory Investigation Task</span>
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Task submission is enabled only when backend multi-agent orchestration is verified
+              and your role is authorized.
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="min-w-0 space-y-4">
+            <div
+              role="note"
+              className="flex items-start gap-2 rounded-md border border-primary/30 bg-primary/5 p-2.5 text-xs text-muted-foreground"
+            >
+              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span className="break-words">
+                <strong className="text-foreground">Advisory Investigation Only:</strong> Frontend
+                controls cannot authorize host isolation, IP blocking, SOAR playbooks, or automated
+                containment actions.
+              </span>
+            </div>
+
+            {!isListLoading && !backendEndpointVerified && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+              >
+                <div className="flex items-center gap-2 font-semibold">
+                  <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Task Submission Unavailable — Backend Endpoint Not Mounted</span>
+                </div>
+                <p className="break-words text-amber-100/90">
+                  Backend route <code className="font-mono">{investigationsEndpoint}</code>{" "}
+                  returned HTTP {scoped.listResult?.httpStatus ?? 404}. Submission stays disabled
+                  until DJ&apos;s Phase 5 backend orchestration API is verified and authorized.
+                </p>
+              </div>
+            )}
+
+            {backendEndpointVerified && !canSubmitRole && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+              >
+                <div className="font-semibold">
+                  Read-Only Role — Task Submission Restricted
+                </div>
+                <p className="break-words text-amber-100/90">
+                  Your current role ({user?.role ?? "unauthenticated"}) cannot submit multi-agent
+                  investigation tasks. Server-side RBAC enforces HTTP 403.
+                </p>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3" noValidate>
+              <div className="space-y-1">
+                <label htmlFor="inv-title" className="block text-xs font-medium text-foreground">
+                  Investigation Title
+                </label>
+                <input
+                  id="inv-title"
+                  type="text"
+                  maxLength={MAX_INVESTIGATION_TITLE_CHARS}
+                  value={titleInput}
+                  disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                  onChange={(e) => setTitleInput(e.target.value)}
+                  placeholder="e.g., Suspicious SSH authentication anomaly triage"
+                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="inv-summary" className="block text-xs font-medium text-foreground">
+                  Investigation Scope Summary
+                </label>
+                <textarea
+                  id="inv-summary"
+                  rows={3}
+                  maxLength={MAX_INVESTIGATION_SUMMARY_CHARS}
+                  value={summaryInput}
+                  disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                  onChange={(e) => setSummaryInput(e.target.value)}
+                  placeholder="Describe factual telemetry scope to investigate (advisory only; no credentials or containment commands)."
+                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                />
+              </div>
+
+              <fieldset className="space-y-1.5">
+                <legend className="text-xs font-medium text-foreground">
+                  Target Security Specialists
+                </legend>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {selectableAgentIds.map((agentId) => {
+                    const checked = selectedAgents.includes(agentId)
+                    const reg = registeredAgentsById.get(agentId)
+                    const agentDisabled =
+                      !backendEndpointVerified ||
+                      !canSubmitRole ||
+                      scoped.isSubmitting ||
+                      reg?.status === "disabled"
+                    const checkboxId = `agent-opt-${agentId.replace(/\./g, "-")}`
+                    return (
+                      <label
+                        key={agentId}
+                        htmlFor={checkboxId}
+                        className={cn(
+                          "flex min-w-0 items-start gap-2 rounded border border-border px-2.5 py-2 text-xs",
+                          agentDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-accent/40"
+                        )}
+                      >
+                        <input
+                          id={checkboxId}
+                          type="checkbox"
+                          checked={checked}
+                          disabled={agentDisabled}
+                          onChange={() => handleToggleAgent(agentId)}
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        />
+                        <span className="min-w-0 flex-1 space-y-0.5">
+                          <span className="block break-words font-medium text-foreground">
+                            {reg?.display_name ?? SPECIALIST_AGENT_DISPLAY_LABELS[agentId]}
+                          </span>
+                          <span className="block break-all font-mono text-[10px] text-muted-foreground">
+                            {SPECIALIST_AGENT_TASK_MAP[agentId]}
+                          </span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </fieldset>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="inv-alert-id" className="block text-xs font-medium text-foreground">
+                    Linked Alert ID (Optional)
+                  </label>
+                  <input
+                    id="inv-alert-id"
+                    type="text"
+                    value={alertIdInput}
+                    disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                    onChange={(e) => setAlertIdInput(e.target.value)}
+                    placeholder="e.g., alrt-001"
+                    className="w-full rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="inv-incident-id" className="block text-xs font-medium text-foreground">
+                    Linked Incident ID (Optional)
+                  </label>
+                  <input
+                    id="inv-incident-id"
+                    type="text"
+                    value={incidentIdInput}
+                    disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                    onChange={(e) => setIncidentIdInput(e.target.value)}
+                    placeholder="e.g., inc-001"
+                    className="w-full rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="inv-evidence-refs" className="block text-xs font-medium text-foreground">
+                  Evidence References (Optional, comma-separated)
+                </label>
+                <input
+                  id="inv-evidence-refs"
+                  type="text"
+                  value={evidenceRefsInput}
+                  disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                  onChange={(e) => setEvidenceRefsInput(e.target.value)}
+                  placeholder="alert:alrt-001, event:evt-100"
+                  className="w-full rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                />
+              </div>
+
+              {scoped.clientValidationErrors.length > 0 && (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  aria-atomic="true"
+                  className="space-y-1 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>Validation / Safety Gate Rejected Submission</span>
+                  </div>
+                  <ul className="list-disc space-y-0.5 pl-4 text-foreground/90">
+                    {scoped.clientValidationErrors.map((msg) => (
+                      <li key={msg} className="break-words">
+                        {msg}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {scoped.submitCancelled && (
+                <div
+                  role="status"
+                  className="rounded-md border border-slate-500/40 bg-slate-500/10 p-2.5 text-xs text-slate-200"
+                >
+                  Investigation submission request was cancelled before completion.
+                </div>
+              )}
+
+              {scoped.submitError && <AgentErrorAlertBanner error={scoped.submitError} />}
+
+              {scoped.submitResult && !scoped.submitResult.supported && (
+                <div
+                  role="status"
+                  className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+                >
+                  Backend investigation submission endpoint is not mounted (HTTP{" "}
+                  {scoped.submitResult.httpStatus}).
+                </div>
+              )}
+
+              {scoped.submitResult?.supported && !scoped.submitResult.ok && (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  aria-atomic="true"
+                  className="space-y-1.5 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-destructive">
+                    <span>
+                      {scoped.submitResult.httpStatus === 504
+                        ? "Agent Execution Timed Out (HTTP 504)"
+                        : scoped.submitResult.httpStatus === 503
+                          ? "Agent Service Unavailable (HTTP 503)"
+                          : "Investigation Validation / Security Rejection"}
+                    </span>
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      HTTP {scoped.submitResult.httpStatus}
+                    </Badge>
+                  </div>
+                  {scoped.submitResult.error?.message && (
+                    <p className="break-words text-foreground/90">
+                      {scoped.submitResult.error.message}
+                    </p>
+                  )}
+                  {scoped.submitResult.validation_errors.length > 0 && (
+                    <ul className="list-disc space-y-0.5 pl-4 text-foreground/90">
+                      {scoped.submitResult.validation_errors.map((errMsg) => (
+                        <li key={errMsg} className="break-words">
+                          {errMsg}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                >
+                  {scoped.isSubmitting ? (
+                    <>
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <span>Running Investigation…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Run Advisory Investigation</span>
+                    </>
+                  )}
+                </Button>
+                {scoped.isSubmitting && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleCancelSubmit}
+                  >
+                    Cancel Request
+                  </Button>
+                )}
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+
+        {/* Right column: Investigation Execution Status & Validated Specialist Results */}
+        <Card
+          aria-label="Investigation execution status and results"
+          className="min-w-0 lg:col-span-7"
+        >
+          <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+                <Search className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                <span>Investigation Execution &amp; Validated Results</span>
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Displays execution lifecycle, partial-failure status, and validated specialist
+                findings without fabricating missing backend fields.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isListLoading}
+              onClick={() => setListRefreshTick((t) => t + 1)}
+              className="shrink-0"
+            >
+              <RefreshCw
+                className={cn("mr-1.5 h-3.5 w-3.5", isListLoading && "animate-spin")}
+                aria-hidden="true"
+              />
+              <span>Refresh List</span>
+            </Button>
+          </CardHeader>
+
+          <CardContent className="min-w-0 space-y-4">
+            {isListLoading && (
+              <LoadingState text="Loading multi-agent investigations…" />
+            )}
+
+            {!isListLoading && scoped.listError && (
+              <AgentErrorAlertBanner
+                error={scoped.listError}
+                onRetry={() => setListRefreshTick((t) => t + 1)}
+              />
+            )}
+
+            {!isListLoading &&
+              !scoped.listError &&
+              scoped.listResult &&
+              !scoped.listResult.supported && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        Investigations API Pending Backend Integration (HTTP{" "}
+                        {scoped.listResult.httpStatus})
+                      </span>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className="border-amber-500/40 font-mono text-[10px] text-amber-200"
+                    >
+                      Provisional Route
+                    </Badge>
+                  </div>
+                  <p className="break-words text-amber-100/90">
+                    Backend route <code className="font-mono">{investigationsEndpoint}</code> is
+                    not mounted yet. No investigation records or specialist outputs are fabricated.
+                  </p>
+                </div>
+              )}
+
+            {!isListLoading &&
+              !scoped.listError &&
+              scoped.listResult?.supported &&
+              scoped.listResult.error && (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  aria-atomic="true"
+                  className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                    <span>
+                      {scoped.listResult.httpStatus === 504
+                        ? "Investigations Query Timed Out (HTTP 504)"
+                        : "Investigations Service Unavailable (HTTP 503)"}
+                    </span>
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {scoped.listResult.error.category}
+                    </Badge>
+                  </div>
+                  <p className="break-words">{scoped.listResult.error.message}</p>
+                  {scoped.listResult.error.retryable && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setListRefreshTick((t) => t + 1)}
+                    >
+                      Retry Investigations Query
+                    </Button>
+                  )}
+                </div>
+              )}
+
+            {!isListLoading &&
+              !scoped.listError &&
+              scoped.listResult?.supported &&
+              !scoped.listResult.error &&
+              scoped.listResult.items.length === 0 &&
+              !activeInvestigation && (
+                <EmptyState
+                  title="No active investigations"
+                  description="No multi-agent investigation runs exist for your tenant scope yet."
+                />
+              )}
+
+            {!isListLoading &&
+              scoped.listResult?.supported &&
+              scoped.listResult.items.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-muted-foreground">
+                    Tenant Investigations ({scoped.listResult.items.length})
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {scoped.listResult.items.map((inv) => {
+                      const statusMeta =
+                        LIFECYCLE_STATUS_BADGE[inv.status] ?? LIFECYCLE_STATUS_BADGE.failed
+                      const isSelected =
+                        activeInvestigation?.investigation_id === inv.investigation_id
+                      return (
+                        <button
+                          key={inv.investigation_id}
+                          type="button"
+                          onClick={() =>
+                            setState((prev) => ({
+                              ...(prev.scopeKey === scopeKey
+                                ? prev
+                                : createEmptyWorkspaceState(scopeKey)),
+                              selectedInvestigation: inv,
+                              detailError: null,
+                            }))
+                          }
+                          aria-pressed={isSelected}
+                          className={cn(
+                            "flex min-w-0 max-w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            isSelected
+                              ? "border-primary bg-primary/10 text-foreground"
+                              : "border-border bg-background/50 text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                          )}
+                        >
+                          <span className="truncate font-medium">{inv.title}</span>
+                          <Badge
+                            variant="outline"
+                            className={cn("shrink-0 text-[10px]", statusMeta.className)}
+                          >
+                            {statusMeta.label}
+                          </Badge>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+            {scoped.detailError && (
+              <AgentErrorAlertBanner
+                error={scoped.detailError}
+                onRetry={
+                  activeInvestigation
+                    ? () =>
+                        void handleRefreshInvestigationDetail(activeInvestigation.investigation_id)
+                    : undefined
+                }
+              />
+            )}
+
+            {activeInvestigation && activeOutcomeMeta && (
+              <div
+                aria-label="Active investigation details"
+                className="min-w-0 space-y-4 rounded-md border border-border bg-background/40 p-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h3 className="break-words text-sm font-semibold text-foreground">
+                      {activeInvestigation.title}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                      <span>id: {activeInvestigation.investigation_id}</span>
+                      {activeInvestigation.tenant_id && (
+                        <span>· tenant: {activeInvestigation.tenant_id}</span>
+                      )}
+                      {activeInvestigation.alert_id && (
+                        <span>· alert: {activeInvestigation.alert_id}</span>
+                      )}
+                      {activeInvestigation.incident_id && (
+                        <span>· incident: {activeInvestigation.incident_id}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "text-[10px]",
+                        LIFECYCLE_STATUS_BADGE[activeInvestigation.status]?.className
+                      )}
+                    >
+                      {LIFECYCLE_STATUS_BADGE[activeInvestigation.status]?.label ??
+                        activeInvestigation.status}
+                    </Badge>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={scoped.isDetailLoading}
+                      onClick={() =>
+                        void handleRefreshInvestigationDetail(activeInvestigation.investigation_id)
+                      }
+                    >
+                      <RefreshCw
+                        className={cn(
+                          "mr-1 h-3 w-3",
+                          scoped.isDetailLoading && "animate-spin"
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>Refresh Status</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Explicit 5-State Outcome Banner */}
+                <div
+                  role={activeOutcomeMeta.isAlert ? "alert" : "status"}
+                  aria-live={activeOutcomeMeta.isAlert ? "assertive" : "polite"}
+                  aria-atomic="true"
+                  className={cn(
+                    "space-y-1.5 rounded-md border p-3 text-xs",
+                    activeOutcomeMeta.containerClass
+                  )}
+                >
+                  <div className="flex flex-wrap items-center gap-2 font-semibold">
+                    <activeOutcomeMeta.Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{activeOutcomeMeta.title}</span>
+                  </div>
+                  <p className="break-words opacity-90">{activeOutcomeMeta.description}</p>
+                  {activeInvestigation.partial_failure.is_partial_failure && (
+                    <div className="flex flex-wrap gap-2 pt-1 font-mono text-[11px]">
+                      <span>
+                        completed: {activeInvestigation.partial_failure.completed_count}/
+                        {activeInvestigation.partial_failure.total_specialists}
+                      </span>
+                      <span>
+                        unavailable: {activeInvestigation.partial_failure.unavailable_count}
+                      </span>
+                      <span>
+                        failed/timed-out/rejected:{" "}
+                        {activeInvestigation.partial_failure.failed_count +
+                          activeInvestigation.partial_failure.timed_out_count +
+                          activeInvestigation.partial_failure.rejected_count}
+                      </span>
+                    </div>
+                  )}
+                  {activeInvestigation.error && (
+                    <p className="break-words pt-1 text-foreground/90">
+                      Error ({activeInvestigation.error.category}):{" "}
+                      {activeInvestigation.error.message}
+                    </p>
+                  )}
+                </div>
+
+                {activeInvestigation.summary && (
+                  <p className="break-words text-xs text-foreground/90">
+                    {activeInvestigation.summary}
+                  </p>
+                )}
+
+                {activeInvestigation.specialist_results.length > 0 && (
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-semibold text-muted-foreground">
+                      Specialist Results ({activeInvestigation.specialist_results.length})
+                    </h4>
+                    {activeInvestigation.specialist_results.map((spec) => (
+                      <SpecialistResultCard
+                        key={`${spec.agent_id}-${spec.request_id}`}
+                        result={spec}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  )
+}

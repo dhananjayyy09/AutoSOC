@@ -1,0 +1,1617 @@
+/**
+ * AutoSOC Phase 5 — Multi-Agent Execution API Client & Fail-Closed Normalizers
+ *
+ * Specialist identifiers, task types, outcome statuses, error categories, and
+ * immutable advisory/no-action-authorization locks align 1:1 with Pranjal's
+ * `PROPOSED_SHARED_CONTRACT_V1` (`backend/app/agents/specialists/contracts.py`).
+ *
+ * HTTP transport routes are marked `@provisional` pending DJ's Phase 5 backend
+ * orchestrator contract freeze. Unmounted endpoints (HTTP 404/501) return
+ * `{ supported: false }` honestly without fabricating live agent states.
+ */
+import { classifyApiFailure, isAbortError } from "@/hooks/error-classification";
+import {
+  ApiClient,
+  ApiError,
+  DEFAULT_TIMEOUT_MS,
+  hasUnsafeControlChars,
+  redactSensitiveText,
+  sanitizeOperationalText,
+  sanitizeProviderDiagnosticMessage,
+} from "@/lib/api";
+import type {
+  AgentExecutionLifecycleStatus,
+  AgentsRegistryFetchResult,
+  EvidenceSufficiencyStatus,
+  MultiAgentInvestigationDetailResult,
+  MultiAgentInvestigationRecord,
+  MultiAgentInvestigationSubmitResult,
+  MultiAgentInvestigationTaskSubmission,
+  MultiAgentInvestigationsListResult,
+  MultiAgentResultClassification,
+  PartialFailureSummary,
+  RegisteredAgentOperationalStatus,
+  RegisteredAgentSummary,
+  SpecialistAgentId,
+  SpecialistErrorCategory,
+  SpecialistErrorInfo,
+  SpecialistIocFindingRecord,
+  SpecialistIocIntelligenceStatus,
+  SpecialistMitreContextRecord,
+  SpecialistObservedEventRecord,
+  SpecialistOutcomeStatus,
+  SpecialistSuspectedBehaviorItem,
+  SpecialistTaskResultRecord,
+  SpecialistTaskType,
+  SpecialistUntrustedInputReport,
+} from "@/types";
+
+// ---------------------------------------------------------------------------
+// Provisional Phase 5 Backend Endpoints (Pending DJ Orchestrator Freeze)
+// ---------------------------------------------------------------------------
+
+/** @provisional Pending DJ's Phase 5 backend router mount. */
+export const AGENTS_REGISTRY_ENDPOINT_PROVISIONAL = "/api/v1/agents";
+
+/** @provisional Pending DJ's Phase 5 backend router mount. */
+export const INVESTIGATIONS_ENDPOINT_PROVISIONAL = "/api/v1/investigations";
+
+/** Matches Pranjal's hard specialist ceiling (`45.0s`) without masking slow failures. */
+export const DEFAULT_AGENT_EXECUTION_TIMEOUT_MS = 45_000;
+
+export const MAX_INVESTIGATION_TITLE_CHARS = 160;
+export const MAX_INVESTIGATION_SUMMARY_CHARS = 1000;
+export const MAX_INVESTIGATION_EVIDENCE_REFS = 128;
+
+// ---------------------------------------------------------------------------
+// Canonical Pranjal Specialist Constants (`PROPOSED_SHARED_CONTRACT_V1`)
+// ---------------------------------------------------------------------------
+
+export const SPECIALIST_AGENT_IDS: readonly SpecialistAgentId[] = [
+  "agent.security.triage",
+  "agent.security.threat_intel",
+  "agent.security.ioc",
+  "agent.security.log_analysis",
+  "agent.security.threat_hunting",
+  "agent.security.mitre_context",
+] as const;
+
+export const SPECIALIST_AGENT_TASK_MAP: Readonly<Record<SpecialistAgentId, SpecialistTaskType>> = {
+  "agent.security.triage": "alert_triage",
+  "agent.security.threat_intel": "threat_intel_investigation",
+  "agent.security.ioc": "ioc_investigation",
+  "agent.security.log_analysis": "log_analysis",
+  "agent.security.threat_hunting": "threat_hunting",
+  "agent.security.mitre_context": "mitre_context_retrieval",
+};
+
+export const SPECIALIST_AGENT_DISPLAY_LABELS: Readonly<Record<SpecialistAgentId, string>> = {
+  "agent.security.triage": "Alert Triage Specialist",
+  "agent.security.threat_intel": "Threat Intelligence Specialist",
+  "agent.security.ioc": "IOC Investigation Specialist",
+  "agent.security.log_analysis": "Log Analysis Specialist",
+  "agent.security.threat_hunting": "Threat Hunting Specialist",
+  "agent.security.mitre_context": "MITRE ATT&CK Context Specialist",
+};
+
+export const SPECIALIST_TIMEOUT_BUDGETS_SECONDS: Readonly<
+  Record<SpecialistAgentId, { defaultSeconds: number; ceilingSeconds: number }>
+> = {
+  "agent.security.triage": { defaultSeconds: 10, ceilingSeconds: 30 },
+  "agent.security.threat_intel": { defaultSeconds: 10, ceilingSeconds: 30 },
+  "agent.security.ioc": { defaultSeconds: 5, ceilingSeconds: 15 },
+  "agent.security.log_analysis": { defaultSeconds: 10, ceilingSeconds: 30 },
+  "agent.security.threat_hunting": { defaultSeconds: 15, ceilingSeconds: 45 },
+  "agent.security.mitre_context": { defaultSeconds: 5, ceilingSeconds: 15 },
+};
+
+const VALID_SPECIALIST_AGENT_ID_SET: ReadonlySet<string> = new Set(SPECIALIST_AGENT_IDS);
+
+const VALID_REGISTERED_AGENT_STATUSES: ReadonlySet<RegisteredAgentOperationalStatus> = new Set([
+  "available",
+  "busy",
+  "degraded",
+  "unavailable",
+  "disabled",
+  "unknown",
+]);
+
+const VALID_INVESTIGATION_LIFECYCLE_STATUSES: ReadonlySet<AgentExecutionLifecycleStatus> = new Set([
+  "pending",
+  "running",
+  "completed",
+  "partial_failure",
+  "failed",
+  "unavailable",
+  "timeout",
+  "cancelled",
+]);
+
+const VALID_SPECIALIST_OUTCOME_STATUSES: ReadonlySet<SpecialistOutcomeStatus> = new Set([
+  "completed",
+  "insufficient_evidence",
+  "unavailable",
+  "rejected",
+  "unsupported_task",
+  "timeout",
+  "error",
+]);
+
+const VALID_EVIDENCE_SUFFICIENCY_STATUSES: ReadonlySet<EvidenceSufficiencyStatus> = new Set([
+  "sufficient",
+  "partial",
+  "inconclusive",
+  "empty",
+  "unavailable",
+]);
+
+const VALID_SPECIALIST_ERROR_CATEGORIES: ReadonlySet<SpecialistErrorCategory> = new Set([
+  "unsupported_task",
+  "invalid_input",
+  "tenant_isolation_violation",
+  "unauthorized_action_requested",
+  "forged_ioc_reputation",
+  "invalid_mitre_identifier",
+  "unauthorized_evidence_reference",
+  "invalid_output",
+  "dependency_unavailable",
+  "timeout",
+  "internal_error",
+]);
+
+const VALID_IOC_INTEL_STATUSES: ReadonlySet<SpecialistIocIntelligenceStatus> = new Set([
+  "confirmed",
+  "inconclusive",
+  "unavailable",
+]);
+
+const STRICT_ASCII_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$/;
+const STRICT_EVIDENCE_REF_RE = /^(?:event|detection|alert|incident|rag|ioc|mitre):[A-Za-z0-9._:@/-]{1,200}$/;
+const STRICT_MITRE_ID_RE = /^T\d{4}(?:\.\d{3})?$/;
+const MAX_JSON_DEPTH = 32;
+
+const FORBIDDEN_AGENT_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
+  "password",
+  "passwd",
+  "secret",
+  "secret_key",
+  "api_key",
+  "apikey",
+  "token",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "authorization",
+  "private_key",
+  "credentials",
+  "raw_payload",
+  "raw_event",
+  "raw_log",
+  "raw_text",
+  "system_prompt",
+  "tenant_override",
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+/** Patterns rejecting high-impact response/containment authorization directives client-side. */
+const HIGH_IMPACT_ACTION_DIRECTIVE_RE =
+  /\b(?:isolate[_\s-]+host|quarantine[_\s-]+host|block[_\s-]+ip|firewall[_\s-]+block|kill[_\s-]+process|disable[_\s-]+account|delete[_\s-]+user|execute[_\s-]+playbook|run[_\s-]+soar|auto[_\s-]*remediate|contain[_\s-]+endpoint|action_authorization_granted\s*[:=]\s*true|drop\s+table|rm\s+-rf)\b/i;
+
+const INLINE_CREDENTIAL_PATTERN_RE =
+  /(?:bearer\s+[a-z0-9\-._~+/]+=*|basic\s+[a-z0-9+/=]{6,}|(?:api_?key|access_token|refresh_token|secret_key|password|authorization)\s*[:=]|\bsk-[a-z0-9_-]{8,}|\bgh[pous]_[a-z0-9]{16,}|\bAKIA[0-9A-Z]{16}\b|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/i;
+
+// ---------------------------------------------------------------------------
+// Internal Safe Primitive Helpers
+// ---------------------------------------------------------------------------
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function hasForbiddenAgentPayloadKeys(value: unknown, depth = 0): boolean {
+  if (depth > MAX_JSON_DEPTH) return true;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenAgentPayloadKeys(item, depth + 1));
+  }
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_AGENT_PAYLOAD_KEYS.has(key.trim().toLowerCase())) {
+      return true;
+    }
+    if (hasForbiddenAgentPayloadKeys(value[key], depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function containsHighImpactActionDirective(text: string): boolean {
+  return typeof text === "string" && HIGH_IMPACT_ACTION_DIRECTIVE_RE.test(text);
+}
+
+function asStrictSafeId(value: unknown, maxLength = 64): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > maxLength ||
+    hasUnsafeControlChars(trimmed) ||
+    !STRICT_ASCII_ID_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function asSafeDisplayString(value: unknown, maxLength = 256): string | null {
+  if (typeof value !== "string") return null;
+  const scrubbed = sanitizeProviderDiagnosticMessage(value, maxLength);
+  return scrubbed;
+}
+
+function asOptionalFiniteNumber(
+  value: unknown,
+  min: number,
+  max: number
+): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  if (value < min || value > max) return null;
+  return value;
+}
+
+function asOptionalStrictInt(
+  value: unknown,
+  min: number,
+  max: number
+): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value)) return null;
+  if (value < min || value > max) return null;
+  return value;
+}
+
+function asSafeStringList(
+  value: unknown,
+  maxItems: number,
+  maxItemLength: number,
+  validator?: (item: string) => boolean
+): string[] {
+  if (!Array.isArray(value)) return [];
+  const result: string[] = [];
+  for (const item of value.slice(0, maxItems)) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > maxItemLength || hasUnsafeControlChars(trimmed)) continue;
+    if (validator && !validator(trimmed)) continue;
+    const safe = redactSensitiveText(trimmed).slice(0, maxItemLength);
+    if (safe && !result.includes(safe)) {
+      result.push(safe);
+    }
+  }
+  return result;
+}
+
+function isSafeEvidenceRef(ref: string): boolean {
+  return STRICT_EVIDENCE_REF_RE.test(ref);
+}
+
+/** Builds a validated provisional investigation detail URL without path traversal. */
+export function buildInvestigationDetailEndpointProvisional(
+  investigationId: string,
+  baseEndpoint = INVESTIGATIONS_ENDPOINT_PROVISIONAL
+): string {
+  const safeId = asStrictSafeId(investigationId, 64);
+  if (!safeId) {
+    throw new Error("Invalid investigation identifier.");
+  }
+  const cleanBase = baseEndpoint.replace(/\/+$/, "");
+  return `${cleanBase}/${encodeURIComponent(safeId)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Client-Side Request Validation
+// ---------------------------------------------------------------------------
+
+export interface ValidatedInvestigationSubmissionResult {
+  ok: true;
+  payload: MultiAgentInvestigationTaskSubmission;
+}
+
+export interface InvalidInvestigationSubmissionResult {
+  ok: false;
+  errors: string[];
+  blockedHighImpactAction: boolean;
+}
+
+export function validateInvestigationTaskSubmission(
+  input: Partial<MultiAgentInvestigationTaskSubmission>
+): ValidatedInvestigationSubmissionResult | InvalidInvestigationSubmissionResult {
+  const errors: string[] = [];
+  let blockedHighImpactAction = false;
+
+  if (!isPlainObject(input) || hasForbiddenAgentPayloadKeys(input)) {
+    return {
+      ok: false,
+      errors: ["Investigation submission contains forbidden or malformed fields."],
+      blockedHighImpactAction: false,
+    };
+  }
+
+  const rawTitle = typeof input.title === "string" ? input.title.trim() : "";
+  if (rawTitle.length < 3 || rawTitle.length > MAX_INVESTIGATION_TITLE_CHARS) {
+    errors.push(
+      `Investigation title must be between 3 and ${MAX_INVESTIGATION_TITLE_CHARS} characters.`
+    );
+  } else if (hasUnsafeControlChars(rawTitle)) {
+    errors.push("Investigation title contains disallowed control characters.");
+  } else if (INLINE_CREDENTIAL_PATTERN_RE.test(rawTitle)) {
+    errors.push("Investigation title must not contain credentials or tokens.");
+  } else if (containsHighImpactActionDirective(rawTitle)) {
+    blockedHighImpactAction = true;
+    errors.push(
+      "High-impact containment or automated response directives cannot be authorized from investigation controls."
+    );
+  }
+
+  const rawSummary = typeof input.summary === "string" ? input.summary.trim() : "";
+  if (rawSummary.length < 5 || rawSummary.length > MAX_INVESTIGATION_SUMMARY_CHARS) {
+    errors.push(
+      `Investigation scope summary must be between 5 and ${MAX_INVESTIGATION_SUMMARY_CHARS} characters.`
+    );
+  } else if (hasUnsafeControlChars(rawSummary)) {
+    errors.push("Investigation scope summary contains disallowed control characters.");
+  } else if (INLINE_CREDENTIAL_PATTERN_RE.test(rawSummary)) {
+    errors.push("Investigation scope summary must not contain credentials or tokens.");
+  } else if (containsHighImpactActionDirective(rawSummary)) {
+    blockedHighImpactAction = true;
+    errors.push(
+      "High-impact containment or automated response directives cannot be authorized from investigation controls."
+    );
+  }
+
+  const targetAgents: SpecialistAgentId[] = [];
+  if (!Array.isArray(input.target_agents) || input.target_agents.length === 0) {
+    errors.push("Select at least one canonical security specialist agent.");
+  } else {
+    for (const candidate of input.target_agents) {
+      if (typeof candidate !== "string" || !VALID_SPECIALIST_AGENT_ID_SET.has(candidate)) {
+        errors.push(`Unsupported specialist agent identifier: ${sanitizeOperationalText(candidate, 64) ?? "unknown"}.`);
+        continue;
+      }
+      const typedId = candidate as SpecialistAgentId;
+      if (!targetAgents.includes(typedId)) {
+        targetAgents.push(typedId);
+      }
+    }
+  }
+
+  let validatedTaskType: SpecialistTaskType | undefined;
+  if (input.task_type !== undefined) {
+    if (typeof input.task_type !== "string" || hasUnsafeControlChars(input.task_type)) {
+      errors.push("Task type must be a valid specialist task identifier.");
+    } else if (targetAgents.length === 1) {
+      const expected = SPECIALIST_AGENT_TASK_MAP[targetAgents[0]];
+      if (input.task_type !== expected) {
+        errors.push(
+          `Task type "${sanitizeOperationalText(input.task_type, 64) ?? "invalid"}" is unsupported for ${targetAgents[0]} (expected "${expected}").`
+        );
+      } else {
+        validatedTaskType = expected;
+      }
+    } else {
+      const allValid = Object.values(SPECIALIST_AGENT_TASK_MAP).includes(
+        input.task_type as SpecialistTaskType
+      );
+      if (!allValid) {
+        errors.push("Unsupported specialist task type.");
+      } else {
+        validatedTaskType = input.task_type as SpecialistTaskType;
+      }
+    }
+  }
+
+  let alertId: string | null = null;
+  if (input.alert_id !== undefined && input.alert_id !== null && String(input.alert_id).trim() !== "") {
+    const safeAlertId = asStrictSafeId(input.alert_id, 64);
+    if (!safeAlertId) {
+      errors.push("Alert ID must be a valid ASCII identifier (2-64 characters).");
+    } else {
+      alertId = safeAlertId;
+    }
+  }
+
+  let incidentId: string | null = null;
+  if (
+    input.incident_id !== undefined &&
+    input.incident_id !== null &&
+    String(input.incident_id).trim() !== ""
+  ) {
+    const safeIncidentId = asStrictSafeId(input.incident_id, 64);
+    if (!safeIncidentId) {
+      errors.push("Incident ID must be a valid ASCII identifier (2-64 characters).");
+    } else {
+      incidentId = safeIncidentId;
+    }
+  }
+
+  const evidenceRefs: string[] = [];
+  if (input.evidence_refs !== undefined) {
+    if (!Array.isArray(input.evidence_refs)) {
+      errors.push("Evidence references must be provided as a list.");
+    } else if (input.evidence_refs.length > MAX_INVESTIGATION_EVIDENCE_REFS) {
+      errors.push(`At most ${MAX_INVESTIGATION_EVIDENCE_REFS} evidence references may be attached.`);
+    } else {
+      for (const rawRef of input.evidence_refs) {
+        if (typeof rawRef !== "string") {
+          errors.push("Evidence reference entries must be strings.");
+          continue;
+        }
+        const trimmedRef = rawRef.trim();
+        if (!trimmedRef) continue;
+        if (!isSafeEvidenceRef(trimmedRef)) {
+          errors.push(
+            `Invalid evidence reference syntax: expected canonical prefix (event:, detection:, alert:, incident:, rag:, ioc:, mitre:).`
+          );
+          continue;
+        }
+        if (!evidenceRefs.includes(trimmedRef)) {
+          evidenceRefs.push(trimmedRef);
+        }
+      }
+    }
+  }
+
+  let timeoutSeconds: number | null = null;
+  if (input.timeout_seconds !== undefined && input.timeout_seconds !== null) {
+    const validTimeout = asOptionalFiniteNumber(input.timeout_seconds, 0.1, 45.0);
+    if (validTimeout === null) {
+      errors.push("Timeout seconds must be a finite number between 0.1 and 45.0.");
+    } else {
+      timeoutSeconds = validTimeout;
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      errors: Array.from(new Set(errors)),
+      blockedHighImpactAction,
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      title: rawTitle,
+      summary: rawSummary,
+      target_agents: targetAgents,
+      ...(validatedTaskType ? { task_type: validatedTaskType } : {}),
+      ...(alertId ? { alert_id: alertId } : {}),
+      ...(incidentId ? { incident_id: incidentId } : {}),
+      ...(evidenceRefs.length > 0 ? { evidence_refs: evidenceRefs } : {}),
+      ...(timeoutSeconds !== null ? { timeout_seconds: timeoutSeconds } : {}),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Fail-Closed Response Normalization
+// ---------------------------------------------------------------------------
+
+export function sanitizeAgentErrorInfo(
+  raw: unknown,
+  fallbackCategory: SpecialistErrorCategory = "internal_error",
+  fallbackCode = "agent_error",
+  fallbackMessage = "Agent execution could not be completed."
+): SpecialistErrorInfo | null {
+  if (!isPlainObject(raw)) return null;
+  const rawCategory =
+    typeof raw.category === "string" ? raw.category.trim().toLowerCase() : "";
+  const category = VALID_SPECIALIST_ERROR_CATEGORIES.has(rawCategory as SpecialistErrorCategory)
+    ? (rawCategory as SpecialistErrorCategory)
+    : fallbackCategory;
+  const code = asStrictSafeId(raw.code, 64) ?? fallbackCode;
+  const message =
+    sanitizeProviderDiagnosticMessage(raw.message ?? raw.detail, 256) ?? fallbackMessage;
+  const retryable = typeof raw.retryable === "boolean" ? raw.retryable : false;
+  return { category, code, message, retryable };
+}
+
+function normalizeUntrustedInputReport(raw: unknown): SpecialistUntrustedInputReport | null {
+  if (!isPlainObject(raw)) return null;
+  return {
+    scanned_fields_count: asOptionalStrictInt(raw.scanned_fields_count, 0, 100_000) ?? 0,
+    injection_detected: raw.injection_detected === true,
+    attack_categories: asSafeStringList(raw.attack_categories, 32, 64),
+    secret_redacted: raw.secret_redacted === true,
+    control_or_bidi_stripped: raw.control_or_bidi_stripped === true,
+    delimiters_neutralized: raw.delimiters_neutralized === true,
+    heuristic_only: true,
+    can_guarantee_safety: false,
+    treat_as_untrusted_data: true,
+  };
+}
+
+function normalizeObservedEvent(raw: unknown): SpecialistObservedEventRecord | null {
+  if (!isPlainObject(raw)) return null;
+  const evidenceRef =
+    typeof raw.evidence_ref === "string" && isSafeEvidenceRef(raw.evidence_ref.trim())
+      ? raw.evidence_ref.trim()
+      : null;
+  const eventId = asSafeDisplayString(raw.event_id, 128);
+  const summary = asSafeDisplayString(raw.sanitized_summary, 256);
+  if (!evidenceRef || !eventId || !summary) return null;
+  return {
+    finding_kind: "observed_event",
+    evidence_ref: evidenceRef,
+    event_id: eventId,
+    tenant_id: asStrictSafeId(raw.tenant_id, 64),
+    timestamp: asSafeDisplayString(raw.timestamp, 64),
+    source_type: asSafeDisplayString(raw.source_type, 64),
+    event_category: asSafeDisplayString(raw.event_category, 64),
+    event_type: asSafeDisplayString(raw.event_type, 128),
+    host: asSafeDisplayString(raw.host, 128),
+    source_ip: asSafeDisplayString(raw.source_ip, 64),
+    destination_ip: asSafeDisplayString(raw.destination_ip, 64),
+    process: asSafeDisplayString(raw.process, 128),
+    severity: asOptionalStrictInt(raw.severity, 1, 5),
+    sanitized_summary: summary,
+  };
+}
+
+function normalizeSuspectedBehavior(raw: unknown): SpecialistSuspectedBehaviorItem | null {
+  if (!isPlainObject(raw)) return null;
+  const hypothesisId = asStrictSafeId(raw.hypothesis_id, 64);
+  const title = asSafeDisplayString(raw.title, 160);
+  const description = asSafeDisplayString(raw.description, 512);
+  const supportingRefs = asSafeStringList(
+    raw.supporting_evidence_refs,
+    64,
+    256,
+    isSafeEvidenceRef
+  );
+  // Pranjal's contract: every analytical hypothesis MUST cite non-empty supporting evidence refs.
+  if (!hypothesisId || !title || !description || supportingRefs.length === 0) return null;
+  return {
+    finding_kind: "suspected_behavior",
+    hypothesis_id: hypothesisId,
+    title,
+    description,
+    supporting_evidence_refs: supportingRefs,
+    mitre_technique_ids: asSafeStringList(
+      raw.mitre_technique_ids,
+      16,
+      16,
+      (v) => STRICT_MITRE_ID_RE.test(v)
+    ),
+    requires_human_verification: true,
+  };
+}
+
+function normalizeIocFinding(raw: unknown): SpecialistIocFindingRecord | null {
+  if (!isPlainObject(raw)) return null;
+  const iocType = asSafeDisplayString(raw.ioc_type, 64);
+  const canonicalValue = asSafeDisplayString(raw.canonical_value, 256);
+  const canonicalIocId = asSafeDisplayString(raw.canonical_ioc_id, 128);
+  if (!iocType || !canonicalValue || !canonicalIocId) return null;
+  const rawIntelStatus =
+    typeof raw.intelligence_status === "string"
+      ? raw.intelligence_status.trim().toLowerCase()
+      : "unavailable";
+  const intelligenceStatus: SpecialistIocIntelligenceStatus = VALID_IOC_INTEL_STATUSES.has(
+    rawIntelStatus as SpecialistIocIntelligenceStatus
+  )
+    ? (rawIntelStatus as SpecialistIocIntelligenceStatus)
+    : "unavailable";
+  return {
+    ioc_type: iocType,
+    canonical_value: canonicalValue,
+    canonical_ioc_id: canonicalIocId,
+    classification: asSafeDisplayString(raw.classification, 64),
+    verdict: asSafeDisplayString(raw.verdict, 64) ?? "unknown",
+    intelligence_status: intelligenceStatus,
+    source_ids: asSafeStringList(raw.source_ids, 32, 64),
+    original_timestamps: asSafeStringList(raw.original_timestamps, 32, 64),
+    has_source_conflict: raw.has_source_conflict === true,
+    conflict_summary: asSafeDisplayString(raw.conflict_summary, 256),
+    evidence_refs: asSafeStringList(raw.evidence_refs, 32, 256, isSafeEvidenceRef),
+  };
+}
+
+function normalizeMitreContextItem(raw: unknown): SpecialistMitreContextRecord | null {
+  if (!isPlainObject(raw)) return null;
+  const techniqueId =
+    typeof raw.technique_id === "string" && STRICT_MITRE_ID_RE.test(raw.technique_id.trim())
+      ? raw.technique_id.trim()
+      : null;
+  const techniqueName = asSafeDisplayString(raw.technique_name, 160);
+  const sourceVersion = asSafeDisplayString(raw.source_version, 64);
+  if (!techniqueId || !techniqueName || !sourceVersion) return null;
+  const parentId =
+    typeof raw.parent_technique_id === "string" &&
+    STRICT_MITRE_ID_RE.test(raw.parent_technique_id.trim())
+      ? raw.parent_technique_id.trim()
+      : null;
+  return {
+    technique_id: techniqueId,
+    technique_name: techniqueName,
+    tactic_ids: asSafeStringList(raw.tactic_ids, 16, 64),
+    is_subtechnique: raw.is_subtechnique === true,
+    parent_technique_id: parentId,
+    source_version: sourceVersion,
+    supporting_evidence_refs: asSafeStringList(
+      raw.supporting_evidence_refs,
+      32,
+      256,
+      isSafeEvidenceRef
+    ),
+  };
+}
+
+/**
+ * Validates and normalizes a backend registered-agents response fail-closed.
+ * Never fabricates missing agent capabilities or statuses; rejects responses
+ * containing forbidden keys or unauthorized `action_authorization_granted: true`.
+ */
+export function normalizeRegisteredAgentsResult(
+  raw: unknown,
+  httpStatus = 200
+): AgentsRegistryFetchResult | null {
+  if (!isPlainObject(raw) || hasForbiddenAgentPayloadKeys(raw)) {
+    return null;
+  }
+  const rawList = Array.isArray(raw.agents)
+    ? raw.agents
+    : Array.isArray(raw.items)
+      ? raw.items
+      : null;
+  if (!rawList) return null;
+
+  const agents: RegisteredAgentSummary[] = [];
+  for (const item of rawList.slice(0, 32)) {
+    if (!isPlainObject(item) || hasForbiddenAgentPayloadKeys(item)) continue;
+    // Fail closed if any agent record claims autonomous action authorization
+    if (item.action_authorization_granted === true || item.advisory_only === false) {
+      return null;
+    }
+    const rawAgentId = typeof item.agent_id === "string" ? item.agent_id.trim() : "";
+    if (!rawAgentId || hasUnsafeControlChars(rawAgentId) || rawAgentId.length > 64) {
+      continue;
+    }
+    if (!STRICT_ASCII_ID_RE.test(rawAgentId)) continue;
+
+    const canonicalTask = VALID_SPECIALIST_AGENT_ID_SET.has(rawAgentId)
+      ? SPECIALIST_AGENT_TASK_MAP[rawAgentId as SpecialistAgentId]
+      : null;
+    const supportedTaskType =
+      asSafeDisplayString(item.supported_task_type ?? item.task_type, 64) ??
+      canonicalTask ??
+      "unknown";
+    const defaultLabel = VALID_SPECIALIST_AGENT_ID_SET.has(rawAgentId)
+      ? SPECIALIST_AGENT_DISPLAY_LABELS[rawAgentId as SpecialistAgentId]
+      : rawAgentId;
+    const displayName = asSafeDisplayString(item.display_name ?? item.name, 120) ?? defaultLabel;
+    const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "unknown";
+    const status: RegisteredAgentOperationalStatus = VALID_REGISTERED_AGENT_STATUSES.has(
+      rawStatus as RegisteredAgentOperationalStatus
+    )
+      ? (rawStatus as RegisteredAgentOperationalStatus)
+      : "unknown";
+
+    agents.push({
+      agent_id: rawAgentId,
+      display_name: displayName,
+      supported_task_type: supportedTaskType,
+      status,
+      enabled: typeof item.enabled === "boolean" ? item.enabled : null,
+      default_timeout_seconds: asOptionalFiniteNumber(
+        item.default_timeout_seconds,
+        0.1,
+        300
+      ),
+      max_timeout_seconds: asOptionalFiniteNumber(item.max_timeout_seconds, 0.1, 300),
+      advisory_only: true,
+      action_authorization_granted: false,
+      last_checked_at: asSafeDisplayString(item.last_checked_at, 64),
+      diagnostic_message: asSafeDisplayString(item.diagnostic_message ?? item.message, 256),
+    });
+  }
+
+  return {
+    supported: true,
+    httpStatus,
+    agents,
+    enabled: typeof raw.enabled === "boolean" ? raw.enabled : null,
+    diagnostic_code: asStrictSafeId(raw.diagnostic_code, 64),
+    message: asSafeDisplayString(raw.message, 256),
+    checked_at: asSafeDisplayString(raw.checked_at, 64),
+    error: sanitizeAgentErrorInfo(raw.error),
+  };
+}
+
+/**
+ * Validates and normalizes a single `SpecialistTaskResponse` fail-closed.
+ * Returns null if the response violates safety locks (`advisory_only=false` or
+ * `action_authorization_granted=true`), contains forbidden keys, or lacks mandatory IDs/status.
+ */
+export function normalizeSpecialistTaskResult(
+  raw: unknown
+): SpecialistTaskResultRecord | null {
+  if (!isPlainObject(raw) || hasForbiddenAgentPayloadKeys(raw)) {
+    return null;
+  }
+  if (raw.advisory_only === false || raw.action_authorization_granted === true) {
+    return null;
+  }
+  const rawAgentId = typeof raw.agent_id === "string" ? raw.agent_id.trim() : "";
+  if (!VALID_SPECIALIST_AGENT_ID_SET.has(rawAgentId)) {
+    return null;
+  }
+  const agentId = rawAgentId as SpecialistAgentId;
+  const requestId = asStrictSafeId(raw.request_id, 64);
+  const investigationId = asStrictSafeId(raw.investigation_id, 64);
+  const rawStatus = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+  if (
+    !requestId ||
+    !investigationId ||
+    !VALID_SPECIALIST_OUTCOME_STATUSES.has(rawStatus as SpecialistOutcomeStatus)
+  ) {
+    return null;
+  }
+  const status = rawStatus as SpecialistOutcomeStatus;
+  const rawSufficiency =
+    typeof raw.evidence_sufficiency === "string"
+      ? raw.evidence_sufficiency.trim().toLowerCase()
+      : "";
+  const evidenceSufficiency: EvidenceSufficiencyStatus = VALID_EVIDENCE_SUFFICIENCY_STATUSES.has(
+    rawSufficiency as EvidenceSufficiencyStatus
+  )
+    ? (rawSufficiency as EvidenceSufficiencyStatus)
+    : status === "unavailable"
+      ? "unavailable"
+      : "empty";
+
+  const isFailedOrRejected =
+    status === "rejected" ||
+    status === "unsupported_task" ||
+    status === "timeout" ||
+    status === "error" ||
+    status === "unavailable";
+
+  // Fail closed: rejected/failed/unavailable specialist outputs never render unverified findings
+  const observedEvents = isFailedOrRejected
+    ? []
+    : Array.isArray(raw.observed_events)
+      ? raw.observed_events
+          .slice(0, 200)
+          .map(normalizeObservedEvent)
+          .filter((item): item is SpecialistObservedEventRecord => item !== null)
+      : [];
+
+  const suspectedBehaviors = isFailedOrRejected
+    ? []
+    : Array.isArray(raw.suspected_behaviors)
+      ? raw.suspected_behaviors
+          .slice(0, 64)
+          .map(normalizeSuspectedBehavior)
+          .filter((item): item is SpecialistSuspectedBehaviorItem => item !== null)
+      : [];
+
+  const iocFindings = isFailedOrRejected
+    ? []
+    : Array.isArray(raw.ioc_findings)
+      ? raw.ioc_findings
+          .slice(0, 128)
+          .map(normalizeIocFinding)
+          .filter((item): item is SpecialistIocFindingRecord => item !== null)
+      : [];
+
+  const mitreContext = isFailedOrRejected
+    ? []
+    : Array.isArray(raw.mitre_context)
+      ? raw.mitre_context
+          .slice(0, 64)
+          .map(normalizeMitreContextItem)
+          .filter((item): item is SpecialistMitreContextRecord => item !== null)
+      : [];
+
+  return {
+    schema_version: asSafeDisplayString(raw.schema_version, 32) ?? "1.0.0",
+    request_id: requestId,
+    investigation_id: investigationId,
+    agent_id: agentId,
+    task_type:
+      asSafeDisplayString(raw.task_type, 64) ?? SPECIALIST_AGENT_TASK_MAP[agentId],
+    tenant_id: asStrictSafeId(raw.tenant_id, 64),
+    status,
+    evidence_sufficiency: evidenceSufficiency,
+    advisory_only: true,
+    action_authorization_granted: false,
+    summary: isFailedOrRejected ? null : asSafeDisplayString(raw.summary, 1000),
+    deterministic_severity: isFailedOrRejected
+      ? null
+      : asOptionalStrictInt(raw.deterministic_severity, 1, 5),
+    observed_events: observedEvents,
+    suspected_behaviors: suspectedBehaviors,
+    ioc_findings: iocFindings,
+    mitre_context: mitreContext,
+    evidence_refs_used: isFailedOrRejected
+      ? []
+      : asSafeStringList(raw.evidence_refs_used, 256, 256, isSafeEvidenceRef),
+    untrusted_input_flags: normalizeUntrustedInputReport(raw.untrusted_input_flags),
+    error: sanitizeAgentErrorInfo(raw.error),
+    duration_ms: asOptionalFiniteNumber(raw.duration_ms, 0, 3_600_000),
+  };
+}
+
+function hasSpecialistFindings(result: SpecialistTaskResultRecord): boolean {
+  return (
+    result.observed_events.length > 0 ||
+    result.suspected_behaviors.length > 0 ||
+    result.ioc_findings.length > 0 ||
+    result.mitre_context.length > 0
+  );
+}
+
+/** Deterministically summarizes partial specialist failures across an investigation. */
+export function computePartialFailureSummary(
+  specialistResults: readonly SpecialistTaskResultRecord[],
+  lifecycleStatus?: AgentExecutionLifecycleStatus
+): PartialFailureSummary {
+  let completedCount = 0;
+  let emptyCount = 0;
+  let unavailableCount = 0;
+  let failedCount = 0;
+  let timedOutCount = 0;
+  let rejectedCount = 0;
+  const failedAgentIds: string[] = [];
+  const unavailableAgentIds: string[] = [];
+
+  for (const res of specialistResults) {
+    switch (res.status) {
+      case "completed":
+        completedCount += 1;
+        if (!hasSpecialistFindings(res) && res.evidence_sufficiency === "empty") {
+          emptyCount += 1;
+        }
+        break;
+      case "insufficient_evidence":
+        completedCount += 1;
+        emptyCount += 1;
+        break;
+      case "unavailable":
+        unavailableCount += 1;
+        if (!unavailableAgentIds.includes(res.agent_id)) {
+          unavailableAgentIds.push(res.agent_id);
+        }
+        break;
+      case "timeout":
+        timedOutCount += 1;
+        if (!failedAgentIds.includes(res.agent_id)) {
+          failedAgentIds.push(res.agent_id);
+        }
+        break;
+      case "rejected":
+      case "unsupported_task":
+        rejectedCount += 1;
+        if (!failedAgentIds.includes(res.agent_id)) {
+          failedAgentIds.push(res.agent_id);
+        }
+        break;
+      case "error":
+      default:
+        failedCount += 1;
+        if (!failedAgentIds.includes(res.agent_id)) {
+          failedAgentIds.push(res.agent_id);
+        }
+        break;
+    }
+  }
+
+  const nonCompletedProblemCount = unavailableCount + failedCount + timedOutCount + rejectedCount;
+  const isPartialFailure =
+    (completedCount > 0 && nonCompletedProblemCount > 0) ||
+    lifecycleStatus === "partial_failure";
+
+  return {
+    is_partial_failure: isPartialFailure,
+    total_specialists: specialistResults.length,
+    completed_count: completedCount,
+    empty_count: emptyCount,
+    unavailable_count: unavailableCount,
+    failed_count: failedCount,
+    timed_out_count: timedOutCount,
+    rejected_count: rejectedCount,
+    failed_agent_ids: failedAgentIds,
+    unavailable_agent_ids: unavailableAgentIds,
+  };
+}
+
+/**
+ * Classifies an investigation strictly into one of the distinct operational states:
+ *   - `no_result`: completed/idle record with no specialist outputs and no summary
+ *   - `in_progress`: `pending` or `running` execution
+ *   - `empty_result`: completed specialist execution yielding zero matching evidence/findings
+ *   - `unavailable_agent`: investigation or all specialists unavailable (`503`/dependency offline)
+ *   - `failed_execution`: investigation or all specialists failed, timed out, or rejected
+ *   - `partial_failure`: mixed success and failure/unavailability across specialists
+ *   - `completed`: all executed specialists completed with at least one validated finding
+ */
+export function classifyInvestigationOutcome(
+  status: AgentExecutionLifecycleStatus,
+  specialistResults: readonly SpecialistTaskResultRecord[],
+  partialFailure: PartialFailureSummary,
+  summary: string | null
+): MultiAgentResultClassification {
+  if (status === "pending" || status === "running") {
+    return "in_progress";
+  }
+  if (partialFailure.is_partial_failure || status === "partial_failure") {
+    return "partial_failure";
+  }
+  if (
+    status === "unavailable" ||
+    (specialistResults.length > 0 &&
+      partialFailure.unavailable_count === specialistResults.length)
+  ) {
+    return "unavailable_agent";
+  }
+  if (
+    status === "failed" ||
+    status === "timeout" ||
+    status === "cancelled" ||
+    (specialistResults.length > 0 && partialFailure.completed_count === 0)
+  ) {
+    return "failed_execution";
+  }
+  if (specialistResults.length === 0) {
+    return summary ? "empty_result" : "no_result";
+  }
+  const anyFinding = specialistResults.some(hasSpecialistFindings);
+  if (!anyFinding) {
+    return "empty_result";
+  }
+  return "completed";
+}
+
+/**
+ * Validates and normalizes a multi-agent investigation record fail-closed.
+ * Returns null on malformed objects, forbidden keys, missing IDs, or unauthorized action flags.
+ */
+export function normalizeMultiAgentInvestigationRecord(
+  raw: unknown
+): MultiAgentInvestigationRecord | null {
+  if (!isPlainObject(raw) || hasForbiddenAgentPayloadKeys(raw)) {
+    return null;
+  }
+  if (raw.advisory_only === false || raw.action_authorization_granted === true) {
+    return null;
+  }
+  const investigationId = asStrictSafeId(raw.investigation_id ?? raw.id, 64);
+  if (!investigationId) return null;
+
+  const rawStatus = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
+  if (!VALID_INVESTIGATION_LIFECYCLE_STATUSES.has(rawStatus as AgentExecutionLifecycleStatus)) {
+    return null;
+  }
+  const lifecycleStatus = rawStatus as AgentExecutionLifecycleStatus;
+
+  const title = asSafeDisplayString(raw.title, MAX_INVESTIGATION_TITLE_CHARS);
+  if (!title) return null;
+
+  const rawResults = Array.isArray(raw.specialist_results)
+    ? raw.specialist_results
+    : Array.isArray(raw.results)
+      ? raw.results
+      : [];
+
+  const specialistResults: SpecialistTaskResultRecord[] = [];
+  for (const item of rawResults.slice(0, 16)) {
+    // If any nested specialist claims action_authorization_granted=true, reject the entire record fail-closed
+    if (
+      isPlainObject(item) &&
+      (item.action_authorization_granted === true || item.advisory_only === false)
+    ) {
+      return null;
+    }
+    const normalized = normalizeSpecialistTaskResult(item);
+    if (normalized) {
+      specialistResults.push(normalized);
+    }
+  }
+
+  const partialFailure = computePartialFailureSummary(specialistResults, lifecycleStatus);
+  const resolvedStatus: AgentExecutionLifecycleStatus =
+    partialFailure.is_partial_failure && lifecycleStatus === "completed"
+      ? "partial_failure"
+      : lifecycleStatus;
+
+  const summary =
+    resolvedStatus === "failed" || resolvedStatus === "unavailable" || resolvedStatus === "timeout"
+      ? null
+      : asSafeDisplayString(raw.summary, MAX_INVESTIGATION_SUMMARY_CHARS);
+
+  const classification = classifyInvestigationOutcome(
+    resolvedStatus,
+    specialistResults,
+    partialFailure,
+    summary
+  );
+
+  return {
+    investigation_id: investigationId,
+    request_id: asStrictSafeId(raw.request_id, 64),
+    tenant_id: asStrictSafeId(raw.tenant_id, 64),
+    title,
+    status: resolvedStatus,
+    classification,
+    advisory_only: true,
+    action_authorization_granted: false,
+    alert_id: asStrictSafeId(raw.alert_id, 64),
+    incident_id: asStrictSafeId(raw.incident_id, 64),
+    requested_agents: asSafeStringList(
+      raw.requested_agents ?? raw.target_agents,
+      16,
+      64,
+      (id) => STRICT_ASCII_ID_RE.test(id)
+    ),
+    specialist_results: specialistResults,
+    partial_failure: partialFailure,
+    summary,
+    error: sanitizeAgentErrorInfo(raw.error),
+    created_at: asSafeDisplayString(raw.created_at, 64),
+    updated_at: asSafeDisplayString(raw.updated_at, 64),
+    completed_at: asSafeDisplayString(raw.completed_at, 64),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Distinct HTTP Error Classification for Agent & Investigation Views
+// ---------------------------------------------------------------------------
+
+export interface ClassifiedAgentUiError {
+  kind:
+    | "session_expired"
+    | "authentication_required"
+    | "authorization_denied"
+    | "validation_rejected"
+    | "unavailable"
+    | "timeout"
+    | "network"
+    | "malformed"
+    | "error";
+  title: string;
+  message: string;
+  httpStatus: number | null;
+  retryable: boolean;
+  requiresSignIn: boolean;
+  correlationId?: string;
+}
+
+export function classifyAgentHttpError(
+  err: unknown,
+  fallbackMessage = "Unable to communicate with the multi-agent service.",
+  sessionExpiredHint = false
+): ClassifiedAgentUiError {
+  if (err instanceof ApiError) {
+    if (err.status === 401) {
+      const detail =
+        isPlainObject(err.data) && typeof err.data.detail === "string"
+          ? err.data.detail.toLowerCase()
+          : "";
+      const isExpired = sessionExpiredHint || /expir|invalidated|revoked/.test(detail);
+      return {
+        kind: isExpired ? "session_expired" : "authentication_required",
+        title: isExpired ? "Authentication Expired (HTTP 401)" : "Authentication Required (HTTP 401)",
+        message: isExpired
+          ? "Your session has expired or was invalidated. Sign in again to inspect or run agent investigations."
+          : "Authentication required (HTTP 401). Sign in to access multi-agent investigations.",
+        httpStatus: 401,
+        retryable: false,
+        requiresSignIn: true,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 403) {
+      return {
+        kind: "authorization_denied",
+        title: "Access Denied (HTTP 403)",
+        message:
+          "Your current operator role does not have permission to execute or inspect this multi-agent action.",
+        httpStatus: 403,
+        retryable: false,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 422) {
+      const safeDetail =
+        isPlainObject(err.data) && typeof err.data.detail === "string"
+          ? sanitizeProviderDiagnosticMessage(err.data.detail, 256)
+          : isPlainObject(err.data) && typeof err.data.message === "string"
+            ? sanitizeProviderDiagnosticMessage(err.data.message, 256)
+            : null;
+      return {
+        kind: "validation_rejected",
+        title: "Validation / Security Gate Rejected (HTTP 422)",
+        message:
+          safeDetail ??
+          "The submitted investigation task failed backend validation or security checks.",
+        httpStatus: 422,
+        retryable: false,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 503) {
+      const safeDetail =
+        isPlainObject(err.data) && typeof err.data.detail === "string"
+          ? sanitizeProviderDiagnosticMessage(err.data.detail, 256)
+          : null;
+      return {
+        kind: "unavailable",
+        title: "Agent Service Unavailable (HTTP 503)",
+        message:
+          safeDetail ??
+          "Multi-agent orchestration or a required backend dependency is currently unavailable.",
+        httpStatus: 503,
+        retryable: true,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+    if (err.status === 504) {
+      const safeDetail =
+        isPlainObject(err.data) && typeof err.data.detail === "string"
+          ? sanitizeProviderDiagnosticMessage(err.data.detail, 256)
+          : null;
+      return {
+        kind: "timeout",
+        title: "Agent Execution Timed Out (HTTP 504)",
+        message:
+          safeDetail ??
+          "Agent execution exceeded the backend timeout budget. Verify agent availability before retrying manually.",
+        httpStatus: 504,
+        retryable: true,
+        requiresSignIn: false,
+        correlationId: err.correlationId,
+      };
+    }
+  }
+  if (isAbortError(err)) {
+    return {
+      kind: "timeout",
+      title: "Request Timed Out",
+      message: "Request timed out waiting for the multi-agent backend response.",
+      httpStatus: null,
+      retryable: true,
+      requiresSignIn: false,
+    };
+  }
+  const classified = classifyApiFailure(err, fallbackMessage);
+  return {
+    kind: classified.category === "network" ? "network" : "error",
+    title: classified.label,
+    message: sanitizeProviderDiagnosticMessage(classified.userMessage, 256) ?? fallbackMessage,
+    httpStatus: classified.httpStatus ?? null,
+    retryable: classified.category === "network" || classified.category === "server",
+    requiresSignIn: false,
+    correlationId: classified.correlationId,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Provisional Typed API Client Functions
+// ---------------------------------------------------------------------------
+
+export interface AgentApiRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+/**
+ * Fetches backend-registered agents and operational states (`GET /api/v1/agents`).
+ * Returns `{ supported: false }` honestly on HTTP 404/501 when unmounted.
+ * Rethrows HTTP 401/403 cleanly for AuthContext & RBAC UI handling.
+ * @provisional Pending DJ's Phase 5 backend orchestrator router mount.
+ */
+export async function fetchRegisteredAgentsProvisional(
+  endpoint = AGENTS_REGISTRY_ENDPOINT_PROVISIONAL,
+  options: AgentApiRequestOptions = {}
+): Promise<AgentsRegistryFetchResult> {
+  try {
+    const raw = await ApiClient.get<unknown>(
+      endpoint,
+      { cache: "no-store", signal: options.signal },
+      options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    );
+    const normalized = normalizeRegisteredAgentsResult(raw, 200);
+    if (!normalized) {
+      throw new Error("Malformed or unsafe agent registry response received from backend.");
+    }
+    return normalized;
+  } catch (err) {
+    if (err instanceof ApiError) {
+      if (err.status === 404 || err.status === 501) {
+        return {
+          supported: false,
+          httpStatus: err.status,
+          agents: [],
+          enabled: null,
+          diagnostic_code: "endpoint_unmounted",
+          message:
+            "Multi-agent registry endpoint is not mounted on the backend yet (HTTP " +
+            err.status +
+            ").",
+          checked_at: null,
+          error: null,
+        };
+      }
+      if (err.status === 503 || err.status === 504) {
+        const body = isPlainObject(err.data) ? err.data : null;
+        const safeMsg =
+          sanitizeProviderDiagnosticMessage(
+            body?.detail ?? body?.message ?? err.userMessage,
+            256
+          ) ?? err.userMessage;
+        return {
+          supported: true,
+          httpStatus: err.status,
+          agents: [],
+          enabled: null,
+          diagnostic_code: err.status === 504 ? "timeout" : "dependency_unavailable",
+          message: safeMsg,
+          checked_at: null,
+          error: {
+            category: err.status === 504 ? "timeout" : "dependency_unavailable",
+            code: err.status === 504 ? "agent_registry_timeout" : "agent_registry_unavailable",
+            message: safeMsg,
+            retryable: true,
+          },
+        };
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Fetches multi-agent investigations list (`GET /api/v1/investigations`).
+ * Returns `{ supported: false }` honestly on HTTP 404/501 when unmounted.
+ * @provisional Pending DJ's Phase 5 backend orchestrator router mount.
+ */
+export async function fetchInvestigationsListProvisional(
+  params: { limit?: number; offset?: number } = {},
+  endpoint = INVESTIGATIONS_ENDPOINT_PROVISIONAL,
+  options: AgentApiRequestOptions = {}
+): Promise<MultiAgentInvestigationsListResult> {
+  const sp = new URLSearchParams();
+  if (
+    typeof params.limit === "number" &&
+    Number.isInteger(params.limit) &&
+    params.limit >= 1 &&
+    params.limit <= 100
+  ) {
+    sp.set("limit", String(params.limit));
+  }
+  if (
+    typeof params.offset === "number" &&
+    Number.isInteger(params.offset) &&
+    params.offset >= 0 &&
+    params.offset <= 10_000
+  ) {
+    sp.set("offset", String(params.offset));
+  }
+  const qs = sp.toString();
+  const target = qs ? `${endpoint}?${qs}` : endpoint;
+
+  try {
+    const raw = await ApiClient.get<unknown>(
+      target,
+      { cache: "no-store", signal: options.signal },
+      options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    );
+    if (!isPlainObject(raw) || hasForbiddenAgentPayloadKeys(raw)) {
+      throw new Error("Malformed or unsafe investigations list response received from backend.");
+    }
+    const rawItems = Array.isArray(raw.items)
+      ? raw.items
+      : Array.isArray(raw.investigations)
+        ? raw.investigations
+        : null;
+    if (!rawItems) {
+      throw new Error("Malformed investigations list payload received from backend.");
+    }
+    const items: MultiAgentInvestigationRecord[] = [];
+    for (const candidate of rawItems.slice(0, 100)) {
+      if (
+        isPlainObject(candidate) &&
+        (candidate.action_authorization_granted === true || candidate.advisory_only === false)
+      ) {
+        throw new Error("Rejected investigation list item claiming unauthorized action approval.");
+      }
+      const normalized = normalizeMultiAgentInvestigationRecord(candidate);
+      if (normalized) items.push(normalized);
+    }
+    return {
+      supported: true,
+      httpStatus: 200,
+      items,
+      count: items.length,
+      total: asOptionalStrictInt(raw.total, 0, 1_000_000),
+      error: null,
+    };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      if (err.status === 404 || err.status === 501) {
+        return {
+          supported: false,
+          httpStatus: err.status,
+          items: [],
+          count: 0,
+          total: null,
+          error: null,
+        };
+      }
+      if (err.status === 503 || err.status === 504) {
+        const body = isPlainObject(err.data) ? err.data : null;
+        const safeMsg =
+          sanitizeProviderDiagnosticMessage(
+            body?.detail ?? body?.message ?? err.userMessage,
+            256
+          ) ?? err.userMessage;
+        return {
+          supported: true,
+          httpStatus: err.status,
+          items: [],
+          count: 0,
+          total: null,
+          error: {
+            category: err.status === 504 ? "timeout" : "dependency_unavailable",
+            code: err.status === 504 ? "investigations_timeout" : "investigations_unavailable",
+            message: safeMsg,
+            retryable: true,
+          },
+        };
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Fetches a single multi-agent investigation execution record (`GET /api/v1/investigations/{id}`).
+ * @provisional Pending DJ's Phase 5 backend orchestrator router mount.
+ */
+export async function fetchInvestigationDetailProvisional(
+  investigationId: string,
+  baseEndpoint = INVESTIGATIONS_ENDPOINT_PROVISIONAL,
+  options: AgentApiRequestOptions = {}
+): Promise<MultiAgentInvestigationDetailResult> {
+  const endpoint = buildInvestigationDetailEndpointProvisional(investigationId, baseEndpoint);
+  try {
+    const raw = await ApiClient.get<unknown>(
+      endpoint,
+      { cache: "no-store", signal: options.signal },
+      options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    );
+    const record = normalizeMultiAgentInvestigationRecord(raw);
+    if (!record) {
+      throw new Error("Malformed or unsafe investigation detail response received from backend.");
+    }
+    return {
+      supported: true,
+      httpStatus: 200,
+      investigation: record,
+      error: null,
+    };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      if (err.status === 404 || err.status === 501) {
+        const body = isPlainObject(err.data) ? err.data : null;
+        const detailStr = typeof body?.detail === "string" ? body.detail.toLowerCase() : "";
+        // Distinguish unmounted route from a mounted route returning resource-not-found
+        if (err.status === 404 && detailStr.includes("investigation") && detailStr.includes("not found")) {
+          return {
+            supported: true,
+            httpStatus: 404,
+            investigation: null,
+            error: {
+              category: "invalid_input",
+              code: "investigation_not_found",
+              message: "Requested investigation record was not found for your tenant scope.",
+              retryable: false,
+            },
+          };
+        }
+        return {
+          supported: false,
+          httpStatus: err.status,
+          investigation: null,
+          error: null,
+        };
+      }
+      if (err.status === 503 || err.status === 504) {
+        const body = isPlainObject(err.data) ? err.data : null;
+        const safeMsg =
+          sanitizeProviderDiagnosticMessage(
+            body?.detail ?? body?.message ?? err.userMessage,
+            256
+          ) ?? err.userMessage;
+        return {
+          supported: true,
+          httpStatus: err.status,
+          investigation: null,
+          error: {
+            category: err.status === 504 ? "timeout" : "dependency_unavailable",
+            code: err.status === 504 ? "investigation_timeout" : "investigation_unavailable",
+            message: safeMsg,
+            retryable: true,
+          },
+        };
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Submits a bounded multi-agent investigation task (`POST /api/v1/investigations`).
+ * Validates inputs fail-closed before dispatch, never sends client-controlled tenant headers,
+ * returns `{ supported: false }` on HTTP 404/501, and handles 422/503/504 distinctly.
+ * HTTP 401 and 403 rethrow cleanly for AuthContext & RBAC handling.
+ * @provisional Pending DJ's Phase 5 backend orchestrator router mount.
+ */
+export async function submitInvestigationTaskProvisional(
+  submission: MultiAgentInvestigationTaskSubmission,
+  endpoint = INVESTIGATIONS_ENDPOINT_PROVISIONAL,
+  options: AgentApiRequestOptions = {}
+): Promise<MultiAgentInvestigationSubmitResult> {
+  const validation = validateInvestigationTaskSubmission(submission);
+  if (!validation.ok) {
+    return {
+      supported: true,
+      httpStatus: 422,
+      ok: false,
+      investigation: null,
+      validation_errors: validation.errors,
+      error: {
+        category: validation.blockedHighImpactAction
+          ? "unauthorized_action_requested"
+          : "invalid_input",
+        code: validation.blockedHighImpactAction
+          ? "unauthorized_action_requested"
+          : "client_validation_failed",
+        message: validation.errors[0] ?? "Invalid multi-agent investigation submission.",
+        retryable: false,
+      },
+    };
+  }
+
+  try {
+    const raw = await ApiClient.post<unknown>(
+      endpoint,
+      validation.payload,
+      { cache: "no-store", signal: options.signal },
+      options.timeoutMs ?? DEFAULT_AGENT_EXECUTION_TIMEOUT_MS
+    );
+    const record = normalizeMultiAgentInvestigationRecord(raw);
+    if (!record) {
+      return {
+        supported: true,
+        httpStatus: 200,
+        ok: false,
+        investigation: null,
+        validation_errors: [
+          "Rejected malformed or unauthorized investigation response received from backend.",
+        ],
+        error: {
+          category: "invalid_output",
+          code: "malformed_investigation_response",
+          message:
+            "Backend returned a malformed or safety-rejected investigation payload. No partial or unverified output was displayed.",
+          retryable: false,
+        },
+      };
+    }
+    return {
+      supported: true,
+      httpStatus: 200,
+      ok: true,
+      investigation: record,
+      validation_errors: [],
+      error: record.error,
+    };
+  } catch (err) {
+    if (err instanceof ApiError) {
+      if (err.status === 404 || err.status === 501) {
+        return {
+          supported: false,
+          httpStatus: err.status,
+          ok: false,
+          investigation: null,
+          validation_errors: [],
+          error: null,
+        };
+      }
+      if (err.status === 422) {
+        const body = isPlainObject(err.data) ? err.data : null;
+        const detailObj = body && isPlainObject(body.detail) ? body.detail : body;
+        const parsedError = sanitizeAgentErrorInfo(
+          detailObj?.error ?? detailObj,
+          "invalid_input",
+          "validation_failed",
+          "Investigation request failed backend validation."
+        );
+        const validationErrors: string[] = [];
+        for (const item of err.validationErrors) {
+          const formatted = item.field ? `${item.field}: ${item.message}` : item.message;
+          if (!validationErrors.includes(formatted)) {
+            validationErrors.push(formatted);
+          }
+        }
+        if (validationErrors.length === 0 && parsedError?.message) {
+          validationErrors.push(parsedError.message);
+        }
+        return {
+          supported: true,
+          httpStatus: 422,
+          ok: false,
+          investigation: null,
+          validation_errors: validationErrors,
+          error: parsedError ?? {
+            category: "invalid_input",
+            code: "validation_failed",
+            message: "Investigation request failed backend validation.",
+            retryable: false,
+          },
+        };
+      }
+      if (err.status === 503 || err.status === 504) {
+        const body = isPlainObject(err.data) ? err.data : null;
+        const detailObj = body && isPlainObject(body.detail) ? body.detail : body;
+        const fallbackCategory: SpecialistErrorCategory =
+          err.status === 504 ? "timeout" : "dependency_unavailable";
+        const fallbackMsg =
+          err.status === 504
+            ? "Agent execution exceeded backend timeout deadline (HTTP 504)."
+            : "Multi-agent service or required dependency is currently unavailable (HTTP 503).";
+        const parsedError = sanitizeAgentErrorInfo(
+          detailObj?.error ?? {
+            category: fallbackCategory,
+            code: err.status === 504 ? "agent_timeout" : "agent_unavailable",
+            message:
+              typeof detailObj?.detail === "string"
+                ? detailObj.detail
+                : typeof detailObj?.message === "string"
+                  ? detailObj.message
+                  : fallbackMsg,
+            retryable: true,
+          },
+          fallbackCategory,
+          err.status === 504 ? "agent_timeout" : "agent_unavailable",
+          fallbackMsg
+        );
+        return {
+          supported: true,
+          httpStatus: err.status,
+          ok: false,
+          investigation: null,
+          validation_errors: [],
+          error: parsedError
+            ? { ...parsedError, retryable: true }
+            : {
+                category: fallbackCategory,
+                code: err.status === 504 ? "agent_timeout" : "agent_unavailable",
+                message: fallbackMsg,
+                retryable: true,
+              },
+        };
+      }
+    }
+    throw err;
+  }
+}
