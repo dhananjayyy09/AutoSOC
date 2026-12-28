@@ -46,4 +46,15 @@
 - **Test Commands & Exact Results:**
   - `Push-Location backend; .\.venv\Scripts\python.exe -m compileall -q app/agents/specialists tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py` -> `COMPILE_EXIT=0` (`STATIC`)
   - `Push-Location backend; .\.venv\Scripts\python.exe -m pytest tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py -v -rs --tb=short` -> **`9 passed in 9.20s`** (`D114_EXIT=0`, `STATIC` + `FIXTURE`)
-- **Commit SHA:** *(Populated immediately after Day 114 commit in Day 115 update.)*
+- **Commit SHA:** `312451c34d299e73bc2292c0c2ebbb6603a187ca` (`feat(agents): implement triage threat intel and ioc specialist logic`).
+
+---
+
+## 4. Day 115 — Log Analysis, Threat Hunting & MITRE ATT&CK Context Specialists
+
+- **Scope Completed:** Implemented `BoundedInvestigationQuery`, `LogAnalysisSpecialist`, `ThreatHuntingSpecialist`, and `MitreContextSpecialist` (`backend/app/agents/specialists/log_hunt_mitre.py`) plus `build_default_security_specialists()` in `backend/app/agents/specialists/__init__.py`, strictly distinguishing factual `ObservedEventRecord` entries from analytical `SuspectedBehaviorHypothesis` entries, validating every MITRE technique against the offline catalog (`14` tactics / `64` curated techniques), and rejecting unsupported correlations or cross-tenant telemetry fail-closed. Zero Phase 6 explainability/provenance graphs, SHAP, or Neo4j added.
+- **Files Changed:** `backend/app/agents/specialists/log_hunt_mitre.py`, `backend/app/agents/specialists/__init__.py`, `backend/tests/test_day115_log_hunt_mitre_specialists.py`, `docs/security/daily-plans/week17/Day115_Pranjal_Implementation.md`, `docs/security/weekly-plans/Week17_Pranjal_Daily_Plan.md`, `docs/security/integration/day113-116_pranjal_implementation_report.md`.
+- **Test Commands & Exact Results:**
+  - `Push-Location backend; .\.venv\Scripts\python.exe -m compileall -q app/agents/specialists tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py tests/test_day115_log_hunt_mitre_specialists.py` -> `COMPILE_EXIT=0` (`STATIC`)
+  - `Push-Location backend; .\.venv\Scripts\python.exe -m pytest tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py tests/test_day115_log_hunt_mitre_specialists.py -v -rs --tb=short` -> **`13 passed in 6.40s`** (`D115_EXIT=0`, `STATIC` + `FIXTURE`)
+- **Commit SHA:** *(Populated immediately after Day 115 commit in Day 116 closeout.)*
