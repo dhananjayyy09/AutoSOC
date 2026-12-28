@@ -2834,3 +2834,312 @@ export interface LlmRagContextBundle {
   trust_zone: "untrusted_ti_data";
   error_message: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Multi-Agent System Contracts (Week 17, Days 113–116)
+// Specialist semantics aligned 1:1 with Pranjal's PROPOSED_SHARED_CONTRACT_V1
+// (`backend/app/agents/specialists/contracts.py`, `docs/security/contracts/Phase5_Specialist_Agent_Coordination_Contract.md`).
+// HTTP transport envelopes marked @provisional pending DJ's Phase 5 orchestrator API freeze.
+// ---------------------------------------------------------------------------
+
+/** Canonical Phase 5 security specialist agent identifiers (`SpecialistAgentIdEnum`). */
+export type SpecialistAgentId =
+  | "agent.security.triage"
+  | "agent.security.threat_intel"
+  | "agent.security.ioc"
+  | "agent.security.log_analysis"
+  | "agent.security.threat_hunting"
+  | "agent.security.mitre_context";
+
+/** Canonical 1:1 supported task types per specialist agent (`SpecialistTaskTypeEnum`). */
+export type SpecialistTaskType =
+  | "alert_triage"
+  | "threat_intel_investigation"
+  | "ioc_investigation"
+  | "log_analysis"
+  | "threat_hunting"
+  | "mitre_context_retrieval";
+
+/** Operational availability state reported by backend for a registered agent. */
+export type RegisteredAgentOperationalStatus =
+  | "available"
+  | "busy"
+  | "degraded"
+  | "unavailable"
+  | "disabled"
+  | "unknown";
+
+/** Parent multi-agent investigation execution lifecycle status. */
+export type AgentExecutionLifecycleStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "partial_failure"
+  | "failed"
+  | "unavailable"
+  | "timeout"
+  | "cancelled";
+
+/** Specialist task outcome statuses (`SpecialistOutcomeStatusEnum`). */
+export type SpecialistOutcomeStatus =
+  | "completed"
+  | "insufficient_evidence"
+  | "unavailable"
+  | "rejected"
+  | "unsupported_task"
+  | "timeout"
+  | "error";
+
+/** Evidence sufficiency indicators without fabricated certainty (`EvidenceSufficiencyStatusEnum`). */
+export type EvidenceSufficiencyStatus =
+  | "sufficient"
+  | "partial"
+  | "inconclusive"
+  | "empty"
+  | "unavailable";
+
+/** Shared sanitized specialist error categories (`SpecialistErrorCategoryEnum`). */
+export type SpecialistErrorCategory =
+  | "unsupported_task"
+  | "invalid_input"
+  | "tenant_isolation_violation"
+  | "unauthorized_action_requested"
+  | "forged_ioc_reputation"
+  | "invalid_mitre_identifier"
+  | "unauthorized_evidence_reference"
+  | "invalid_output"
+  | "dependency_unavailable"
+  | "timeout"
+  | "internal_error";
+
+/** Authoritative IOC intelligence status (`IOCIntelligenceStatusEnum`). */
+export type SpecialistIocIntelligenceStatus =
+  | "confirmed"
+  | "inconclusive"
+  | "unavailable";
+
+/** High-level frontend classification distinguishing no result, empty, unavailable, failed, and partial completion. */
+export type MultiAgentResultClassification =
+  | "no_result"
+  | "in_progress"
+  | "empty_result"
+  | "unavailable_agent"
+  | "failed_execution"
+  | "partial_failure"
+  | "completed";
+
+/** Sanitized error payload surfaced by specialists or orchestration (`SpecialistErrorInfo`). */
+export interface SpecialistErrorInfo {
+  category: SpecialistErrorCategory | string;
+  code: string;
+  message: string;
+  retryable: boolean;
+}
+
+/** Heuristic untrusted-input telemetry (`SpecialistUntrustedInputReport`). */
+export interface SpecialistUntrustedInputReport {
+  scanned_fields_count: number;
+  injection_detected: boolean;
+  attack_categories: string[];
+  secret_redacted: boolean;
+  control_or_bidi_stripped: boolean;
+  delimiters_neutralized: boolean;
+  heuristic_only: true;
+  can_guarantee_safety: false;
+  treat_as_untrusted_data: true;
+}
+
+/** Factual telemetry record directly observed in task input (`ObservedEventRecord`). */
+export interface SpecialistObservedEventRecord {
+  finding_kind: "observed_event";
+  evidence_ref: string;
+  event_id: string;
+  tenant_id: string | null;
+  timestamp: string | null;
+  source_type: string | null;
+  event_category: string | null;
+  event_type: string | null;
+  host: string | null;
+  source_ip: string | null;
+  destination_ip: string | null;
+  process: string | null;
+  severity: number | null;
+  sanitized_summary: string;
+}
+
+/** Analytical suspected behavior item requiring human verification (`SuspectedBehaviorHypothesis`). */
+export interface SpecialistSuspectedBehaviorItem {
+  finding_kind: "suspected_behavior";
+  hypothesis_id: string;
+  title: string;
+  description: string;
+  supporting_evidence_refs: string[];
+  mitre_technique_ids: string[];
+  requires_human_verification: true;
+}
+
+/** Canonical IOC finding returned by TI/IOC specialists (`SpecialistIOCFinding`). */
+export interface SpecialistIocFindingRecord {
+  ioc_type: string;
+  canonical_value: string;
+  canonical_ioc_id: string;
+  classification: string | null;
+  verdict: string;
+  intelligence_status: SpecialistIocIntelligenceStatus;
+  source_ids: string[];
+  original_timestamps: string[];
+  has_source_conflict: boolean;
+  conflict_summary: string | null;
+  evidence_refs: string[];
+}
+
+/** Authoritative ATT&CK context record returned by MITRE specialist (`SpecialistMitreContextItem`). */
+export interface SpecialistMitreContextRecord {
+  technique_id: string;
+  technique_name: string;
+  tactic_ids: string[];
+  is_subtechnique: boolean;
+  parent_technique_id: string | null;
+  source_version: string;
+  supporting_evidence_refs: string[];
+}
+
+/** Validated specialist task execution result (`SpecialistTaskResponse`). */
+export interface SpecialistTaskResultRecord {
+  schema_version: string;
+  request_id: string;
+  investigation_id: string;
+  agent_id: SpecialistAgentId;
+  task_type: SpecialistTaskType | string;
+  tenant_id: string | null;
+  status: SpecialistOutcomeStatus;
+  evidence_sufficiency: EvidenceSufficiencyStatus;
+  advisory_only: true;
+  action_authorization_granted: false;
+  summary: string | null;
+  deterministic_severity: number | null;
+  observed_events: SpecialistObservedEventRecord[];
+  suspected_behaviors: SpecialistSuspectedBehaviorItem[];
+  ioc_findings: SpecialistIocFindingRecord[];
+  mitre_context: SpecialistMitreContextRecord[];
+  evidence_refs_used: string[];
+  untrusted_input_flags: SpecialistUntrustedInputReport | null;
+  error: SpecialistErrorInfo | null;
+  duration_ms: number | null;
+}
+
+/**
+ * Backend-reported registered agent record.
+ * @provisional Pending DJ's Phase 5 `/api/v1/agents` orchestrator contract freeze.
+ */
+export interface RegisteredAgentSummary {
+  agent_id: SpecialistAgentId | string;
+  display_name: string;
+  supported_task_type: SpecialistTaskType | string;
+  status: RegisteredAgentOperationalStatus;
+  enabled: boolean | null;
+  default_timeout_seconds: number | null;
+  max_timeout_seconds: number | null;
+  advisory_only: true;
+  action_authorization_granted: false;
+  last_checked_at: string | null;
+  diagnostic_message: string | null;
+}
+
+/**
+ * Envelope returned by provisional `GET /api/v1/agents`.
+ * @provisional Pending DJ's Phase 5 backend orchestration endpoint mount.
+ */
+export interface AgentsRegistryFetchResult {
+  supported: boolean;
+  httpStatus: number;
+  agents: RegisteredAgentSummary[];
+  enabled: boolean | null;
+  diagnostic_code: string | null;
+  message: string | null;
+  checked_at: string | null;
+  error: SpecialistErrorInfo | null;
+}
+
+/** Deterministic summary of partial failures across specialist agent outputs. */
+export interface PartialFailureSummary {
+  is_partial_failure: boolean;
+  total_specialists: number;
+  completed_count: number;
+  empty_count: number;
+  unavailable_count: number;
+  failed_count: number;
+  timed_out_count: number;
+  rejected_count: number;
+  failed_agent_ids: string[];
+  unavailable_agent_ids: string[];
+}
+
+/**
+ * Bounded multi-agent investigation execution record.
+ * @provisional Pending DJ's Phase 5 `/api/v1/investigations` backend orchestration contract freeze.
+ */
+export interface MultiAgentInvestigationRecord {
+  investigation_id: string;
+  request_id: string | null;
+  tenant_id: string | null;
+  title: string;
+  status: AgentExecutionLifecycleStatus;
+  classification: MultiAgentResultClassification;
+  advisory_only: true;
+  action_authorization_granted: false;
+  alert_id: string | null;
+  incident_id: string | null;
+  requested_agents: string[];
+  specialist_results: SpecialistTaskResultRecord[];
+  partial_failure: PartialFailureSummary;
+  summary: string | null;
+  error: SpecialistErrorInfo | null;
+  created_at: string | null;
+  updated_at: string | null;
+  completed_at: string | null;
+}
+
+/**
+ * Bounded multi-agent investigation submission payload (client -> backend).
+ * Never carries client-controlled tenant headers or containment/action directives.
+ * @provisional Pending DJ's Phase 5 orchestrator API freeze.
+ */
+export interface MultiAgentInvestigationTaskSubmission {
+  title: string;
+  summary: string;
+  target_agents: SpecialistAgentId[];
+  task_type?: SpecialistTaskType;
+  alert_id?: string | null;
+  incident_id?: string | null;
+  evidence_refs?: string[];
+  timeout_seconds?: number | null;
+}
+
+/** Result envelope for provisional `GET /api/v1/investigations`. */
+export interface MultiAgentInvestigationsListResult {
+  supported: boolean;
+  httpStatus: number;
+  items: MultiAgentInvestigationRecord[];
+  count: number;
+  total: number | null;
+  error: SpecialistErrorInfo | null;
+}
+
+/** Result envelope for provisional `GET /api/v1/investigations/{investigation_id}`. */
+export interface MultiAgentInvestigationDetailResult {
+  supported: boolean;
+  httpStatus: number;
+  investigation: MultiAgentInvestigationRecord | null;
+  error: SpecialistErrorInfo | null;
+}
+
+/** Result envelope for provisional `POST /api/v1/investigations`. */
+export interface MultiAgentInvestigationSubmitResult {
+  supported: boolean;
+  httpStatus: number;
+  ok: boolean;
+  investigation: MultiAgentInvestigationRecord | null;
+  validation_errors: string[];
+  error: SpecialistErrorInfo | null;
+}
