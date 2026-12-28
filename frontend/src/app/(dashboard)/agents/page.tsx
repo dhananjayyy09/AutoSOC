@@ -1,13 +1,16 @@
+import * as React from "react"
 import { PageContainer } from "@/components/layout/page-container"
-import { EmptyState } from "@/components/ui/empty-state"
+import { AgentsRegistryDashboard } from "@/features/agents"
 
 export default function AgentsPage() {
   return (
-    <PageContainer 
-      title="AI Agents" 
-      description="Manage, monitor, and configure autonomous security agents."
+    <PageContainer
+      title="AI Agents"
+      description="Inspect registered security specialist agents and backend-reported execution availability."
     >
-      <EmptyState title="No data available yet" description="No agents are currently deployed." />
+      <React.Suspense fallback={null}>
+        <AgentsRegistryDashboard />
+      </React.Suspense>
     </PageContainer>
   )
 }

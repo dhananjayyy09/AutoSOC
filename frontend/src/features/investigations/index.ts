@@ -1,10 +1,11 @@
 /**
- * Investigations Feature Module Foundation
- * AutoSOC Phase 1 – Architecture and Infrastructure
+ * Investigations Feature Module
+ * AutoSOC Phase 1 Foundation + Phase 5 Multi-Agent Investigation Workflow
  */
 import type { Investigation, InvestigationStatus } from "@/types";
 
 export type { Investigation, InvestigationStatus };
+export { MultiAgentInvestigationsDashboard } from "./multi-agent-investigations-dashboard";
 
 export const INVESTIGATIONS_CONFIG = {
   title: "Investigations",
