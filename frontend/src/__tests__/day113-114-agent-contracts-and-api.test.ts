@@ -1,7 +1,11 @@
 import {
-  AGENTS_REGISTRY_ENDPOINT_PROVISIONAL,
   ApiClient,
   ApiError,
+  clearAuthAccessToken,
+  setAuthAccessToken,
+} from "@/lib/api"
+import {
+  AGENTS_REGISTRY_ENDPOINT_PROVISIONAL,
   DEFAULT_AGENT_EXECUTION_TIMEOUT_MS,
   INVESTIGATIONS_ENDPOINT_PROVISIONAL,
   SPECIALIST_AGENT_IDS,
@@ -9,7 +13,6 @@ import {
   buildInvestigationDetailEndpointProvisional,
   classifyAgentHttpError,
   classifyInvestigationOutcome,
-  clearAuthAccessToken,
   computePartialFailureSummary,
   fetchInvestigationDetailProvisional,
   fetchInvestigationsListProvisional,
@@ -17,10 +20,9 @@ import {
   normalizeMultiAgentInvestigationRecord,
   normalizeRegisteredAgentsResult,
   normalizeSpecialistTaskResult,
-  setAuthAccessToken,
   submitInvestigationTaskProvisional,
   validateInvestigationTaskSubmission,
-} from "@/lib/api"
+} from "@/lib/agents-api"
 import { sanitizePostLogoutRedirectPath } from "@/features/auth/protected-route-guard"
 
 describe("Days 113–114 — Phase 5 Multi-Agent Typed Contracts, API Client & Fail-Closed Normalization [MOCKED / FIXTURE]", () => {

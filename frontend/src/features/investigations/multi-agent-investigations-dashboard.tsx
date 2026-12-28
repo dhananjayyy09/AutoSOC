@@ -35,11 +35,11 @@ import {
   classifyAgentHttpError,
   fetchInvestigationDetailProvisional,
   fetchInvestigationsListProvisional,
-  isAbortError,
   submitInvestigationTaskProvisional,
   validateInvestigationTaskSubmission,
   type ClassifiedAgentUiError,
-} from "@/lib/api"
+} from "@/lib/agents-api"
+import { isAbortError } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type {
   AgentExecutionLifecycleStatus,

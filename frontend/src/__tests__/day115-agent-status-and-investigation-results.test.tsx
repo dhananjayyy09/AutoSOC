@@ -6,9 +6,9 @@ import { MultiAgentInvestigationsDashboard } from "@/features/investigations"
 import { AuthProvider } from "@/features/auth"
 import {
   clearAuthAccessToken,
-  normalizeMultiAgentInvestigationRecord,
   setAuthAccessToken,
 } from "@/lib/api"
+import { normalizeMultiAgentInvestigationRecord } from "@/lib/agents-api"
 import type {
   AgentsRegistryFetchResult,
   AuthUser,
