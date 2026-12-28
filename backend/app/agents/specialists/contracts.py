@@ -250,7 +250,7 @@ class InvestigationSecurityContext(BaseModel):
 
     tenant_id: str = Field(min_length=2, max_length=64)
     actor_id: str = Field(min_length=2, max_length=64)
-    actor_role: Literal["analyst", "soc_lead", "admin"] = "analyst"
+    actor_role: Literal["analyst", "senior_analyst", "soc_lead", "admin"] = "analyst"
     allow_live_ti_lookups: Literal[False] = False
     max_timeout_seconds: float = Field(default=10.0, gt=0.1, le=45.0)
 

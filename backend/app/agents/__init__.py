@@ -33,6 +33,9 @@ from app.agents.integration import (
     LLMStatusReaderProtocol,
     Phase4ProviderHealthBridge,
     build_default_specialist_broker,
+    build_integrated_specialist_broker,
+    build_real_specialist_adapter,
+    build_security_context_from_principal,
     build_specialist_adapter_handler,
 )
 from app.agents.lifecycle import (
@@ -89,6 +92,9 @@ __all__ = [
     "UnknownAgentError",
     "UnsupportedAgentTaskError",
     "build_default_specialist_broker",
+    "build_integrated_specialist_broker",
+    "build_real_specialist_adapter",
+    "build_security_context_from_principal",
     "build_specialist_adapter_handler",
     "can_transition",
     "is_terminal_status",

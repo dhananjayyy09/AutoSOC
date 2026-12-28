@@ -166,7 +166,7 @@ const VALID_IOC_INTEL_STATUSES: ReadonlySet<SpecialistIocIntelligenceStatus> = n
 ]);
 
 const STRICT_ASCII_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$/;
-const STRICT_EVIDENCE_REF_RE = /^(?:event|detection|alert|incident|rag|ioc|mitre):[A-Za-z0-9._:@/-]{1,200}$/;
+const STRICT_EVIDENCE_REF_RE = /^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$/;
 const STRICT_MITRE_ID_RE = /^T\d{4}(?:\.\d{3})?$/;
 const MAX_JSON_DEPTH = 32;
 
@@ -453,7 +453,7 @@ export function validateInvestigationTaskSubmission(
         if (!trimmedRef) continue;
         if (!isSafeEvidenceRef(trimmedRef)) {
           errors.push(
-            `Invalid evidence reference syntax: expected canonical prefix (event:, detection:, alert:, incident:, rag:, ioc:, mitre:).`
+            `Invalid evidence reference syntax: expected canonical prefix (event:, detection:, alert:, incident:, rag:, ioc:, mitre:, ti:).`
           );
           continue;
         }

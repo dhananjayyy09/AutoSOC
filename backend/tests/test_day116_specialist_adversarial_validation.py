@@ -1308,6 +1308,16 @@ def test_day116_static_phase5_governance_and_phase6_boundary_lock() -> None:
                     net_hits.append(f"{py_file.name}: {node.module}")
     assert net_hits == []
 
-    # backend/app/agents/__init__.py remains untouched (0 bytes) for conflict-free DJ orchestration merge
+    # Post-integration governance: backend/app/agents/__init__.py carries DJ's integrated
+    # orchestration exports (no longer 0 bytes post-merge) with zero prohibited or network imports.
     assert AGENTS_INIT_FILE.exists()
-    assert AGENTS_INIT_FILE.stat().st_size == 0
+    init_tree = ast.parse(AGENTS_INIT_FILE.read_text(encoding="utf-8"), filename=str(AGENTS_INIT_FILE))
+    init_imports: List[str] = []
+    for node in ast.walk(init_tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                init_imports.append(alias.name.split(".", 1)[0].lower())
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            init_imports.append(node.module.split(".", 1)[0].lower())
+    assert not any(mod in prohibited_global or mod in prohibited_net for mod in init_imports)
+    assert "build_integrated_specialist_broker" in AGENTS_INIT_FILE.read_text(encoding="utf-8")

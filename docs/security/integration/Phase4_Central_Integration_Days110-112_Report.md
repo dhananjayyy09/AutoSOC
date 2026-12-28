@@ -14,8 +14,7 @@
 
 All three Days 110–112 developer feature branches (`origin/feature/dj/day110-112 @ 78e5ba0`, `origin/feature/pranjal/day110-112 @ aa91b2a`, and `origin/feature/shreyash/day110-112 @ 27262cf`) share the exact verified baseline `40ac4c5ce9d1a4f53f8523a451743c6cc1d2b7bf` and merged cleanly in order via explicit non-fast-forward merges (`eb1e378`, `70860e4`, `ac61365`) with **zero conflicts** and **zero overlapping files**.
 
-During mandatory cross-developer reconciliation, the Central Integration Engineer confirmed and preserved Pranjal's two newly remediated redaction fixes (`SEC-ECHO-111-01` JWT truncation-before-redaction and `SE
-.C-ECHO-111-02` `Authorization: Bearer/Basic` full-token redaction), verified DJ's `PROVIDER-TIMEOUT-01` and `CAL-92-01` additions, verified Shreyash's session-expiry (`HTTP 401`) and `aria-live="assertive"` diagnostics, and **directly resolved `CAL-REVIEW-110-01`** by rejecting boolean `safety_buffer` inputs (`True`/`False`) in `backend/app/llm/context_calibration.py` with expanded regression tests (`+5/-4` lines total).
+During mandatory cross-developer reconciliation, the Central Integration Engineer confirmed and preserved Pranjal's two newly remediated redaction fixes (`SEC-ECHO-111-01` JWT truncation-before-redaction and `SEC-ECHO-111-02` `Authorization: Bearer/Basic` full-token redaction), verified DJ's `PROVIDER-TIMEOUT-01` and `CAL-92-01` additions, verified Shreyash's session-expiry (`HTTP 401`) and `aria-live="assertive"` diagnostics, and **directly resolved `CAL-REVIEW-110-01`** by rejecting boolean `safety_buffer` inputs (`True`/`False`) in `backend/app/llm/context_calibration.py` with expanded regression tests (`+5/-4` lines total).
 
 Key centrally reproduced results on `integration/day110-112`:
 
