@@ -11533,3 +11533,8 @@ export function buildLlmRagContextBundleFromRetrieval(
     error_message: retrieval.error_message ?? null,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Multi-Agent Execution & Investigation Provisional API Re-exports
+// ---------------------------------------------------------------------------
+export * from "./agents-api";
