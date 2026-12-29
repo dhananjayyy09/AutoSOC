@@ -7,9 +7,16 @@ Public exports for DJ-owned bounded orchestration modules. Does not touch
 
 from app.agents.communication import (
     AgentCommunicationBroker,
+    ChainedHandoffSummary,
+    DEFAULT_CHAIN_TIMEOUT_SECONDS,
+    HandoffStepSpec,
+    HandoffValidationResult,
     IdempotencyLedger,
     InvestigationRunSummary,
+    MAX_CHAIN_TIMEOUT_SECONDS,
+    MAX_HANDOFF_STEPS,
     RETRYABLE_ERROR_CATEGORIES,
+    validate_handoff_result,
 )
 from app.agents.contracts import (
     AGENT_AUTHORIZED_TASK_MAP,
@@ -72,13 +79,19 @@ __all__ = [
     "AgentRegistry",
     "AgentResultEnvelope",
     "AgentTaskEnvelope",
+    "ChainedHandoffSummary",
+    "DEFAULT_CHAIN_TIMEOUT_SECONDS",
     "DuplicateAgentRegistrationError",
+    "HandoffStepSpec",
+    "HandoffValidationResult",
     "IdempotencyLedger",
     "IllegalLifecycleTransitionError",
     "InvestigationRunSummary",
     "LEGAL_AGENT_TRANSITIONS",
     "LLMStatusReaderProtocol",
     "MAX_AGENT_TASKS_PER_RUN",
+    "MAX_CHAIN_TIMEOUT_SECONDS",
+    "MAX_HANDOFF_STEPS",
     "MAX_RETRIES_CEILING",
     "MultiAgentSupervisor",
     "PROHIBITED_HIGH_IMPACT_ACTIONS",
@@ -99,4 +112,5 @@ __all__ = [
     "can_transition",
     "is_terminal_status",
     "sanitize_agent_error_message",
+    "validate_handoff_result",
 ]
