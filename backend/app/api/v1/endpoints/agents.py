@@ -229,7 +229,9 @@ def _build_handoff_steps(
 ) -> List[HandoffStepSpec]:
     steps: List[HandoffStepSpec] = []
     base_refs = list(payload.evidence_refs)
-    per_step_payload: Dict[str, Any] = dict(payload.payload)
+    per_step_payload: Dict[str, Any] = payload.payload.model_dump(
+        exclude_none=True, exclude_unset=True
+    )
     if payload.alert_id and "alert" not in per_step_payload:
         per_step_payload["alert"] = {"alert_id": payload.alert_id}
         ref = f"alert:{payload.alert_id}"

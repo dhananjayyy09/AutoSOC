@@ -310,6 +310,19 @@ class FlatSpecialistResultDTO(BaseModel):
     def _enforce_flat_outcome_safety(self) -> "FlatSpecialistResultDTO":
         if self.status == "completed" and self.error is not None:
             raise ValueError("completed specialist result cannot carry an error")
+        if self.status == "insufficient_evidence":
+            # SEC-120-SERIALIZE-01: Non-error insufficient_evidence keeps scrubbed summary and
+            # observed/non-confirmed IOC telemetry, but forbids error objects or fabricated claims.
+            if self.error is not None:
+                raise ValueError("insufficient_evidence specialist result cannot carry an error")
+            self.deterministic_severity = None
+            self.suspected_behaviors = []
+            self.mitre_context = []
+            self.ioc_findings = [
+                item
+                for item in self.ioc_findings
+                if str(item.get("intelligence_status", "")).strip().lower() != "confirmed"
+            ]
         if self.status in _FAILURE_OUTCOMES:
             self.summary = None
             self.deterministic_severity = None
@@ -325,6 +338,35 @@ class FlatSpecialistResultDTO(BaseModel):
                     message=f"Specialist ended with status '{self.status}'",
                     retryable=self.status in ("unavailable", "timeout"),
                 )
+        return self
+
+
+class InvestigationPayloadDTO(BaseModel):
+    """
+    SEC-120-PAYLOAD-01: Strictly allowlisted structured payload sub-schema for
+    `POST /api/v1/investigations` (no free-form JSON passthrough).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    alert: Optional[Dict[str, Any]] = None
+    events: List[Dict[str, Any]] = Field(default_factory=list, max_length=200)
+    detections: List[Dict[str, Any]] = Field(default_factory=list, max_length=100)
+    iocs: List[Dict[str, Any]] = Field(default_factory=list, max_length=64)
+    technique_ids: List[str] = Field(default_factory=list, max_length=32)
+    tactic_ids: List[str] = Field(default_factory=list, max_length=14)
+    hunt_query: Optional[str] = Field(default=None, max_length=256)
+
+    @model_validator(mode="after")
+    def _validate_structured_payload(self) -> "InvestigationPayloadDTO":
+        dumped = self.model_dump(exclude_none=True, exclude_unset=True)
+        if contains_non_finite_number(dumped):
+            raise ValueError("payload contains non-finite numeric values")
+        _validate_request_payload(dumped)
+        if self.hunt_query is not None:
+            _validate_safe_request_text(
+                self.hunt_query, field_name="payload.hunt_query", max_length=256
+            )
         return self
 
 
@@ -348,7 +390,7 @@ class InvestigationCreateRequestDTO(BaseModel):
         le=MAX_AGENT_TIMEOUT_SECONDS,
     )
     idempotency_key: Optional[str] = Field(default=None, max_length=64)
-    payload: Dict[str, Any] = Field(default_factory=dict)
+    payload: InvestigationPayloadDTO = Field(default_factory=InvestigationPayloadDTO)
 
     @field_validator("title")
     @classmethod
@@ -409,9 +451,6 @@ class InvestigationCreateRequestDTO(BaseModel):
 
     @model_validator(mode="after")
     def _val_cross_fields(self) -> "InvestigationCreateRequestDTO":
-        if contains_non_finite_number(self.payload):
-            raise ValueError("payload contains non-finite numeric values")
-        _validate_request_payload(self.payload)
         if self.task_type is not None:
             if len(self.target_agents) != 1:
                 raise ValueError(
@@ -695,6 +734,7 @@ __all__ = [
     "FlatSpecialistResultDTO",
     "InvestigationCreateRequestDTO",
     "InvestigationListResponseDTO",
+    "InvestigationPayloadDTO",
     "InvestigationRecordDTO",
     "Phase5ErrorDTO",
     "RegisteredAgentDTO",
