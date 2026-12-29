@@ -2835,16 +2835,17 @@ export interface LlmRagContextBundle {
   error_message: string | null;
 }
 
-// ---------------------------------------------------------------------------
-// Phase 5 — Multi-Agent System Contracts (Week 17, Days 113–119)
-// Reconciled against:
-//   - Pranjal's `backend/app/agents/specialists/contracts.py` (`PROPOSED_SHARED_CONTRACT_V1`)
-//   - DJ's `backend/app/agents/{contracts,lifecycle,registry,integration}.py` and
-//     `docs/security/contracts/Phase5_Route_Readiness_And_Contract_Reconciliation.md`
-//
-// HTTP transport routes and response wrappers remain explicitly marked `@provisional`
-// while Phase 5 backend HTTP routes remain unmounted (`DEFAULT_OPENAPI_PATHS=44`).
-// ---------------------------------------------------------------------------
+/**
+ * Phase 5 — Multi-Agent System Contracts (Week 17–18, Days 113–123)
+ * Reconciled read-only against:
+ *   - Pranjal's `backend/app/agents/specialists/contracts.py` (`PROPOSED_SHARED_CONTRACT_V1`)
+ *   - DJ's `backend/app/agents/{contracts,lifecycle,registry,integration}.py` and
+ *     `origin/feature/dj/day120-123` (`Phase5_HTTP_API_Contract_Proposal.md`, `http_contracts.py`)
+ *
+ * See `docs/security/contracts/Phase5_Frontend_API_Compatibility.md`.
+ * HTTP transport routes and response wrappers remain explicitly marked `@provisional`
+ * while Phase 5 backend HTTP routes remain unmounted (`DEFAULT_OPENAPI_PATHS=44`).
+ */
 
 /** Canonical Phase 5 security specialist agent identifiers (`SpecialistAgentIdEnum`). */
 export type SpecialistAgentId =
@@ -3176,7 +3177,8 @@ export interface MultiAgentInvestigationDetailResult {
 
 /**
  * Result envelope for provisional `POST /api/v1/investigations`.
- * @provisional Sync vs async HTTP status (`200` vs `202` vs `207`) pending cross-team freeze.
+ * @provisional `200` synchronous (`completed`/`insufficient_evidence`/`partial_failure`);
+ *   `202` reserved strictly for future async queue ADR; `207` rejected alternative.
  */
 export interface MultiAgentInvestigationSubmitResult {
   supported: boolean;
@@ -3184,7 +3186,16 @@ export interface MultiAgentInvestigationSubmitResult {
   ok: boolean;
   investigation: MultiAgentInvestigationRecord | null;
   validation_errors: string[];
-  /** @provisional Optional correlation ID echoed from backend. */
+  /** @provisional True only when backend explicitly responds HTTP 202 (future async mode). */
+  accepted_async?: boolean;
+  /** @provisional Optional correlation ID echoed from backend header or JSON body. */
   correlation_id?: string | null;
   error: SpecialistErrorInfo | null;
 }
+
+/** Explicit disposition for HTTP 200 / 202 / 207 investigation response semantics. */
+export type InvestigationHttpStatusDisposition =
+  | "sync_outcome"
+  | "async_accepted_provisional"
+  | "unsupported_multi_status"
+  | "unexpected_status";
