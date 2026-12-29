@@ -26,10 +26,13 @@ from app.agents.contracts import (
     AgentResultEnvelope,
     AgentTaskEnvelope,
     MAX_AGENT_TASKS_PER_RUN,
+    MAX_AGENT_TIMEOUT_SECONDS,
     MAX_PAYLOAD_JSON_DEPTH,
     MAX_PAYLOAD_KEYS,
     MAX_RETRIES_CEILING,
+    MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE,
     PROHIBITED_HIGH_IMPACT_ACTIONS,
+    STRICT_EVIDENCE_REF_RE,
     sanitize_agent_error_message,
 )
 from app.agents.supervisor import MultiAgentSupervisor
@@ -43,7 +46,7 @@ RETRYABLE_ERROR_CATEGORIES: FrozenSet[AgentErrorCategoryEnum] = frozenset(
 
 MAX_HANDOFF_STEPS = 6
 DEFAULT_CHAIN_TIMEOUT_SECONDS = 30.0
-MAX_CHAIN_TIMEOUT_SECONDS = 45.0
+MAX_CHAIN_TIMEOUT_SECONDS = MAX_AGENT_TIMEOUT_SECONDS
 
 _POISONED_HANDOFF_IDENTITY_KEYS: FrozenSet[str] = frozenset(
     {
@@ -158,9 +161,15 @@ class HandoffStepSpec(BaseModel):
     task_id: str = Field(min_length=2, max_length=64)
     agent_id: str = Field(min_length=3, max_length=64)
     task_type: str = Field(min_length=2, max_length=64)
+    handoff_id: Optional[str] = Field(default=None, max_length=64)
+    idempotency_key: Optional[str] = Field(default=None, max_length=64)
     base_payload: Dict[str, Any] = Field(default_factory=dict)
     available_evidence_refs: List[str] = Field(default_factory=list, max_length=128)
-    timeout_seconds: float = Field(default=10.0, gt=0.0, le=MAX_CHAIN_TIMEOUT_SECONDS)
+    timeout_seconds: float = Field(
+        default=10.0,
+        gt=MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE,
+        le=MAX_CHAIN_TIMEOUT_SECONDS,
+    )
     max_retries: int = Field(default=0, ge=0, le=MAX_RETRIES_CEILING)
 
     @field_validator("task_id")
@@ -170,14 +179,40 @@ class HandoffStepSpec(BaseModel):
             raise ValueError("task_id must be a strict ASCII identifier (2-64 chars)")
         return value
 
+    @field_validator("handoff_id", "idempotency_key")
+    @classmethod
+    def _val_optional_ascii_id(cls, value: Optional[str], info: Any) -> Optional[str]:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not _ASCII_ID_RE.fullmatch(value):
+            raise ValueError(f"{info.field_name} must be a strict ASCII identifier (2-64 chars)")
+        return value
+
+    @field_validator("available_evidence_refs")
+    @classmethod
+    def _val_step_evidence_refs(cls, refs: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for ref in refs:
+            if not isinstance(ref, str) or not STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+                raise ValueError(
+                    "available_evidence_refs contains an invalid evidence reference format"
+                )
+            if ref not in cleaned:
+                cleaned.append(ref)
+        return cleaned
+
     @field_validator("timeout_seconds", mode="before")
     @classmethod
     def _val_timeout(cls, value: Any) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError("timeout_seconds must be a finite number in (0.0, 45.0]")
+            raise ValueError("timeout_seconds must be a finite number in (0.1, 45.0]")
         fval = float(value)
-        if not math.isfinite(fval) or fval <= 0.0 or fval > MAX_CHAIN_TIMEOUT_SECONDS:
-            raise ValueError("timeout_seconds must be a finite number in (0.0, 45.0]")
+        if (
+            not math.isfinite(fval)
+            or fval <= MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE
+            or fval > MAX_CHAIN_TIMEOUT_SECONDS
+        ):
+            raise ValueError("timeout_seconds must be a finite number in (0.1, 45.0]")
         return fval
 
     @field_validator("max_retries", mode="before")
@@ -591,13 +626,24 @@ class AgentCommunicationBroker:
         ] = None,
         total_timeout_seconds: float = DEFAULT_CHAIN_TIMEOUT_SECONDS,
         idempotency_key: Optional[str] = None,
+        upstream_validator: Optional[
+            Callable[[AgentResultEnvelope, int], HandoffValidationResult]
+        ] = None,
+        downstream_payload_validator: Optional[
+            Callable[[Dict[str, Any]], Optional[Tuple[AgentErrorCategoryEnum, str, str]]]
+        ] = None,
+        upstream_sanitizer: Optional[
+            Callable[[AgentResultEnvelope, int], AgentResultEnvelope]
+        ] = None,
     ) -> ChainedHandoffSummary:
         """
-        Execute a strictly bounded, ordered sequence of specialist handoffs (no dynamic
-        or autonomous agent loops). Validates every upstream result fail-closed BEFORE
-        passing anything to the next specialist, preserves tenant/run/correlation IDs
-        immutably, enforces remaining chain timeout budget, and halts cleanly on failure.
+        Canonical single bounded chained-handoff scheduler (no dynamic or autonomous
+        agent loops). Coordinates lifecycle, retries, timeouts, idempotency, and fail-closed
+        upstream/downstream security validation — automatically delegating specialist-shaped
+        outputs to Pranjal's `validate_upstream_result_for_handoff()` trust gate.
         """
+        if not _ASCII_ID_RE.fullmatch(run_id) or not _ASCII_ID_RE.fullmatch(correlation_id):
+            raise ValueError("run_id and correlation_id must be strict ASCII identifiers")
         if not steps:
             raise ValueError("Chained handoff requires at least one step")
         if len(steps) > MAX_HANDOFF_STEPS:
@@ -606,17 +652,24 @@ class AgentCommunicationBroker:
             isinstance(total_timeout_seconds, bool)
             or not isinstance(total_timeout_seconds, (int, float))
             or not math.isfinite(float(total_timeout_seconds))
-            or float(total_timeout_seconds) <= 0.0
+            or float(total_timeout_seconds) <= MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE
             or float(total_timeout_seconds) > MAX_CHAIN_TIMEOUT_SECONDS
         ):
             raise ValueError(
-                f"total_timeout_seconds must be finite in (0.0, {MAX_CHAIN_TIMEOUT_SECONDS}]"
+                f"total_timeout_seconds must be finite in (0.1, {MAX_CHAIN_TIMEOUT_SECONDS}]"
             )
         seen_task_ids: set[str] = set()
+        seen_handoff_ids: set[str] = set()
         for step in steps:
             if step.task_id in seen_task_ids:
                 raise ValueError(f"Duplicate task_id '{step.task_id}' rejected in chained handoff")
             seen_task_ids.add(step.task_id)
+            if step.handoff_id is not None:
+                if step.handoff_id in seen_handoff_ids:
+                    raise ValueError(
+                        f"Duplicate handoff_id '{step.handoff_id}' rejected in chained handoff"
+                    )
+                seen_handoff_ids.add(step.handoff_id)
 
         deadline = time.monotonic() + float(total_timeout_seconds)
         results: List[AgentResultEnvelope] = []
@@ -630,7 +683,7 @@ class AgentCommunicationBroker:
 
         for idx, step in enumerate(steps):
             remaining = deadline - time.monotonic()
-            if remaining <= 0.0:
+            if remaining <= MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE:
                 err_env = _handoff_error_envelope(
                     run_id=run_id,
                     correlation_id=correlation_id,
@@ -700,6 +753,8 @@ class AgentCommunicationBroker:
             payload_err = _scan_handoff_mapping(
                 candidate_payload, expected_tenant_id=tenant_id
             )
+            if payload_err is None and downstream_payload_validator is not None:
+                payload_err = downstream_payload_validator(candidate_payload)
             if payload_err is not None:
                 cat, code, msg = payload_err
                 err_env = _handoff_error_envelope(
@@ -733,6 +788,11 @@ class AgentCommunicationBroker:
             merged_refs = merged_refs[:128]
 
             step_timeout = min(float(step.timeout_seconds), remaining)
+            step_idem = (
+                step.idempotency_key
+                if step.idempotency_key is not None
+                else _derive_step_idempotency_key(idempotency_key, idx)
+            )
             try:
                 envelope = AgentTaskEnvelope(
                     run_id=run_id,
@@ -741,7 +801,7 @@ class AgentCommunicationBroker:
                     agent_id=step.agent_id,
                     task_type=step.task_type,
                     tenant_id=tenant_id,
-                    idempotency_key=_derive_step_idempotency_key(idempotency_key, idx),
+                    idempotency_key=step_idem,
                     payload=candidate_payload,
                     available_evidence_refs=merged_refs,
                     limits=AgentExecutionLimits(
@@ -782,6 +842,55 @@ class AgentCommunicationBroker:
                 expected_task_id=step.task_id,
                 expected_agent_id=step.agent_id,
             )
+            if verdict.valid:
+                if upstream_validator is not None:
+                    verdict = upstream_validator(res, idx)
+                elif isinstance(res.data, Mapping) and any(
+                    k in res.data
+                    for k in (
+                        "specialist_status",
+                        "mitre_context",
+                        "ioc_findings",
+                        "suspected_behaviors",
+                        "observed_events",
+                    )
+                ):
+                    # Delegate specialist-shaped payloads to Pranjal's authoritative trust gate
+                    from app.agents.contracts import SpecialistAgentIdEnum as _SpId
+                    from app.agents.specialists.contracts import (
+                        InvestigationSecurityContext as _SpCtx,
+                        SpecialistAgentIdEnum as _PrSpId,
+                    )
+                    from app.agents.specialists.handoff_security import (
+                        validate_upstream_result_for_handoff as _pr_validate,
+                    )
+
+                    if step.agent_id in {e.value for e in _SpId}:
+                        pr_verdict = _pr_validate(
+                            res,
+                            security_context=_SpCtx(
+                                tenant_id=tenant_id,
+                                actor_id="orchestrator-gate",
+                                actor_role="analyst",
+                            ),
+                            expected_run_id=run_id,
+                            expected_correlation_id=correlation_id,
+                            expected_task_id=step.task_id,
+                            expected_agent_id=_PrSpId(step.agent_id),
+                        )
+                        if not pr_verdict.valid:
+                            verdict = HandoffValidationResult(
+                                valid=False,
+                                error_category=pr_verdict.error_category
+                                or AgentErrorCategoryEnum.INVALID_OUTPUT,
+                                error_code=(
+                                    pr_verdict.violation_codes[0]
+                                    if pr_verdict.violation_codes
+                                    else "specialist_handoff_rejected"
+                                ),
+                                message=pr_verdict.error_message
+                                or "Specialist output failed canonical handoff trust gate",
+                            )
             if not verdict.valid:
                 clean_failure = (
                     res
@@ -817,7 +926,9 @@ class AgentCommunicationBroker:
 
             results.append(res)
             completed += 1
-            prev_validated = res
+            prev_validated = (
+                upstream_sanitizer(res, idx) if upstream_sanitizer is not None else res
+            )
 
         if completed == len(steps) and failed == 0:
             agg_status = AgentExecutionStatusEnum.COMPLETED

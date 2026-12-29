@@ -295,21 +295,32 @@ def test_day117_evidence_reference_format_parity_and_rejection() -> None:
     broker = build_integrated_specialist_broker(security_context=ctx)
     for idx, bad_ref in enumerate(invalid_refs):
         assert compiled.fullmatch(bad_ref) is None
-        res = asyncio.run(
-            broker.dispatch_task(
-                _envelope(
-                    DJAgentIdEnum.MITRE_CONTEXT,
-                    DJTaskTypeEnum.MITRE_CONTEXT_RETRIEVAL,
-                    f"task-d117-badref-{idx}",
-                    {"technique_ids": ["T1110"]},
-                    refs=[bad_ref],
-                )
+        # SEC-117-01: Rejected directly at AgentTaskEnvelope boundary AND via supervisor raw mapping
+        with pytest.raises(ValidationError):
+            _envelope(
+                DJAgentIdEnum.MITRE_CONTEXT,
+                DJTaskTypeEnum.MITRE_CONTEXT_RETRIEVAL,
+                f"task-d117-badref-{idx}",
+                {"technique_ids": ["T1110"]},
+                refs=[bad_ref],
+            )
+        raw_res = asyncio.run(
+            broker.supervisor.execute_task(
+                {
+                    "run_id": "inv-d117-badref",
+                    "correlation_id": "corr-d117-badref",
+                    "task_id": f"task-d117-badref-{idx}",
+                    "agent_id": DJAgentIdEnum.MITRE_CONTEXT.value,
+                    "task_type": DJTaskTypeEnum.MITRE_CONTEXT_RETRIEVAL.value,
+                    "tenant_id": "tenant_alpha",
+                    "payload": {"technique_ids": ["T1110"]},
+                    "available_evidence_refs": [bad_ref],
+                }
             )
         )
-        assert res.status == AgentExecutionStatusEnum.FAILED
-        assert res.error is not None
-        assert res.error.category == AgentErrorCategoryEnum.INVALID_INPUT
-        assert res.error.code == "invalid_specialist_request"
+        assert raw_res.status == AgentExecutionStatusEnum.FAILED
+        assert raw_res.error is not None
+        assert raw_res.error.category == AgentErrorCategoryEnum.INVALID_INPUT
 
 
 # ---------------------------------------------------------------------------
@@ -322,22 +333,27 @@ def test_day117_malformed_requests_and_timeout_lower_bound_fail_closed() -> None
     ctx = build_security_context_from_principal(_principal(AuthRoleEnum.ANALYST))
     broker = build_integrated_specialist_broker(security_context=ctx)
 
-    # SEC-117-02: DJ AgentExecutionLimits accepts 0.05s, adapter fails closed against Pranjal > 0.1s contract
-    res_low_t = asyncio.run(
-        broker.dispatch_task(
-            _envelope(
-                DJAgentIdEnum.MITRE_CONTEXT,
-                DJTaskTypeEnum.MITRE_CONTEXT_RETRIEVAL,
-                "task-d117-low-timeout",
-                {"technique_ids": ["T1110"]},
-                timeout=0.05,
+    # SEC-117-02: Reconciled > 0.1s lower bound rejected directly at AgentExecutionLimits & supervisor
+    for bad_t in (0.05, 0.1):
+        with pytest.raises(ValidationError):
+            AgentExecutionLimits(timeout_seconds=bad_t)
+        res_low_t = asyncio.run(
+            broker.supervisor.execute_task(
+                {
+                    "run_id": "inv-d117-low-timeout",
+                    "correlation_id": "corr-d117-low-timeout",
+                    "task_id": "task-d117-low-timeout",
+                    "agent_id": DJAgentIdEnum.MITRE_CONTEXT.value,
+                    "task_type": DJTaskTypeEnum.MITRE_CONTEXT_RETRIEVAL.value,
+                    "tenant_id": "tenant_alpha",
+                    "payload": {"technique_ids": ["T1110"]},
+                    "limits": {"timeout_seconds": bad_t},
+                }
             )
         )
-    )
-    assert res_low_t.status == AgentExecutionStatusEnum.FAILED
-    assert res_low_t.error is not None
-    assert res_low_t.error.category == AgentErrorCategoryEnum.INVALID_INPUT
-    assert res_low_t.error.code == "invalid_specialist_request"
+        assert res_low_t.status == AgentExecutionStatusEnum.FAILED
+        assert res_low_t.error is not None
+        assert res_low_t.error.category == AgentErrorCategoryEnum.INVALID_INPUT
 
     # Malformed raw mapping rejected by supervisor fail-closed
     res_bad_map = asyncio.run(

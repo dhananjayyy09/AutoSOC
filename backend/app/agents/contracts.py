@@ -27,6 +27,12 @@ AGENT_CONTRACT_SCHEMA_VERSION = "1.0.0"
 
 _ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$")
 _AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{2,63}$")
+STRICT_EVIDENCE_REF_RE = re.compile(
+    r"^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$",
+    re.ASCII,
+)
+MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE = 0.1
+MAX_AGENT_TIMEOUT_SECONDS = 45.0
 
 MAX_AGENT_TASKS_PER_RUN = 16
 MAX_PAYLOAD_JSON_DEPTH = 16
@@ -199,13 +205,29 @@ class AgentErrorInfo(BaseModel):
     def _scrub_msg(cls, value: Any) -> str:
         return sanitize_agent_error_message(str(value) if value is not None else "")
 
+    @model_validator(mode="after")
+    def _ensure_non_empty_code(self) -> "AgentErrorInfo":
+        # SEC-117-04: Guarantee every serialized AgentErrorInfo carries a non-empty code.
+        cleaned = self.code.strip() if isinstance(self.code, str) else ""
+        if not cleaned or not _ASCII_ID_RE.fullmatch(cleaned):
+            self.code = self.category.value
+        else:
+            self.code = cleaned
+        return self
+
 
 class AgentExecutionLimits(BaseModel):
     """Hard bounded execution limits preventing runaway timeouts, fan-out, or retries."""
 
     model_config = ConfigDict(extra="forbid")
 
-    timeout_seconds: float = Field(default=10.0, gt=0.0, le=45.0)
+    # SEC-117-02: Reconciled strictly with SpecialistTaskRequest (gt=0.1, le=45.0)
+    # and frontend MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE = 0.1.
+    timeout_seconds: float = Field(
+        default=10.0,
+        gt=MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE,
+        le=MAX_AGENT_TIMEOUT_SECONDS,
+    )
     max_retries: int = Field(default=0, ge=0, le=MAX_RETRIES_CEILING)
     max_output_chars: int = Field(default=MAX_SUMMARY_LENGTH, ge=64, le=4000)
 
@@ -213,10 +235,14 @@ class AgentExecutionLimits(BaseModel):
     @classmethod
     def _strict_timeout(cls, value: Any) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError("timeout_seconds must be a finite number in (0.0, 45.0]")
+            raise ValueError("timeout_seconds must be a finite number in (0.1, 45.0]")
         fval = float(value)
-        if not math.isfinite(fval) or fval <= 0.0 or fval > 45.0:
-            raise ValueError("timeout_seconds must be a finite number in (0.0, 45.0]")
+        if (
+            not math.isfinite(fval)
+            or fval <= MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE
+            or fval > MAX_AGENT_TIMEOUT_SECONDS
+        ):
+            raise ValueError("timeout_seconds must be a finite number in (0.1, 45.0]")
         return fval
 
     @field_validator("max_retries", "max_output_chars", mode="before")
@@ -273,6 +299,20 @@ class AgentTaskEnvelope(BaseModel):
     @classmethod
     def _check_tenant(cls, value: str) -> str:
         return validate_strict_tenant_id(value, allow_none=False)
+
+    @field_validator("available_evidence_refs")
+    @classmethod
+    def _check_evidence_refs(cls, refs: List[str]) -> List[str]:
+        # SEC-117-01: Enforce exact shared evidence-reference contract at envelope entry.
+        cleaned: List[str] = []
+        for ref in refs:
+            if not isinstance(ref, str) or not STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+                raise ValueError(
+                    "available_evidence_refs contains an invalid evidence reference format"
+                )
+            if ref not in cleaned:
+                cleaned.append(ref)
+        return cleaned
 
     @field_validator("advisory_only", "allow_autonomous_actions", mode="before")
     @classmethod
@@ -355,9 +395,12 @@ __all__ = [
     "AgentResultEnvelope",
     "AgentTaskEnvelope",
     "MAX_AGENT_TASKS_PER_RUN",
+    "MAX_AGENT_TIMEOUT_SECONDS",
     "MAX_RETRIES_CEILING",
+    "MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE",
     "PROHIBITED_HIGH_IMPACT_ACTIONS",
     "RegisteredAgentOperationalStatusEnum",
+    "STRICT_EVIDENCE_REF_RE",
     "SpecialistAgentIdEnum",
     "SpecialistTaskTypeEnum",
     "sanitize_agent_error_message",

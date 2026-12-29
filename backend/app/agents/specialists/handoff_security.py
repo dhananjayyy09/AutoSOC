@@ -32,7 +32,11 @@ from typing import Any, Callable, Dict, FrozenSet, List, Literal, Mapping, Optio
 
 from pydantic import ConfigDict, Field, ValidationError, field_validator
 
-from app.agents.communication import AgentCommunicationBroker
+from app.agents.communication import (
+    AgentCommunicationBroker,
+    HandoffStepSpec,
+    HandoffValidationResult,
+)
 from app.agents.contracts import (
     AgentErrorCategoryEnum,
     AgentErrorInfo,
@@ -641,9 +645,11 @@ async def execute_validated_specialist_chain(
     mitre_kb: Optional[MitreAttackKnowledgeBase] = None,
 ) -> ChainedSpecialistExecutionReport:
     """
-    Execute an ordered chain of security specialists over the ACTUAL integrated
-    `AgentCommunicationBroker`, enforcing fail-closed handoff validation BEFORE every
-    downstream specialist executes.
+    Execute an ordered chain of security specialists by delegating scheduling, bounded
+    execution, retries, idempotency, and timeout management to DJ's single canonical
+    `AgentCommunicationBroker.execute_chained_handoff()`, while enforcing Pranjal's
+    `validate_upstream_result_for_handoff()` trust gate and payload sanitization at every
+    step boundary.
     """
     if not _STRICT_ASCII_ID_RE.fullmatch(run_id) or not _STRICT_ASCII_ID_RE.fullmatch(correlation_id):
         raise ValueError("run_id and correlation_id must be valid ASCII identifiers")
@@ -665,6 +671,8 @@ async def execute_validated_specialist_chain(
     # Reject duplicate task_ids, duplicate handoff_ids, or mismatched agent/task pairs upfront
     seen_task_ids: Set[str] = set()
     seen_handoff_ids: Set[str] = set()
+    broker_steps: List[HandoffStepSpec] = []
+    step_by_task_id: Dict[str, SpecialistHandoffStep] = {}
     for step in steps:
         if step.task_id in seen_task_ids:
             raise ValueError(f"Duplicate task_id '{step.task_id}' rejected in handoff chain")
@@ -676,81 +684,31 @@ async def execute_validated_specialist_chain(
             )
         seen_task_ids.add(step.task_id)
         seen_handoff_ids.add(step.handoff_id)
+        step_by_task_id[step.task_id] = step
+        broker_steps.append(
+            HandoffStepSpec(
+                task_id=step.task_id,
+                handoff_id=step.handoff_id,
+                agent_id=step.agent_id.value,
+                task_type=step.task_type.value,
+                idempotency_key=step.idempotency_key,
+                base_payload=dict(step.base_payload),
+                available_evidence_refs=list(step.available_evidence_refs),
+                timeout_seconds=min(
+                    float(step.timeout_seconds),
+                    float(security_context.max_timeout_seconds),
+                ),
+                max_retries=step.max_retries,
+            )
+        )
 
     server_tenant = security_context.tenant_id
-    chain_start = time.perf_counter()
-    results: List[AgentResultEnvelope] = []
     verdicts: List[HandoffSecurityVerdict] = []
     agg_untrusted = SpecialistUntrustedInputReport()
-    completed = 0
-    failed = 0
-    halted_idx: Optional[int] = None
-    halt_reason: Optional[str] = None
-    skipped: List[str] = []
 
-    prev_sanitized_result: Optional[AgentResultEnvelope] = None
-    prev_verdict: Optional[HandoffSecurityVerdict] = None
-
-    for idx, step in enumerate(steps):
-        remaining = float(chain_timeout_seconds) - (time.perf_counter() - chain_start)
-        if remaining <= 0.1:
-            timeout_env = _sanitized_chain_failure_envelope(
-                run_id=run_id,
-                correlation_id=correlation_id,
-                task_id=step.task_id,
-                agent_id=step.agent_id,
-                task_type=step.task_type,
-                tenant_id=server_tenant,
-                status=AgentExecutionStatusEnum.TIMEOUT,
-                category=AgentErrorCategoryEnum.TIMEOUT,
-                code="chain_timeout_exhausted",
-                message="Chained specialist execution exhausted total timeout budget",
-                retryable=True,
-            )
-            results.append(timeout_env)
-            failed += 1
-            halted_idx = idx
-            halt_reason = "chain_timeout_exhausted"
-            skipped = [s.task_id for s in steps[idx + 1 :]]
-            break
-
-        # Construct downstream payload strictly from base_payload + validated, sanitized upstream result
-        step_payload: Dict[str, Any] = dict(step.base_payload)
-        step_refs: List[str] = list(step.available_evidence_refs)
-
-        if idx > 0 and prev_sanitized_result is not None and prev_verdict is not None:
-            for ref in prev_verdict.verified_evidence_refs:
-                if ref not in step_refs:
-                    step_refs.append(ref)
-            if step.payload_mapper is not None:
-                try:
-                    mapped = step.payload_mapper(
-                        prev_sanitized_result, prev_verdict.untrusted_handoff_report
-                    )
-                    if not isinstance(mapped, Mapping):
-                        raise TypeError("payload_mapper must return a mapping")
-                    step_payload.update(dict(mapped))
-                except Exception as exc:
-                    err_env = _sanitized_chain_failure_envelope(
-                        run_id=run_id,
-                        correlation_id=correlation_id,
-                        task_id=step.task_id,
-                        agent_id=step.agent_id,
-                        task_type=step.task_type,
-                        tenant_id=server_tenant,
-                        status=AgentExecutionStatusEnum.FAILED,
-                        category=AgentErrorCategoryEnum.INVALID_INPUT,
-                        code="handoff_mapper_error",
-                        message=f"Downstream handoff payload builder failed ({type(exc).__name__})",
-                    )
-                    results.append(err_env)
-                    failed += 1
-                    halted_idx = idx
-                    halt_reason = "handoff_mapper_error"
-                    skipped = [s.task_id for s in steps[idx + 1 :]]
-                    break
-
-        # Re-validate assembled downstream payload BEFORE broker dispatch
+    def _validate_downstream_payload(
+        step_payload: Dict[str, Any],
+    ) -> Optional[tuple[AgentErrorCategoryEnum, str, str]]:
         ov_key = _find_untrusted_identity_override_key(step_payload)
         act_hit = _contains_unauthorized_action_request(step_payload)
         bad_sec_key = find_forbidden_knowledge_key(
@@ -758,7 +716,9 @@ async def execute_validated_specialist_chain(
             forbidden_keys=COMBINED_FORBIDDEN_PAYLOAD_KEYS,
             max_depth=MAX_FORBIDDEN_KEY_SCAN_DEPTH,
         )
-        nested_issues = _scan_nested_handoff_data(step_payload, expected_tenant=server_tenant)
+        nested_issues = _scan_nested_handoff_data(
+            step_payload, expected_tenant=server_tenant
+        )
         if (
             ov_key is not None
             or act_hit is not None
@@ -766,168 +726,122 @@ async def execute_validated_specialist_chain(
             or nested_issues
             or contains_non_finite_number(step_payload, max_depth=MAX_PAYLOAD_JSON_DEPTH)
         ):
-            if ov_key and "tenant" in ov_key or "nested_tenant_mismatch" in nested_issues:
-                cat = AgentErrorCategoryEnum.TENANT_ISOLATION_VIOLATION
-                code = "handoff_tenant_override_rejected"
-            elif act_hit is not None or any(x.startswith("prohibited_action_key:") for x in nested_issues):
-                cat = AgentErrorCategoryEnum.UNAUTHORIZED_ACTION_REQUESTED
-                code = "handoff_action_blocked"
-            else:
-                cat = AgentErrorCategoryEnum.INVALID_INPUT
-                code = "handoff_payload_rejected"
-            rej_env = _sanitized_chain_failure_envelope(
-                run_id=run_id,
-                correlation_id=correlation_id,
-                task_id=step.task_id,
-                agent_id=step.agent_id,
-                task_type=step.task_type,
-                tenant_id=server_tenant,
-                status=AgentExecutionStatusEnum.FAILED,
-                category=cat,
-                code=code,
-                message="Downstream handoff payload rejected by security boundary",
+            if (ov_key and "tenant" in ov_key) or "nested_tenant_mismatch" in nested_issues:
+                return (
+                    AgentErrorCategoryEnum.TENANT_ISOLATION_VIOLATION,
+                    "handoff_tenant_override_rejected",
+                    "Downstream handoff payload rejected by security boundary",
+                )
+            if act_hit is not None or any(
+                x.startswith("prohibited_action_key:") for x in nested_issues
+            ):
+                return (
+                    AgentErrorCategoryEnum.UNAUTHORIZED_ACTION_REQUESTED,
+                    "handoff_action_blocked",
+                    "Downstream handoff payload rejected by security boundary",
+                )
+            return (
+                AgentErrorCategoryEnum.INVALID_INPUT,
+                "handoff_payload_rejected",
+                "Downstream handoff payload rejected by security boundary",
             )
-            results.append(rej_env)
-            failed += 1
-            halted_idx = idx
-            halt_reason = code
-            skipped = [s.task_id for s in steps[idx + 1 :]]
-            break
+        return None
 
-        effective_timeout = min(
-            float(step.timeout_seconds),
-            float(security_context.max_timeout_seconds),
-            remaining,
-        )
-        try:
-            envelope = AgentTaskEnvelope(
-                run_id=run_id,
-                correlation_id=correlation_id,
-                task_id=step.task_id,
-                agent_id=step.agent_id.value,
-                task_type=step.task_type.value,
-                tenant_id=server_tenant,
-                idempotency_key=step.idempotency_key,
-                payload=step_payload,
-                available_evidence_refs=step_refs,
-                limits=AgentExecutionLimits(
-                    timeout_seconds=effective_timeout,
-                    max_retries=step.max_retries,
-                ),
-            )
-        except ValidationError:
-            rej_env = _sanitized_chain_failure_envelope(
-                run_id=run_id,
-                correlation_id=correlation_id,
-                task_id=step.task_id,
-                agent_id=step.agent_id,
-                task_type=step.task_type,
-                tenant_id=server_tenant,
-                status=AgentExecutionStatusEnum.FAILED,
-                category=AgentErrorCategoryEnum.INVALID_INPUT,
-                code="invalid_downstream_envelope",
-                message="Downstream AgentTaskEnvelope failed strict contract validation",
-            )
-            results.append(rej_env)
-            failed += 1
-            halted_idx = idx
-            halt_reason = "invalid_downstream_envelope"
-            skipped = [s.task_id for s in steps[idx + 1 :]]
-            break
+    def _handoff_builder(
+        prev_sanitized: AgentResultEnvelope, nxt_spec: HandoffStepSpec
+    ) -> Dict[str, Any]:
+        orig_step = step_by_task_id[nxt_spec.task_id]
+        merged: Dict[str, Any] = dict(orig_step.base_payload)
+        if orig_step.payload_mapper is not None:
+            mapped = orig_step.payload_mapper(prev_sanitized, agg_untrusted)
+            if not isinstance(mapped, Mapping):
+                raise TypeError("payload_mapper must return a mapping")
+            merged.update(dict(mapped))
+        return merged
 
-        # Dispatch through the ACTUAL integrated AgentCommunicationBroker!
-        raw_step_result = await broker.dispatch_task(envelope)
-
-        # Validate step output fail-closed BEFORE marking success or handing off to step i+1
+    def _upstream_validator(
+        raw_step_result: AgentResultEnvelope, idx: int
+    ) -> HandoffValidationResult:
+        nonlocal agg_untrusted
+        cur_step = steps[idx]
         next_requires_non_empty = (
-            bool(steps[idx + 1].require_non_empty_upstream) if idx + 1 < len(steps) else False
+            bool(steps[idx + 1].require_non_empty_upstream)
+            if idx + 1 < len(steps)
+            else False
         )
         verdict = validate_upstream_result_for_handoff(
             raw_step_result,
             security_context=security_context,
             expected_run_id=run_id,
             expected_correlation_id=correlation_id,
-            expected_task_id=step.task_id,
-            expected_agent_id=step.agent_id,
+            expected_task_id=cur_step.task_id,
+            expected_agent_id=cur_step.agent_id,
             mitre_kb=mitre_kb,
             require_non_empty=next_requires_non_empty,
         )
         verdicts.append(verdict)
-        agg_untrusted = _merge_untrusted_reports(agg_untrusted, verdict.untrusted_handoff_report)
-
+        agg_untrusted = _merge_untrusted_reports(
+            agg_untrusted, verdict.untrusted_handoff_report
+        )
         if not verdict.valid:
-            # Never treat an invalid or failed specialist output as COMPLETED!
-            if (
-                isinstance(raw_step_result, AgentResultEnvelope)
-                and raw_step_result.status != AgentExecutionStatusEnum.COMPLETED
-                and raw_step_result.error is not None
-            ):
-                results.append(raw_step_result)
-            else:
-                results.append(
-                    _sanitized_chain_failure_envelope(
-                        run_id=run_id,
-                        correlation_id=correlation_id,
-                        task_id=step.task_id,
-                        agent_id=step.agent_id,
-                        task_type=step.task_type,
-                        tenant_id=server_tenant,
-                        status=AgentExecutionStatusEnum.FAILED,
-                        category=verdict.error_category or AgentErrorCategoryEnum.INVALID_OUTPUT,
-                        code=verdict.violation_codes[0] if verdict.violation_codes else "handoff_rejected",
-                        message=verdict.error_message or "Specialist output failed handoff security gate",
-                    )
-                )
-            failed += 1
-            halted_idx = idx
-            halt_reason = verdict.violation_codes[0] if verdict.violation_codes else "handoff_rejected"
-            skipped = [s.task_id for s in steps[idx + 1 :]]
-            break
+            return HandoffValidationResult(
+                valid=False,
+                error_category=verdict.error_category
+                or AgentErrorCategoryEnum.INVALID_OUTPUT,
+                error_code=(
+                    verdict.violation_codes[0]
+                    if verdict.violation_codes
+                    else "handoff_rejected"
+                ),
+                message=verdict.error_message
+                or "Specialist output failed handoff security gate",
+            )
+        return HandoffValidationResult(valid=True)
 
-        # Step passed handoff gate -> sanitize strings inside copy before downstream consumption
+    def _upstream_sanitizer(
+        raw_step_result: AgentResultEnvelope, idx: int
+    ) -> AgentResultEnvelope:
+        nonlocal agg_untrusted
         sanitized_data, agg_untrusted = _sanitize_nested_strings(
             raw_step_result.data, report=agg_untrusted
         )
-        prev_sanitized_result = raw_step_result.model_copy(
+        verdict_summary = verdicts[idx].sanitized_upstream_summary if idx < len(verdicts) else ""
+        return raw_step_result.model_copy(
             update={
-                "summary": verdict.sanitized_upstream_summary,
+                "summary": verdict_summary,
                 "data": sanitized_data,
                 "advisory_only": True,
                 "action_authorization_granted": False,
             }
         )
-        prev_verdict = verdict
-        results.append(raw_step_result)
-        completed += 1
 
-    if completed == len(steps) and failed == 0:
-        agg_status = AgentExecutionStatusEnum.COMPLETED
-    elif completed > 0 and failed > 0:
-        agg_status = AgentExecutionStatusEnum.PARTIAL_FAILURE
-    else:
-        distinct = {r.status for r in results}
-        if distinct == {AgentExecutionStatusEnum.TIMEOUT}:
-            agg_status = AgentExecutionStatusEnum.TIMEOUT
-        elif distinct == {AgentExecutionStatusEnum.UNAVAILABLE}:
-            agg_status = AgentExecutionStatusEnum.UNAVAILABLE
-        else:
-            agg_status = AgentExecutionStatusEnum.FAILED
-
-    return ChainedSpecialistExecutionReport(
+    summary = await broker.execute_chained_handoff(
         run_id=run_id,
         correlation_id=correlation_id,
         tenant_id=server_tenant,
-        status=agg_status,
+        steps=broker_steps,
+        handoff_builder=_handoff_builder,
+        total_timeout_seconds=chain_timeout_seconds,
+        upstream_validator=_upstream_validator,
+        downstream_payload_validator=_validate_downstream_payload,
+        upstream_sanitizer=_upstream_sanitizer,
+    )
+
+    return ChainedSpecialistExecutionReport(
+        run_id=summary.run_id,
+        correlation_id=summary.correlation_id,
+        tenant_id=summary.tenant_id,
+        status=summary.status,
         advisory_only=True,
         action_authorization_granted=False,
-        total_steps=len(steps),
-        executed_steps=len(results),
-        completed_steps=completed,
-        failed_steps=failed,
-        halted_at_step_index=halted_idx,
-        halt_reason=halt_reason,
-        skipped_task_ids=skipped,
-        results=results,
+        total_steps=summary.total_steps,
+        executed_steps=summary.executed_steps,
+        completed_steps=summary.completed_tasks,
+        failed_steps=summary.failed_tasks,
+        halted_at_step_index=summary.halted_at_step_index,
+        halt_reason=summary.halt_reason,
+        skipped_task_ids=summary.skipped_task_ids,
+        results=summary.results,
         handoff_verdicts=verdicts,
         aggregated_untrusted_flags=agg_untrusted,
     )

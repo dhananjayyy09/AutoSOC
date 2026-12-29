@@ -128,25 +128,11 @@ def test_day117_contract_readiness_and_unmounted_routes() -> None:
     ):
         assert client.request(method, path).status_code == 404
 
-    # Confirm timeout edge case documented in Day 117 reconciliation (0.05 fails closed at adapter)
-    ctx = build_security_context_from_principal(_principal())
-    broker = build_integrated_specialist_broker(security_context=ctx)
-    low_t = asyncio.run(
-        broker.dispatch_task(
-            AgentTaskEnvelope(
-                run_id="inv-tlow",
-                correlation_id="corr-tlow",
-                task_id="task-tlow",
-                agent_id=SpecialistAgentIdEnum.MITRE_CONTEXT.value,
-                task_type=SpecialistTaskTypeEnum.MITRE_CONTEXT_RETRIEVAL.value,
-                tenant_id="tenant-alpha",
-                payload={"technique_ids": ["T1059.001"]},
-                limits=AgentExecutionLimits(timeout_seconds=0.05),
-            )
-        )
-    )
-    assert low_t.status == AgentExecutionStatusEnum.FAILED
-    assert low_t.error is not None and low_t.error.code == "invalid_specialist_request"
+    # SEC-117-02: timeout <= 0.1s rejected directly at AgentExecutionLimits
+    with pytest.raises(Exception):
+        AgentExecutionLimits(timeout_seconds=0.05)
+    with pytest.raises(Exception):
+        AgentExecutionLimits(timeout_seconds=0.1)
 
     # Confirm reconciliation record exists
     rec_path = (
@@ -457,7 +443,7 @@ def test_day118_timeouts_exceptions_partial_total_failure_retries_and_eviction()
                     agent_id=SpecialistAgentIdEnum.TRIAGE.value,
                     task_type="alert_triage",
                     base_payload={"mode": "timeout"},
-                    timeout_seconds=0.05,
+                    timeout_seconds=0.15,
                 ),
                 HandoffStepSpec(task_id="b-to-skip", agent_id=SpecialistAgentIdEnum.IOC.value, task_type="ioc_investigation"),
             ],
