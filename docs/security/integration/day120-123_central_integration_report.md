@@ -4,10 +4,10 @@
 - **Overall Integration Status:** **COMPLETE — `ACCEPTED_WITH_DOCUMENTED_LIMITATIONS`**
 - **Integration Branch:** `integration/day120-123` (code reconciliation commit **`79f20af21349743a995c4c78cd495c1717d8e819`**; this report committed immediately on top and recorded in the handover reply)
 - **Common Baseline:** `develop` / `origin/develop @ 4cafedc035062f1f2c14790c6a5e1bd43da714de` (contains accepted `integration/day117-119 @ 3806990a0c6e22ecb6e748799d9fc32e2192c866` and canonical-handoff unification `aba6352c129bce5b936a92ce853f0c4728340138`)
-- **Developer Handover Status:**
-  - **DJ** (`origin/feature/dj/day120-123 @ 6698994`): **INTEGRATED (`abbd097`)** — Day 120 contract proposal & persistence ADR, Day 121 default-off `AGENTS_ROUTES_ENABLED` flag, DTOs & isolated unmounted routers, Day 122 adversarial suite.
-  - **Pranjal** (`origin/feature/pranjal/day120-123 @ 72d23ec`): **INTEGRATED (`7bea298`)** — Specialist HTTP security requirements, 6 boundary hardening fixes (`GAP-121-01..06`), 15-scenario adversarial chained-handoff matrix.
-  - **Shreyash** (`origin/feature/shreyash/day120-123 @ 689c889`): **INTEGRATED (`615b508`)** — Frontend compatibility matrix, hardened `agents-api.ts` (`200`/`202`/`207`, pagination, correlation ID, extended forbidden keys), dashboard pagination & correlation UI, 15-scenario Jest suite, unintercepted honest-`404` Edge CDP resilience evidence.
+- **Developer Handover Status & Separate Reports (Byte-for-Byte Preserved on `integration/day120-123`):**
+  - **DJ** (`origin/feature/dj/day120-123 @ 6698994`): **INTEGRATED (`abbd097`)** — [day120-123_DJ_implementation_report.md](./day120-123_DJ_implementation_report.md) — Day 120 contract proposal & persistence ADR, Day 121 default-off `AGENTS_ROUTES_ENABLED` flag, DTOs & isolated unmounted routers, Day 122 adversarial suite.
+  - **Pranjal** (`origin/feature/pranjal/day120-123 @ 72d23ec`): **INTEGRATED (`7bea298`)** — [day120-123_Pranjal_implementation_report.md](./day120-123_Pranjal_implementation_report.md) — Specialist HTTP security requirements, 6 boundary hardening fixes (`GAP-121-01..06`), 15-scenario adversarial chained-handoff matrix.
+  - **Shreyash** (`origin/feature/shreyash/day120-123 @ 689c889`): **INTEGRATED (`615b508`)** — [day120-123_Shreyash_implementation_report.md](./day120-123_Shreyash_implementation_report.md) — Frontend compatibility matrix, hardened `agents-api.ts` (`200`/`202`/`207`, pagination, correlation ID, extended forbidden keys), dashboard pagination & correlation UI, 15-scenario Jest suite, unintercepted honest-`404` Edge CDP resilience evidence.
 - **Central Reconciliation (`79f20af`):**
   1. **Unified 22/22 prohibited-action key parity** across `contracts.py`, `http_contracts.py`, `specialists/contracts.py`, `handoff_security.py`, and `frontend/src/lib/agents-api.ts` (closed the final gap in `contracts.py::PROHIBITED_HIGH_IMPACT_ACTIONS`, adding `isolate_host`, `quarantine_host`, `close_incident`, `delete_event`, `execute_shell`, `run_command`, `soar_playbook`, `containment_action`, and `action_authorization_granted` while keeping top-level `action_authorization_granted: false` valid on responses).
   2. **Closed `SEC-120-PAYLOAD-01`** by replacing free-form `Dict[str, Any]` on `InvestigationCreateRequestDTO.payload` with strict allowlisted `InvestigationPayloadDTO(extra="forbid")`.
@@ -26,7 +26,22 @@
 | Pranjal | `origin/feature/pranjal/day120-123` *(remote ref only)* | N/A | `72d23ec8af4579dc660d8da4e94f0dadfdc16048` | `4cafedc` | `10` (`+1922 / -34`) | Direct child of `4cafedc` | `7bea298` |
 | Shreyash | `origin/feature/shreyash/day120-123` *(remote ref only)* | N/A | `689c889e8dbf125bb71e8fbf49a4dfd1a3ccbe53` | `4cafedc` | `9` (`+1258 / -90`) | Direct child of `4cafedc` | `615b508` |
 
-- **Conflicts & Resolutions:** Zero code-file overlaps across DJ, Pranjal, and Shreyash. The **only** merge conflict was the expected `AA` add/add conflict in `docs/security/integration/day120-123_implementation_report.md` (resolved in `7bea298` and `615b508` preserving 100% of all three developer sections verbatim; `382` lines, `62,156` bytes, zero conflict markers).
+- **Conflicts & Report-Naming Resolution (Original Shared-Path Conflict Fully Resolved in `551b443`):**
+  - **Original Conflict:** All three feature branches independently created the same shared path `docs/security/integration/day120-123_implementation_report.md`, producing `AA` add/add merge conflicts during `7bea298` (Pranjal) and `615b508` (Shreyash). Zero code-file overlaps existed across the three branches.
+  - **Resolution (`551b44344a6c79de3b3f2ad0cec316b5876d065b`):** Extracted each developer's **exact unmodified original report** directly from its untouched feature branch into its unique filename on `integration/day120-123` and removed the obsolete combined shared path (`git rm docs/security/integration/day120-123_implementation_report.md`). Zero developer feature branches were modified.
+  - **Byte-for-Byte SHA-256 Verification Against Original Branch Submissions:**
+    - `docs/security/integration/day120-123_DJ_implementation_report.md` ← `6698994:docs/security/integration/day120-123_implementation_report.md` (`18,401` bytes, `sha256: 7196cc511bbab08d6a6fb29367d9361b761db9e6d44cc0bf9582aee5d84a652f`)
+    - `docs/security/integration/day120-123_Pranjal_implementation_report.md` ← `72d23ec:docs/security/integration/day120-123_implementation_report.md` (`26,478` bytes, `sha256: 6765d9df3c2e218f5052bf75c0be28cef602a587b08f726c670c001ba3004a4a`)
+    - `docs/security/integration/day120-123_Shreyash_implementation_report.md` ← `689c889:docs/security/integration/day120-123_implementation_report.md` (`17,174` bytes, `sha256: 8aeec4f8c405796554f15410156239a99042ddfe6c070ba2e3a828844a9c0cc6`)
+  - **Mandatory Four-Artifact Verification Checklist:**
+    - [x] DJ implementation report exists (`day120-123_DJ_implementation_report.md`).
+    - [x] Pranjal implementation report exists (`day120-123_Pranjal_implementation_report.md`).
+    - [x] Shreyash implementation report exists (`day120-123_Shreyash_implementation_report.md`).
+    - [x] Central integration report exists (`day120-123_central_integration_report.md`).
+    - [x] No two developers share an implementation report path.
+    - [x] No report content was lost during conflict resolution (exact SHA-256 match).
+    - [x] All four artifacts are committed on `integration/day120-123`.
+    - [x] Developer feature branches remain unchanged by central conflict resolution.
 - **Discrepancies Noted:** No discrepancies between reported commits and actual Git diffs for DJ (`6698994`) and Shreyash (`689c889`). Pranjal's remote HEAD (`72d23ec`) was inspected directly via `git ls-remote` / `git fetch origin --prune`. An earlier unrelated accidental branch `security/google-api-key-remediation` (`689c889`) was safely left untouched, with its WIP files preserved in `stash@{0}`.
 - **Working Tree Before Central Verification:** Clean (`## integration/day120-123`).
 
@@ -222,7 +237,9 @@
   - `7bea298` — `merge: integrate Pranjal Day 120-123` (`72d23ec`)
   - `615b508` — `merge: integrate Shreyash Day 120-123` (`689c889`)
   - `79f20af21349743a995c4c78cd495c1717d8e819` — `fix(integration): reconcile 22-key action parity, payload DTO, and insufficient_evidence serialization`
-  - Final report commit *(recorded in handover reply alongside live `origin` push verification)*
+  - `47b5c5488bb8cd65ba73c7957f1b5063ce78741b` — `docs(integration): record Phase 5 Days 120-123 central integration report`
+  - `551b44344a6c79de3b3f2ad0cec316b5876d065b` — `docs(integration): separate Day 120-123 developer reports to unique filenames`
+  - Central report cross-reference update commit *(recorded in handover reply alongside live `origin` push verification)*
 - **Untouched Branches:** `develop @ 4cafedc035062f1f2c14790c6a5e1bd43da714de`, `main @ d03c98fe3490931856c11e2d9af1d7a1b55541c8`, `feature/dj/day120-123 @ 6698994`, `origin/feature/pranjal/day120-123 @ 72d23ec`, `origin/feature/shreyash/day120-123 @ 689c889`, `security/google-api-key-remediation @ 689c889` (WIP safely in `stash@{0}`).
 - **Unintegrated Changes:** None within Days 120–123 scope.
 
