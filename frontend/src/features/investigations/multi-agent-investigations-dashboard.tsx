@@ -141,13 +141,26 @@ const SPECIALIST_STATUS_BADGE: Record<SpecialistOutcomeStatus, StatusBadgeMeta> 
   },
 }
 
-function getOutcomeBannerMeta(classification: MultiAgentResultClassification): {
+function getOutcomeBannerMeta(
+  classification: MultiAgentResultClassification,
+  lifecycleStatus?: AgentExecutionLifecycleStatus
+): {
   title: string
   description: string
   isAlert: boolean
   containerClass: string
   Icon: React.ComponentType<{ className?: string }>
 } {
+  if (lifecycleStatus === "timeout") {
+    return {
+      title: "Investigation Timed Out",
+      description:
+        "Investigation execution exceeded the backend timeout budget before completion. Verify agent availability before retrying manually.",
+      isAlert: true,
+      containerClass: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+      Icon: Clock,
+    }
+  }
   switch (classification) {
     case "no_result":
       return {
@@ -571,6 +584,8 @@ export function MultiAgentInvestigationsDashboard({
 
   const isMountedRef = React.useRef(true)
   const latestScopeRef = React.useRef(scopeKey)
+  const selectedInvestigationIdRef = React.useRef<string | null>(null)
+  const submitInFlightRef = React.useRef(false)
   const listReqSeqRef = React.useRef(0)
   const detailReqSeqRef = React.useRef(0)
   const submitReqSeqRef = React.useRef(0)
@@ -594,7 +609,14 @@ export function MultiAgentInvestigationsDashboard({
   }, [submitter])
 
   React.useEffect(() => {
+    selectedInvestigationIdRef.current =
+      state.scopeKey === scopeKey ? (state.selectedInvestigation?.investigation_id ?? null) : null
+  }, [state.scopeKey, state.selectedInvestigation, scopeKey])
+
+  React.useEffect(() => {
     latestScopeRef.current = scopeKey
+    submitInFlightRef.current = false
+    selectedInvestigationIdRef.current = null
     return () => {
       listAbortRef.current?.abort()
       detailAbortRef.current?.abort()
@@ -602,6 +624,8 @@ export function MultiAgentInvestigationsDashboard({
       listAbortRef.current = null
       detailAbortRef.current = null
       submitAbortRef.current = null
+      submitInFlightRef.current = false
+      selectedInvestigationIdRef.current = null
       listReqSeqRef.current += 1
       detailReqSeqRef.current += 1
       submitReqSeqRef.current += 1
@@ -612,6 +636,7 @@ export function MultiAgentInvestigationsDashboard({
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      submitInFlightRef.current = false
       listAbortRef.current?.abort()
       detailAbortRef.current?.abort()
       submitAbortRef.current?.abort()
@@ -690,12 +715,27 @@ export function MultiAgentInvestigationsDashboard({
   const scoped = state.scopeKey === scopeKey ? state : createEmptyWorkspaceState(scopeKey)
   const isListLoading = scoped.listCompletedTick !== listRefreshTick
 
+  const handleSelectInvestigation = (inv: MultiAgentInvestigationRecord) => {
+    // Abort any in-flight detail fetch for a prior investigation so stale responses cannot overwrite
+    detailAbortRef.current?.abort()
+    detailAbortRef.current = null
+    detailReqSeqRef.current += 1
+    selectedInvestigationIdRef.current = inv.investigation_id
+    setState((prev) => ({
+      ...(prev.scopeKey === scopeKey ? prev : createEmptyWorkspaceState(scopeKey)),
+      selectedInvestigation: inv,
+      isDetailLoading: false,
+      detailError: null,
+    }))
+  }
+
   const handleRefreshInvestigationDetail = async (investigationId: string) => {
     detailAbortRef.current?.abort()
     const controller = new AbortController()
     detailAbortRef.current = controller
     const seq = ++detailReqSeqRef.current
     const activeScope = scopeKey
+    selectedInvestigationIdRef.current = investigationId
 
     setState((prev) => ({
       ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
@@ -713,7 +753,8 @@ export function MultiAgentInvestigationsDashboard({
         !isMountedRef.current ||
         controller.signal.aborted ||
         detailReqSeqRef.current !== seq ||
-        latestScopeRef.current !== activeScope
+        latestScopeRef.current !== activeScope ||
+        selectedInvestigationIdRef.current !== investigationId
       ) {
         return
       }
@@ -790,6 +831,7 @@ export function MultiAgentInvestigationsDashboard({
   const handleCancelSubmit = () => {
     submitAbortRef.current?.abort()
     submitAbortRef.current = null
+    submitInFlightRef.current = false
     submitReqSeqRef.current += 1
     setState((prev) => ({
       ...(prev.scopeKey === scopeKey ? prev : createEmptyWorkspaceState(scopeKey)),
@@ -798,9 +840,15 @@ export function MultiAgentInvestigationsDashboard({
     }))
   }
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
-    if (!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting) return
+  const executeSubmit = async () => {
+    if (
+      !backendEndpointVerified ||
+      !canSubmitRole ||
+      scoped.isSubmitting ||
+      submitInFlightRef.current
+    ) {
+      return
+    }
 
     const parsedEvidenceRefs = evidenceRefsInput
       .split(",")
@@ -831,6 +879,7 @@ export function MultiAgentInvestigationsDashboard({
       return
     }
 
+    submitInFlightRef.current = true
     submitAbortRef.current?.abort()
     const controller = new AbortController()
     submitAbortRef.current = controller
@@ -862,6 +911,14 @@ export function MultiAgentInvestigationsDashboard({
         return
       }
 
+      if (res.ok && res.investigation) {
+        // Abort any older in-flight detail refresh so it cannot overwrite the newly submitted investigation
+        detailAbortRef.current?.abort()
+        detailAbortRef.current = null
+        detailReqSeqRef.current += 1
+        selectedInvestigationIdRef.current = res.investigation.investigation_id
+      }
+
       setState((prev) => {
         const base =
           prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)
@@ -877,6 +934,8 @@ export function MultiAgentInvestigationsDashboard({
         return {
           ...base,
           isSubmitting: false,
+          isDetailLoading: res.ok && res.investigation ? false : base.isDetailLoading,
+          detailError: res.ok && res.investigation ? null : base.detailError,
           submitResult: res,
           submitError: null,
           selectedInvestigation:
@@ -909,7 +968,16 @@ export function MultiAgentInvestigationsDashboard({
         isSubmitting: false,
         submitError: classified,
       }))
+    } finally {
+      if (submitReqSeqRef.current === seq) {
+        submitInFlightRef.current = false
+      }
     }
+  }
+
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    await executeSubmit()
   }
 
   const backendEndpointVerified =
@@ -937,7 +1005,7 @@ export function MultiAgentInvestigationsDashboard({
 
   const activeInvestigation = scoped.selectedInvestigation
   const activeOutcomeMeta = activeInvestigation
-    ? getOutcomeBannerMeta(activeInvestigation.classification)
+    ? getOutcomeBannerMeta(activeInvestigation.classification, activeInvestigation.status)
     : null
 
   return (
@@ -1173,7 +1241,16 @@ export function MultiAgentInvestigationsDashboard({
                 </div>
               )}
 
-              {scoped.submitError && <AgentErrorAlertBanner error={scoped.submitError} />}
+              {scoped.submitError && (
+                <AgentErrorAlertBanner
+                  error={scoped.submitError}
+                  onRetry={
+                    scoped.submitError.retryable && backendEndpointVerified && canSubmitRole
+                      ? () => void executeSubmit()
+                      : undefined
+                  }
+                />
+              )}
 
               {scoped.submitResult && !scoped.submitResult.supported && (
                 <div
@@ -1218,6 +1295,21 @@ export function MultiAgentInvestigationsDashboard({
                       ))}
                     </ul>
                   )}
+                  {scoped.submitResult.error?.retryable &&
+                    backendEndpointVerified &&
+                    canSubmitRole && (
+                      <div className="pt-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={scoped.isSubmitting}
+                          onClick={() => void executeSubmit()}
+                        >
+                          Retry Submission
+                        </Button>
+                      </div>
+                    )}
                 </div>
               )}
 
@@ -1392,15 +1484,7 @@ export function MultiAgentInvestigationsDashboard({
                         <button
                           key={inv.investigation_id}
                           type="button"
-                          onClick={() =>
-                            setState((prev) => ({
-                              ...(prev.scopeKey === scopeKey
-                                ? prev
-                                : createEmptyWorkspaceState(scopeKey)),
-                              selectedInvestigation: inv,
-                              detailError: null,
-                            }))
-                          }
+                          onClick={() => handleSelectInvestigation(inv)}
                           aria-pressed={isSelected}
                           className={cn(
                             "flex min-w-0 max-w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -1447,6 +1531,9 @@ export function MultiAgentInvestigationsDashboard({
                     </h3>
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
                       <span>id: {activeInvestigation.investigation_id}</span>
+                      {activeInvestigation.correlation_id && (
+                        <span>· correlation: {activeInvestigation.correlation_id}</span>
+                      )}
                       {activeInvestigation.tenant_id && (
                         <span>· tenant: {activeInvestigation.tenant_id}</span>
                       )}
@@ -1520,6 +1607,12 @@ export function MultiAgentInvestigationsDashboard({
                           activeInvestigation.partial_failure.timed_out_count +
                           activeInvestigation.partial_failure.rejected_count}
                       </span>
+                      {activeInvestigation.partial_failure.missing_agent_ids.length > 0 && (
+                        <span>
+                          missing specialists:{" "}
+                          {activeInvestigation.partial_failure.missing_agent_ids.join(", ")}
+                        </span>
+                      )}
                     </div>
                   )}
                   {activeInvestigation.error && (
