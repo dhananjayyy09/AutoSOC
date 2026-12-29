@@ -26,6 +26,7 @@ import { AgentsRegistryPanel } from "@/features/agents"
 import { useAuth } from "@/features/auth"
 import {
   AGENTS_REGISTRY_ENDPOINT_PROVISIONAL,
+  DEFAULT_INVESTIGATIONS_PAGE_LIMIT,
   INVESTIGATIONS_ENDPOINT_PROVISIONAL,
   MAX_INVESTIGATION_SUMMARY_CHARS,
   MAX_INVESTIGATION_TITLE_CHARS,
@@ -59,7 +60,10 @@ interface MultiAgentInvestigationsDashboardProps {
   agentsEndpoint?: string
   investigationsEndpoint?: string
   agentsFetcher?: (signal?: AbortSignal) => Promise<AgentsRegistryFetchResult>
-  listFetcher?: (signal?: AbortSignal) => Promise<MultiAgentInvestigationsListResult>
+  listFetcher?: (
+    signal?: AbortSignal,
+    pagination?: { limit: number; offset: number }
+  ) => Promise<MultiAgentInvestigationsListResult>
   detailFetcher?: (
     investigationId: string,
     signal?: AbortSignal
@@ -232,7 +236,7 @@ function getOutcomeBannerMeta(
 interface ScopedWorkspaceState {
   scopeKey: string
   registryResult: AgentsRegistryFetchResult | null
-  listCompletedTick: number
+  listCompletedKey: string
   listResult: MultiAgentInvestigationsListResult | null
   listError: ClassifiedAgentUiError | null
   selectedInvestigation: MultiAgentInvestigationRecord | null
@@ -249,7 +253,7 @@ function createEmptyWorkspaceState(scopeKey: string): ScopedWorkspaceState {
   return {
     scopeKey,
     registryResult: null,
-    listCompletedTick: -1,
+    listCompletedKey: "",
     listResult: null,
     listError: null,
     selectedInvestigation: null,
@@ -293,6 +297,15 @@ function AgentErrorAlertBanner({
         )}
       </div>
       <p className="break-words text-foreground/90">{error.message}</p>
+      {(error.correlationId ||
+        (error.kind === "rate_limited" && typeof error.retryAfterSeconds === "number")) && (
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+          {error.correlationId && <span>correlation: {error.correlationId}</span>}
+          {error.kind === "rate_limited" && typeof error.retryAfterSeconds === "number" && (
+            <span>retry-after: {error.retryAfterSeconds}s</span>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {error.requiresSignIn && (
           <Link
@@ -557,6 +570,7 @@ export function MultiAgentInvestigationsDashboard({
     createEmptyWorkspaceState(scopeKey)
   )
   const [listRefreshTick, setListRefreshTick] = React.useState(0)
+  const [listOffset, setListOffset] = React.useState(0)
 
   // Controlled submission form inputs (cleared on user/tenant/session switch)
   const [titleInput, setTitleInput] = React.useState("")
@@ -572,6 +586,7 @@ export function MultiAgentInvestigationsDashboard({
     const hadSession = prevScopeKey.startsWith("authenticated:")
     setPrevScopeKey(scopeKey)
     setState(createEmptyWorkspaceState(scopeKey))
+    setListOffset(0)
     if (hadSession) {
       setTitleInput("")
       setSummaryInput("")
@@ -643,21 +658,26 @@ export function MultiAgentInvestigationsDashboard({
     }
   }, [])
 
-  // Fetch investigations list once per scope/manual refresh
+  // Fetch investigations list once per scope/page/manual refresh
+  const listRequestKey = `${listRefreshTick}:${listOffset}`
   React.useEffect(() => {
     listAbortRef.current?.abort()
     const controller = new AbortController()
     listAbortRef.current = controller
     const seq = ++listReqSeqRef.current
     const activeScope = scopeKey
-    const activeTick = listRefreshTick
+    const activeOffset = listOffset
+    const activeKey = listRequestKey
 
     const loadList = async () => {
       try {
         const res = listFetcherRef.current
-          ? await listFetcherRef.current(controller.signal)
+          ? await listFetcherRef.current(controller.signal, {
+              limit: DEFAULT_INVESTIGATIONS_PAGE_LIMIT,
+              offset: activeOffset,
+            })
           : await fetchInvestigationsListProvisional(
-              { limit: 20 },
+              { limit: DEFAULT_INVESTIGATIONS_PAGE_LIMIT, offset: activeOffset },
               investigationsEndpoint,
               { signal: controller.signal }
             )
@@ -676,7 +696,7 @@ export function MultiAgentInvestigationsDashboard({
             base.selectedInvestigation ?? (res.supported && res.items.length > 0 ? res.items[0] : null)
           return {
             ...base,
-            listCompletedTick: activeTick,
+            listCompletedKey: activeKey,
             listResult: res,
             listError: null,
             selectedInvestigation: nextSelected,
@@ -699,7 +719,7 @@ export function MultiAgentInvestigationsDashboard({
         )
         setState((prev) => ({
           ...(prev.scopeKey === activeScope ? prev : createEmptyWorkspaceState(activeScope)),
-          listCompletedTick: activeTick,
+          listCompletedKey: activeKey,
           listResult: null,
           listError: classified,
         }))
@@ -710,10 +730,10 @@ export function MultiAgentInvestigationsDashboard({
     return () => {
       controller.abort()
     }
-  }, [scopeKey, investigationsEndpoint, listRefreshTick, lastUnauthenticatedReason])
+  }, [scopeKey, investigationsEndpoint, listOffset, listRequestKey, lastUnauthenticatedReason])
 
   const scoped = state.scopeKey === scopeKey ? state : createEmptyWorkspaceState(scopeKey)
-  const isListLoading = scoped.listCompletedTick !== listRefreshTick
+  const isListLoading = scoped.listCompletedKey !== listRequestKey
 
   const handleSelectInvestigation = (inv: MultiAgentInvestigationRecord) => {
     // Abort any in-flight detail fetch for a prior investigation so stale responses cannot overwrite
@@ -1286,6 +1306,11 @@ export function MultiAgentInvestigationsDashboard({
                       {scoped.submitResult.error.message}
                     </p>
                   )}
+                  {scoped.submitResult.correlation_id && (
+                    <p className="font-mono text-[10px] text-muted-foreground">
+                      correlation: {scoped.submitResult.correlation_id}
+                    </p>
+                  )}
                   {scoped.submitResult.validation_errors.length > 0 && (
                     <ul className="list-disc space-y-0.5 pl-4 text-foreground/90">
                       {scoped.submitResult.validation_errors.map((errMsg) => (
@@ -1471,8 +1496,19 @@ export function MultiAgentInvestigationsDashboard({
               scoped.listResult?.supported &&
               scoped.listResult.items.length > 0 && (
                 <div className="space-y-2">
-                  <h3 className="text-xs font-semibold text-muted-foreground">
-                    Tenant Investigations ({scoped.listResult.items.length})
+                  <h3 className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-muted-foreground">
+                    <span>
+                      Tenant Investigations (
+                      {scoped.listResult.total !== null
+                        ? `${scoped.listResult.items.length} of ${scoped.listResult.total}`
+                        : scoped.listResult.items.length}
+                      )
+                    </span>
+                    {scoped.listResult.correlation_id && (
+                      <span className="font-mono text-[10px] font-normal">
+                        correlation: {scoped.listResult.correlation_id}
+                      </span>
+                    )}
                   </h3>
                   <div className="flex flex-wrap gap-2">
                     {scoped.listResult.items.map((inv) => {
@@ -1504,6 +1540,42 @@ export function MultiAgentInvestigationsDashboard({
                       )
                     })}
                   </div>
+                  {(listOffset > 0 || scoped.listResult.has_more === true) && (
+                    <div
+                      aria-label="Investigations pagination"
+                      className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs"
+                    >
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={listOffset === 0 || isListLoading}
+                        onClick={() =>
+                          setListOffset((prev) =>
+                            Math.max(0, prev - (scoped.listResult?.limit ?? DEFAULT_INVESTIGATIONS_PAGE_LIMIT))
+                          )
+                        }
+                      >
+                        Previous Page
+                      </Button>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        offset: {listOffset}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={scoped.listResult.has_more !== true || isListLoading}
+                        onClick={() =>
+                          setListOffset(
+                            (prev) => prev + (scoped.listResult?.limit ?? DEFAULT_INVESTIGATIONS_PAGE_LIMIT)
+                          )
+                        }
+                      >
+                        Next Page
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
 

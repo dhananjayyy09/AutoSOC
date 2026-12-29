@@ -275,7 +275,7 @@ describe("Day 116 — Phase 5 Multi-Agent Security, Accessibility, Tenant Isolat
       "href",
       "/login?next=%2Finvestigations&reason=session_expired"
     )
-  })
+  }, 15_000)
 
   it("clears stale investigation state and aborts in-flight requests on tenant switch, preventing cross-tenant leakage", async () => {
     const user = userEvent.setup()

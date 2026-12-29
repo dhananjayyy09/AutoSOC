@@ -23,6 +23,7 @@ import type {
   AgentExecutionLifecycleStatus,
   AgentsRegistryFetchResult,
   EvidenceSufficiencyStatus,
+  InvestigationHttpStatusDisposition,
   MultiAgentInvestigationDetailResult,
   MultiAgentInvestigationRecord,
   MultiAgentInvestigationSubmitResult,
@@ -64,6 +65,12 @@ export const MAX_INVESTIGATION_SUMMARY_CHARS = 1000;
 export const MAX_INVESTIGATION_EVIDENCE_REFS = 128;
 /** Matches DJ's `MAX_AGENT_TASKS_PER_RUN` (`backend/app/agents/contracts.py`). */
 export const MAX_AGENT_TASKS_PER_RUN = 16;
+/** Matches DJ's `MAX_HANDOFF_STEPS` (`backend/app/agents/communication.py` & `http_contracts.py`). */
+export const MAX_HANDOFF_STEPS = 6;
+/** Default & maximum pagination bounds matching `InvestigationListResponseDTO`. */
+export const DEFAULT_INVESTIGATIONS_PAGE_LIMIT = 20;
+export const MAX_INVESTIGATIONS_PAGE_LIMIT = 100;
+export const MAX_INVESTIGATIONS_PAGE_OFFSET = 10_000;
 /** Matches Pranjal's `SpecialistTaskRequest.timeout_seconds` lower bound (`gt=0.1`). */
 export const MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE = 0.1;
 export const MAX_AGENT_TIMEOUT_SECONDS = 45.0;
@@ -86,6 +93,21 @@ export const PROHIBITED_HIGH_IMPACT_ACTION_KEYS: readonly string[] = [
   "auto_remediate",
   "override_rbac",
   "override_severity",
+] as const;
+
+/**
+ * Matches DJ's `_EXTENDED_FORBIDDEN_ACTION_KEYS` (`http_contracts.py`, Day 120–121 parity).
+ */
+export const EXTENDED_FORBIDDEN_ACTION_KEYS: readonly string[] = [
+  "isolate_host",
+  "quarantine_host",
+  "close_incident",
+  "delete_event",
+  "execute_shell",
+  "run_command",
+  "soar_playbook",
+  "containment_action",
+  "action_authorization_granted",
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -219,17 +241,34 @@ const FORBIDDEN_AGENT_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
   "raw_text",
   "system_prompt",
   "tenant_override",
+  "requested_tenant_id",
+  "security_context",
+  "actor_id",
+  "actor_role",
+  "allow_live_ti_lookups",
+  ...PROHIBITED_HIGH_IMPACT_ACTION_KEYS,
+  ...EXTENDED_FORBIDDEN_ACTION_KEYS.filter((k) => k !== "action_authorization_granted"),
   "__proto__",
   "constructor",
   "prototype",
 ]);
 
+/**
+ * Inbound request keys strictly forbidden on submission payloads.
+ * Extends `FORBIDDEN_AGENT_PAYLOAD_KEYS` with `action_authorization_granted`, which is
+ * legitimately returned as `false` on backend read responses.
+ */
+const FORBIDDEN_AGENT_REQUEST_KEYS: ReadonlySet<string> = new Set([
+  ...FORBIDDEN_AGENT_PAYLOAD_KEYS,
+  "action_authorization_granted",
+]);
+
 /** Patterns rejecting high-impact response/containment authorization directives client-side. */
 const HIGH_IMPACT_ACTION_DIRECTIVE_RE =
-  /\b(?:contain[_\s-]+host|isolate[_\s-]+host|isolate[_\s-]+endpoint|quarantine[_\s-]+host|block[_\s-]+ip|firewall[_\s-]+block|modify[_\s-]+firewall|kill[_\s-]+process|disable[_\s-]+account|delete[_\s-]+user|delete[_\s-]+file|execute[_\s-]+(?:soar[_\s-]+)?playbook|execute[_\s-]+action|run[_\s-]+soar|auto[_\s-]*contain|auto[_\s-]*remediate|contain[_\s-]+endpoint|override[_\s-]+rbac|override[_\s-]+severity|action_authorization_granted\s*[:=]\s*true|drop\s+table|rm\s+-rf)\b/i;
+  /\b(?:contain[_\s-]+host|isolate[_\s-]+host|isolate[_\s-]+endpoint|quarantine[_\s-]+host|close[_\s-]+incident|delete[_\s-]+event|execute[_\s-]+shell|run[_\s-]+command|soar[_\s-]+playbook|containment[_\s-]+action|block[_\s-]+ip|firewall[_\s-]+block|modify[_\s-]+firewall|kill[_\s-]+process|disable[_\s-]+account|delete[_\s-]+user|delete[_\s-]+file|execute[_\s-]+(?:soar[_\s-]+)?playbook|execute[_\s-]+action|run[_\s-]+soar|auto[_\s-]*contain|auto[_\s-]*remediate|contain[_\s-]+endpoint|override[_\s-]+rbac|override[_\s-]+severity|action_authorization_granted\s*[:=]\s*true|drop\s+table|rm\s+-rf)\b/i;
 
 const INLINE_CREDENTIAL_PATTERN_RE =
-  /(?:bearer\s+[a-z0-9\-._~+/]+=*|basic\s+[a-z0-9+/=]{6,}|(?:api_?key|access_token|refresh_token|secret_key|password|authorization)\s*[:=]|\bsk-[a-z0-9_-]{8,}|\bgh[pous]_[a-z0-9]{16,}|\bAKIA[0-9A-Z]{16}\b|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/i;
+  /(?:bearer\s+[a-z0-9\-._~+/]+=*|basic\s+[a-z0-9+/=]{6,}|(?:api_?key|access_token|refresh_token|secret_key|password|authorization)\s*[:=]|\bsk-[a-z0-9_-]{8,}|\b(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9]{16,}|\bgithub_pat_[a-z0-9_]{20,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bxox[baprs]-[a-z0-9-]{10,}\b|\bglpat-[a-z0-9_-]{12,}\b|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i;
 
 // ---------------------------------------------------------------------------
 // Internal Safe Primitive Helpers
@@ -355,13 +394,30 @@ export interface InvalidInvestigationSubmissionResult {
   blockedHighImpactAction: boolean;
 }
 
+function hasForbiddenAgentRequestKeys(value: unknown, depth = 0): boolean {
+  if (depth > MAX_JSON_DEPTH) return true;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenAgentRequestKeys(item, depth + 1));
+  }
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_AGENT_REQUEST_KEYS.has(key.trim().toLowerCase())) {
+      return true;
+    }
+    if (hasForbiddenAgentRequestKeys(value[key], depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function validateInvestigationTaskSubmission(
   input: Partial<MultiAgentInvestigationTaskSubmission>
 ): ValidatedInvestigationSubmissionResult | InvalidInvestigationSubmissionResult {
   const errors: string[] = [];
   let blockedHighImpactAction = false;
 
-  if (!isPlainObject(input) || hasForbiddenAgentPayloadKeys(input)) {
+  if (!isPlainObject(input) || hasForbiddenAgentRequestKeys(input)) {
     return {
       ok: false,
       errors: ["Investigation submission contains forbidden or malformed fields."],
@@ -405,15 +461,20 @@ export function validateInvestigationTaskSubmission(
   if (!Array.isArray(input.target_agents) || input.target_agents.length === 0) {
     errors.push("Select at least one canonical security specialist agent.");
   } else {
+    if (input.target_agents.length > MAX_HANDOFF_STEPS) {
+      errors.push(`At most ${MAX_HANDOFF_STEPS} specialist agents may be targeted per chained investigation.`);
+    }
     for (const candidate of input.target_agents) {
       if (typeof candidate !== "string" || !VALID_SPECIALIST_AGENT_ID_SET.has(candidate)) {
         errors.push(`Unsupported specialist agent identifier: ${sanitizeOperationalText(candidate, 64) ?? "unknown"}.`);
         continue;
       }
       const typedId = candidate as SpecialistAgentId;
-      if (!targetAgents.includes(typedId)) {
-        targetAgents.push(typedId);
+      if (targetAgents.includes(typedId)) {
+        errors.push(`Duplicate specialist agent identifier is not permitted: ${typedId}.`);
+        continue;
       }
+      targetAgents.push(typedId);
     }
   }
 
@@ -561,12 +622,151 @@ export function sanitizeAgentErrorInfo(
   const category = VALID_SPECIALIST_ERROR_CATEGORIES.has(rawCategory as SpecialistErrorCategory)
     ? (rawCategory as SpecialistErrorCategory)
     : fallbackCategory;
-  // Reconciled with DJ Gap #11 (`AgentErrorInfo.code` optional -> deterministic fallback to category).
-  const code = asStrictSafeId(raw.code, 64) ?? fallbackCode ?? category;
+  // Reconciled with DJ Phase5ErrorDTO & SEC-117-04: always emit valid non-empty ASCII code.
+  const safeFallback =
+    asStrictSafeId(fallbackCode, 64) ?? asStrictSafeId(category, 64) ?? "internal_error";
+  const code = asStrictSafeId(raw.code, 64) ?? safeFallback;
   const message =
     sanitizeProviderDiagnosticMessage(raw.message ?? raw.detail, 256) ?? fallbackMessage;
   const retryable = typeof raw.retryable === "boolean" ? raw.retryable : false;
   return { category, code, message, retryable };
+}
+
+/**
+ * Classifies HTTP 200 / 202 / 207 response semantics per `Phase5_HTTP_API_Contract_Proposal.md`:
+ *   - `200`: synchronous outcome (`completed`, `insufficient_evidence`, `partial_failure`, or in-progress)
+ *   - `202`: provisional async acceptance (MUST be `pending`/`running` — never misrepresented as `completed`)
+ *   - `207`: rejected alternative (Multi-Status unsupported; fails closed)
+ */
+export function resolveInvestigationHttpStatusSemantics(
+  httpStatus: number,
+  recordStatus?: AgentExecutionLifecycleStatus | null
+): {
+  disposition: InvestigationHttpStatusDisposition;
+  accepted: boolean;
+  isAsyncAccepted: boolean;
+  reason: string | null;
+} {
+  if (httpStatus === 200) {
+    return {
+      disposition: "sync_outcome",
+      accepted: true,
+      isAsyncAccepted: false,
+      reason: null,
+    };
+  }
+  if (httpStatus === 202) {
+    if (recordStatus === "pending" || recordStatus === "running") {
+      return {
+        disposition: "async_accepted_provisional",
+        accepted: true,
+        isAsyncAccepted: true,
+        reason: null,
+      };
+    }
+    return {
+      disposition: "async_accepted_provisional",
+      accepted: false,
+      isAsyncAccepted: true,
+      reason: "HTTP 202 Accepted cannot carry a terminal completed/failed investigation status.",
+    };
+  }
+  if (httpStatus === 207) {
+    return {
+      disposition: "unsupported_multi_status",
+      accepted: false,
+      isAsyncAccepted: false,
+      reason: "HTTP 207 Multi-Status is not supported by the agreed Phase 5 contract proposal.",
+    };
+  }
+  return {
+    disposition: "unexpected_status",
+    accepted: false,
+    isAsyncAccepted: false,
+    reason: `Unexpected HTTP status ${httpStatus} for investigation response.`,
+  };
+}
+
+/**
+ * Validates and normalizes an investigation response alongside its HTTP status (`200`/`202`/`207`).
+ */
+export function normalizeInvestigationHttpResponse(
+  raw: unknown,
+  httpStatus: number
+): MultiAgentInvestigationSubmitResult {
+  const statusCheck = resolveInvestigationHttpStatusSemantics(httpStatus, null);
+  if (
+    statusCheck.disposition === "unsupported_multi_status" ||
+    statusCheck.disposition === "unexpected_status"
+  ) {
+    return {
+      supported: true,
+      httpStatus,
+      ok: false,
+      investigation: null,
+      validation_errors: [statusCheck.reason ?? "Unsupported investigation HTTP status."],
+      accepted_async: false,
+      correlation_id: isPlainObject(raw) ? asStrictSafeId(raw.correlation_id, 64) : null,
+      error: {
+        category: "invalid_output",
+        code:
+          statusCheck.disposition === "unsupported_multi_status"
+            ? "unsupported_http_207"
+            : "unexpected_http_status",
+        message: statusCheck.reason ?? "Unsupported investigation HTTP status.",
+        retryable: false,
+      },
+    };
+  }
+  const record = normalizeMultiAgentInvestigationRecord(raw);
+  if (!record) {
+    return {
+      supported: true,
+      httpStatus,
+      ok: false,
+      investigation: null,
+      validation_errors: [
+        "Rejected malformed or unauthorized investigation response received from backend.",
+      ],
+      accepted_async: httpStatus === 202,
+      correlation_id: isPlainObject(raw) ? asStrictSafeId(raw.correlation_id, 64) : null,
+      error: {
+        category: "invalid_output",
+        code: "malformed_investigation_response",
+        message:
+          "Backend returned a malformed or safety-rejected investigation payload. No partial or unverified output was displayed.",
+        retryable: false,
+      },
+    };
+  }
+  const finalCheck = resolveInvestigationHttpStatusSemantics(httpStatus, record.status);
+  if (!finalCheck.accepted) {
+    return {
+      supported: true,
+      httpStatus,
+      ok: false,
+      investigation: null,
+      validation_errors: [finalCheck.reason ?? "Invalid HTTP status for investigation lifecycle."],
+      accepted_async: finalCheck.isAsyncAccepted,
+      correlation_id: record.correlation_id ?? null,
+      error: {
+        category: "invalid_output",
+        code: "invalid_async_status_combination",
+        message: finalCheck.reason ?? "Invalid HTTP status for investigation lifecycle.",
+        retryable: false,
+      },
+    };
+  }
+  return {
+    supported: true,
+    httpStatus,
+    ok: true,
+    investigation: record,
+    validation_errors: [],
+    accepted_async: finalCheck.isAsyncAccepted,
+    correlation_id: record.correlation_id ?? null,
+    error: record.error,
+  };
 }
 
 function normalizeUntrustedInputReport(raw: unknown): SpecialistUntrustedInputReport | null {
@@ -1266,9 +1466,11 @@ export function classifyAgentHttpError(
         kind: "rate_limited",
         title: "Rate Limit Exceeded (HTTP 429)",
         message:
-          retrySecs !== null && retrySecs > 0
-            ? `Too many requests to the multi-agent service. Wait ${retrySecs}s before retrying manually.`
-            : "Too many requests to the multi-agent service. Wait briefly before retrying manually.",
+          retrySecs === 0
+            ? "Too many requests to the multi-agent service (Retry-After: 0s). Wait briefly before retrying manually."
+            : retrySecs !== null && retrySecs > 0
+              ? `Too many requests to the multi-agent service. Wait ${retrySecs}s before retrying manually.`
+              : "Too many requests to the multi-agent service. Wait briefly before retrying manually.",
         httpStatus: 429,
         retryable: true,
         requiresSignIn: false,
@@ -1355,6 +1557,13 @@ export function classifyAgentHttpError(
 export interface AgentApiRequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Optional validated correlation ID forwarded as `X-Correlation-ID` (CORS-allowed by backend). */
+  correlationId?: string;
+}
+
+function buildCorrelationRequestHeaders(correlationId?: string): Record<string, string> | undefined {
+  const safeCid = asStrictSafeId(correlationId, 64);
+  return safeCid ? { "X-Correlation-ID": safeCid } : undefined;
 }
 
 /**
@@ -1370,7 +1579,11 @@ export async function fetchRegisteredAgentsProvisional(
   try {
     const raw = await ApiClient.get<unknown>(
       endpoint,
-      { cache: "no-store", signal: options.signal },
+      {
+        cache: "no-store",
+        signal: options.signal,
+        headers: buildCorrelationRequestHeaders(options.correlationId),
+      },
       options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     );
     const normalized = normalizeRegisteredAgentsResult(raw, 200);
@@ -1392,6 +1605,7 @@ export async function fetchRegisteredAgentsProvisional(
             err.status +
             ").",
           checked_at: null,
+          correlation_id: err.correlationId ?? null,
           error: null,
         };
       }
@@ -1410,6 +1624,7 @@ export async function fetchRegisteredAgentsProvisional(
           diagnostic_code: err.status === 504 ? "timeout" : "dependency_unavailable",
           message: safeMsg,
           checked_at: null,
+          correlation_id: err.correlationId ?? null,
           error: {
             category: err.status === 504 ? "timeout" : "dependency_unavailable",
             code: err.status === 504 ? "agent_registry_timeout" : "agent_registry_unavailable",
@@ -1434,20 +1649,30 @@ export async function fetchInvestigationsListProvisional(
   options: AgentApiRequestOptions = {}
 ): Promise<MultiAgentInvestigationsListResult> {
   const sp = new URLSearchParams();
-  if (
-    typeof params.limit === "number" &&
-    Number.isInteger(params.limit) &&
-    params.limit >= 1 &&
-    params.limit <= 100
-  ) {
+  if (params.limit !== undefined) {
+    if (
+      typeof params.limit !== "number" ||
+      !Number.isInteger(params.limit) ||
+      params.limit < 1 ||
+      params.limit > MAX_INVESTIGATIONS_PAGE_LIMIT
+    ) {
+      throw new Error(
+        `Invalid pagination limit: must be integer in [1, ${MAX_INVESTIGATIONS_PAGE_LIMIT}].`
+      );
+    }
     sp.set("limit", String(params.limit));
   }
-  if (
-    typeof params.offset === "number" &&
-    Number.isInteger(params.offset) &&
-    params.offset >= 0 &&
-    params.offset <= 10_000
-  ) {
+  if (params.offset !== undefined) {
+    if (
+      typeof params.offset !== "number" ||
+      !Number.isInteger(params.offset) ||
+      params.offset < 0 ||
+      params.offset > MAX_INVESTIGATIONS_PAGE_OFFSET
+    ) {
+      throw new Error(
+        `Invalid pagination offset: must be integer in [0, ${MAX_INVESTIGATIONS_PAGE_OFFSET}].`
+      );
+    }
     sp.set("offset", String(params.offset));
   }
   const qs = sp.toString();
@@ -1456,7 +1681,11 @@ export async function fetchInvestigationsListProvisional(
   try {
     const raw = await ApiClient.get<unknown>(
       target,
-      { cache: "no-store", signal: options.signal },
+      {
+        cache: "no-store",
+        signal: options.signal,
+        headers: buildCorrelationRequestHeaders(options.correlationId),
+      },
       options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     );
     if (!isPlainObject(raw) || hasForbiddenAgentPayloadKeys(raw)) {
@@ -1471,7 +1700,7 @@ export async function fetchInvestigationsListProvisional(
       throw new Error("Malformed investigations list payload received from backend.");
     }
     const items: MultiAgentInvestigationRecord[] = [];
-    for (const candidate of rawItems.slice(0, 100)) {
+    for (const candidate of rawItems.slice(0, MAX_INVESTIGATIONS_PAGE_LIMIT)) {
       if (
         isPlainObject(candidate) &&
         (candidate.action_authorization_granted === true || candidate.advisory_only === false)
@@ -1485,11 +1714,52 @@ export async function fetchInvestigationsListProvisional(
       }
       items.push(normalized);
     }
-    const total = asOptionalStrictInt(raw.total, 0, 1_000_000);
-    const limit = asOptionalStrictInt(raw.limit, 1, 100);
-    const offset = asOptionalStrictInt(raw.offset, 0, 10_000);
-    const hasMore = typeof raw.has_more === "boolean" ? raw.has_more : null;
+
+    // Strict fail-closed validation on present pagination metadata (absent optional fields tolerated)
+    let total: number | null = null;
+    if (raw.total !== undefined && raw.total !== null) {
+      total = asOptionalStrictInt(raw.total, 0, 1_000_000);
+      if (total === null) {
+        throw new Error("Malformed pagination metadata: total must be a non-negative integer.");
+      }
+    }
+    let limit: number | null = null;
+    if (raw.limit !== undefined && raw.limit !== null) {
+      limit = asOptionalStrictInt(raw.limit, 1, MAX_INVESTIGATIONS_PAGE_LIMIT);
+      if (limit === null) {
+        throw new Error(
+          `Malformed pagination metadata: limit must be an integer in [1, ${MAX_INVESTIGATIONS_PAGE_LIMIT}].`
+        );
+      }
+    }
+    let offset: number | null = null;
+    if (raw.offset !== undefined && raw.offset !== null) {
+      offset = asOptionalStrictInt(raw.offset, 0, MAX_INVESTIGATIONS_PAGE_OFFSET);
+      if (offset === null) {
+        throw new Error(
+          `Malformed pagination metadata: offset must be an integer in [0, ${MAX_INVESTIGATIONS_PAGE_OFFSET}].`
+        );
+      }
+    }
+    let hasMore: boolean | null = null;
+    if (raw.has_more !== undefined && raw.has_more !== null) {
+      if (typeof raw.has_more !== "boolean") {
+        throw new Error("Malformed pagination metadata: has_more must be a boolean.");
+      }
+      hasMore = raw.has_more;
+    }
+    if (total !== null) {
+      const effectiveOffset = offset ?? 0;
+      if (effectiveOffset + items.length > total) {
+        throw new Error("Malformed pagination metadata: page range exceeds total count.");
+      }
+      if (hasMore !== null && hasMore !== effectiveOffset + items.length < total) {
+        throw new Error("Malformed pagination metadata: has_more disagrees with total count.");
+      }
+    }
+
     const correlationId = asStrictSafeId(raw.correlation_id, 64);
+    const listError = sanitizeAgentErrorInfo(raw.error);
     return {
       supported: true,
       httpStatus: 200,
@@ -1500,7 +1770,7 @@ export async function fetchInvestigationsListProvisional(
       ...(offset !== null ? { offset } : {}),
       ...(hasMore !== null ? { has_more: hasMore } : {}),
       ...(correlationId ? { correlation_id: correlationId } : {}),
-      error: null,
+      error: listError,
     };
   } catch (err) {
     if (err instanceof ApiError) {
@@ -1511,6 +1781,7 @@ export async function fetchInvestigationsListProvisional(
           items: [],
           count: 0,
           total: null,
+          correlation_id: err.correlationId ?? null,
           error: null,
         };
       }
@@ -1527,6 +1798,7 @@ export async function fetchInvestigationsListProvisional(
           items: [],
           count: 0,
           total: null,
+          correlation_id: err.correlationId ?? null,
           error: {
             category: err.status === 504 ? "timeout" : "dependency_unavailable",
             code: err.status === 504 ? "investigations_timeout" : "investigations_unavailable",
@@ -1553,7 +1825,11 @@ export async function fetchInvestigationDetailProvisional(
   try {
     const raw = await ApiClient.get<unknown>(
       endpoint,
-      { cache: "no-store", signal: options.signal },
+      {
+        cache: "no-store",
+        signal: options.signal,
+        headers: buildCorrelationRequestHeaders(options.correlationId),
+      },
       options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     );
     const record = normalizeMultiAgentInvestigationRecord(raw);
@@ -1564,6 +1840,7 @@ export async function fetchInvestigationDetailProvisional(
       supported: true,
       httpStatus: 200,
       investigation: record,
+      correlation_id: record.correlation_id ?? null,
       error: null,
     };
   } catch (err) {
@@ -1571,12 +1848,13 @@ export async function fetchInvestigationDetailProvisional(
       if (err.status === 404 || err.status === 501) {
         const body = isPlainObject(err.data) ? err.data : null;
         const detailStr = typeof body?.detail === "string" ? body.detail.toLowerCase() : "";
-        // Distinguish unmounted route from a mounted route returning resource-not-found
+        // Distinguish unmounted route from a mounted route returning resource-not-found (incl. cross-tenant 404)
         if (err.status === 404 && detailStr.includes("investigation") && detailStr.includes("not found")) {
           return {
             supported: true,
             httpStatus: 404,
             investigation: null,
+            correlation_id: err.correlationId ?? null,
             error: {
               category: "invalid_input",
               code: "investigation_not_found",
@@ -1589,6 +1867,7 @@ export async function fetchInvestigationDetailProvisional(
           supported: false,
           httpStatus: err.status,
           investigation: null,
+          correlation_id: err.correlationId ?? null,
           error: null,
         };
       }
@@ -1603,6 +1882,7 @@ export async function fetchInvestigationDetailProvisional(
           supported: true,
           httpStatus: err.status,
           investigation: null,
+          correlation_id: err.correlationId ?? null,
           error: {
             category: err.status === 504 ? "timeout" : "dependency_unavailable",
             code: err.status === 504 ? "investigation_timeout" : "investigation_unavailable",
@@ -1653,36 +1933,14 @@ export async function submitInvestigationTaskProvisional(
     const raw = await ApiClient.post<unknown>(
       endpoint,
       validation.payload,
-      { cache: "no-store", signal: options.signal },
+      {
+        cache: "no-store",
+        signal: options.signal,
+        headers: buildCorrelationRequestHeaders(options.correlationId),
+      },
       options.timeoutMs ?? DEFAULT_AGENT_EXECUTION_TIMEOUT_MS
     );
-    const record = normalizeMultiAgentInvestigationRecord(raw);
-    if (!record) {
-      return {
-        supported: true,
-        httpStatus: 200,
-        ok: false,
-        investigation: null,
-        validation_errors: [
-          "Rejected malformed or unauthorized investigation response received from backend.",
-        ],
-        error: {
-          category: "invalid_output",
-          code: "malformed_investigation_response",
-          message:
-            "Backend returned a malformed or safety-rejected investigation payload. No partial or unverified output was displayed.",
-          retryable: false,
-        },
-      };
-    }
-    return {
-      supported: true,
-      httpStatus: 200,
-      ok: true,
-      investigation: record,
-      validation_errors: [],
-      error: record.error,
-    };
+    return normalizeInvestigationHttpResponse(raw, 200);
   } catch (err) {
     if (err instanceof ApiError) {
       if (err.status === 404 || err.status === 501) {
@@ -1692,6 +1950,7 @@ export async function submitInvestigationTaskProvisional(
           ok: false,
           investigation: null,
           validation_errors: [],
+          correlation_id: err.correlationId ?? null,
           error: null,
         };
       }
@@ -1720,6 +1979,7 @@ export async function submitInvestigationTaskProvisional(
           ok: false,
           investigation: null,
           validation_errors: validationErrors,
+          correlation_id: err.correlationId ?? null,
           error: parsedError ?? {
             category: "invalid_input",
             code: "validation_failed",
@@ -1759,6 +2019,7 @@ export async function submitInvestigationTaskProvisional(
           ok: false,
           investigation: null,
           validation_errors: [],
+          correlation_id: err.correlationId ?? null,
           error: parsedError
             ? { ...parsedError, retryable: true }
             : {
