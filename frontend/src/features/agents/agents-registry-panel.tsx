@@ -271,6 +271,19 @@ export function AgentsRegistryPanel({
               )}
             </div>
             <p className="break-words text-foreground/90">{scoped.error.message}</p>
+            {(scoped.error.correlationId ||
+              (scoped.error.kind === "rate_limited" &&
+                typeof scoped.error.retryAfterSeconds === "number")) && (
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                {scoped.error.correlationId && (
+                  <span>correlation: {scoped.error.correlationId}</span>
+                )}
+                {scoped.error.kind === "rate_limited" &&
+                  typeof scoped.error.retryAfterSeconds === "number" && (
+                    <span>retry-after: {scoped.error.retryAfterSeconds}s</span>
+                  )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {scoped.error.requiresSignIn && (
                 <Link
@@ -383,10 +396,13 @@ export function AgentsRegistryPanel({
                   <strong className="text-foreground">{scoped.result.agents.length}</strong>{" "}
                   registered specialist agent(s).
                 </span>
-                {scoped.result.checked_at && (
-                  <span className="font-mono text-[11px]">
-                    Checked: {scoped.result.checked_at}
-                  </span>
+                {(scoped.result.checked_at || scoped.result.correlation_id) && (
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                    {scoped.result.checked_at && <span>Checked: {scoped.result.checked_at}</span>}
+                    {scoped.result.correlation_id && (
+                      <span>· correlation: {scoped.result.correlation_id}</span>
+                    )}
+                  </div>
                 )}
               </div>
 

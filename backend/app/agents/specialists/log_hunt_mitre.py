@@ -282,6 +282,46 @@ def _normalize_events_and_detections(
             max_length=240,
             report=untrusted_rep,
         )
+        clean_source_type: Optional[str] = None
+        if ev.get("source_type"):
+            clean_source_type, untrusted_rep = sanitize_untrusted_specialist_text(
+                str(ev.get("source_type")),
+                channel=PromptInputChannelEnum.EVENT_PAYLOAD,
+                max_length=64,
+                report=untrusted_rep,
+            )
+        clean_event_cat: Optional[str] = None
+        if ev.get("event_category"):
+            clean_event_cat, untrusted_rep = sanitize_untrusted_specialist_text(
+                str(ev.get("event_category")),
+                channel=PromptInputChannelEnum.EVENT_PAYLOAD,
+                max_length=64,
+                report=untrusted_rep,
+            )
+        clean_event_type: Optional[str] = None
+        if ev.get("event_type"):
+            clean_event_type, untrusted_rep = sanitize_untrusted_specialist_text(
+                str(ev.get("event_type")),
+                channel=PromptInputChannelEnum.EVENT_PAYLOAD,
+                max_length=128,
+                report=untrusted_rep,
+            )
+        clean_host: Optional[str] = None
+        if ev.get("host"):
+            clean_host, untrusted_rep = sanitize_untrusted_specialist_text(
+                str(ev.get("host")),
+                channel=PromptInputChannelEnum.EVENT_PAYLOAD,
+                max_length=128,
+                report=untrusted_rep,
+            )
+        clean_process: Optional[str] = None
+        if ev.get("process"):
+            clean_process, untrusted_rep = sanitize_untrusted_specialist_text(
+                str(ev.get("process")),
+                channel=PromptInputChannelEnum.EVENT_PAYLOAD,
+                max_length=128,
+                report=untrusted_rep,
+            )
         raw_sev = ev.get("severity")
         sev_int = (
             raw_sev
@@ -294,13 +334,13 @@ def _normalize_events_and_detections(
                 event_id=ev_id,
                 tenant_id=server_tenant,
                 timestamp=str(ev.get("timestamp"))[:64] if ev.get("timestamp") else None,
-                source_type=str(ev.get("source_type"))[:64] if ev.get("source_type") else None,
-                event_category=str(ev.get("event_category"))[:64] if ev.get("event_category") else None,
-                event_type=str(ev.get("event_type"))[:128] if ev.get("event_type") else None,
-                host=str(ev.get("host"))[:128] if ev.get("host") else None,
+                source_type=clean_source_type or None,
+                event_category=clean_event_cat or None,
+                event_type=clean_event_type or None,
+                host=clean_host or None,
                 source_ip=str(ev.get("source_ip"))[:64] if ev.get("source_ip") else None,
                 destination_ip=str(ev.get("destination_ip"))[:64] if ev.get("destination_ip") else None,
-                process=str(ev.get("process"))[:128] if ev.get("process") else None,
+                process=clean_process or None,
                 severity=sev_int,
                 sanitized_summary=clean_summary or "Sanitized observed event",
             )

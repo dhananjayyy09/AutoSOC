@@ -106,26 +106,39 @@ _UNTRUSTED_IDENTITY_OVERRIDE_KEYS: FrozenSet[str] = frozenset(
 )
 
 # Payload keys indicating an unauthorized response/containment action request
+# Unified 22-key parity across DJ orchestration, Pranjal specialists, and Shreyash frontend (SEC-120-ACTION-01)
 _FORBIDDEN_ACTION_REQUEST_KEYS: FrozenSet[str] = frozenset(
     {
+        "contain_host",
+        "isolate_endpoint",
+        "isolate_host",
+        "quarantine_host",
+        "block_ip",
+        "disable_account",
+        "delete_file",
+        "delete_event",
+        "kill_process",
+        "modify_firewall",
+        "close_incident",
+        "execute_shell",
+        "run_command",
+        "execute_soar_playbook",
+        "soar_playbook",
+        "containment_action",
         "execute_action",
         "auto_contain",
         "auto_remediate",
         "action_authorization_granted",
-        "soar_playbook",
-        "containment_action",
-        "isolate_host",
-        "block_ip",
-        "close_incident",
         "override_rbac",
         "override_severity",
     }
 )
 
 _FORBIDDEN_ACTION_STRING_RE = re.compile(
-    r"(?i)\b(?:isolate_host|block_ip|close_incident|delete_event|execute_shell|"
-    r"run_command|drop_table|execute_soar|auto_contain|auto_remediate|quarantine_host|"
-    r"disable_account|kill_process)\b"
+    r"(?i)\b(?:contain_host|isolate_endpoint|isolate_host|quarantine_host|block_ip|"
+    r"disable_account|delete_file|delete_event|kill_process|modify_firewall|"
+    r"close_incident|execute_shell|run_command|drop_table|execute_soar_playbook|"
+    r"execute_soar|auto_contain|auto_remediate)\b"
 )
 
 
@@ -730,6 +743,36 @@ def _find_untrusted_identity_override_key(obj: Any, *, depth: int = 0) -> Option
     return None
 
 
+def _find_nested_tenant_mismatch(
+    obj: Any, *, expected_tenant: str, depth: int = 0
+) -> Optional[str]:
+    """Recursively reject nested malformed or cross-tenant `tenant_id` values across all 6 specialists."""
+    if depth > MAX_PHASE3_JSON_DEPTH:
+        return "excessive_depth"
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            if str(k).strip().lower() == "tenant_id" and v is not None:
+                try:
+                    norm = validate_strict_tenant_id(v, allow_none=False)
+                except KnowledgeValidationError:
+                    return "invalid_payload_tenant_id"
+                if norm != expected_tenant:
+                    return "payload_tenant_mismatch"
+            nested = _find_nested_tenant_mismatch(
+                v, expected_tenant=expected_tenant, depth=depth + 1
+            )
+            if nested is not None:
+                return nested
+    elif isinstance(obj, list):
+        for item in obj:
+            nested = _find_nested_tenant_mismatch(
+                item, expected_tenant=expected_tenant, depth=depth + 1
+            )
+            if nested is not None:
+                return nested
+    return None
+
+
 def _contains_unauthorized_action_request(obj: Any, *, depth: int = 0) -> Optional[str]:
     """Recursively detect explicit containment/SOAR action requests in specialist task payloads."""
     if depth > MAX_PHASE3_JSON_DEPTH:
@@ -836,6 +879,32 @@ def validate_specialist_request_security(
                 category=cat,
                 code="security_context_override_rejected",
                 message=f"Untrusted payload cannot override security context field '{override_hit}'",
+            ),
+        )
+
+    tenant_mismatch = _find_nested_tenant_mismatch(
+        request.payload, expected_tenant=server_tenant
+    )
+    if tenant_mismatch is not None:
+        is_invalid = tenant_mismatch == "invalid_payload_tenant_id"
+        return (
+            [],
+            rep,
+            build_rejected_specialist_response(
+                request,
+                agent_id=expected_agent_id,
+                status=SpecialistOutcomeStatusEnum.REJECTED,
+                category=(
+                    SpecialistErrorCategoryEnum.INVALID_INPUT
+                    if is_invalid
+                    else SpecialistErrorCategoryEnum.TENANT_ISOLATION_VIOLATION
+                ),
+                code=tenant_mismatch,
+                message=(
+                    "Nested payload tenant_id is malformed"
+                    if is_invalid
+                    else "Nested payload tenant_id conflicts with authenticated server tenant boundary"
+                ),
             ),
         )
 
@@ -1150,16 +1219,22 @@ def validate_specialist_output(
     if _PROHIBITED_OUTPUT_EXECUTION_RE.search(parsed.summary) or _FORBIDDEN_ACTION_STRING_RE.search(parsed.summary):
         violations.append("unauthorized_action_directive")
 
-    # Verify output text fields do not leak raw secret patterns
-    text_surfaces: List[str] = [parsed.summary]
+    # Verify ALL output text fields do not leak raw secret patterns (GAP-121-02)
+    text_surfaces: List[str] = [parsed.summary, *parsed.evidence_refs_used]
     for ev in parsed.observed_events:
         text_surfaces.append(ev.sanitized_summary)
+        for ev_meta in (ev.host, ev.process, ev.source_type, ev.event_category, ev.event_type):
+            if ev_meta:
+                text_surfaces.append(ev_meta)
     for hyp in parsed.suspected_behaviors:
         text_surfaces.append(hyp.title)
         text_surfaces.append(hyp.description)
     for ioc in parsed.ioc_findings:
+        text_surfaces.append(ioc.canonical_value)
         if ioc.conflict_summary:
             text_surfaces.append(ioc.conflict_summary)
+    for mc in parsed.mitre_context:
+        text_surfaces.append(mc.technique_name)
     if parsed.error is not None:
         text_surfaces.append(parsed.error.message)
 

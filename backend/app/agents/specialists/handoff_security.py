@@ -147,6 +147,72 @@ def _scan_nested_handoff_data(
     return violations
 
 
+def _scan_nested_strings_for_security(
+    obj: Any,
+    *,
+    report: SpecialistUntrustedInputReport,
+    depth: int = 0,
+    in_observed_events: bool = False,
+) -> tuple[List[str], SpecialistUntrustedInputReport]:
+    """
+    Recursively inspect ALL nested strings inside upstream `result.data` for:
+      1. Raw unredacted synthetic/real secret leakage (`unredacted_secret_in_output`).
+      2. Prohibited high-impact action directives outside raw observed telemetry
+         (`unauthorized_action_directive`).
+      3. Prompt-injection, delimiter breakout, and Bidi/control patterns, updating
+         heuristic `report` (`heuristic_only=True`, `can_guarantee_safety=False`).
+    """
+    violations: List[str] = []
+    if depth > MAX_PAYLOAD_JSON_DEPTH:
+        return ["excessive_nesting_depth"], report
+    if isinstance(obj, str):
+        if obj.strip():
+            scrubbed = scrub_llm_error_message(obj)
+            if scrubbed != obj and "[REDACTED" in scrubbed:
+                violations.append("unredacted_secret_in_output")
+            _, report = sanitize_untrusted_specialist_text(
+                obj,
+                channel=(
+                    PromptInputChannelEnum.EVENT_PAYLOAD
+                    if in_observed_events
+                    else PromptInputChannelEnum.RETRIEVED_DOCUMENT
+                ),
+                max_length=1000,
+                report=report,
+            )
+            if not in_observed_events and (
+                _PROHIBITED_OUTPUT_EXECUTION_RE.search(obj)
+                or _FORBIDDEN_ACTION_STRING_RE.search(obj)
+            ):
+                violations.append("unauthorized_action_directive")
+        return violations, report
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            kn = str(k).strip().lower()
+            # Skip static safety disclaimer metadata inside untrusted_input_flags
+            if kn == "untrusted_input_flags":
+                continue
+            sub_v, report = _scan_nested_strings_for_security(
+                v,
+                report=report,
+                depth=depth + 1,
+                in_observed_events=(in_observed_events or kn == "observed_events"),
+            )
+            violations.extend(sub_v)
+        return violations, report
+    if isinstance(obj, list):
+        for item in obj:
+            sub_v, report = _scan_nested_strings_for_security(
+                item,
+                report=report,
+                depth=depth + 1,
+                in_observed_events=in_observed_events,
+            )
+            violations.extend(sub_v)
+        return violations, report
+    return violations, report
+
+
 def _sanitize_nested_strings(
     obj: Any,
     *,
@@ -270,6 +336,7 @@ def validate_upstream_result_for_handoff(
     expected_agent_id: SpecialistAgentIdEnum,
     mitre_kb: Optional[MitreAttackKnowledgeBase] = None,
     require_non_empty: bool = False,
+    allowed_evidence_refs: Optional[Sequence[str]] = None,
 ) -> HandoffSecurityVerdict:
     """
     Independent fail-closed trust gate applied to Agent A's `AgentResultEnvelope`
@@ -437,7 +504,10 @@ def validate_upstream_result_for_handoff(
     if scrubbed_summary != upstream_result.summary and "[REDACTED" in scrubbed_summary:
         violations.append("unredacted_secret_in_output")
 
-    # 8. Evidence-reference validation
+    # 8. Evidence-reference validation across ALL 5 nested specialist surfaces (GAP-121-05)
+    allowed_set: Optional[Set[str]] = (
+        set(allowed_evidence_refs) if allowed_evidence_refs is not None else None
+    )
     verified_refs: List[str] = []
     raw_refs = data.get("evidence_refs_used", [])
     if not isinstance(raw_refs, list):
@@ -445,6 +515,8 @@ def validate_upstream_result_for_handoff(
     else:
         for ref in raw_refs:
             if not isinstance(ref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+                violations.append("invalid_evidence_reference")
+            elif allowed_set is not None and ref not in allowed_set:
                 violations.append("invalid_evidence_reference")
             elif ref not in verified_refs:
                 verified_refs.append(ref)
@@ -473,6 +545,11 @@ def validate_upstream_result_for_handoff(
                     normalize_mitre_tactic_id(str(tac))
                 except ValueError:
                     violations.append("invalid_mitre_identifier")
+            for mref in item.get("supporting_evidence_refs") or []:
+                if not isinstance(mref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(mref):
+                    violations.append("invalid_evidence_reference")
+                elif allowed_set is not None and mref not in allowed_set:
+                    violations.append("invalid_evidence_reference")
 
     raw_hyps = data.get("suspected_behaviors", [])
     if not isinstance(raw_hyps, list):
@@ -494,6 +571,8 @@ def validate_upstream_result_for_handoff(
             for sref in hyp.get("supporting_evidence_refs") or []:
                 if not isinstance(sref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(sref):
                     violations.append("invalid_evidence_reference")
+                elif allowed_set is not None and sref not in allowed_set:
+                    violations.append("invalid_evidence_reference")
             for text_field in (hyp.get("title"), hyp.get("description")):
                 if isinstance(text_field, str):
                     _, rep = sanitize_untrusted_specialist_text(
@@ -510,7 +589,7 @@ def validate_upstream_result_for_handoff(
                     if sc != text_field and "[REDACTED" in sc:
                         violations.append("unredacted_secret_in_output")
 
-    # 10. IOC reputation validation (reject forged private/reserved malicious or unbacked confirmed)
+    # 10. IOC reputation & evidence-ref validation (reject forged private/reserved malicious or unbacked confirmed)
     raw_iocs = data.get("ioc_findings", [])
     if not isinstance(raw_iocs, list):
         violations.append("malformed_ioc_findings")
@@ -519,6 +598,11 @@ def validate_upstream_result_for_handoff(
             if not isinstance(ioc, Mapping):
                 violations.append("malformed_ioc_findings")
                 continue
+            for iref in ioc.get("evidence_refs") or []:
+                if not isinstance(iref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(iref):
+                    violations.append("invalid_evidence_reference")
+                elif allowed_set is not None and iref not in allowed_set:
+                    violations.append("invalid_evidence_reference")
             try:
                 norm = normalize_ioc_value(str(ioc.get("ioc_type", "")), str(ioc.get("canonical_value", "")))
             except ValueError:
@@ -540,22 +624,20 @@ def validate_upstream_result_for_handoff(
             ):
                 violations.append("forged_ioc_reputation")
 
-    # Scan observed_events summaries as untrusted text (neutralize injection, preserve heuristic telemetry)
+    # Validate observed_events evidence_ref format & scan ALL nested strings in upstream data (GAP-121-02/03/05)
     raw_obs = data.get("observed_events", [])
     if isinstance(raw_obs, list):
         for ev in raw_obs:
             if isinstance(ev, Mapping):
-                ev_sum = ev.get("sanitized_summary")
-                if isinstance(ev_sum, str):
-                    _, rep = sanitize_untrusted_specialist_text(
-                        ev_sum,
-                        channel=PromptInputChannelEnum.EVENT_PAYLOAD,
-                        max_length=256,
-                        report=rep,
-                    )
-                    sc = scrub_llm_error_message(ev_sum)
-                    if sc != ev_sum and "[REDACTED" in sc:
-                        violations.append("unredacted_secret_in_output")
+                ev_ref = ev.get("evidence_ref")
+                if ev_ref is not None:
+                    if not isinstance(ev_ref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(ev_ref):
+                        violations.append("invalid_evidence_reference")
+                    elif allowed_set is not None and ev_ref not in allowed_set:
+                        violations.append("invalid_evidence_reference")
+
+    nested_str_violations, rep = _scan_nested_strings_for_security(data, report=rep)
+    violations.extend(nested_str_violations)
 
     unique_violations = list(dict.fromkeys(violations))
     if unique_violations:
