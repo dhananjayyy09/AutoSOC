@@ -20,9 +20,30 @@ from app.agents.contracts import (
     AgentExecutionStatusEnum,
     AgentResultEnvelope,
     AgentTaskEnvelope,
+    MAX_PAYLOAD_JSON_DEPTH,
     PROHIBITED_HIGH_IMPACT_ACTIONS,
     sanitize_agent_error_message,
 )
+
+
+def _find_prohibited_action_key_recursive(obj: Any, *, depth: int = 0) -> str | None:
+    """SEC-117-03: Bounded recursive scan for prohibited high-impact action keys in output data."""
+    if depth > MAX_PAYLOAD_JSON_DEPTH:
+        return "__excessive_depth__"
+    if isinstance(obj, Mapping):
+        for raw_key, value in obj.items():
+            norm = str(raw_key).strip().lower()
+            if norm in PROHIBITED_HIGH_IMPACT_ACTIONS:
+                return norm
+            nested = _find_prohibited_action_key_recursive(value, depth=depth + 1)
+            if nested is not None:
+                return nested
+    elif isinstance(obj, list):
+        for item in obj:
+            nested = _find_prohibited_action_key_recursive(item, depth=depth + 1)
+            if nested is not None:
+                return nested
+    return None
 from app.agents.lifecycle import AgentLifecycleTracker
 from app.agents.registry import (
     AgentDisabledError,
@@ -301,10 +322,11 @@ class MultiAgentSupervisor:
                 duration_ms=elapsed_ms,
             )
 
-        # Prohibited high-impact action keys inside untrusted agent output data fail closed
-        for bad_key in raw_result.data.keys():
-            if str(bad_key).strip().lower() in PROHIBITED_HIGH_IMPACT_ACTIONS:
-                lifecycle.transition(AgentExecutionStatusEnum.FAILED)
+        # SEC-117-03: Bounded recursive prohibited high-impact action scan on agent output data
+        bad_action_key = _find_prohibited_action_key_recursive(raw_result.data)
+        if bad_action_key is not None:
+            lifecycle.transition(AgentExecutionStatusEnum.FAILED)
+            if bad_action_key == "__excessive_depth__":
                 return _failure_envelope(
                     run_id=envelope.run_id,
                     correlation_id=envelope.correlation_id,
@@ -313,12 +335,26 @@ class MultiAgentSupervisor:
                     task_type=envelope.task_type,
                     tenant_id=envelope.tenant_id,
                     status=lifecycle.status,
-                    category=AgentErrorCategoryEnum.UNAUTHORIZED_ACTION_REQUESTED,
-                    message="Agent output attempted to emit prohibited action field",
+                    category=AgentErrorCategoryEnum.INVALID_OUTPUT,
+                    message=f"Agent output nesting depth exceeded {MAX_PAYLOAD_JSON_DEPTH}",
                     retryable=False,
-                    code="output_action_blocked",
+                    code="output_depth_exceeded",
                     duration_ms=elapsed_ms,
                 )
+            return _failure_envelope(
+                run_id=envelope.run_id,
+                correlation_id=envelope.correlation_id,
+                task_id=envelope.task_id,
+                agent_id=envelope.agent_id,
+                task_type=envelope.task_type,
+                tenant_id=envelope.tenant_id,
+                status=lifecycle.status,
+                category=AgentErrorCategoryEnum.UNAUTHORIZED_ACTION_REQUESTED,
+                message="Agent output attempted to emit prohibited action field",
+                retryable=False,
+                code="output_action_blocked",
+                duration_ms=elapsed_ms,
+            )
 
         if raw_result.status in (
             AgentExecutionStatusEnum.PENDING,

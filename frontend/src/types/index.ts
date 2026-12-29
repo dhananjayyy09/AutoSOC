@@ -2836,10 +2836,14 @@ export interface LlmRagContextBundle {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 5 — Multi-Agent System Contracts (Week 17, Days 113–116)
-// Specialist semantics aligned 1:1 with Pranjal's PROPOSED_SHARED_CONTRACT_V1
-// (`backend/app/agents/specialists/contracts.py`, `docs/security/contracts/Phase5_Specialist_Agent_Coordination_Contract.md`).
-// HTTP transport envelopes marked @provisional pending DJ's Phase 5 orchestrator API freeze.
+// Phase 5 — Multi-Agent System Contracts (Week 17, Days 113–119)
+// Reconciled against:
+//   - Pranjal's `backend/app/agents/specialists/contracts.py` (`PROPOSED_SHARED_CONTRACT_V1`)
+//   - DJ's `backend/app/agents/{contracts,lifecycle,registry,integration}.py` and
+//     `docs/security/contracts/Phase5_Route_Readiness_And_Contract_Reconciliation.md`
+//
+// HTTP transport routes and response wrappers remain explicitly marked `@provisional`
+// while Phase 5 backend HTTP routes remain unmounted (`DEFAULT_OPENAPI_PATHS=44`).
 // ---------------------------------------------------------------------------
 
 /** Canonical Phase 5 security specialist agent identifiers (`SpecialistAgentIdEnum`). */
@@ -3026,16 +3030,26 @@ export interface SpecialistTaskResultRecord {
   untrusted_input_flags: SpecialistUntrustedInputReport | null;
   error: SpecialistErrorInfo | null;
   duration_ms: number | null;
+  /** @provisional Optional orchestrator correlation ID when supplied in HTTP serializer. */
+  correlation_id?: string | null;
+  /** @provisional Optional bounded execution attempt count (`AgentResultEnvelope.attempts`). */
+  attempts?: number | null;
+  /** @provisional Optional idempotency deduplication flag (`AgentResultEnvelope.deduplicated`). */
+  deduplicated?: boolean | null;
 }
 
 /**
  * Backend-reported registered agent record.
+ * Reconciled with DJ's `RegisteredAgentEntry` (`ceiling_timeout_seconds` -> `max_timeout_seconds`,
+ * `operational_status` -> `status`).
  * @provisional Pending DJ's Phase 5 `/api/v1/agents` orchestrator contract freeze.
  */
 export interface RegisteredAgentSummary {
   agent_id: SpecialistAgentId | string;
   display_name: string;
   supported_task_type: SpecialistTaskType | string;
+  /** @provisional Optional full task-type list aligned with `RegisteredAgentEntry.supported_task_types`. */
+  supported_task_types?: string[];
   status: RegisteredAgentOperationalStatus;
   enabled: boolean | null;
   default_timeout_seconds: number | null;
@@ -3058,6 +3072,8 @@ export interface AgentsRegistryFetchResult {
   diagnostic_code: string | null;
   message: string | null;
   checked_at: string | null;
+  /** @provisional Optional correlation ID echoed from `X-Correlation-ID` or response body. */
+  correlation_id?: string | null;
   error: SpecialistErrorInfo | null;
 }
 
@@ -3073,15 +3089,20 @@ export interface PartialFailureSummary {
   rejected_count: number;
   failed_agent_ids: string[];
   unavailable_agent_ids: string[];
+  /** Requested specialist agent IDs absent from returned specialist results (incomplete run). */
+  missing_agent_ids: string[];
 }
 
 /**
  * Bounded multi-agent investigation execution record.
+ * External field `investigation_id` maps 1:1 to internal `AgentTaskEnvelope.run_id`.
  * @provisional Pending DJ's Phase 5 `/api/v1/investigations` backend orchestration contract freeze.
  */
 export interface MultiAgentInvestigationRecord {
   investigation_id: string;
   request_id: string | null;
+  /** @provisional Optional orchestrator correlation ID (`X-Correlation-ID` / `run.correlation_id`). */
+  correlation_id?: string | null;
   tenant_id: string | null;
   title: string;
   status: AgentExecutionLifecycleStatus;
@@ -3113,33 +3134,57 @@ export interface MultiAgentInvestigationTaskSubmission {
   alert_id?: string | null;
   incident_id?: string | null;
   evidence_refs?: string[];
+  /** Strictly > 0.1 and <= 45.0 seconds to match Pranjal's `SpecialistTaskRequest.timeout_seconds`. */
   timeout_seconds?: number | null;
+  /** @provisional Optional bounded ASCII idempotency key aligned with `AgentTaskEnvelope.idempotency_key`. */
+  idempotency_key?: string | null;
 }
 
-/** Result envelope for provisional `GET /api/v1/investigations`. */
+/**
+ * Result envelope for provisional `GET /api/v1/investigations`.
+ * @provisional Pagination wrapper (`items`/`total`/`limit`/`offset`/`has_more`) pending freeze.
+ */
 export interface MultiAgentInvestigationsListResult {
   supported: boolean;
   httpStatus: number;
   items: MultiAgentInvestigationRecord[];
   count: number;
   total: number | null;
+  /** @provisional Optional pagination limit echoed by backend when mounted. */
+  limit?: number | null;
+  /** @provisional Optional pagination offset echoed by backend when mounted. */
+  offset?: number | null;
+  /** @provisional Optional pagination continuation flag echoed by backend when mounted. */
+  has_more?: boolean | null;
+  /** @provisional Optional correlation ID echoed from backend. */
+  correlation_id?: string | null;
   error: SpecialistErrorInfo | null;
 }
 
-/** Result envelope for provisional `GET /api/v1/investigations/{investigation_id}`. */
+/**
+ * Result envelope for provisional `GET /api/v1/investigations/{investigation_id}`.
+ * @provisional Pending DJ's Phase 5 backend router mount.
+ */
 export interface MultiAgentInvestigationDetailResult {
   supported: boolean;
   httpStatus: number;
   investigation: MultiAgentInvestigationRecord | null;
+  /** @provisional Optional correlation ID echoed from backend. */
+  correlation_id?: string | null;
   error: SpecialistErrorInfo | null;
 }
 
-/** Result envelope for provisional `POST /api/v1/investigations`. */
+/**
+ * Result envelope for provisional `POST /api/v1/investigations`.
+ * @provisional Sync vs async HTTP status (`200` vs `202` vs `207`) pending cross-team freeze.
+ */
 export interface MultiAgentInvestigationSubmitResult {
   supported: boolean;
   httpStatus: number;
   ok: boolean;
   investigation: MultiAgentInvestigationRecord | null;
   validation_errors: string[];
+  /** @provisional Optional correlation ID echoed from backend. */
+  correlation_id?: string | null;
   error: SpecialistErrorInfo | null;
 }
