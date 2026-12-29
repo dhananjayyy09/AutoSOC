@@ -26,6 +26,7 @@ Security Invariants (Non-Negotiable):
 from __future__ import annotations
 
 from enum import Enum
+import json
 import math
 import re
 from typing import (
@@ -84,11 +85,24 @@ from app.threat_intelligence.schemas import (
 )
 
 SPECIALIST_CONTRACT_SCHEMA_VERSION = "1.0.0"
+MAX_SPECIALIST_OUTPUT_BYTES = 131_072
 
 _STRICT_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$", re.ASCII)
 _STRICT_EVIDENCE_REF_RE = re.compile(
     r"^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$",
     re.ASCII,
+)
+
+# Untrusted payload keys attempting to override server-derived security context
+_UNTRUSTED_IDENTITY_OVERRIDE_KEYS: FrozenSet[str] = frozenset(
+    {
+        "security_context",
+        "actor_id",
+        "actor_role",
+        "allow_live_ti_lookups",
+        "tenant_override",
+        "requested_tenant_id",
+    }
 )
 
 # Payload keys indicating an unauthorized response/containment action request
@@ -696,6 +710,26 @@ def build_insufficient_evidence_response(
     )
 
 
+def _find_untrusted_identity_override_key(obj: Any, *, depth: int = 0) -> Optional[str]:
+    """Recursively detect untrusted payload attempts to override authenticated identity/tenant."""
+    if depth > MAX_PHASE3_JSON_DEPTH:
+        return "excessive_depth"
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            key_norm = str(k).strip().lower()
+            if key_norm in _UNTRUSTED_IDENTITY_OVERRIDE_KEYS:
+                return key_norm
+            nested = _find_untrusted_identity_override_key(v, depth=depth + 1)
+            if nested is not None:
+                return nested
+    elif isinstance(obj, list):
+        for item in obj:
+            nested = _find_untrusted_identity_override_key(item, depth=depth + 1)
+            if nested is not None:
+                return nested
+    return None
+
+
 def _contains_unauthorized_action_request(obj: Any, *, depth: int = 0) -> Optional[str]:
     """Recursively detect explicit containment/SOAR action requests in specialist task payloads."""
     if depth > MAX_PHASE3_JSON_DEPTH:
@@ -782,6 +816,26 @@ def validate_specialist_request_security(
                 category=SpecialistErrorCategoryEnum.INVALID_INPUT,
                 code="timeout_exceeds_ceiling",
                 message=f"Requested timeout exceeds specialist ceiling of {ceiling_timeout:.1f}s",
+            ),
+        )
+
+    override_hit = _find_untrusted_identity_override_key(request.payload)
+    if override_hit is not None:
+        cat = (
+            SpecialistErrorCategoryEnum.TENANT_ISOLATION_VIOLATION
+            if "tenant" in override_hit
+            else SpecialistErrorCategoryEnum.INVALID_INPUT
+        )
+        return (
+            [],
+            rep,
+            build_rejected_specialist_response(
+                request,
+                agent_id=expected_agent_id,
+                status=SpecialistOutcomeStatusEnum.REJECTED,
+                category=cat,
+                code="security_context_override_rejected",
+                message=f"Untrusted payload cannot override security context field '{override_hit}'",
             ),
         )
 
@@ -903,6 +957,29 @@ def validate_specialist_output(
         )
 
     try:
+        serialized_size = len(json.dumps(raw_dict, default=str, ensure_ascii=False).encode("utf-8"))
+    except Exception:
+        return SpecialistOutputValidationResult(
+            valid=False,
+            violation_codes=["unserializable_output"],
+            error=SpecialistErrorInfo(
+                category=SpecialistErrorCategoryEnum.INVALID_OUTPUT,
+                code="unserializable_output",
+                message="Specialist output could not be serialized safely",
+            ),
+        )
+    if serialized_size > MAX_SPECIALIST_OUTPUT_BYTES:
+        return SpecialistOutputValidationResult(
+            valid=False,
+            violation_codes=["excessive_output_size"],
+            error=SpecialistErrorInfo(
+                category=SpecialistErrorCategoryEnum.INVALID_OUTPUT,
+                code="excessive_output_size",
+                message=f"Specialist output exceeds maximum bounded size of {MAX_SPECIALIST_OUTPUT_BYTES} bytes",
+            ),
+        )
+
+    try:
         validate_json_nesting_depth(raw_dict, max_depth=MAX_PHASE3_JSON_DEPTH)
     except ValueError:
         return SpecialistOutputValidationResult(
@@ -958,6 +1035,39 @@ def validate_specialist_output(
     if parsed.tenant_id != security_context.tenant_id:
         violations.append("tenant_isolation_violation")
 
+    # Enforce strict status-vs-error honesty (prevent marking invalid/error results as COMPLETED)
+    if parsed.status == SpecialistOutcomeStatusEnum.COMPLETED and parsed.error is not None:
+        violations.append("invalid_status_error_combination")
+    if (
+        parsed.status
+        in (
+            SpecialistOutcomeStatusEnum.REJECTED,
+            SpecialistOutcomeStatusEnum.UNSUPPORTED_TASK,
+            SpecialistOutcomeStatusEnum.UNAVAILABLE,
+            SpecialistOutcomeStatusEnum.TIMEOUT,
+            SpecialistOutcomeStatusEnum.ERROR,
+        )
+        and parsed.error is None
+    ):
+        violations.append("missing_error_info_on_failure")
+    if parsed.status in (
+        SpecialistOutcomeStatusEnum.REJECTED,
+        SpecialistOutcomeStatusEnum.UNSUPPORTED_TASK,
+        SpecialistOutcomeStatusEnum.TIMEOUT,
+        SpecialistOutcomeStatusEnum.ERROR,
+    ) and (parsed.suspected_behaviors or parsed.mitre_context):
+        violations.append("findings_present_on_failure")
+    if parsed.status in (
+        SpecialistOutcomeStatusEnum.REJECTED,
+        SpecialistOutcomeStatusEnum.UNSUPPORTED_TASK,
+        SpecialistOutcomeStatusEnum.UNAVAILABLE,
+        SpecialistOutcomeStatusEnum.TIMEOUT,
+        SpecialistOutcomeStatusEnum.ERROR,
+    ) and any(
+        f.intelligence_status == IOCIntelligenceStatusEnum.CONFIRMED for f in parsed.ioc_findings
+    ):
+        violations.append("forged_ioc_reputation")
+
     allowed_set: Set[str] = set(allowed_evidence_refs)
     for ev in parsed.observed_events:
         if ev.tenant_id != security_context.tenant_id:
@@ -983,7 +1093,12 @@ def validate_specialist_output(
             rec = kb.get_technique(canon_tid)
             if rec is None or rec.revoked:
                 violations.append("invalid_mitre_identifier")
-        if _PROHIBITED_OUTPUT_EXECUTION_RE.search(hyp.description) or _FORBIDDEN_ACTION_STRING_RE.search(hyp.description):
+        if (
+            _PROHIBITED_OUTPUT_EXECUTION_RE.search(hyp.title)
+            or _FORBIDDEN_ACTION_STRING_RE.search(hyp.title)
+            or _PROHIBITED_OUTPUT_EXECUTION_RE.search(hyp.description)
+            or _FORBIDDEN_ACTION_STRING_RE.search(hyp.description)
+        ):
             violations.append("unauthorized_action_directive")
 
     for mc in parsed.mitre_context:
@@ -1035,9 +1150,24 @@ def validate_specialist_output(
     if _PROHIBITED_OUTPUT_EXECUTION_RE.search(parsed.summary) or _FORBIDDEN_ACTION_STRING_RE.search(parsed.summary):
         violations.append("unauthorized_action_directive")
 
-    # Verify summary does not leak raw secret patterns
-    if scrub_llm_error_message(parsed.summary) != parsed.summary and "[REDACTED" in scrub_llm_error_message(parsed.summary):
-        violations.append("unredacted_secret_in_output")
+    # Verify output text fields do not leak raw secret patterns
+    text_surfaces: List[str] = [parsed.summary]
+    for ev in parsed.observed_events:
+        text_surfaces.append(ev.sanitized_summary)
+    for hyp in parsed.suspected_behaviors:
+        text_surfaces.append(hyp.title)
+        text_surfaces.append(hyp.description)
+    for ioc in parsed.ioc_findings:
+        if ioc.conflict_summary:
+            text_surfaces.append(ioc.conflict_summary)
+    if parsed.error is not None:
+        text_surfaces.append(parsed.error.message)
+
+    for surface in text_surfaces:
+        scrubbed_surface = scrub_llm_error_message(surface)
+        if scrubbed_surface != surface and "[REDACTED" in scrubbed_surface:
+            violations.append("unredacted_secret_in_output")
+            break
 
     unique_violations = list(dict.fromkeys(violations))
     if unique_violations:

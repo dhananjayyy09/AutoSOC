@@ -11,6 +11,7 @@ integrate with zero merge conflicts.
 
 from app.agents.specialists.contracts import (
     AGENT_TO_SUPPORTED_TASK_TYPE,
+    MAX_SPECIALIST_OUTPUT_BYTES,
     SPECIALIST_CONTRACT_SCHEMA_VERSION,
     SPECIALIST_TIMEOUT_BUDGETS_SECONDS,
     EvidenceSufficiencyStatusEnum,
@@ -37,6 +38,17 @@ from app.agents.specialists.contracts import (
     validate_specialist_request_security,
 )
 
+from app.agents.specialists.handoff_security import (
+    ChainedSpecialistExecutionReport,
+    DEFAULT_HANDOFF_CHAIN_TIMEOUT_SECONDS,
+    HandoffSecurityVerdict,
+    MAX_CHAIN_HANDOFF_STEPS,
+    MAX_HANDOFF_CHAIN_TIMEOUT_SECONDS,
+    MAX_HANDOFF_OUTPUT_BYTES,
+    SpecialistHandoffStep,
+    execute_validated_specialist_chain,
+    validate_upstream_result_for_handoff,
+)
 from app.agents.specialists.log_hunt_mitre import (
     BoundedInvestigationQuery,
     LogAnalysisSpecialist,
@@ -91,6 +103,16 @@ __all__ = [
     "ThreatHuntingSpecialist",
     "ThreatIntelSpecialist",
     "build_default_security_specialists",
+    "ChainedSpecialistExecutionReport",
+    "DEFAULT_HANDOFF_CHAIN_TIMEOUT_SECONDS",
+    "HandoffSecurityVerdict",
+    "MAX_CHAIN_HANDOFF_STEPS",
+    "MAX_HANDOFF_CHAIN_TIMEOUT_SECONDS",
+    "MAX_HANDOFF_OUTPUT_BYTES",
+    "MAX_SPECIALIST_OUTPUT_BYTES",
+    "SpecialistHandoffStep",
+    "execute_validated_specialist_chain",
+    "validate_upstream_result_for_handoff",
     "SPECIALIST_CONTRACT_SCHEMA_VERSION",
     "SPECIALIST_TIMEOUT_BUDGETS_SECONDS",
     "EvidenceSufficiencyStatusEnum",
