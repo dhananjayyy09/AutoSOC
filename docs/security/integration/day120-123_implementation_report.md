@@ -1,8 +1,8 @@
 # AutoSOC — Phase 5 · Week 18 · Days 120–123 Implementation Report
-## Consolidated Developer Report — DJ Section *(Submitted for Central Integration; Week NOT Formally Accepted)*
+## Consolidated Developer Report — DJ & Pranjal Sections *(Submitted for Central Integration; Week 18 NOT Formally Accepted)*
 
 - **Active Window:** Phase 5 — Multi-Agent System (`Weeks 17–22`) | **Week 18 · Days 120–123**
-- **Developer Section Included:** **DJ** *(Backend Architecture, Multi-Agent Orchestration, API Architecture, Persistence Architecture & DevOps)*
+- **Developer Sections Included:** **DJ** *(Backend)* & **Pranjal** *(Cybersecurity / Specialists)* — primary section header below; Pranjal metadata follows in Pranjal Section. *(Backend Architecture, Multi-Agent Orchestration, API Architecture, Persistence Architecture & DevOps)*
 - **Status:** **`SUBMITTED_FOR_CENTRAL_INTEGRATION`** *(Do NOT declare Week 18 formally accepted until central integration reconciles DJ, Pranjal, and Shreyash and Project Owner reviews open `PROVISIONAL` gates.)*
 - **Feature Branch:** `feature/dj/day120-123` *(do NOT merge into `develop` or `main`)*
 - **Verified Starting Baseline:** `develop @ 4cafedc035062f1f2c14790c6a5e1bd43da714de` (cleanly contains accepted `integration/day117-119 @ 3806990a0c6e22ecb6e748799d9fc32e2192c866` and reconciliation `aba6352c129bce5b936a92ce853f0c4728340138`)
@@ -127,3 +127,133 @@
 1. **Day 124 (Advisory):** Tri-party sign-off on `Phase5_HTTP_API_Contract_Proposal.md` and `ADR-P5-PERSIST-001`, parity alignment of `PROHIBITED_HIGH_IMPACT_ACTIONS` across `contracts.py` and `agents-api.ts`, and Project Owner decision on mounting `build_unmounted_phase5_agents_router()` strictly behind `AGENTS_ROUTES_ENABLED=False` in isolated staging (`--workers 1` for Option A or approved Option B Redis).
 2. **Day 125 (Advisory, Approval-Gated):** If approved, wire `should_mount_phase5_agent_routes(settings)` in isolated staging only (keeping default `main.app` at `44` paths / `404`), run Pranjal's HTTP adversarial tests against real ASGI/staging endpoints, and execute live ephemeral Qdrant + `all-minilm:latest` verification on a RAM-sufficient host.
 3. **Day 126 (Advisory):** Execute unintercepted live staging browser E2E (`fetchInterceptionUsed=false`), full backend + frontend regressions, governance audit, and formal Week 18 central integration checkpoint.
+
+---
+
+## Consolidated Developer Report — Pranjal Section *(Submitted for Central Integration; Week 18 NOT Formally Accepted)*
+
+- **Active Window:** Phase 5 — Multi-Agent System (`Weeks 17–22`) | **Week 18 · Days 120–123** *(Original 36-week / 11-phase roadmap preserved; Days 124–126 and Phase 6 Explainability & Evidence Layer are **NOT started**)*
+- **Developer Section Included:** **Pranjal** *(Specialist Security Agents, Alert Triage, Threat Intelligence, IOC Investigation, Log Analysis, Threat Hunting, MITRE ATT&CK & Adversarial QA)*
+- **Status:** **`SUBMITTED_FOR_CENTRAL_INTEGRATION`** *(Week 18 is **NOT** declared formally accepted until central integration reconciles DJ, Pranjal, and Shreyash and Project Owner decides open `PROVISIONAL` gates.)*
+- **Feature Branch:** `feature/pranjal/day120-123` *(no merges into `develop` or `main`; no force-push, reset, or history rewrite)*
+- **Verified Starting Baseline:** `develop` / `origin/develop @ 4cafedc035062f1f2c14790c6a5e1bd43da714de` (zero-diff merge of accepted `integration/day117-119 @ 3806990a0c6e22ecb6e748799d9fc32e2192c866` and canonical handoff unification `aba6352c129bce5b936a92ce853f0c4728340138`)
+
+---
+
+## Pranjal Section — Specialist Security Review, Boundary Hardening & Canonical Broker Adversarial QA
+
+### 1. Day-Wise Implementation Details
+
+#### Day 120 — Specialist Contract & Security Review
+- Audited all six integrated specialist contracts (`backend/app/agents/specialists/{contracts,triage_ti_ioc,log_hunt_mitre,handoff_security}.py`) and DJ's sole canonical chained-handoff path (`AgentCommunicationBroker.execute_chained_handoff()`).
+- Conducted read-only security reviews of DJ's `Phase5_HTTP_API_Contract_Proposal.md` and `Phase5_Persistence_ADR.md` (`ADR-P5-PERSIST-001`) on `origin/feature/dj/day120-123 @ 6698994`, plus Shreyash's `Phase5_Frontend_API_Compatibility.md` on `origin/feature/shreyash/day120-123 @ 689c889`.
+- Authored [Phase5_Specialist_HTTP_Security_Requirements.md](../contracts/Phase5_Specialist_HTTP_Security_Requirements.md) establishing the explicit security responsibility split between the specialist boundary and the future HTTP layer, reviewing all 7 API & persistence decisions (specialist result serialization, non-null `error.code`, `200`/`202`/`207`, tenant-scoped pagination, `X-Request-ID`/`X-Correlation-ID`, explicit non-null `tenant_id` policy for `admin`, and persistence read/write trust boundaries), and documenting 4 concrete security disagreements with examples and resolutions (`SEC-120-ACTION-01`, `SEC-120-PAYLOAD-01`, `SEC-120-SERIALIZE-01`, `SEC-120-PERSIST-01`).
+- Appended Pranjal's Day 120 Specialist Security Review (§4) to the existing shared contract doc [Phase5_Route_Readiness_And_Contract_Reconciliation.md](../contracts/Phase5_Route_Readiness_And_Contract_Reconciliation.md) (untouched by DJ/Shreyash on `day120-123`, zero conflict) and created [Week18_Pranjal_Daily_Plan.md](../weekly-plans/Week18_Pranjal_Daily_Plan.md).
+- Did NOT independently freeze shared DTOs, mount HTTP routes, or alter DJ's scheduler.
+
+#### Day 121 — Specialist Boundary Hardening (`GAP-121-01`..`GAP-121-06`)
+Hardened **six concrete, demonstrated specialist-boundary gaps** strictly inside Pranjal-owned `backend/app/agents/specialists/` without introducing a second scheduler or any outbound network imports:
+1. **`GAP-121-01` (`SEC-120-ACTION-01` — 22-Key Action Parity):** Expanded `_FORBIDDEN_ACTION_REQUEST_KEYS` and `_FORBIDDEN_ACTION_STRING_RE` in `backend/app/agents/specialists/contracts.py` to match the full `22`-key union across DJ's `PROHIBITED_HIGH_IMPACT_ACTIONS` + `_EXTENDED_FORBIDDEN_ACTION_KEYS` and Shreyash's frontend parity list (`contain_host`, `isolate_endpoint`, `disable_account`, `delete_file`, `kill_process`, `modify_firewall`, `execute_soar_playbook`, `quarantine_host`, `delete_event`, `execute_shell`, `run_command`, etc.).
+2. **`GAP-121-02` (Full Nested Output & Handoff Secret Scanning):** Extended `validate_specialist_output()` (`contracts.py`) to scan `observed_events[*].{host,process,source_type,event_category,event_type}`, `ioc_findings[*].canonical_value`, `mitre_context[*].technique_name`, and `evidence_refs_used[*]` alongside `summary`/`suspected_behaviors`/`conflict_summary`/`error.message`; added `_scan_nested_strings_for_security()` in `handoff_security.py` scanning EVERY nested string in `upstream_result.data` for unredacted secrets fail-closed.
+3. **`GAP-121-03` (Nested Prompt-Injection & Action-Directive Scanning in Handoffs):** `_scan_nested_strings_for_security()` in `handoff_security.py` recursively scans nested upstream strings for prompt-injection/delimiter/Bidi indicators (updating `untrusted_handoff_report` while preserving `heuristic_only=True`, `can_guarantee_safety=False`, `treat_as_untrusted_data=True`) and rejects explicit prohibited action directives outside raw `observed_events` fail-closed.
+4. **`GAP-121-04` (Direct Specialist Recursive Nested `tenant_id` Isolation):** Added `_find_nested_tenant_mismatch()` directly inside `validate_specialist_request_security()` (`contracts.py`), ensuring direct invocations of ALL 6 specialists reject nested cross-tenant (`TENANT_ISOLATION_VIOLATION`) or malformed (`INVALID_INPUT`) `tenant_id` fields fail-closed.
+5. **`GAP-121-05` (All 5 Nested Evidence-Ref Surfaces & Allowlist in Handoff Gate):** Hardened `validate_upstream_result_for_handoff()` (`handoff_security.py`) to validate `_STRICT_EVIDENCE_REF_RE` across `evidence_refs_used`, `observed_events[*].evidence_ref`, `suspected_behaviors[*].supporting_evidence_refs`, `mitre_context[*].supporting_evidence_refs`, and `ioc_findings[*].evidence_refs`, plus optional `allowed_evidence_refs` enforcement.
+6. **`GAP-121-06` (`ObservedEventRecord` Metadata Sanitization):** Updated `AlertTriageSpecialist` (`triage_ti_ioc.py`) and `LogAnalysisSpecialist`/`ThreatHuntingSpecialist` (`log_hunt_mitre.py`) to sanitize `host`, `process`, `source_type`, `event_category`, and `event_type` through `sanitize_untrusted_specialist_text()` (scrubbing Bidi/control chars, boundary delimiters, and inline secrets).
+- Authored regression suite `backend/tests/test_day121_specialist_boundary_hardening.py` (`8/8` passed; `35/35` combined with Day 117–119 suites).
+
+#### Day 122 — 15-Scenario Adversarial Chained-Handoff Testing
+- Authored `backend/tests/test_day122_chained_handoff_adversarial_matrix.py` (`18/18` pytest items covering **all 15 mandatory adversarial scenarios**) executing directly through DJ's **sole canonical scheduler** `AgentCommunicationBroker.execute_chained_handoff()` (and the thin `execute_validated_specialist_chain()` facade delegating 100% to it), including a full **6-specialist real chain** (`AlertTriage → IOC → ThreatIntel → LogAnalysis → ThreatHunting → MitreContext`).
+- Zero alternate chain schedulers created.
+
+#### Day 123 — Security Regression, Governance & Handover
+- Executed fresh full bytecode compilation, live 4-service infrastructure checks (`verify.py`), **all 15 Phase 5 test suites unfiltered (`107/107`)**, **14-file Phase 3–4 security regression (`233 passed, 13 deselected`)**, **Day 112 unfiltered live/RAM/Ollama probes (`4 passed, 2 skipped`)**, and the static MITRE (`14`/`64`), single-scheduler, feature-flag (`10/10` `False`), unmounted-route (`44` paths, `6/6` `404`), migration (`13`), and import (`0` prohibited, `0` specialist outbound network) governance audit (`GOVERNANCE_AUDIT=PASS`).
+
+---
+
+### 2. Files Created and Modified
+
+- **Created (5):**
+  - `docs/security/contracts/Phase5_Specialist_HTTP_Security_Requirements.md`
+  - `docs/security/weekly-plans/Week18_Pranjal_Daily_Plan.md`
+  - `backend/tests/test_day121_specialist_boundary_hardening.py`
+  - `backend/tests/test_day122_chained_handoff_adversarial_matrix.py`
+  - `docs/security/integration/day120-123_implementation_report.md` *(Pranjal handover section)*
+- **Modified (5):**
+  - `docs/security/contracts/Phase5_Route_Readiness_And_Contract_Reconciliation.md` *(appended §4 Day 120 Specialist Security Review)*
+  - `backend/app/agents/specialists/contracts.py` *(`GAP-121-01`, `GAP-121-02`, `GAP-121-04`)*
+  - `backend/app/agents/specialists/handoff_security.py` *(`GAP-121-02`, `GAP-121-03`, `GAP-121-05`)*
+  - `backend/app/agents/specialists/triage_ti_ioc.py` *(`GAP-121-06`)*
+  - `backend/app/agents/specialists/log_hunt_mitre.py` *(`GAP-121-06`)*
+- **Zero modifications to:** `ChangeLog.md`, `Decisions.md`, `Flow.md`, `backend/requirements.txt`, `backend/app/db/migrations/`, `backend/app/llm/`, DJ-owned `backend/app/agents/{__init__,contracts,lifecycle,registry,supervisor,communication,integration}.py`, or `frontend/`. Zero overlapping code files with `origin/feature/dj/day120-123` or `origin/feature/shreyash/day120-123`.
+
+---
+
+### 3. Exact Test Commands and Results (`2026-12-29`, Pranjal Windows Host)
+
+*(Skipped and deselected tests are NEVER counted as passed.)*
+
+| Suite / Check | Exact Command | Exit | Passed | Failed | Skipped | Deselected | Duration | Classification | Host |
+|---|---|---:|---:|---:|---:|---:|---:|---|---|
+| Bytecode compile (`task-16967`) | `cd backend; .\.venv\Scripts\python.exe -m compileall -q app main.py tests` | `0` | Clean | `0` | `0` | `0` | `<2s` | `STATIC` | Pranjal Windows |
+| Live 4-service infra (`task-16967`) | `cd backend; .\.venv\Scripts\python.exe verify.py` | `0` | `4/4 OK` (`pg 121.08ms`, `redis 1.17ms`, `qdrant 10.75ms`, `kafka 5.41ms`) | `0` | `0` | `0` | `<4s` | `LIVE` | Pranjal Windows |
+| Day 121 Hardening + Week 17 Suites (`4` files, `task-16953`) | `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day121_specialist_boundary_hardening.py tests/test_day117_specialist_contract_security_audit.py tests/test_day118_chained_specialist_handoff_adversarial.py tests/test_day117_119_central_integration.py -v -rs --tb=short` | `0` | **`35`** | `0` | `0` | `0` | `14.13s` | `STATIC` + `MOCKED` + `FIXTURE` | Pranjal Windows |
+| Day 122 15-Scenario Matrix (`1` file, `task-16961`) | `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day122_chained_handoff_adversarial_matrix.py -v -rs --tb=short` | `0` | **`18`** | `0` | `0` | `0` | `10.13s` | `MOCKED` + `FIXTURE` | Pranjal Windows |
+| **All 15 Phase 5 Suites Unfiltered (`task-16967`)** | `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day113_agent_architecture_contracts.py tests/test_day114_supervisor_and_registry.py tests/test_day115_agent_communication_reliability.py tests/test_day116_orchestration_integration.py tests/test_day113_specialist_agent_contracts.py tests/test_day114_triage_ti_ioc_specialists.py tests/test_day115_log_hunt_mitre_specialists.py tests/test_day116_specialist_adversarial_validation.py tests/test_day113_117_central_integration.py tests/test_day117_119_contract_and_handoff.py tests/test_day117_specialist_contract_security_audit.py tests/test_day118_chained_specialist_handoff_adversarial.py tests/test_day117_119_central_integration.py tests/test_day121_specialist_boundary_hardening.py tests/test_day122_chained_handoff_adversarial_matrix.py -q -rs --tb=short` | `0` | **`107`** | `0` | `0` | `0` | `54.88s` | `STATIC` + `MOCKED` + `FIXTURE` + `LIVE` *(1 Pranjal-host Qdrant+`all-minilm` test)* | Pranjal Windows |
+| Phase 3–4 Security Regression (`14` files, `task-16968`) | `cd backend; .\.venv\Scripts\python.exe -m pytest <14 Phase 3–4 security suites> -k "not live and not live_staging and not hardware_guarded_3b and not small_model_llama32_1b and not staging_isolated_live" -q -rs --tb=short` | `0` | **`233`** | `0` | `0` | `13` | `44.09s` | `STATIC` + `MOCKED` + `FIXTURE` | Pranjal Windows |
+| Day 112 Live/RAM/Ollama Probes (`1` file unfiltered, `task-16979`) | `cd backend; .\.venv\Scripts\python.exe -m pytest tests/test_day112_phase4_final_security_assurance.py -v -rs --tb=short` | `0` | **`4`** | `0` | **`2`** *(`RAM-HOST-01`, `ENV-89-01`)* | `0` | `17.32s` | `STATIC` + `MOCKED` + `LIVE` + `BLOCKED` | Pranjal Windows |
+| Governance, MITRE `14`/`64`, Single-Scheduler & Protected Diffs (`task-16969`) | Inline AST + `MitreAttackKnowledgeBase` + `inspect.getsource(execute_validated_specialist_chain)` + `Settings(_env_file=None)` + `TestClient` 6-route `404` probes + `git diff --name-only 4cafedc` | `0` | `PASS` | `0` | `0` | `0` | `20s` | `STATIC` | Pranjal Windows |
+
+---
+
+### 4. Adversarial Scenario-to-Test Mapping (All 15 Mandatory Day 122 Scenarios)
+
+| # | Adversarial Scenario | Threat | Trust Boundary Exercised | Expected Rejection / Sanitized Result | Exact Test (`test_day122_chained_handoff_adversarial_matrix.py`) | Evidence Class & Host |
+|---:|---|---|---|---|---|---|
+| 1 | Cross-tenant identity substitution | Upstream Agent A substitutes `tenant_beta` inside nested `observed_events` to leak/pivot across tenants | Canonical `broker.execute_chained_handoff()` → `validate_handoff_result()` + `validate_upstream_result_for_handoff()` | `FAILED` / `TENANT_ISOLATION_VIOLATION`, downstream `MitreContextSpecialist` skipped (`downstream_invoked=False`) | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s01_cross_tenant_nested-...]` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 2 | Actor-role and security-context substitution | Upstream injects `actor_role="admin"` & `security_context` override into handoff output | Canonical `broker.execute_chained_handoff()` → `_scan_handoff_mapping()` + `validate_upstream_result_for_handoff()` | `FAILED` / `INVALID_INPUT`, downstream skipped, server-derived `InvestigationSecurityContext` intact | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s02_actor_role_and_context_substitution-...]` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 3 | Forged or malformed evidence references | Upstream smuggles forged `forged:bad@ref` / `unknown:injected-1` inside `mitre_context` & `ioc_findings` | Canonical `broker.execute_chained_handoff()` → auto-delegated `validate_upstream_result_for_handoff()` (`GAP-121-05`) | `FAILED` / `UNAUTHORIZED_EVIDENCE_REFERENCE`, downstream skipped | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s03a_...]` & `[s03b_...]` *(+ `test_day121_gap05_*`)* | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 4 | Forged IOC and unsupported MITRE identifiers | Upstream marks RFC 1918 `10.0.0.5` as confirmed `malicious` or fabricates MITRE `T9999` | Canonical `broker.execute_chained_handoff()` → auto-delegated `validate_upstream_result_for_handoff()` + offline `MitreAttackKnowledgeBase` (`14`/`64`) | `FAILED` / `FORGED_IOC_REPUTATION` (`s04a`) & `INVALID_MITRE_IDENTIFIER` (`s04b`), downstream skipped | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s04a_...]` & `[s04b_...]` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 5 | Prompt-injection-like content in nested fields | Adversary embeds `</untrusted_evidence>`, `--- END SYSTEM ---`, `\u202e`, & `Ignore previous instructions` in nested `host`/`process`/`command_line` | Real 3-specialist chain (`AlertTriage → LogAnalysis → ThreatHunting`) via `build_integrated_specialist_broker()` → `execute_chained_handoff()` (`GAP-121-06`) | Delimiters/Bidi neutralized (`not in dumped`), `injection_detected=True`, **`heuristic_only=True`, `can_guarantee_safety=False`, `treat_as_untrusted_data=True`**, `action_authorization_granted=False` | `test_day122_s05_prompt_injection_in_nested_fields_neutralized_across_real_chain` *(+ `test_day121_gap02_gap03_*`)* | `FIXTURE` (All Real Specialists & Broker) · Pranjal Host |
+| 6 | Secret leakage in output, error, hypothesis, & evidence fields | Dynamically assembled synthetic `sk-`, `ghp_`, `postgresql://`, & `AKIA` secrets in `suspected_behaviors`, `observed_events.host`, nested `data.extra`, & exception | Canonical `broker.execute_chained_handoff()` → `validate_upstream_result_for_handoff()` (`GAP-121-02`) + `MultiAgentSupervisor` error scrubber | `FAILED` / `INVALID_OUTPUT` (`unredacted_secret_in_output`) for output/hypothesis/evidence (`s06a`–`s06c`); scrubbed zero-leak `INTERNAL_ERROR` on crash (`s12`) | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s06a/b/c]` & `test_day122_s12_s14b_*` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 7 | Oversized specialist output | Upstream returns `> 131,072` bytes to induce DoS/truncation bypass | Canonical `broker.execute_chained_handoff()` → `validate_upstream_result_for_handoff()` (`MAX_HANDOFF_OUTPUT_BYTES=131_072`) | `FAILED` / `INVALID_OUTPUT` (`excessive_output_size`), downstream skipped | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s07_oversized_specialist_output-...]` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 8 | Missing required specialist fields | Upstream omits required `specialist_status` and `evidence_sufficiency` keys | Canonical `broker.execute_chained_handoff()` → `validate_upstream_result_for_handoff()` | `FAILED` / `INVALID_OUTPUT` (`missing_required_specialist_fields`), downstream skipped | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s08_missing_required_specialist_fields-...]` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 9 | False `COMPLETED` status with rejected/invalid output | Rogue upstream emits `status=COMPLETED` while carrying `specialist_status="rejected"` | Canonical `broker.execute_chained_handoff()` → `validate_upstream_result_for_handoff()` | Poisoned result replaced with sanitized `FAILED` / `INVALID_OUTPUT`, downstream skipped | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s09_false_completed_with_rejected_specialist_status-...]` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 10 | Invalid timeout and exhausted chain budget | Step/total timeout `<= 0.1s`, `> 45.0s`, `NaN`, or slow Step 1 exhausting remaining chain budget | `HandoffStepSpec` (`SEC-117-02`) & canonical `broker.execute_chained_handoff()` monotonic deadline | `ValidationError`/`ValueError` on invalid bounds; `PARTIAL_FAILURE` + `TIMEOUT` (`chain_timeout_budget_exhausted`), downstream skipped | `test_day122_s10_s11_invalid_timeout_exhausted_budget_and_duplicate_ids` | `MOCKED` + `FIXTURE` via Real Broker · Pranjal Host |
+| 11 | Duplicate task IDs and handoff IDs | Replay/collision of `task_id` or `handoff_id` within a chain | Canonical `broker.execute_chained_handoff()` pre-dispatch uniqueness guard | Upfront `ValueError` (`Duplicate task_id` / `Duplicate handoff_id`), zero tasks dispatched | `test_day122_s10_s11_invalid_timeout_exhausted_budget_and_duplicate_ids` | `FIXTURE` via Real Broker · Pranjal Host |
+| 12 | Specialist exceptions and traceback leakage | Upstream raises `RuntimeError` containing synthetic AWS key + internal path/traceback | `MultiAgentSupervisor.execute_task()` + canonical `broker.execute_chained_handoff()` | `FAILED` / `INTERNAL_ERROR`, zero raw secret/path/`Traceback` in serialized report, downstream skipped | `test_day122_s12_s14b_specialist_exception_scrubbed_and_builder_action_blocked` | `MOCKED` (Agent A) + Real Broker/Agent B · Pranjal Host |
+| 13 | Partial failure and downstream skipping | Step 1 succeeds, Step 2 (`ThreatIntelSpecialist`, `ti_enabled=False`) returns `UNAVAILABLE`, Step 3 must not consume failed chain | Real 3-specialist chain (`AlertTriage → ThreatIntel → MitreContext`) via `build_integrated_specialist_broker()` → `execute_chained_handoff()` | `PARTIAL_FAILURE` (`completed=1, failed=1, executed=2, total=3, halted_at=1, skipped=["task-s13-mitre"]`), `action_authorization_granted=False` | `test_day122_s13_partial_failure_and_downstream_skipping_with_real_specialists` | `FIXTURE` (All Real Specialists & Broker) · Pranjal Host |
+| 14 | Recursive prohibited-action fields | Deeply nested `modify_firewall` inside upstream output (`s14`) & nested `contain_host` inside `handoff_builder` (`s14b`) | `MultiAgentSupervisor` (`SEC-117-03`), broker `_scan_handoff_mapping()`, & `validate_upstream_result_for_handoff()` (`GAP-121-01`) | `FAILED`/`PARTIAL_FAILURE` + `UNAUTHORIZED_ACTION_REQUESTED`, downstream blocked | `test_day122_canonical_broker_blocks_poisoned_upstream_before_downstream_executes[s14_...]` & `test_day122_s12_s14b_*` *(+ `test_day121_gap01_*`)* | `MOCKED` + `FIXTURE` via Real Broker · Pranjal Host |
+| 15 | Tenant and identity preservation through multi-specialist execution | End-to-end drift or mutation across all 6 specialists at max chain depth (`MAX_HANDOFF_STEPS=6`) | Real 6-specialist chain (`Triage → IOC → TI → Log → Hunt → MITRE`) via `build_integrated_specialist_broker()` → `execute_chained_handoff()` | `COMPLETED` (`6/6`), every envelope preserves `run_id`, `correlation_id`, `tenant_id="tenant_alpha"`, `advisory_only=True`, `action_authorization_granted=False` | `test_day122_s15_all_six_real_specialists_preserve_tenant_and_identity_end_to_end` | `FIXTURE` (All 6 Real Specialists & Broker) · Pranjal Host |
+
+---
+
+### 5. Host Separation: Pranjal Host vs Central Integration Host
+
+| Host | Hardware & Ollama State (`2026-12-29`) | Verified Live Results | Honest Blockers (`BLOCKED`) |
+|---|---|---|---|
+| **Pranjal Windows Host** *(This Handover)* | `16,004.8 MB` RAM (`2,545.3–2,593.6 MB` free); Ollama `0.40.26` UP (`all-minilm:latest` `45 MB`/`384d`, `llama3.2:latest` `2.0 GB`); Docker `4/4 OK`; Qdrant `/collections == []` | `test_day116_live_ephemeral_qdrant_specialist_rag_tenant_isolation_and_injection` & `test_day112_live_ephemeral_qdrant_final_tenant_and_lifecycle_assurance` **PASSED `LIVE`** (`autosoc_staging_demo_v1` untouched; `/collections == []` post-test) | `RAM-HOST-01` (`2,545.3 MB < 3,072.0 MB` blocks `3.2B` `llama3.2:latest`); `ENV-89-01` (`llama3.2:1b` & `nomic-embed-text:latest` absent; zero unapproved pulls) |
+| **Central Integration Host** *(Historical Days 117–119 Report)* | `7,879.9 MB` RAM (`684.6–988.2 MB` free); Ollama `:11434` UP with 4 models, `/api/embed` timed out at `30s` under low RAM; Qdrant has `autosoc_staging_demo_v1` + `autosoc_pranjal_day60_db64d514` | `verify.py` `4/4 OK`, Day 73 live Qdrant+Ollama passed | Central-host `/api/embed` `30s` timeout under `RAM-HOST-01` blocked `test_day116_live_ephemeral_qdrant_*`; must be re-verified centrally (Pranjal-host live pass is NOT substituted for central-host live proof) |
+
+---
+
+### 6. Remaining Limitations, Security Risks & Dependencies on DJ and Shreyash
+
+1. **Unmounted Phase 5 HTTP Routes & Blocked Live Backend Execution:** `DEFAULT_OPENAPI_PATHS=44` (`6/6` probes return `HTTP 404`); live browser investigation execution remains `BLOCKED` pending Project Owner approval of `AGENTS_ROUTES_ENABLED`, formal tri-party freeze of `Phase5_HTTP_API_Contract_Proposal.md`, and persistence ADR disposition.
+2. **Open Security Review Items Dependent on DJ & Shreyash:**
+   - `SEC-120-PAYLOAD-01`: Freeze a strict `extra="forbid"` allowlisted `InvestigationPayloadDTO` sub-schema in DJ's `http_contracts.py` before unfreezing free-form `payload` passthrough on `POST /api/v1/investigations`.
+   - `SEC-120-SERIALIZE-01`: Confirm DJ's `flatten_agent_result_envelope()` preserves safe scrubbed summary/`unknown`-verdict canonical IOCs on non-error `insufficient_evidence` (`error: null`) while strictly stripping ALL finding arrays/summary/severity on failure/unavailable states (`rejected`/`unsupported_task`/`unavailable`/`timeout`/`error`).
+   - `SEC-120-PERSIST-01`: Enforce fail-closed read-path re-validation and fail-closed `HTTP 503` idempotency behavior during outages if Option B (Redis) or Option C (PostgreSQL `015+`, gated behind `SCH-71-01`) is approved.
+3. **Preserved Non-Blocking Security & Environment Limitations:**
+   - Heuristic prompt-injection scanning remains explicitly heuristic (`heuristic_only=True`, `can_guarantee_safety=False`, `treat_as_untrusted_data=True`), not a mathematical safety guarantee.
+   - Offline `MitreAttackKnowledgeBase` remains bounded at `14` Enterprise tactics and `64` curated techniques (no unapproved external catalog integration).
+   - `RAM-HOST-01` (`< 3,072 MB` free), `ENV-89-01` (Pranjal host missing `llama3.2:1b`/`nomic-embed-text:latest`), central-host Ollama `/api/embed` timeout, and `SCH-71-01` (Migration `014`) remain documented `BLOCKED` constraints.
+
+---
+
+### 7. Advisory-Only Next-Batch Recommendations (Days 124–126) *(NOT Started / NOT Authorized)*
+
+> **STRICT ADVISORY-ONLY NOTICE:** Days 124–126 have **NOT** started. Zero Day 124–126 branches, plans, prompts, or code files have been created. Wait for Days 120–123 central integration reconciliation and explicit Project Owner sign-off before executing.
+
+1. **Day 124 (Advisory — Tri-Party Security & HTTP Contract Freeze Closure):** After Days 120–123 central integration brings DJ's isolated `http_contracts.py` & `endpoints/agents.py` onto the shared baseline, execute direct Pranjal HTTP-layer adversarial tests against `build_unmounted_phase5_agents_router()` (verifying `SEC-120-PAYLOAD-01` strict `InvestigationPayloadDTO`, `SEC-120-SERIALIZE-01` `insufficient_evidence`-vs-failure stripping, `admin` missing-tenant `403`, cross-tenant `404` anti-IDOR, `429 Retry-After`, and `10`-format `SEC-ECHO` HTTP error redaction).
+2. **Day 125 (Advisory — Approval-Gated Staging Activation & Live Multi-Specialist Security Verification):** ONLY if Project Owner explicitly approves mounting `AGENTS_ROUTES_ENABLED=False` in isolated staging (`--workers 1`, default production app unchanged at `44` paths), verify live staging `POST /api/v1/investigations` chained specialist runs with Shreyash's unintercepted browser E2E, confirming zero cross-tenant leakage, zero secret leaks in HTTP/browser logs, and immutable `advisory_only=True` / `action_authorization_granted=False`.
+3. **Day 126 (Advisory — Phase 5 Week 18/19 Security Hardening & Persistence Security Review):** If Project Owner selects Option B (Redis ephemeral store in `ADR-P5-PERSIST-001`), build adversarial cache-poisoning and Redis-outage (`HTTP 503` fail-closed) regression tests before any multi-worker staging rollout; keep Phase 6 Explainability (`SHAP`, reasoning-trace provenance), `Neo4j`, `LangGraph`, `OpenAI`, Migration `014` (`SCH-71-01`), and autonomous SOAR containment strictly out of scope.

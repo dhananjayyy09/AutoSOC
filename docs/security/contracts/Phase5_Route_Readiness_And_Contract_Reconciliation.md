@@ -49,3 +49,19 @@
 2. **Cross-team DTO freeze** (DJ + Pranjal + Shreyash) resolving items `#1`, `#2`, `#4`, `#5`, `#7`, `#9`, `#10`, and `#11` above (especially flat `specialist_results[]`, `max_timeout_seconds`, non-null `error.code`, and `200`/`202`/`207` semantics).
 3. **Persistence / multi-worker architecture ADR:** `AgentRegistry` and `IdempotencyLedger` (`max_entries=1024`) remain single-process in-memory; investigations have no SQL table or approved migration (Migration `014` remains gated under `SCH-71-01`).
 4. **Route implementation + security/E2E verification:** Author router module only after items 1–3, attach `require_rate_limited_roles`, and verify `401`/`403`/`404`/`422`/`429`/`503`/`504` plus live Edge CDP browser E2E.
+
+---
+
+## 4. Day 120 Specialist Security Review (Pranjal)
+
+- **Reviewer:** Pranjal *(Security Specialist Agents, Threat Intelligence, IOC, MITRE ATT&CK & Adversarial QA — `feature/pranjal/day120-123`)*
+- **Proposals Reviewed (Read-Only):** `Phase5_HTTP_API_Contract_Proposal.md` (`origin/feature/dj/day120-123`) & `Phase5_Persistence_ADR.md` (`ADR-P5-PERSIST-001`)
+- **Full Security Requirements Document:** [Phase5_Specialist_HTTP_Security_Requirements.md](./Phase5_Specialist_HTTP_Security_Requirements.md)
+- **Review Summary (`PROVISIONAL` — Does NOT independently freeze DTOs or authorize mounting):**
+  1. **Concur:** Non-null ASCII `error.code` (`SEC-117-04`), synchronous `200` (`completed`/`insufficient_evidence`/`partial_failure`) + `503`/`504` with `207` rejected and `202` deferred, strict tenant-scoped pagination (`limit 1..100`, `offset 0..10000`, `total` scoped strictly to caller tenant), dual `X-Request-ID`/`X-Correlation-ID` + body echo, and **explicit non-null `tenant_id` requirement even for `AuthRoleEnum.ADMIN`** (`403` missing tenant, `404` cross-tenant anti-IDOR).
+  2. **Security Disagreements & Concrete Resolutions Recorded:**
+     - `SEC-120-ACTION-01` (`P5-ACTION-KEY-PARITY`): Expanded Pranjal specialist `_FORBIDDEN_ACTION_REQUEST_KEYS` on Day 121 to the full `22`-key union matching DJ's `PROHIBITED_HIGH_IMPACT_ACTIONS` + `_EXTENDED_FORBIDDEN_ACTION_KEYS` and Shreyash's client validation.
+     - `SEC-120-PAYLOAD-01`: Require a strict `extra="forbid"` allowlisted `InvestigationPayloadDTO` sub-schema before unfreezing free-form `payload` passthrough on `POST /api/v1/investigations`.
+     - `SEC-120-SERIALIZE-01`: Separate legitimate non-error `insufficient_evidence` (`error: null`) from failure/unavailable states (`rejected`/`unsupported_task`/`unavailable`/`timeout`/`error`), stripping `summary`, `deterministic_severity`, and ALL finding/evidence arrays (`[]`) on failure/unavailable states.
+     - `SEC-120-PERSIST-01`: Require pre-write validation/redaction, mandatory fail-closed re-validation on read (`advisory_only=True`, `action_authorization_granted=False`, tenant equality), and fail-closed `503` idempotency behavior during Redis outages if Option B is ever approved.
+  3. **Preserved Boundaries:** Sole canonical scheduler `AgentCommunicationBroker.execute_chained_handoff()`, specialist trust gate `validate_upstream_result_for_handoff()`, `131,072`-byte output cap, `14`/`64` offline MITRE catalog, `heuristic_only=True` / `can_guarantee_safety=False` / `treat_as_untrusted_data=True`, and unmounted Phase 5 routes (`DEFAULT_OPENAPI_PATHS=44`).
