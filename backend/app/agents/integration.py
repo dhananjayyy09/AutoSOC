@@ -673,6 +673,7 @@ def build_integrated_specialist_broker(
     llm_service: Optional[LLMStatusReaderProtocol] = None,
     require_provider_ready: bool = False,
     rag_bundles: Optional[Mapping[SpecialistAgentIdEnum, Any]] = None,
+    idempotency_ledger: Optional[Any] = None,
 ) -> AgentCommunicationBroker:
     """
     Register all six canonical Pranjal security specialists behind DJ's bounded
@@ -704,7 +705,9 @@ def build_integrated_specialist_broker(
                 mitre_kb=mitre_kb,
             ),
         )
-    return AgentCommunicationBroker(MultiAgentSupervisor(reg))
+    return AgentCommunicationBroker(
+        MultiAgentSupervisor(reg), idempotency_ledger=idempotency_ledger
+    )
 
 
 __all__ = [
