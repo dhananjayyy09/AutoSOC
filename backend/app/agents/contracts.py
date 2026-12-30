@@ -31,6 +31,18 @@ STRICT_EVIDENCE_REF_RE = re.compile(
     r"^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$",
     re.ASCII,
 )
+
+
+def is_safe_evidence_ref(ref: Any) -> bool:
+    """Validate canonical evidence-ref format while blocking path-traversal segments (`SEC-124-07`)."""
+    if not isinstance(ref, str) or not STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+        return False
+    if ".." in ref:
+        return False
+    _prefix, body = ref.split(":", 1)
+    if body.startswith("/") or "//" in body:
+        return False
+    return True
 MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE = 0.1
 MAX_AGENT_TIMEOUT_SECONDS = 45.0
 
@@ -315,7 +327,7 @@ class AgentTaskEnvelope(BaseModel):
         # SEC-117-01: Enforce exact shared evidence-reference contract at envelope entry.
         cleaned: List[str] = []
         for ref in refs:
-            if not isinstance(ref, str) or not STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+            if not is_safe_evidence_ref(ref):
                 raise ValueError(
                     "available_evidence_refs contains an invalid evidence reference format"
                 )
@@ -412,5 +424,6 @@ __all__ = [
     "STRICT_EVIDENCE_REF_RE",
     "SpecialistAgentIdEnum",
     "SpecialistTaskTypeEnum",
+    "is_safe_evidence_ref",
     "sanitize_agent_error_message",
 ]

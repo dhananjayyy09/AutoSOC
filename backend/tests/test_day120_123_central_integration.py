@@ -217,11 +217,12 @@ def test_sec_120_payload_01_strict_allowlisted_payload_dto() -> None:
         payload={
             "technique_ids": ["T1059.001"],
             "events": [{"event_id": "ev-1", "host": "ws-01"}],
-            "hunt_query": "powershell encoded",
+            "hunt_query": {"host": "ws-01", "max_events": 25},
         },
     )
     assert valid.payload.technique_ids == ["T1059.001"]
     assert valid.payload.events == [{"event_id": "ev-1", "host": "ws-01"}]
+    assert valid.payload.hunt_query is not None and valid.payload.hunt_query.host == "ws-01"
 
     with pytest.raises(ValidationError):
         InvestigationCreateRequestDTO(
@@ -235,7 +236,9 @@ def test_sec_120_payload_01_strict_allowlisted_payload_dto() -> None:
     with pytest.raises(ValidationError):
         InvestigationPayloadDTO(events=[{"score": float("nan")}])
     with pytest.raises(ValidationError):
-        InvestigationPayloadDTO(hunt_query="please isolate_host ws-01")
+        InvestigationPayloadDTO(hunt_query="powershell encoded")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        InvestigationPayloadDTO(hunt_query={"host": "please isolate_host ws-01"})  # type: ignore[arg-type]
 
 
 def test_sec_120_serialize_01_insufficient_evidence_vs_failure_stripping() -> None:

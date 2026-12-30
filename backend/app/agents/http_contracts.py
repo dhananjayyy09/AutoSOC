@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import math
 import re
 from typing import Any, Dict, List, Literal, Mapping, Optional
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -41,9 +42,11 @@ from app.agents.contracts import (
     STRICT_EVIDENCE_REF_RE,
     SpecialistAgentIdEnum,
     SpecialistTaskTypeEnum,
+    is_safe_evidence_ref,
     sanitize_agent_error_message,
 )
 from app.agents.registry import RegisteredAgentEntry
+from app.core.threat_sanitization import normalize_utc_timestamp_strict
 from app.events.validation import has_unsafe_control_chars
 from app.llm.provider_contract import contains_non_finite_number, scrub_llm_error_message
 
@@ -95,6 +98,25 @@ def _validate_ascii_id(value: str, field_name: str) -> str:
     return value
 
 
+_CREDENTIAL_URI_RE = re.compile(
+    r"[a-z][a-z0-9+.-]{1,15}://[^\s/@:#?]*:[^\s/@#?]+@",
+    re.IGNORECASE,
+)
+
+
+def _contains_inline_secret(text: str) -> bool:
+    """Detect inline tokens and credential-bearing URIs across raw and percent-decoded views (`SEC-124-02`)."""
+    candidate = text
+    for _ in range(3):
+        if _INLINE_SECRET_RE.search(candidate) or _CREDENTIAL_URI_RE.search(candidate):
+            return True
+        decoded = unquote(candidate)
+        if decoded == candidate:
+            break
+        candidate = decoded
+    return False
+
+
 def _validate_safe_request_text(value: str, *, field_name: str, max_length: int) -> str:
     if not isinstance(value, str) or has_unsafe_control_chars(value):
         raise ValueError(f"{field_name} contains disallowed control characters")
@@ -105,7 +127,7 @@ def _validate_safe_request_text(value: str, *, field_name: str, max_length: int)
         raise ValueError(f"{field_name} must not exceed {max_length} characters")
     if _PROHIBITED_ACTION_TEXT_RE.search(cleaned):
         raise ValueError(f"{field_name} contains a prohibited high-impact action directive")
-    if _INLINE_SECRET_RE.search(cleaned):
+    if _contains_inline_secret(cleaned):
         raise ValueError(f"{field_name} appears to contain credential or secret material")
     return cleaned
 
@@ -133,7 +155,7 @@ def _validate_request_payload(obj: Any, *, depth: int = 0) -> None:
     if isinstance(obj, str):
         if has_unsafe_control_chars(obj):
             raise ValueError("payload string contains disallowed control characters")
-        if _INLINE_SECRET_RE.search(obj):
+        if _contains_inline_secret(obj):
             raise ValueError("payload string appears to contain credential or secret material")
         return
     if isinstance(obj, Mapping):
@@ -341,6 +363,88 @@ class FlatSpecialistResultDTO(BaseModel):
         return self
 
 
+_ALLOWED_HUNT_EVENT_CATEGORIES = frozenset(
+    {"process", "network", "file", "registry", "auth", "alert", "unknown"}
+)
+
+
+class HuntQueryDTO(BaseModel):
+    """
+    SEC-124-01: Bounded structured threat-hunting query aligned 1:1 with
+    `ThreatHuntingSpecialist` (`BoundedInvestigationQuery`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_events: int = Field(default=100, ge=1, le=200)
+    event_categories: Optional[List[str]] = Field(default=None, max_length=7)
+    source_ip: Optional[str] = Field(default=None, max_length=64)
+    host: Optional[str] = Field(default=None, max_length=128)
+    process: Optional[str] = Field(default=None, max_length=128)
+    mitre_technique_ids: Optional[List[str]] = Field(default=None, max_length=16)
+    min_severity: Optional[int] = Field(default=None, ge=1, le=5)
+    start_time: Optional[str] = Field(default=None, max_length=64)
+    end_time: Optional[str] = Field(default=None, max_length=64)
+
+    @field_validator("max_events", "min_severity", mode="before")
+    @classmethod
+    def _val_strict_ints(cls, value: Any, info: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, (bool, float)) or not isinstance(value, int):
+            raise ValueError(f"{info.field_name} must be a strict integer")
+        return value
+
+    @field_validator("event_categories")
+    @classmethod
+    def _val_categories(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is None:
+            return None
+        out: List[str] = []
+        for item in value:
+            norm = str(item or "").strip().lower()
+            if norm not in _ALLOWED_HUNT_EVENT_CATEGORIES:
+                raise ValueError(f"Unsupported event_category '{item}'")
+            if norm not in out:
+                out.append(norm)
+        return out
+
+    @field_validator("source_ip", "host", "process")
+    @classmethod
+    def _val_safe_filters(cls, value: Optional[str], info: Any) -> Optional[str]:
+        if value is None:
+            return None
+        max_len = 64 if info.field_name == "source_ip" else 128
+        return _validate_safe_request_text(
+            value, field_name=f"payload.hunt_query.{info.field_name}", max_length=max_len
+        )
+
+    @field_validator("mitre_technique_ids")
+    @classmethod
+    def _val_mitre_ids(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is None:
+            return None
+        return [
+            _validate_safe_request_text(
+                item, field_name="payload.hunt_query.mitre_technique_ids", max_length=16
+            )
+            for item in value
+        ]
+
+    @field_validator("start_time", "end_time")
+    @classmethod
+    def _val_timestamps(cls, value: Optional[str], info: Any) -> Optional[str]:
+        if value is None:
+            return None
+        return normalize_utc_timestamp_strict(value, field_name=str(info.field_name))
+
+    @model_validator(mode="after")
+    def _val_time_order(self) -> "HuntQueryDTO":
+        if self.start_time and self.end_time and self.end_time < self.start_time:
+            raise ValueError("end_time cannot precede start_time")
+        return self
+
+
 class InvestigationPayloadDTO(BaseModel):
     """
     SEC-120-PAYLOAD-01: Strictly allowlisted structured payload sub-schema for
@@ -355,7 +459,7 @@ class InvestigationPayloadDTO(BaseModel):
     iocs: List[Dict[str, Any]] = Field(default_factory=list, max_length=64)
     technique_ids: List[str] = Field(default_factory=list, max_length=32)
     tactic_ids: List[str] = Field(default_factory=list, max_length=14)
-    hunt_query: Optional[str] = Field(default=None, max_length=256)
+    hunt_query: Optional[HuntQueryDTO] = None
 
     @model_validator(mode="after")
     def _validate_structured_payload(self) -> "InvestigationPayloadDTO":
@@ -363,10 +467,6 @@ class InvestigationPayloadDTO(BaseModel):
         if contains_non_finite_number(dumped):
             raise ValueError("payload contains non-finite numeric values")
         _validate_request_payload(dumped)
-        if self.hunt_query is not None:
-            _validate_safe_request_text(
-                self.hunt_query, field_name="payload.hunt_query", max_length=256
-            )
         return self
 
 
@@ -427,7 +527,7 @@ class InvestigationCreateRequestDTO(BaseModel):
     def _val_evidence_refs(cls, refs: List[str]) -> List[str]:
         cleaned: List[str] = []
         for ref in refs:
-            if not isinstance(ref, str) or not STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+            if not is_safe_evidence_ref(ref):
                 raise ValueError(
                     "evidence_refs contains an invalid evidence reference format"
                 )
@@ -641,7 +741,7 @@ def flatten_agent_result_envelope(
     safe_refs: List[str] = []
     if not is_failed and isinstance(raw_refs, list):
         for r in raw_refs[:256]:
-            if isinstance(r, str) and STRICT_EVIDENCE_REF_RE.fullmatch(r) and r not in safe_refs:
+            if is_safe_evidence_ref(r) and r not in safe_refs:
                 safe_refs.append(r)
 
     return FlatSpecialistResultDTO(
@@ -732,6 +832,7 @@ def serialize_chained_handoff_to_investigation(
 __all__ = [
     "AgentsRegistryResponseDTO",
     "FlatSpecialistResultDTO",
+    "HuntQueryDTO",
     "InvestigationCreateRequestDTO",
     "InvestigationListResponseDTO",
     "InvestigationPayloadDTO",

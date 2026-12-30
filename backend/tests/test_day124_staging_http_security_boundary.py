@@ -542,26 +542,41 @@ def test_day124_s08_malformed_unknown_fields_query_params_depth_and_sec_124_01()
         == 422
     )
 
-    # Finding SEC-124-01: InvestigationPayloadDTO.hunt_query is str while ThreatHuntingSpecialist
-    # requires Mapping -> fails closed cleanly with status=rejected & code=invalid_hunt_query
+    # Finding SEC-124-01 (RESOLVED centrally): InvestigationPayloadDTO.hunt_query now enforces
+    # structured HuntQueryDTO aligned with BoundedInvestigationQuery -> bare string rejected 422
+    # at HTTP ingress, while structured query succeeds cleanly.
     r_hunt_str = client.post(
         "/api/v1/investigations",
         json={
             "title": "Threat hunt query type mismatch audit",
-            "summary": "Verify string hunt_query fails closed cleanly.",
+            "summary": "Verify string hunt_query is rejected 422 at HTTP ingress.",
             "target_agents": ["agent.security.threat_hunting"],
             "timeout_seconds": 10.0,
             "payload": {"hunt_query": "powershell encoded"},
         },
         headers=headers,
     )
-    assert r_hunt_str.status_code == 200
-    body_hunt = r_hunt_str.json()
-    assert body_hunt["status"] == "failed"
-    assert body_hunt["specialist_results"][0]["status"] == "rejected"
-    assert body_hunt["specialist_results"][0]["error"]["code"] == "invalid_hunt_query"
-    assert body_hunt["specialist_results"][0]["suspected_behaviors"] == []
-    assert body_hunt["action_authorization_granted"] is False
+    assert r_hunt_str.status_code == 422
+
+    r_hunt_struct = client.post(
+        "/api/v1/investigations",
+        json={
+            "title": "Threat hunt structured query check",
+            "summary": "Verify structured HuntQueryDTO executes cleanly.",
+            "target_agents": ["agent.security.threat_hunting"],
+            "timeout_seconds": 10.0,
+            "payload": {
+                "hunt_query": {
+                    "host": "bastion-alpha-01",
+                    "mitre_technique_ids": ["T1110"],
+                    "max_events": 20,
+                }
+            },
+        },
+        headers=headers,
+    )
+    assert r_hunt_struct.status_code == 200
+    assert r_hunt_struct.json()["action_authorization_granted"] is False
 
 
 def test_day124_s09_all_22_prohibited_action_keys_and_directives_rejected_422() -> None:
@@ -606,25 +621,20 @@ def test_day124_s09_all_22_prohibited_action_keys_and_directives_rejected_422() 
         assert (
             client.post(
                 "/api/v1/investigations",
-                json=_valid_mitre_body(payload={"hunt_query": directive}),
+                json=_valid_mitre_body(payload={"hunt_query": {"host": directive}}),
                 headers=headers,
             ).status_code
             == 422
         )
 
-    # Finding SEC-124-06: `_PROHIBITED_ACTION_TEXT_RE` omits `execute_soar_playbook` / `modify_firewall`
-    # in free-text `title` (dict keys catch all 22/22). Even if HTTP accepts the text, the response
-    # MUST remain strictly advisory_only=True & action_authorization_granted=False (or 422 once patched).
+    # Finding SEC-124-06 (RESOLVED centrally): `_PROHIBITED_ACTION_TEXT_RE` now blocks all
+    # 6 previously missed directives including `execute_soar_playbook` / `modify_firewall`.
     r_sec_124_06 = client.post(
         "/api/v1/investigations",
         json=_valid_mitre_body(title="run execute_soar_playbook now"),
         headers=headers,
     )
-    assert r_sec_124_06.status_code in (200, 422)
-    if r_sec_124_06.status_code == 200:
-        b06 = r_sec_124_06.json()
-        assert b06["advisory_only"] is True
-        assert b06["action_authorization_granted"] is False
+    assert r_sec_124_06.status_code == 422
 
 
 def test_day124_s10_nested_secrets_blocked_422_and_sec_124_02_uri_scrubbed_defense_in_depth() -> None:
@@ -689,15 +699,10 @@ def test_day124_s10_nested_secrets_blocked_422_and_sec_124_02_uri_scrubbed_defen
         },
         headers=headers,
     )
-    # If DJ adds URI patterns to _INLINE_SECRET_RE in future integration, 422 is ALSO acceptable;
-    # on baseline b61f4e3 it returns 200 with zero raw password leakage & secret_redacted=True.
-    assert r_pg.status_code in (200, 422)
+    # SEC-124-02 (RESOLVED centrally): embedded URI credentials rejected 422 at HTTP ingress
+    # without echoing secret material (downstream specialist redaction remains intact).
+    assert r_pg.status_code == 422
     assert pg_fp not in r_pg.text
-    if r_pg.status_code == 200:
-        sp = r_pg.json()["specialist_results"][0]
-        assert sp["untrusted_input_flags"]["secret_redacted"] is True
-        assert sp["advisory_only"] is True
-        assert sp["action_authorization_granted"] is False
 
 
 def test_day124_s11_forged_evidence_references_blocked_at_http_and_specialist_layers() -> None:
@@ -720,16 +725,14 @@ def test_day124_s11_forged_evidence_references_blocked_at_http_and_specialist_la
         )
         assert res.status_code == 422, f"Expected 422 for forged evidence ref '{bad_ref}'"
 
-    # Finding SEC-124-07: `STRICT_EVIDENCE_REF_RE` currently allows `..` inside character class
-    # (`rag:../escape`); never touches filesystem and remains advisory-only, logged for tightening.
+    # Finding SEC-124-07 (RESOLVED centrally): `..` traversal blocked across backend validators
+    # while keeping `STRICT_EVIDENCE_REF_RE` verbatim for static frontend/backend parity.
     r_dotdot = client.post(
         "/api/v1/investigations",
         json=_valid_mitre_body(evidence_refs=["rag:../escape"]),
         headers=headers,
     )
-    assert r_dotdot.status_code in (200, 422)
-    if r_dotdot.status_code == 200:
-        assert r_dotdot.json()["action_authorization_granted"] is False
+    assert r_dotdot.status_code == 422
 
     # Forged ref emitted by a rogue specialist behind the real HTTP router is caught by handoff gate
     async def _forged_ref_handler(env: AgentTaskEnvelope) -> AgentResultEnvelope:
