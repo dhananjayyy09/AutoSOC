@@ -211,3 +211,34 @@
    - *Suggested Deliverable:* Dedicated isolated staging `429`/`504` E2E verification run.
    - *Acceptance Criteria:* Real browser displays `Rate Limit Exceeded (HTTP 429)` + `retry-after: <n>s` and `Agent Execution Timed Out (HTTP 504)` with `fetchInterceptionUsed=false`.
    - *Responsible Developer:* **Shreyash** (E2E harness), **DJ** (staging runner env guidance).
+
+---
+
+## 17. Week 20 Daily Plan Reconciliation & Timing Deviation
+
+- **Weekly Plan Path:** `docs/security/integration/Week20_Shreyash_Daily_Plan.md` *(4+3 cadence: Days 127–130 implementation + Days 131–133 advisory only)*
+- **Weekly Plan Commit SHA:** `7a958729dffee9bae95a0c6a544a1464d0028ee7` *(separate commit preserving chronological history; original plan file NOT altered post-commit)*
+- **Timing Deviation (Honest Disclosure):** The mandatory Week 20 daily plan prerequisite arrived **after** Days 127–130 implementation (`7b6a24d7646e729f8dbeee81683d87e473c93154`) and report (`15605f6aaf7df3e9901a040bd496347ac285c104`) had already been committed and pushed on `feature/shreyash/day127-130`. No Git rebase, amend, reset, history rewrite, or force-push was performed; the plan commit sits explicitly after `15605f6` as a transparent audit trail.
+
+### 17.1 Planned Tasks Completed (Days 127–130)
+- **Day 127:** Typed DTOs (`HuntEventCategory`, `InvestigationIocType`, `InvestigationIocInput`, `InvestigationEventInput`, `HuntQueryInput`, `InvestigationPayloadInput`), strict validator parity (`iocs`, `events`, `technique_ids`, `tactic_ids`, all 9 `HuntQueryDTO` fields, bare-string `hunt_query` rejection, event `tenant_id` rejection), percent-decoded credential-URI check (`containsInlineSecret()`), collapsible `<details>` form UI, and tenant/session reset (`7b6a24d`).
+- **Day 128:** Exported `isSafeEvidenceRef()` blocking `..`, leading `/` after `:`, and `//` while keeping `STRICT_EVIDENCE_REF_RE` verbatim (static pytest parity `0`), explicit helper copy, and inert `<span>` rendering of validated `evidence_refs_used` (`7b6a24d`).
+- **Day 129:** Passive untrusted-data summary containers (`aria-label="Advisory untrusted data summary"` / `aria-label="Passive specialist summary"`), honest input-surface scope disclosure pending cybersecurity review, preserved `heuristic-only (cannot guarantee safety)` disclaimer on `injection_detected=true`, and 5-state outcome banner distinction incl. rejected `HTTP 200` (`SEC-124-03`, `7b6a24d`).
+- **Day 130:** Comprehensive Jest suite (`day127-130-payload-evidence-summary-ux.test.tsx`), unintercepted live staging Edge CDP suite (`staging-phase5-live-day130-e2e.cjs`, `fetchInterceptionUsed=false`, `DAY130_LIVE_E2E_EXIT=0`, `12/12` `HTTP 422` negative probes, `8/8` populated viewports), full uncached Jest (`99/99` suites, `699/699` tests), default `:8000` `next build` (`19/19` static routes), regex parity (`0`), `DEFAULT_OPENAPI_PATHS=44`, and protected-diff empty (`task-5219`, `task-5224`).
+
+### 17.2 Planned Tasks Deferred (Out of Completed Days 127–130 Code Scope)
+- **`payload.technique_ids` / `payload.tactic_ids` UI inputs:** Validators exist in `agents-api.ts`; form UI inputs deferred to advisory Day 132 to avoid cluttering mobile `360x800` beyond the core requested `iocs`, `events`, and `hunt_query`.
+- **`payload.detections` / `payload.alert` UI inputs:** Deliberately deferred pending explicit scope requirement.
+- **Backend-emitted `summary` heuristic scanning flags (`SUMMARY-INJ-UX-01`):** Deferred pending Pranjal's cybersecurity policy & DJ's serializer decision (advisory Day 131).
+- **`SEC-124-05` 1-char / leading-punctuation correlation-ID parity:** Deferred to DJ (advisory Day 131).
+- **Live browser `429 Retry-After` and `504` fault-injection runs:** Covered via `MOCKED / FIXTURE` Jest; live staging run deferred to advisory Day 133.
+- **Local host Ollama/Qdrant RAG live tests on Shreyash workstation:** `BLOCKED` by `RAM-HOST-01` (`999.3–1,836.2 MB` free / `7,484.8 MB` total RAM) and offline `:11434` / `:6333`.
+
+### 17.3 Deviations from Plan & Evidence-Based Reasons
+1. **Plan creation timing (retroactive commit `7a95872`):** Plan instruction arrived after `7b6a24d` and `15605f6`; preserved Git history transparently rather than rewriting history.
+2. **ESLint JSX literal `//` (`task-5196`):** `<code className="font-mono">//</code>` triggered `react/jsx-no-comment-textnodes`; fixed cleanly to `{"//"}`.
+3. **Jest test timeouts & fixtures (`task-5196` → `task-5203` → `task-5224`):** Raised multi-field `userEvent` timeouts to `20_000` ms under low host RAM (`999.3 MB` free), added an observed event to the `completed` outcome fixture (because empty `completed` honestly classifies as `empty_result`), and explicitly selected `Threat Hunting Specialist` instead of default `Alert Triage Specialist`.
+4. **Live E2E Run #1 & #2 harness corrections (`task-5209`, `task-5214` → `task-5219`):** Step 5 initially left `threat_intel` first in `selectedAgents` (correctly halting the chain on Step 1 `unavailable` with `503`); reordered checkboxes to `triage -> threat_intel -> mitre_context` (`partial_failure` in `0.49 s`). Step 6 initially matched button text instead of `aria-label="Remove IOC 1"`; updated selector cleanly.
+
+### 17.4 Updated Recommendations for Days 131–133 *(Advisory Only — NOT Started / NOT Authorized)*
+- All four Days 131–133 recommendations in §16 and Part 2 of `Week20_Shreyash_Daily_Plan.md` (`7a95872`) remain current, with no changes required after reconciliation. **Additional concrete staging-E2E note for Day 133:** reuse `run_day130_live_staging_e2e.py`'s direct `main.create_app()` pattern (no detached worktree needed now that `develop` includes `2d2a9b1`) and keep `WEEK7_AUTH_RATE_LIMIT_PER_MINUTE=10` separate from any lowered `WEEK7_RATE_LIMIT_PER_MINUTE` override used to prove live `HTTP 429 Retry-After` in Edge CDP.
