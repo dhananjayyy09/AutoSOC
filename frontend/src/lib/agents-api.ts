@@ -23,7 +23,13 @@ import type {
   AgentExecutionLifecycleStatus,
   AgentsRegistryFetchResult,
   EvidenceSufficiencyStatus,
+  HuntEventCategory,
+  HuntQueryInput,
+  InvestigationEventInput,
   InvestigationHttpStatusDisposition,
+  InvestigationIocInput,
+  InvestigationIocType,
+  InvestigationPayloadInput,
   MultiAgentInvestigationDetailResult,
   MultiAgentInvestigationRecord,
   MultiAgentInvestigationSubmitResult,
@@ -74,6 +80,29 @@ export const MAX_INVESTIGATIONS_PAGE_OFFSET = 10_000;
 /** Matches Pranjal's `SpecialistTaskRequest.timeout_seconds` lower bound (`gt=0.1`). */
 export const MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE = 0.1;
 export const MAX_AGENT_TIMEOUT_SECONDS = 45.0;
+/** Matches backend `InvestigationPayloadDTO` & `HuntQueryDTO` bounds (`SEC-120-PAYLOAD-01`, `SEC-124-01`). */
+export const MAX_INVESTIGATION_IOCS = 64;
+export const MAX_INVESTIGATION_EVENTS = 200;
+export const MAX_HUNT_MITRE_TECHNIQUE_IDS = 16;
+export const MAX_PAYLOAD_TECHNIQUE_IDS = 32;
+export const MAX_PAYLOAD_TACTIC_IDS = 14;
+export const ALLOWED_HUNT_EVENT_CATEGORIES: readonly HuntEventCategory[] = [
+  "process",
+  "network",
+  "file",
+  "registry",
+  "auth",
+  "alert",
+  "unknown",
+] as const;
+export const ALLOWED_INVESTIGATION_IOC_TYPES: readonly InvestigationIocType[] = [
+  "ip",
+  "domain",
+  "url",
+  "file_hash",
+  "cve",
+  "email",
+] as const;
 
 /**
  * Matches DJ's `PROHIBITED_HIGH_IMPACT_ACTIONS` (`backend/app/agents/contracts.py`).
@@ -270,6 +299,67 @@ const HIGH_IMPACT_ACTION_DIRECTIVE_RE =
 const INLINE_CREDENTIAL_PATTERN_RE =
   /(?:bearer\s+[a-z0-9\-._~+/]+=*|basic\s+[a-z0-9+/=]{6,}|(?:api_?key|access_token|refresh_token|secret_key|password|authorization)\s*[:=]|\bsk-[a-z0-9_-]{8,}|\b(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9]{16,}|\bgithub_pat_[a-z0-9_]{20,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bxox[baprs]-[a-z0-9-]{10,}\b|\bglpat-[a-z0-9_-]{12,}\b|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i;
 
+/** Matches DJ's `_CREDENTIAL_URI_RE` (`backend/app/agents/http_contracts.py`, `SEC-124-02`). */
+const CREDENTIAL_URI_RE = /[a-z][a-z0-9+.-]{1,15}:\/\/[^\s/@:#?]*:[^\s/@#?]+@/i;
+
+/** Checks raw and up to 3 percent-decoded views for inline tokens or credential-bearing URIs. */
+export function containsInlineSecret(text: string): boolean {
+  if (typeof text !== "string" || !text) return false;
+  let candidate = text;
+  for (let i = 0; i < 3; i += 1) {
+    if (INLINE_CREDENTIAL_PATTERN_RE.test(candidate) || CREDENTIAL_URI_RE.test(candidate)) {
+      return true;
+    }
+    let decoded = candidate;
+    try {
+      decoded = decodeURIComponent(candidate);
+    } catch {
+      break;
+    }
+    if (decoded === candidate) break;
+    candidate = decoded;
+  }
+  return false;
+}
+
+const VALID_HUNT_EVENT_CATEGORY_SET: ReadonlySet<string> = new Set(ALLOWED_HUNT_EVENT_CATEGORIES);
+const VALID_INVESTIGATION_IOC_TYPE_SET: ReadonlySet<string> = new Set(ALLOWED_INVESTIGATION_IOC_TYPES);
+const STRICT_TACTIC_ID_RE = /^TA\d{4}$/;
+const STRICT_UTC_ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ALLOWED_PAYLOAD_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  "iocs",
+  "events",
+  "technique_ids",
+  "tactic_ids",
+  "hunt_query",
+]);
+const ALLOWED_HUNT_QUERY_KEYS: ReadonlySet<string> = new Set([
+  "max_events",
+  "event_categories",
+  "source_ip",
+  "host",
+  "process",
+  "mitre_technique_ids",
+  "min_severity",
+  "start_time",
+  "end_time",
+]);
+const ALLOWED_EVENT_INPUT_KEYS: ReadonlySet<string> = new Set([
+  "event_id",
+  "event_category",
+  "event_type",
+  "host",
+  "source_ip",
+  "process",
+  "severity",
+  "timestamp",
+  "message",
+  "command_line",
+  "source_type",
+]);
+const ALLOWED_IOC_INPUT_KEYS: ReadonlySet<string> = new Set(["ioc_type", "value"]);
+
 // ---------------------------------------------------------------------------
 // Internal Safe Primitive Helpers
 // ---------------------------------------------------------------------------
@@ -362,9 +452,26 @@ function asSafeStringList(
   return result;
 }
 
-function isSafeEvidenceRef(ref: string): boolean {
-  // SEC-124-07: Keep STRICT_EVIDENCE_REF_RE verbatim for static parity while rejecting traversal segments.
-  return STRICT_EVIDENCE_REF_RE.test(ref) && !ref.includes("..");
+/**
+ * Validates canonical evidence-ref format while mirroring backend `is_safe_evidence_ref()`
+ * (`backend/app/agents/contracts.py`, `SEC-124-07`):
+ *   - Keeps `STRICT_EVIDENCE_REF_RE` verbatim for static backend/frontend regex parity.
+ *   - Blocks `..` traversal segments, leading `/` after `:`, and `//` double-slash segments.
+ */
+export function isSafeEvidenceRef(ref: unknown): ref is string {
+  if (typeof ref !== "string" || !STRICT_EVIDENCE_REF_RE.test(ref)) {
+    return false;
+  }
+  if (ref.includes("..")) {
+    return false;
+  }
+  const sepIdx = ref.indexOf(":");
+  if (sepIdx === -1) return false;
+  const body = ref.slice(sepIdx + 1);
+  if (body.startsWith("/") || body.includes("//")) {
+    return false;
+  }
+  return true;
 }
 
 /** Builds a validated provisional investigation detail URL without path traversal. */
@@ -433,7 +540,7 @@ export function validateInvestigationTaskSubmission(
     );
   } else if (hasUnsafeControlChars(rawTitle)) {
     errors.push("Investigation title contains disallowed control characters.");
-  } else if (INLINE_CREDENTIAL_PATTERN_RE.test(rawTitle)) {
+  } else if (containsInlineSecret(rawTitle)) {
     errors.push("Investigation title must not contain credentials or tokens.");
   } else if (containsHighImpactActionDirective(rawTitle)) {
     blockedHighImpactAction = true;
@@ -449,7 +556,7 @@ export function validateInvestigationTaskSubmission(
     );
   } else if (hasUnsafeControlChars(rawSummary)) {
     errors.push("Investigation scope summary contains disallowed control characters.");
-  } else if (INLINE_CREDENTIAL_PATTERN_RE.test(rawSummary)) {
+  } else if (containsInlineSecret(rawSummary)) {
     errors.push("Investigation scope summary must not contain credentials or tokens.");
   } else if (containsHighImpactActionDirective(rawSummary)) {
     blockedHighImpactAction = true;
@@ -544,7 +651,7 @@ export function validateInvestigationTaskSubmission(
         if (!trimmedRef) continue;
         if (!isSafeEvidenceRef(trimmedRef)) {
           errors.push(
-            `Invalid evidence reference syntax: expected canonical prefix (event:, detection:, alert:, incident:, rag:, ioc:, mitre:, ti:).`
+            "Invalid evidence reference syntax: use canonical prefix (event:, detection:, alert:, incident:, rag:, ioc:, mitre:, ti:) without '..', leading '/', or '//'."
           );
           continue;
         }
@@ -583,6 +690,352 @@ export function validateInvestigationTaskSubmission(
     }
   }
 
+  // Optional structured payload (`InvestigationPayloadDTO` & `HuntQueryDTO`, SEC-124-01)
+  let validatedPayload: InvestigationPayloadInput | undefined;
+  if (input.payload !== undefined && input.payload !== null) {
+    const payloadErrors: string[] = [];
+    if (!isPlainObject(input.payload)) {
+      payloadErrors.push("Structured investigation payload must be an object.");
+    } else {
+      for (const k of Object.keys(input.payload)) {
+        if (!ALLOWED_PAYLOAD_OBJECT_KEYS.has(k)) {
+          payloadErrors.push(`Unsupported payload field: ${sanitizeOperationalText(k, 40) ?? "unknown"}.`);
+        }
+      }
+
+      const normalizedPayload: InvestigationPayloadInput = {};
+
+      const parseSafeTextField = (
+        raw: unknown,
+        fieldLabel: string,
+        maxLen: number
+      ): string | null => {
+        if (raw === undefined || raw === null || raw === "") return null;
+        if (typeof raw !== "string") {
+          payloadErrors.push(`${fieldLabel} must be a string.`);
+          return null;
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        if (trimmed.length > maxLen) {
+          payloadErrors.push(`${fieldLabel} must not exceed ${maxLen} characters.`);
+          return null;
+        }
+        if (hasUnsafeControlChars(trimmed)) {
+          payloadErrors.push(`${fieldLabel} contains disallowed control characters.`);
+          return null;
+        }
+        if (containsInlineSecret(trimmed)) {
+          payloadErrors.push(`${fieldLabel} must not contain credentials or secret material.`);
+          return null;
+        }
+        if (containsHighImpactActionDirective(trimmed)) {
+          blockedHighImpactAction = true;
+          payloadErrors.push(
+            `${fieldLabel} cannot contain high-impact containment or automated response directives.`
+          );
+          return null;
+        }
+        return trimmed;
+      };
+
+      const parseUtcTimestamp = (raw: unknown, fieldLabel: string): string | null => {
+        if (raw === undefined || raw === null || raw === "") return null;
+        if (typeof raw !== "string") {
+          payloadErrors.push(`${fieldLabel} must be an ISO-8601 timestamp string.`);
+          return null;
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        if (
+          trimmed.length > 64 ||
+          hasUnsafeControlChars(trimmed) ||
+          !STRICT_UTC_ISO_TIMESTAMP_RE.test(trimmed) ||
+          Number.isNaN(Date.parse(trimmed))
+        ) {
+          payloadErrors.push(
+            `${fieldLabel} must be a valid ISO-8601 timestamp with timezone (e.g., 2026-12-30T12:00:00Z).`
+          );
+          return null;
+        }
+        return new Date(trimmed).toISOString().replace(".000Z", "Z");
+      };
+
+      // payload.iocs
+      if (input.payload.iocs !== undefined) {
+        if (!Array.isArray(input.payload.iocs)) {
+          payloadErrors.push("Structured IOCs must be provided as a list.");
+        } else if (input.payload.iocs.length > MAX_INVESTIGATION_IOCS) {
+          payloadErrors.push(`At most ${MAX_INVESTIGATION_IOCS} IOCs may be submitted per investigation.`);
+        } else {
+          const iocsOut: InvestigationIocInput[] = [];
+          for (const rawIoc of input.payload.iocs) {
+            if (!isPlainObject(rawIoc)) {
+              payloadErrors.push("Each IOC entry must be an object with ioc_type and value.");
+              continue;
+            }
+            for (const k of Object.keys(rawIoc)) {
+              if (!ALLOWED_IOC_INPUT_KEYS.has(k)) {
+                payloadErrors.push(`Unsupported IOC field: ${sanitizeOperationalText(k, 32) ?? "unknown"}.`);
+              }
+            }
+            const rawType =
+              typeof rawIoc.ioc_type === "string" ? rawIoc.ioc_type.trim().toLowerCase() : "";
+            if (!VALID_INVESTIGATION_IOC_TYPE_SET.has(rawType)) {
+              payloadErrors.push(
+                `Unsupported IOC type. Allowed types: ${ALLOWED_INVESTIGATION_IOC_TYPES.join(", ")}.`
+              );
+              continue;
+            }
+            const cleanVal = parseSafeTextField(rawIoc.value, "IOC value", 256);
+            if (!cleanVal) {
+              if (
+                rawIoc.value === undefined ||
+                rawIoc.value === null ||
+                (typeof rawIoc.value === "string" && !rawIoc.value.trim())
+              ) {
+                payloadErrors.push("IOC value is required for each structured IOC row.");
+              }
+              continue;
+            }
+            iocsOut.push({ ioc_type: rawType as InvestigationIocType, value: cleanVal });
+          }
+          if (iocsOut.length > 0) {
+            normalizedPayload.iocs = iocsOut;
+          }
+        }
+      }
+
+      // payload.events
+      if (input.payload.events !== undefined) {
+        if (!Array.isArray(input.payload.events)) {
+          payloadErrors.push("Structured events must be provided as a list.");
+        } else if (input.payload.events.length > MAX_INVESTIGATION_EVENTS) {
+          payloadErrors.push(`At most ${MAX_INVESTIGATION_EVENTS} events may be submitted per investigation.`);
+        } else {
+          const eventsOut: InvestigationEventInput[] = [];
+          for (const rawEv of input.payload.events) {
+            if (!isPlainObject(rawEv)) {
+              payloadErrors.push("Each event entry must be a structured object.");
+              continue;
+            }
+            for (const k of Object.keys(rawEv)) {
+              if (k === "tenant_id") {
+                payloadErrors.push("Event entries cannot specify tenant_id (enforced server-side).");
+              } else if (!ALLOWED_EVENT_INPUT_KEYS.has(k)) {
+                payloadErrors.push(`Unsupported event field: ${sanitizeOperationalText(k, 32) ?? "unknown"}.`);
+              }
+            }
+            const ev: InvestigationEventInput = {};
+            const evId = parseSafeTextField(rawEv.event_id, "Event ID", 64);
+            if (evId) {
+              if (!STRICT_ASCII_ID_RE.test(evId)) {
+                payloadErrors.push("Event ID must be a valid ASCII identifier (2-64 characters).");
+              } else {
+                ev.event_id = evId;
+              }
+            }
+            if (rawEv.event_category !== undefined && rawEv.event_category !== null && String(rawEv.event_category).trim() !== "") {
+              const cat =
+                typeof rawEv.event_category === "string"
+                  ? rawEv.event_category.trim().toLowerCase()
+                  : "";
+              if (!VALID_HUNT_EVENT_CATEGORY_SET.has(cat)) {
+                payloadErrors.push(
+                  `Unsupported event_category. Allowed values: ${ALLOWED_HUNT_EVENT_CATEGORIES.join(", ")}.`
+                );
+              } else {
+                ev.event_category = cat as HuntEventCategory;
+              }
+            }
+            const eventType = parseSafeTextField(rawEv.event_type, "Event type", 128);
+            if (eventType) ev.event_type = eventType;
+            const host = parseSafeTextField(rawEv.host, "Event host", 128);
+            if (host) ev.host = host;
+            const sourceIp = parseSafeTextField(rawEv.source_ip, "Event source_ip", 64);
+            if (sourceIp) ev.source_ip = sourceIp;
+            const proc = parseSafeTextField(rawEv.process, "Event process", 128);
+            if (proc) ev.process = proc;
+            const sourceType = parseSafeTextField(rawEv.source_type, "Event source_type", 64);
+            if (sourceType) ev.source_type = sourceType;
+            const message = parseSafeTextField(rawEv.message, "Event message", 512);
+            if (message) ev.message = message;
+            const cmdLine = parseSafeTextField(rawEv.command_line, "Event command_line", 512);
+            if (cmdLine) ev.command_line = cmdLine;
+            if (rawEv.severity !== undefined && rawEv.severity !== null) {
+              if (
+                typeof rawEv.severity !== "number" ||
+                !Number.isInteger(rawEv.severity) ||
+                rawEv.severity < 1 ||
+                rawEv.severity > 5
+              ) {
+                payloadErrors.push("Event severity must be a strict integer between 1 and 5.");
+              } else {
+                ev.severity = rawEv.severity;
+              }
+            }
+            const ts = parseUtcTimestamp(rawEv.timestamp, "Event timestamp");
+            if (ts) ev.timestamp = ts;
+            if (Object.keys(ev).length > 0) {
+              eventsOut.push(ev);
+            }
+          }
+          if (eventsOut.length > 0) {
+            normalizedPayload.events = eventsOut;
+          }
+        }
+      }
+
+      // payload.technique_ids
+      if (input.payload.technique_ids !== undefined) {
+        if (!Array.isArray(input.payload.technique_ids) || input.payload.technique_ids.length > MAX_PAYLOAD_TECHNIQUE_IDS) {
+          payloadErrors.push(`payload.technique_ids must be a list of at most ${MAX_PAYLOAD_TECHNIQUE_IDS} MITRE technique IDs.`);
+        } else {
+          const techs: string[] = [];
+          for (const t of input.payload.technique_ids) {
+            const cleanT = typeof t === "string" ? t.trim().toUpperCase() : "";
+            if (!STRICT_MITRE_ID_RE.test(cleanT)) {
+              payloadErrors.push("MITRE technique IDs must match format TXXXX or TXXXX.XXX.");
+            } else if (!techs.includes(cleanT)) {
+              techs.push(cleanT);
+            }
+          }
+          if (techs.length > 0) normalizedPayload.technique_ids = techs;
+        }
+      }
+
+      // payload.tactic_ids
+      if (input.payload.tactic_ids !== undefined) {
+        if (!Array.isArray(input.payload.tactic_ids) || input.payload.tactic_ids.length > MAX_PAYLOAD_TACTIC_IDS) {
+          payloadErrors.push(`payload.tactic_ids must be a list of at most ${MAX_PAYLOAD_TACTIC_IDS} MITRE tactic IDs.`);
+        } else {
+          const tacs: string[] = [];
+          for (const ta of input.payload.tactic_ids) {
+            const cleanTa = typeof ta === "string" ? ta.trim().toUpperCase() : "";
+            if (!STRICT_TACTIC_ID_RE.test(cleanTa)) {
+              payloadErrors.push("MITRE tactic IDs must match format TAXXXX.");
+            } else if (!tacs.includes(cleanTa)) {
+              tacs.push(cleanTa);
+            }
+          }
+          if (tacs.length > 0) normalizedPayload.tactic_ids = tacs;
+        }
+      }
+
+      // payload.hunt_query (HuntQueryDTO, SEC-124-01)
+      if (input.payload.hunt_query !== undefined && input.payload.hunt_query !== null) {
+        if (!isPlainObject(input.payload.hunt_query)) {
+          payloadErrors.push(
+            "Structured hunt query must be an object matching HuntQueryDTO (bare strings are not supported)."
+          );
+        } else {
+          const hqRaw = input.payload.hunt_query as unknown as Record<string, unknown>;
+          for (const k of Object.keys(hqRaw)) {
+            if (!ALLOWED_HUNT_QUERY_KEYS.has(k)) {
+              payloadErrors.push(`Unsupported hunt_query field: ${sanitizeOperationalText(k, 40) ?? "unknown"}.`);
+            }
+          }
+          const hq: HuntQueryInput = {};
+          if (hqRaw.max_events !== undefined && hqRaw.max_events !== null) {
+            if (
+              typeof hqRaw.max_events !== "number" ||
+              !Number.isInteger(hqRaw.max_events) ||
+              hqRaw.max_events < 1 ||
+              hqRaw.max_events > MAX_INVESTIGATION_EVENTS
+            ) {
+              payloadErrors.push(
+                `hunt_query.max_events must be a strict integer between 1 and ${MAX_INVESTIGATION_EVENTS}.`
+              );
+            } else {
+              hq.max_events = hqRaw.max_events;
+            }
+          }
+          if (hqRaw.event_categories !== undefined && hqRaw.event_categories !== null) {
+            if (
+              !Array.isArray(hqRaw.event_categories) ||
+              hqRaw.event_categories.length > ALLOWED_HUNT_EVENT_CATEGORIES.length
+            ) {
+              payloadErrors.push(
+                `hunt_query.event_categories must be a list of at most ${ALLOWED_HUNT_EVENT_CATEGORIES.length} categories.`
+              );
+            } else {
+              const cats: HuntEventCategory[] = [];
+              for (const c of hqRaw.event_categories) {
+                const norm = typeof c === "string" ? c.trim().toLowerCase() : "";
+                if (!VALID_HUNT_EVENT_CATEGORY_SET.has(norm)) {
+                  payloadErrors.push(
+                    `Unsupported hunt_query event_category. Allowed: ${ALLOWED_HUNT_EVENT_CATEGORIES.join(", ")}.`
+                  );
+                } else if (!cats.includes(norm as HuntEventCategory)) {
+                  cats.push(norm as HuntEventCategory);
+                }
+              }
+              if (cats.length > 0) hq.event_categories = cats;
+            }
+          }
+          const hqIp = parseSafeTextField(hqRaw.source_ip, "hunt_query.source_ip", 64);
+          if (hqIp) hq.source_ip = hqIp;
+          const hqHost = parseSafeTextField(hqRaw.host, "hunt_query.host", 128);
+          if (hqHost) hq.host = hqHost;
+          const hqProc = parseSafeTextField(hqRaw.process, "hunt_query.process", 128);
+          if (hqProc) hq.process = hqProc;
+          if (hqRaw.mitre_technique_ids !== undefined && hqRaw.mitre_technique_ids !== null) {
+            if (
+              !Array.isArray(hqRaw.mitre_technique_ids) ||
+              hqRaw.mitre_technique_ids.length > MAX_HUNT_MITRE_TECHNIQUE_IDS
+            ) {
+              payloadErrors.push(
+                `hunt_query.mitre_technique_ids must be a list of at most ${MAX_HUNT_MITRE_TECHNIQUE_IDS} identifiers.`
+              );
+            } else {
+              const hqTechs: string[] = [];
+              for (const tid of hqRaw.mitre_technique_ids) {
+                const cleanTid = parseSafeTextField(tid, "hunt_query.mitre_technique_ids", 16);
+                if (cleanTid) {
+                  if (!STRICT_MITRE_ID_RE.test(cleanTid.toUpperCase())) {
+                    payloadErrors.push(
+                      "hunt_query.mitre_technique_ids entries must match format TXXXX or TXXXX.XXX."
+                    );
+                  } else if (!hqTechs.includes(cleanTid.toUpperCase())) {
+                    hqTechs.push(cleanTid.toUpperCase());
+                  }
+                }
+              }
+              if (hqTechs.length > 0) hq.mitre_technique_ids = hqTechs;
+            }
+          }
+          if (hqRaw.min_severity !== undefined && hqRaw.min_severity !== null) {
+            if (
+              typeof hqRaw.min_severity !== "number" ||
+              !Number.isInteger(hqRaw.min_severity) ||
+              hqRaw.min_severity < 1 ||
+              hqRaw.min_severity > 5
+            ) {
+              payloadErrors.push("hunt_query.min_severity must be a strict integer between 1 and 5.");
+            } else {
+              hq.min_severity = hqRaw.min_severity;
+            }
+          }
+          const hqStart = parseUtcTimestamp(hqRaw.start_time, "hunt_query.start_time");
+          if (hqStart) hq.start_time = hqStart;
+          const hqEnd = parseUtcTimestamp(hqRaw.end_time, "hunt_query.end_time");
+          if (hqEnd) hq.end_time = hqEnd;
+          if (hqStart && hqEnd && Date.parse(hqEnd) < Date.parse(hqStart)) {
+            payloadErrors.push("hunt_query.end_time cannot precede hunt_query.start_time.");
+          }
+          if (Object.keys(hq).length > 0) {
+            normalizedPayload.hunt_query = hq;
+          }
+        }
+      }
+
+      if (payloadErrors.length === 0 && Object.keys(normalizedPayload).length > 0) {
+        validatedPayload = normalizedPayload;
+      }
+    }
+    errors.push(...payloadErrors);
+  }
+
   if (errors.length > 0) {
     return {
       ok: false,
@@ -603,6 +1056,7 @@ export function validateInvestigationTaskSubmission(
       ...(evidenceRefs.length > 0 ? { evidence_refs: evidenceRefs } : {}),
       ...(timeoutSeconds !== null ? { timeout_seconds: timeoutSeconds } : {}),
       ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+      ...(validatedPayload ? { payload: validatedPayload } : {}),
     },
   };
 }

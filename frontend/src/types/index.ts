@@ -3122,6 +3122,77 @@ export interface MultiAgentInvestigationRecord {
   completed_at: string | null;
 }
 
+/** Allowed `HuntQueryDTO.event_categories` matching `backend/app/agents/http_contracts.py`. */
+export type HuntEventCategory =
+  | "process"
+  | "network"
+  | "file"
+  | "registry"
+  | "auth"
+  | "alert"
+  | "unknown";
+
+/** Allowed canonical Phase 3/5 IOC types matching `IOCTypeEnum`. */
+export type InvestigationIocType =
+  | "ip"
+  | "domain"
+  | "url"
+  | "file_hash"
+  | "cve"
+  | "email";
+
+/** Structured IOC entry matching `ThreatIntelSpecialist` (`payload.iocs[]`). */
+export interface InvestigationIocInput {
+  ioc_type: InvestigationIocType;
+  value: string;
+}
+
+/**
+ * Bounded structured security event entry matching `log_hunt_mitre.py` (`payload.events[]`).
+ * Never includes client-controlled `tenant_id`.
+ */
+export interface InvestigationEventInput {
+  event_id?: string;
+  event_category?: HuntEventCategory;
+  event_type?: string;
+  host?: string;
+  source_ip?: string;
+  process?: string;
+  severity?: number;
+  timestamp?: string;
+  message?: string;
+  command_line?: string;
+  source_type?: string;
+}
+
+/**
+ * Structured threat-hunting query aligned 1:1 with backend `HuntQueryDTO`
+ * (`backend/app/agents/http_contracts.py`, `SEC-124-01`).
+ */
+export interface HuntQueryInput {
+  max_events?: number;
+  event_categories?: HuntEventCategory[];
+  source_ip?: string | null;
+  host?: string | null;
+  process?: string | null;
+  mitre_technique_ids?: string[] | null;
+  min_severity?: number | null;
+  start_time?: string | null;
+  end_time?: string | null;
+}
+
+/**
+ * Allowlisted structured investigation payload aligned with `InvestigationPayloadDTO`
+ * (`extra="forbid"`, `SEC-120-PAYLOAD-01`).
+ */
+export interface InvestigationPayloadInput {
+  iocs?: InvestigationIocInput[];
+  events?: InvestigationEventInput[];
+  technique_ids?: string[];
+  tactic_ids?: string[];
+  hunt_query?: HuntQueryInput | null;
+}
+
 /**
  * Bounded multi-agent investigation submission payload (client -> backend).
  * Never carries client-controlled tenant headers or containment/action directives.
@@ -3139,6 +3210,8 @@ export interface MultiAgentInvestigationTaskSubmission {
   timeout_seconds?: number | null;
   /** @provisional Optional bounded ASCII idempotency key aligned with `AgentTaskEnvelope.idempotency_key`. */
   idempotency_key?: string | null;
+  /** Optional typed structured payload (`InvestigationPayloadDTO`). Omitted when empty. */
+  payload?: InvestigationPayloadInput;
 }
 
 /**
