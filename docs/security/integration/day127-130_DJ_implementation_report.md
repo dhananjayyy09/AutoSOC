@@ -6,6 +6,7 @@
 - **Phase / Week / Window:** Phase 5 — Multi-Agent System · Week 20 · Days 127–130 *(strictly bounded; Days 131+ and Phase 6 NOT started)*
 - **Branch:** `feature/dj/day127-130`
 - **Verified Baseline:** `develop` / `origin/develop @ cbdccaaa396600aacd3b438bdfce07eb6c41ab80` *(contains `integration/day124-126 @ 3e596da` and central reconciliation `b3a0d53`)*
+- **Week 20 Standalone Daily Plan (4+3 Cadence):** [Week20_DJ_Daily_Plan.md](./Week20_DJ_Daily_Plan.md) — commit **`e3ee036d2a9ab85aceee8c6aeacbc49c4119437c`** *(added post-implementation without rewriting Git history; see Section 16 for honest deviation tracking)*
 - **Outcomes:**
   - **Day 127 (`SEC-124-05` — `RESOLVED`):** Unified correlation ID validation under one canonical compiled regex (`CANONICAL_CORRELATION_ID_RE = ^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$`, `re.ASCII`, control-char and surrounding-whitespace rejected) shared by `logging.py`, `RequestLoggingMiddleware`, `contracts.py`, `communication.py`, `http_contracts.py`, `endpoints/agents.py`, and Kafka DLQ contracts.
   - **Day 128 (`ADR-P5-IDEM-002`):** Reproduced the real single-process concurrent duplicate race in `IdempotencyLedger` (`calls=2`, `deduplicated=[False, False]` across an `await` yield) plus transient-failure caching, and published standalone ADR [Phase5_Idempotency_Concurrency_ADR.md](../architecture/Phase5_Idempotency_Concurrency_ADR.md) comparing Option A (improved single-process in-flight `asyncio.Future` coalescing) vs Option B (approval-gated Redis / PostgreSQL `015+`). **Zero persistence implementation, zero DDL, Migration `014` untouched.**
@@ -82,7 +83,9 @@ Zero edits to `frontend/`, `backend/app/llm/`, `backend/app/agents/specialists/`
 | Day 127 | `8a89d2d9689191d99c1769172434467bb605243b` | `fix(core): align canonical correlation ID contract across middleware and Phase 5 (Day 127 / SEC-124-05)` | `6 files, +304/-11` |
 | Day 128 | `e96b8b354aa7bdb280bec681f7580ea11091cd8f` | `docs(phase5): add idempotency concurrency ADR and race characterization tests (Day 128)` | `2 files, +404` |
 | Day 129 | `27c76bb1a3d9fc3bd25524c04a236a92e073cd29` | `feat(infra): add read-only Ollama model and host RAM readiness preflight (Day 129)` | `2 files, +366` |
-| Day 130 | *(report commit recorded in final handover reply)* | `docs(phase5): record DJ Day 127-130 implementation report` | `1 file` |
+| Day 130 | `47980851b3ecfe75b9e421000369c3861a80e854` | `docs(phase5): record DJ Day 127-130 implementation report` | `1 file, +245` |
+| Week 20 Plan | `e3ee036d2a9ab85aceee8c6aeacbc49c4119437c` | `docs(phase5): add standalone Week 20 DJ 4+3 daily plan (Days 127-133)` | `1 file, +275` |
+| Report Addendum | *(addendum commit recorded in final reply)* | `docs(phase5): link Week 20 DJ daily plan and add completion/deviation tracking` | `1 file` |
 
 ---
 
@@ -243,3 +246,34 @@ Live read-only preflight executed on host **`DJ` (`Windows-10-10.0.26300-SP0`)**
 - **Suggested Deliverable:** Signed ADR decision record authorizing (or explicitly deferring) Option B1 or Option B2 for a future window.
 - **Acceptance Criteria:** Written Project Owner decision with explicit rollback, failure (`503`), and tenant-isolation requirements.
 - **Required Ownership:** Project Owner (approval), DJ (architecture), Pranjal (tenant/secret-at-rest security review).
+
+---
+
+## 16. Week 20 Daily Plan Tracking, Deferrals, Deviations & Updated Days 131–133 Recommendations
+
+- **Plan Document Path:** `docs/security/integration/Week20_DJ_Daily_Plan.md`
+- **Plan Commit SHA:** **`e3ee036d2a9ab85aceee8c6aeacbc49c4119437c`** *(original plan file preserved verbatim; not rewritten)*
+
+### 16.1 Planned vs Actual Status
+
+| Day / Item | Planned Scope | Status | Evidence / Commit |
+|---|---|---|---|
+| **Day 127** | Canonical correlation ID contract alignment (`SEC-124-05`) | **COMPLETED** | `8a89d2d` (`65/65` focused, `239` Phase 5, `16` Phase 1–2, `226` Phase 3–4, exit `0`) |
+| **Day 128** | Idempotency concurrency race reproduction & `ADR-P5-IDEM-002` | **COMPLETED** | `e96b8b3` (`test_day128_idempotency_concurrency.py` + standalone ADR; zero persistence/DDL) |
+| **Day 129** | Model execution environment audit & read-only preflight (`RAM-HOST-01`) | **COMPLETED** | `27c76bb` (`check_model_readiness.py`; `all-minilm` metadata only; `768d`/`1b`/`3.2B` `BLOCKED` exit `2`) |
+| **Day 130** | Regression, governance, route-mounting audit, report & push | **COMPLETED** | `4798085` + `task-17871`/`17872`/`17878` (all final exits `0`; `44` default / `47` staging) |
+| **Day 131** | `ADR-P5-IDEM-002` Option A in-flight lock + retryable-error non-caching | **DEFERRED (Advisory Only)** | Not authorized; zero branch/code created |
+| **Day 132** | `>= 3.5 GB` free-RAM live `1b`/`3.2B` benchmarks + `UX-PAYLOAD-FORM-01` / `SUMMARY-INJ-UX-01` backend support | **DEFERRED (Advisory Only)** | Blocked on `RAM-HOST-01` & Project Owner authorization |
+| **Day 133** | Persistence decision gate (`ADR-P5-PERSIST-001` / `SCH-71-01`) & Week 20 closeout prep | **DEFERRED (Advisory Only)** | Approval-gated; Migration `014` untouched |
+
+### 16.2 Deviations From Plan & Evidence-Based Reasons
+
+1. **Plan Chronology Deviation:** The Week 20 standalone 4+3 plan prompt arrived **after** DJ's Days 127–130 implementation and report commits (`8a89d2d`, `e96b8b3`, `27c76bb`, `4798085`) were already committed and pushed on `feature/dj/day127-130`. Because Git governance forbids rebasing or history rewriting, `Week20_DJ_Daily_Plan.md` was committed transparently on top (`e3ee036`) without altering earlier commits.
+2. **Test-Only Corrections During Verification (`task-17847` / `task-17859`):** Initial test drafts referenced `build_dead_letter_event` instead of `resolve_failure_route`, accessed `dlq.correlation_id` instead of `dlq.correlation.correlation_id`, sent non-ASCII bytes via `httpx` client headers (moved to raw ASGI scope check), and reused `_s1` counter before `u1`. Zero production defects occurred; all fixed and re-verified green in `task-17871` (`65 passed, exit 0`).
+3. **Host Live-Model Deferral:** `nomic-embed-text:latest`, `llama3.2:1b`, and `llama3.2:latest` remained `BLOCKED` (`813.1–829.8 MB` free vs `1,024` / `2,560` / `3,584 MB` targets) rather than attempting unsafe OOM loads.
+
+### 16.3 Updated Advisory Recommendations for Days 131–133 *(NOT Started)*
+
+1. **Day 131 (DJ + Pranjal review):** After Project Owner sign-off on `ADR-P5-IDEM-002` Option A, implement bounded `_inflight` `asyncio.Future` coalescing with `asyncio.shield()` and stop permanently caching retryable `TIMEOUT`/`UNAVAILABLE` outcomes (preserving `--workers 1` scope and `(tenant_id, idempotency_key)` isolation).
+2. **Day 132 (DJ + Pranjal + Shreyash):** Gate live `1b`/`3.2B` benchmarks strictly behind `backend/scripts/check_model_readiness.py --require-ready` on a `>= 16 GB` host (`>= 3,584 MB` free RAM); finalize `SUMMARY-INJ-UX-01` policy and support Shreyash's optional `HuntQueryDTO` / `payload.iocs` UI fields and `isSafeEvidenceRef()` leading-`/`/`//` parity.
+3. **Day 133 (Project Owner + DJ + Pranjal + Shreyash):** Record formal decision on `ADR-P5-PERSIST-001` / `ADR-P5-IDEM-002` (Option B1 Redis vs B2 PostgreSQL `015+` / `SCH-71-01` vs remaining on Option A), complete full Week 20 regressions, and prepare Week 20 central integration without starting Phase 6.
