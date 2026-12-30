@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from app.agents.communication import (
     AgentCommunicationBroker,
     HandoffStepSpec,
+    IdempotencyLedger,
 )
 from app.agents.contracts import (
     AGENT_AUTHORIZED_TASK_MAP,
@@ -74,10 +75,10 @@ RegistryBrokerFactoryFn = Callable[[], AgentCommunicationBroker]
 
 def should_mount_phase5_agent_routes(settings_obj: Any = settings) -> bool:
     """
-    Fail-closed gate controlling future approved mounting of Phase 5 agent routes.
-    Requires explicit boolean `AGENTS_ROUTES_ENABLED is True` (rejects truthy strings/ints)
-    and forbids mounting when `APP_ENV == 'production'`.
-    Note: `backend/main.py` does NOT invoke this gate in Days 120–123.
+    Fail-closed gate controlling isolated staging-only mounting of Phase 5 agent routes.
+    Requires BOTH explicit boolean `AGENTS_ROUTES_ENABLED is True` (rejects truthy
+    strings/ints) AND `APP_ENV == 'staging'` so neither `development`, `testing`, nor
+    `production` can accidentally expose Phase 5 routes.
     """
     if settings_obj is None:
         return False
@@ -85,7 +86,7 @@ def should_mount_phase5_agent_routes(settings_obj: Any = settings) -> bool:
     if flag is not True:
         return False
     app_env = str(getattr(settings_obj, "APP_ENV", "production")).strip().lower()
-    if app_env == "production":
+    if app_env != "staging":
         return False
     return True
 
@@ -198,12 +199,16 @@ def _require_explicit_principal_tenant(
 
 
 def _default_broker_factory(
-    principal: AuthenticatedPrincipal, security_context: Any
+    principal: AuthenticatedPrincipal,
+    security_context: Any,
+    *,
+    idempotency_ledger: Optional[IdempotencyLedger] = None,
 ) -> AgentCommunicationBroker:
     del principal
     return build_integrated_specialist_broker(
         security_context=security_context,
         ti_enabled=False,
+        idempotency_ledger=idempotency_ledger,
     )
 
 
@@ -262,6 +267,7 @@ def _build_handoff_steps(
 def build_unmounted_phase5_agents_router(
     *,
     store: Optional[InMemoryInvestigationStore] = None,
+    idempotency_ledger: Optional[IdempotencyLedger] = None,
     broker_factory: Optional[BrokerFactoryFn] = None,
     registry_broker_factory: Optional[RegistryBrokerFactoryFn] = None,
 ) -> APIRouter:
@@ -272,12 +278,22 @@ def build_unmounted_phase5_agents_router(
       - `POST /investigations`
       - `GET /investigations/{investigation_id}`
 
-    Mount with `prefix="/api/v1"` ONLY inside isolated tests or future explicitly
-    approved staging apps. Never mounted in `backend/main.py` during Days 120–123.
+    Mounted strictly inside isolated staging (`APP_ENV='staging'` AND
+    `AGENTS_ROUTES_ENABLED is True`) or isolated test apps; never mounted in default
+    `development`, `testing`, or `production` applications.
     """
-    router = APIRouter(tags=["Phase 5 Multi-Agent (Unmounted)"])
+    router = APIRouter(tags=["Phase 5 Multi-Agent (Staging Only)"])
     active_store = store if store is not None else InMemoryInvestigationStore()
-    make_broker = broker_factory if broker_factory is not None else _default_broker_factory
+    active_ledger = (
+        idempotency_ledger if idempotency_ledger is not None else IdempotencyLedger()
+    )
+    make_broker = (
+        broker_factory
+        if broker_factory is not None
+        else lambda principal, security_context: _default_broker_factory(
+            principal, security_context, idempotency_ledger=active_ledger
+        )
+    )
     make_registry_broker = (
         registry_broker_factory
         if registry_broker_factory is not None

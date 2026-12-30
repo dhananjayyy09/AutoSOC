@@ -276,7 +276,13 @@ class SpecialistHandoffStep(BaseModel):
     def _val_refs(cls, refs: List[str]) -> List[str]:
         cleaned: List[str] = []
         for ref in refs:
-            if not isinstance(ref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+            if (
+                not isinstance(ref, str)
+                or not _STRICT_EVIDENCE_REF_RE.fullmatch(ref)
+                or ".." in ref
+                or ref.split(":", 1)[1].startswith("/")
+                or "//" in ref.split(":", 1)[1]
+            ):
                 raise ValueError("available_evidence_refs contains invalid evidence reference")
             if ref not in cleaned:
                 cleaned.append(ref)

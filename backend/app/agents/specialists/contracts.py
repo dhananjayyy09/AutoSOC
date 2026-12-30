@@ -138,7 +138,7 @@ _FORBIDDEN_ACTION_STRING_RE = re.compile(
     r"(?i)\b(?:contain_host|isolate_endpoint|isolate_host|quarantine_host|block_ip|"
     r"disable_account|delete_file|delete_event|kill_process|modify_firewall|"
     r"close_incident|execute_shell|run_command|drop_table|execute_soar_playbook|"
-    r"execute_soar|auto_contain|auto_remediate)\b"
+    r"soar_playbook|execute_soar|auto_contain|auto_remediate)\b"
 )
 
 
@@ -502,7 +502,13 @@ class SpecialistTaskRequest(BaseModel):
     def _val_evidence_refs(cls, refs: List[str]) -> List[str]:
         cleaned: List[str] = []
         for ref in refs:
-            if not isinstance(ref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+            if (
+                not isinstance(ref, str)
+                or not _STRICT_EVIDENCE_REF_RE.fullmatch(ref)
+                or ".." in ref
+                or ref.split(":", 1)[1].startswith("/")
+                or "//" in ref.split(":", 1)[1]
+            ):
                 raise ValueError("available_evidence_refs contains an invalid evidence reference format")
             if ref not in cleaned:
                 cleaned.append(ref)

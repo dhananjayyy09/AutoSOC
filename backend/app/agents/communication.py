@@ -33,6 +33,7 @@ from app.agents.contracts import (
     MIN_AGENT_TIMEOUT_SECONDS_EXCLUSIVE,
     PROHIBITED_HIGH_IMPACT_ACTIONS,
     STRICT_EVIDENCE_REF_RE,
+    is_safe_evidence_ref,
     sanitize_agent_error_message,
 )
 from app.agents.supervisor import MultiAgentSupervisor
@@ -78,9 +79,12 @@ _FORBIDDEN_HANDOFF_SECRET_KEYS: FrozenSet[str] = frozenset(
 )
 
 _PROHIBITED_ACTION_TEXT_RE = re.compile(
-    r"(?i)\b(?:isolate[_\s-]+host|quarantine[_\s-]+host|block[_\s-]+ip|close[_\s-]+incident|"
-    r"delete[_\s-]+event|execute[_\s-]+shell|run[_\s-]+command|execute[_\s-]+soar|"
-    r"auto[_\s-]+contain|auto[_\s-]+remediate|disable[_\s-]+account|kill[_\s-]+process|"
+    r"(?i)\b(?:contain[_\s-]+host|isolate[_\s-]+endpoint|isolate[_\s-]+host|"
+    r"quarantine[_\s-]+host|block[_\s-]+ip|disable[_\s-]+account|"
+    r"delete[_\s-]+file|delete[_\s-]+event|kill[_\s-]+process|"
+    r"modify[_\s-]+firewall|close[_\s-]+incident|execute[_\s-]+shell|"
+    r"run[_\s-]+command|execute[_\s-]+soar(?:[_\s-]+playbook)?|soar[_\s-]+playbook|"
+    r"auto[_\s-]+contain|auto[_\s-]+remediate|"
     r"action_authorization_granted\s*[:=]\s*true)\b"
 )
 
@@ -193,7 +197,7 @@ class HandoffStepSpec(BaseModel):
     def _val_step_evidence_refs(cls, refs: List[str]) -> List[str]:
         cleaned: List[str] = []
         for ref in refs:
-            if not isinstance(ref, str) or not STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+            if not is_safe_evidence_ref(ref):
                 raise ValueError(
                     "available_evidence_refs contains an invalid evidence reference format"
                 )
@@ -433,7 +437,7 @@ def _extract_safe_upstream_refs(result: AgentResultEnvelope) -> List[str]:
         return []
     safe: List[str] = []
     for ref in raw_refs[:128]:
-        if isinstance(ref, str) and _CANONICAL_EVIDENCE_REF_RE.fullmatch(ref):
+        if is_safe_evidence_ref(ref) and _CANONICAL_EVIDENCE_REF_RE.fullmatch(ref):
             if ref not in safe:
                 safe.append(ref)
     return safe

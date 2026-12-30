@@ -1,3 +1,5 @@
+from typing import Any, Optional
+
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,14 +38,15 @@ from app.api.health import router as health_router
 from app.api.v1.router import api_v1_router
 
 
-def create_app() -> FastAPI:
+def create_app(settings_override: Optional[Any] = None) -> FastAPI:
+    active_settings = settings_override if settings_override is not None else settings
     # Initialise structured logging before the application starts
-    setup_logging(log_level=settings.LOG_LEVEL)
+    setup_logging(log_level=active_settings.LOG_LEVEL)
 
     app = FastAPI(
-        title=settings.PROJECT_NAME,
+        title=active_settings.PROJECT_NAME,
         description="Explainable Multi-Agent AI Platform for Autonomous Security Operations",
-        version=settings.VERSION,
+        version=active_settings.VERSION,
         lifespan=lifespan,
     )
 
@@ -51,11 +54,11 @@ def create_app() -> FastAPI:
     # RequestSizeLimitMiddleware sits inside RequestLoggingMiddleware (so oversized 413
     # and bad Content-Length 400 responses receive X-Request-ID/X-Correlation-ID) and
     # inside CORSMiddleware so browser preflight/CORS headers apply consistently.
-    cors_origins = settings.CORS_ALLOW_ORIGINS
+    cors_origins = active_settings.CORS_ALLOW_ORIGINS
     allow_cors_credentials = "*" not in cors_origins
     app.add_middleware(
         RequestSizeLimitMiddleware,
-        max_body_bytes=settings.MAX_REQUEST_BODY_BYTES,
+        max_body_bytes=active_settings.MAX_REQUEST_BODY_BYTES,
     )
     app.add_middleware(RequestLoggingMiddleware)
     app.add_middleware(
@@ -98,7 +101,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router, tags=["Health"])
 
     # API v1
-    app.include_router(api_v1_router, prefix=settings.API_V1_STR)
+    app.include_router(api_v1_router, prefix=active_settings.API_V1_STR)
 
     # Controlled staging-only mounting of provisional LLM routes (default False; blocked in production)
     from app.api.v1.endpoints.llm import (
@@ -106,11 +109,25 @@ def create_app() -> FastAPI:
         should_mount_provisional_llm_routes,
     )
 
-    if should_mount_provisional_llm_routes(settings):
+    if should_mount_provisional_llm_routes(active_settings):
         app.include_router(
             build_unmounted_provisional_llm_router(),
-            prefix=f"{settings.API_V1_STR}/llm",
+            prefix=f"{active_settings.API_V1_STR}/llm",
             tags=["LLM (Staging Provisional)"],
+        )
+
+    # Controlled staging-only mounting of Phase 5 multi-agent routes (Day 124 PO approved):
+    # strictly requires APP_ENV == 'staging' AND AGENTS_ROUTES_ENABLED is True.
+    from app.api.v1.endpoints.agents import (
+        build_unmounted_phase5_agents_router,
+        should_mount_phase5_agent_routes,
+    )
+
+    if should_mount_phase5_agent_routes(active_settings):
+        app.include_router(
+            build_unmounted_phase5_agents_router(),
+            prefix=active_settings.API_V1_STR,
+            tags=["Phase 5 Multi-Agent (Staging Only)"],
         )
 
     return app
