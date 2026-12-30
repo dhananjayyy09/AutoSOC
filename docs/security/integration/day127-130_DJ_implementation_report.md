@@ -6,7 +6,7 @@
 - **Phase / Week / Window:** Phase 5 — Multi-Agent System · Week 20 · Days 127–130 *(strictly bounded; Days 131+ and Phase 6 NOT started)*
 - **Branch:** `feature/dj/day127-130`
 - **Verified Baseline:** `develop` / `origin/develop @ cbdccaaa396600aacd3b438bdfce07eb6c41ab80` *(contains `integration/day124-126 @ 3e596da` and central reconciliation `b3a0d53`)*
-- **Week 20 Standalone Daily Plan (4+3 Cadence):** [Week20_DJ_Daily_Plan.md](./Week20_DJ_Daily_Plan.md) — commit **`e3ee036d2a9ab85aceee8c6aeacbc49c4119437c`** *(added post-implementation without rewriting Git history; see Section 16 for honest deviation tracking)*
+- **Week 20 Standalone Daily Plan (4+3 Cadence):** [Week20_DJ_Daily_Plan.md](../weekly-plans/Week20_DJ_Daily_Plan.md) — originally committed at **`e3ee036d2a9ab85aceee8c6aeacbc49c4119437c`**, moved unmodified to `docs/security/weekly-plans/Week20_DJ_Daily_Plan.md` *(added post-implementation without rewriting Git history; see Section 16 for honest deviation tracking)*
 - **Outcomes:**
   - **Day 127 (`SEC-124-05` — `RESOLVED`):** Unified correlation ID validation under one canonical compiled regex (`CANONICAL_CORRELATION_ID_RE = ^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$`, `re.ASCII`, control-char and surrounding-whitespace rejected) shared by `logging.py`, `RequestLoggingMiddleware`, `contracts.py`, `communication.py`, `http_contracts.py`, `endpoints/agents.py`, and Kafka DLQ contracts.
   - **Day 128 (`ADR-P5-IDEM-002`):** Reproduced the real single-process concurrent duplicate race in `IdempotencyLedger` (`calls=2`, `deduplicated=[False, False]` across an `await` yield) plus transient-failure caching, and published standalone ADR [Phase5_Idempotency_Concurrency_ADR.md](../architecture/Phase5_Idempotency_Concurrency_ADR.md) comparing Option A (improved single-process in-flight `asyncio.Future` coalescing) vs Option B (approval-gated Redis / PostgreSQL `015+`). **Zero persistence implementation, zero DDL, Migration `014` untouched.**
@@ -251,7 +251,7 @@ Live read-only preflight executed on host **`DJ` (`Windows-10-10.0.26300-SP0`)**
 
 ## 16. Week 20 Daily Plan Tracking, Deferrals, Deviations & Updated Days 131–133 Recommendations
 
-- **Plan Document Path:** `docs/security/integration/Week20_DJ_Daily_Plan.md`
+- **Plan Document Path:** `docs/security/weekly-plans/Week20_DJ_Daily_Plan.md` *(exact byte-for-byte rename from `docs/security/integration/Week20_DJ_Daily_Plan.md`)*
 - **Plan Commit SHA:** **`e3ee036d2a9ab85aceee8c6aeacbc49c4119437c`** *(original plan file preserved verbatim; not rewritten)*
 
 ### 16.1 Planned vs Actual Status
