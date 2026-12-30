@@ -351,6 +351,10 @@ function SpecialistResultCard({ result }: { result: SpecialistTaskResultRecord }
           <div className="break-words font-semibold text-foreground">{agentLabel}</div>
           <div className="break-all font-mono text-[11px] text-muted-foreground">
             {result.agent_id} · task: {result.task_type}
+            {result.correlation_id ? ` · corr: ${result.correlation_id}` : ""}
+          </div>
+          <div className="text-[10px] text-muted-foreground">
+            Advisory only · no action authorization granted
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -373,8 +377,8 @@ function SpecialistResultCard({ result }: { result: SpecialistTaskResultRecord }
           role="status"
           className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
         >
-          Untrusted input patterns were neutralized in telemetry. Treat all displayed text strictly
-          as passive data.
+          Untrusted input patterns were neutralized in telemetry. Detection is heuristic-only
+          (cannot guarantee safety). Treat all displayed text strictly as untrusted passive data.
         </div>
       )}
 
@@ -1281,6 +1285,46 @@ export function MultiAgentInvestigationsDashboard({
                   {scoped.submitResult.httpStatus}).
                 </div>
               )}
+
+              {scoped.submitResult?.supported &&
+                scoped.submitResult.ok &&
+                scoped.submitResult.investigation && (() => {
+                  const inv = scoped.submitResult.investigation
+                  const submitMeta = getOutcomeBannerMeta(inv.classification, inv.status)
+                  const isAsync = scoped.submitResult.accepted_async === true
+                  return (
+                    <div
+                      role={submitMeta.isAlert ? "alert" : "status"}
+                      aria-live={submitMeta.isAlert ? "assertive" : "polite"}
+                      aria-atomic="true"
+                      className={cn(
+                        "space-y-1 rounded-md border p-3 text-xs",
+                        submitMeta.containerClass
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                        <span>
+                          {isAsync
+                            ? "Request Accepted by Server (Async Pending/Running)"
+                            : `Submission Response: ${submitMeta.title}`}
+                        </span>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          HTTP {scoped.submitResult.httpStatus}
+                        </Badge>
+                      </div>
+                      <p className="break-words text-[11px] opacity-90">
+                        id: <span className="font-mono">{inv.investigation_id}</span>
+                        {scoped.submitResult.correlation_id && (
+                          <>
+                            {" "}
+                            · correlation:{" "}
+                            <span className="font-mono">{scoped.submitResult.correlation_id}</span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  )
+                })()}
 
               {scoped.submitResult?.supported && !scoped.submitResult.ok && (
                 <div
