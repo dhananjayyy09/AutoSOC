@@ -363,7 +363,8 @@ function asSafeStringList(
 }
 
 function isSafeEvidenceRef(ref: string): boolean {
-  return STRICT_EVIDENCE_REF_RE.test(ref);
+  // SEC-124-07: Keep STRICT_EVIDENCE_REF_RE verbatim for static parity while rejecting traversal segments.
+  return STRICT_EVIDENCE_REF_RE.test(ref) && !ref.includes("..");
 }
 
 /** Builds a validated provisional investigation detail URL without path traversal. */
@@ -1044,8 +1045,13 @@ export function normalizeSpecialistTaskResult(
     return null;
   }
   const status = effectiveRawStatus as SpecialistOutcomeStatus;
-  // Reconciled with DJ `AgentResultEnvelope._enforce_failure_honesty`: completed cannot carry error
-  if (status === "completed" && raw.error !== undefined && raw.error !== null) {
+  // Reconciled with DJ `AgentResultEnvelope._enforce_failure_honesty` & `SEC-120-SERIALIZE-01`:
+  // neither `completed` nor non-error `insufficient_evidence` may carry an error object.
+  if (
+    (status === "completed" || status === "insufficient_evidence") &&
+    raw.error !== undefined &&
+    raw.error !== null
+  ) {
     return null;
   }
   const rawSufficiency =
@@ -1075,6 +1081,7 @@ export function normalizeSpecialistTaskResult(
   const rawIocs = Array.isArray(raw.ioc_findings) ? raw.ioc_findings : [];
   const rawMitre = Array.isArray(raw.mitre_context) ? raw.mitre_context : [];
 
+  const isInsufficientEvidence = status === "insufficient_evidence";
   const observedEvents = isFailedOrRejected
     ? []
     : rawObserved
@@ -1082,26 +1089,34 @@ export function normalizeSpecialistTaskResult(
         .map(normalizeObservedEvent)
         .filter((item): item is SpecialistObservedEventRecord => item !== null);
 
-  const suspectedBehaviors = isFailedOrRejected
-    ? []
-    : rawSuspected
-        .slice(0, 64)
-        .map(normalizeSuspectedBehavior)
-        .filter((item): item is SpecialistSuspectedBehaviorItem => item !== null);
+  // SEC-120-SERIALIZE-01: non-error `insufficient_evidence` clears hypotheses, MITRE claims,
+  // severity, and confirmed IOCs while retaining scrubbed summary/observed/non-confirmed IOCs.
+  const suspectedBehaviors =
+    isFailedOrRejected || isInsufficientEvidence
+      ? []
+      : rawSuspected
+          .slice(0, 64)
+          .map(normalizeSuspectedBehavior)
+          .filter((item): item is SpecialistSuspectedBehaviorItem => item !== null);
 
   const iocFindings = isFailedOrRejected
     ? []
     : rawIocs
         .slice(0, 128)
         .map(normalizeIocFinding)
-        .filter((item): item is SpecialistIocFindingRecord => item !== null);
+        .filter((item): item is SpecialistIocFindingRecord => {
+          if (item === null) return false;
+          if (isInsufficientEvidence && item.intelligence_status === "confirmed") return false;
+          return true;
+        });
 
-  const mitreContext = isFailedOrRejected
-    ? []
-    : rawMitre
-        .slice(0, 64)
-        .map(normalizeMitreContextItem)
-        .filter((item): item is SpecialistMitreContextRecord => item !== null);
+  const mitreContext =
+    isFailedOrRejected || isInsufficientEvidence
+      ? []
+      : rawMitre
+          .slice(0, 64)
+          .map(normalizeMitreContextItem)
+          .filter((item): item is SpecialistMitreContextRecord => item !== null);
 
   const correlationId = asStrictSafeId(raw.correlation_id, 64);
   const attempts = asOptionalStrictInt(raw.attempts, 0, 10);
@@ -1120,9 +1135,10 @@ export function normalizeSpecialistTaskResult(
     advisory_only: true,
     action_authorization_granted: false,
     summary: isFailedOrRejected ? null : asSafeDisplayString(raw.summary, 1000),
-    deterministic_severity: isFailedOrRejected
-      ? null
-      : asOptionalStrictInt(raw.deterministic_severity, 1, 5),
+    deterministic_severity:
+      isFailedOrRejected || isInsufficientEvidence
+        ? null
+        : asOptionalStrictInt(raw.deterministic_severity, 1, 5),
     observed_events: observedEvents,
     suspected_behaviors: suspectedBehaviors,
     ioc_findings: iocFindings,
