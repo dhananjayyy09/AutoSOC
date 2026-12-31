@@ -47,6 +47,7 @@ from app.agents.contracts import (
     MAX_PAYLOAD_JSON_DEPTH,
     MAX_RETRIES_CEILING,
     PROHIBITED_HIGH_IMPACT_ACTIONS,
+    is_safe_evidence_ref,
     sanitize_agent_error_message,
 )
 from app.agents.specialists.contracts import (
@@ -276,13 +277,7 @@ class SpecialistHandoffStep(BaseModel):
     def _val_refs(cls, refs: List[str]) -> List[str]:
         cleaned: List[str] = []
         for ref in refs:
-            if (
-                not isinstance(ref, str)
-                or not _STRICT_EVIDENCE_REF_RE.fullmatch(ref)
-                or ".." in ref
-                or ref.split(":", 1)[1].startswith("/")
-                or "//" in ref.split(":", 1)[1]
-            ):
+            if not is_safe_evidence_ref(ref):
                 raise ValueError("available_evidence_refs contains invalid evidence reference")
             if ref not in cleaned:
                 cleaned.append(ref)
@@ -520,7 +515,7 @@ def validate_upstream_result_for_handoff(
         violations.append("invalid_evidence_reference")
     else:
         for ref in raw_refs:
-            if not isinstance(ref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(ref):
+            if not is_safe_evidence_ref(ref):
                 violations.append("invalid_evidence_reference")
             elif allowed_set is not None and ref not in allowed_set:
                 violations.append("invalid_evidence_reference")
@@ -552,7 +547,7 @@ def validate_upstream_result_for_handoff(
                 except ValueError:
                     violations.append("invalid_mitre_identifier")
             for mref in item.get("supporting_evidence_refs") or []:
-                if not isinstance(mref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(mref):
+                if not is_safe_evidence_ref(mref):
                     violations.append("invalid_evidence_reference")
                 elif allowed_set is not None and mref not in allowed_set:
                     violations.append("invalid_evidence_reference")
@@ -575,7 +570,7 @@ def validate_upstream_result_for_handoff(
                 if rec is None or rec.revoked:
                     violations.append("invalid_mitre_identifier")
             for sref in hyp.get("supporting_evidence_refs") or []:
-                if not isinstance(sref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(sref):
+                if not is_safe_evidence_ref(sref):
                     violations.append("invalid_evidence_reference")
                 elif allowed_set is not None and sref not in allowed_set:
                     violations.append("invalid_evidence_reference")
@@ -605,7 +600,7 @@ def validate_upstream_result_for_handoff(
                 violations.append("malformed_ioc_findings")
                 continue
             for iref in ioc.get("evidence_refs") or []:
-                if not isinstance(iref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(iref):
+                if not is_safe_evidence_ref(iref):
                     violations.append("invalid_evidence_reference")
                 elif allowed_set is not None and iref not in allowed_set:
                     violations.append("invalid_evidence_reference")
@@ -637,7 +632,7 @@ def validate_upstream_result_for_handoff(
             if isinstance(ev, Mapping):
                 ev_ref = ev.get("evidence_ref")
                 if ev_ref is not None:
-                    if not isinstance(ev_ref, str) or not _STRICT_EVIDENCE_REF_RE.fullmatch(ev_ref):
+                    if not is_safe_evidence_ref(ev_ref):
                         violations.append("invalid_evidence_reference")
                     elif allowed_set is not None and ev_ref not in allowed_set:
                         violations.append("invalid_evidence_reference")
