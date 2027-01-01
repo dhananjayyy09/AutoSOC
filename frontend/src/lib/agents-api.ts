@@ -25,6 +25,7 @@ import type {
   EvidenceSufficiencyStatus,
   HuntEventCategory,
   HuntQueryInput,
+  InvestigationDetectionInput,
   InvestigationEventInput,
   InvestigationHttpStatusDisposition,
   InvestigationIocInput,
@@ -83,6 +84,7 @@ export const MAX_AGENT_TIMEOUT_SECONDS = 45.0;
 /** Matches backend `InvestigationPayloadDTO` & `HuntQueryDTO` bounds (`SEC-120-PAYLOAD-01`, `SEC-124-01`). */
 export const MAX_INVESTIGATION_IOCS = 64;
 export const MAX_INVESTIGATION_EVENTS = 200;
+export const MAX_INVESTIGATION_DETECTIONS = 100;
 export const MAX_HUNT_MITRE_TECHNIQUE_IDS = 16;
 export const MAX_PAYLOAD_TECHNIQUE_IDS = 32;
 export const MAX_PAYLOAD_TACTIC_IDS = 14;
@@ -347,9 +349,18 @@ const STRICT_UTC_ISO_TIMESTAMP_RE =
 const ALLOWED_PAYLOAD_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "iocs",
   "events",
+  "detections",
   "technique_ids",
   "tactic_ids",
   "hunt_query",
+]);
+const ALLOWED_DETECTION_INPUT_KEYS: ReadonlySet<string> = new Set([
+  "detection_id",
+  "rule_id",
+  "status",
+  "summary",
+  "mitre_techniques",
+  "evidence_event_ids",
 ]);
 const ALLOWED_HUNT_QUERY_KEYS: ReadonlySet<string> = new Set([
   "max_events",
@@ -899,6 +910,105 @@ export function validateInvestigationTaskSubmission(
           }
           if (eventsOut.length > 0) {
             normalizedPayload.events = eventsOut;
+          }
+        }
+      }
+
+      // payload.detections (log_hunt_mitre.py, max 100 entries)
+      if (input.payload.detections !== undefined) {
+        if (!Array.isArray(input.payload.detections)) {
+          payloadErrors.push("Structured detections must be provided as a list.");
+        } else if (input.payload.detections.length > MAX_INVESTIGATION_DETECTIONS) {
+          payloadErrors.push(
+            `At most ${MAX_INVESTIGATION_DETECTIONS} detections may be submitted per investigation.`
+          );
+        } else {
+          const detectionsOut: InvestigationDetectionInput[] = [];
+          for (const rawDet of input.payload.detections) {
+            if (!isPlainObject(rawDet)) {
+              payloadErrors.push("Each detection entry must be a structured object.");
+              continue;
+            }
+            for (const k of Object.keys(rawDet)) {
+              if (k === "tenant_id") {
+                payloadErrors.push(
+                  "Detection entries cannot specify tenant_id (enforced server-side)."
+                );
+              } else if (!ALLOWED_DETECTION_INPUT_KEYS.has(k)) {
+                payloadErrors.push(
+                  `Unsupported detection field: ${sanitizeOperationalText(k, 32) ?? "unknown"}.`
+                );
+              }
+            }
+            const det: InvestigationDetectionInput = {};
+            const detId = parseSafeTextField(rawDet.detection_id, "Detection ID", 64);
+            if (detId) {
+              if (!STRICT_ASCII_ID_RE.test(detId)) {
+                payloadErrors.push(
+                  "Detection ID must be a valid ASCII identifier (2-64 characters)."
+                );
+              } else {
+                det.detection_id = detId;
+              }
+            }
+            const ruleId = parseSafeTextField(rawDet.rule_id, "Detection rule_id", 64);
+            if (ruleId) det.rule_id = ruleId;
+            const detStatus = parseSafeTextField(rawDet.status, "Detection status", 32);
+            if (detStatus) det.status = detStatus.toLowerCase();
+            const detSummary = parseSafeTextField(rawDet.summary, "Detection summary", 512);
+            if (detSummary) det.summary = detSummary;
+            if (rawDet.mitre_techniques !== undefined && rawDet.mitre_techniques !== null) {
+              if (
+                !Array.isArray(rawDet.mitre_techniques) ||
+                rawDet.mitre_techniques.length > MAX_HUNT_MITRE_TECHNIQUE_IDS
+              ) {
+                payloadErrors.push(
+                  `detection.mitre_techniques must be a list of at most ${MAX_HUNT_MITRE_TECHNIQUE_IDS} MITRE technique IDs.`
+                );
+              } else {
+                const detTids: string[] = [];
+                for (const tid of rawDet.mitre_techniques) {
+                  const cleanTid = typeof tid === "string" ? tid.trim().toUpperCase() : "";
+                  if (!STRICT_MITRE_ID_RE.test(cleanTid)) {
+                    payloadErrors.push(
+                      "detection.mitre_techniques entries must match format TXXXX or TXXXX.XXX."
+                    );
+                  } else if (!detTids.includes(cleanTid)) {
+                    detTids.push(cleanTid);
+                  }
+                }
+                if (detTids.length > 0) det.mitre_techniques = detTids;
+              }
+            }
+            if (rawDet.evidence_event_ids !== undefined && rawDet.evidence_event_ids !== null) {
+              if (
+                !Array.isArray(rawDet.evidence_event_ids) ||
+                rawDet.evidence_event_ids.length > 64
+              ) {
+                payloadErrors.push(
+                  "detection.evidence_event_ids must be a list of at most 64 ASCII event IDs."
+                );
+              } else {
+                const evIds: string[] = [];
+                for (const eid of rawDet.evidence_event_ids) {
+                  const cleanEid = typeof eid === "string" ? eid.trim() : "";
+                  if (!STRICT_ASCII_ID_RE.test(cleanEid)) {
+                    payloadErrors.push(
+                      "detection.evidence_event_ids entries must be valid ASCII identifiers (2-64 characters)."
+                    );
+                  } else if (!evIds.includes(cleanEid)) {
+                    evIds.push(cleanEid);
+                  }
+                }
+                if (evIds.length > 0) det.evidence_event_ids = evIds;
+              }
+            }
+            if (Object.keys(det).length > 0) {
+              detectionsOut.push(det);
+            }
+          }
+          if (detectionsOut.length > 0) {
+            normalizedPayload.detections = detectionsOut;
           }
         }
       }
