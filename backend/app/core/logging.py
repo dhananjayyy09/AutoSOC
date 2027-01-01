@@ -6,7 +6,9 @@ import time
 from typing import Any, Optional
 
 _correlation_id_ctx: ContextVar[str] = ContextVar("autosoc_correlation_id", default="-")
-_VALID_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Canonical ASCII correlation ID contract shared across middleware, logging, Kafka, and Phase 5 (`SEC-124-05`).
+CANONICAL_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$", re.ASCII)
+_VALID_CORRELATION_ID_RE = CANONICAL_CORRELATION_ID_RE
 
 _URI_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s\"'`]*:[^\s/\"'`]+@")
 _BEARER_TOKEN_RE = re.compile(
@@ -46,12 +48,23 @@ def sanitize_log_text(value: Any, *, max_length: int = 512) -> str:
     return cleaned
 
 
+def is_valid_correlation_id(candidate: Any) -> bool:
+    """Return True iff `candidate` satisfies the canonical ASCII correlation ID contract (2-64 chars, alnum start)."""
+    if not isinstance(candidate, str):
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+        return False
+    cleaned = candidate.strip()
+    if not cleaned or cleaned != candidate:
+        return False
+    return CANONICAL_CORRELATION_ID_RE.fullmatch(cleaned) is not None
+
+
 def normalize_correlation_id(candidate: Optional[str]) -> str:
-    """Accept safe ASCII token correlation IDs or return '-' / generated UUID hex."""
-    if isinstance(candidate, str):
-        cleaned = candidate.strip()
-        if _VALID_CORRELATION_ID_RE.match(cleaned):
-            return cleaned
+    """Preserve canonical ASCII correlation IDs (2-64 chars, alnum start) or mint a UUID4 hex token."""
+    if is_valid_correlation_id(candidate):
+        assert isinstance(candidate, str)
+        return candidate
     import uuid
 
     return uuid.uuid4().hex

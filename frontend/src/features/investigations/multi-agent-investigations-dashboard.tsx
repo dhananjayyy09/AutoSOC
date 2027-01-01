@@ -26,6 +26,8 @@ import { AgentsRegistryPanel } from "@/features/agents"
 import { useAuth } from "@/features/auth"
 import {
   AGENTS_REGISTRY_ENDPOINT_PROVISIONAL,
+  ALLOWED_HUNT_EVENT_CATEGORIES,
+  ALLOWED_INVESTIGATION_IOC_TYPES,
   DEFAULT_INVESTIGATIONS_PAGE_LIMIT,
   INVESTIGATIONS_ENDPOINT_PROVISIONAL,
   MAX_INVESTIGATION_SUMMARY_CHARS,
@@ -36,6 +38,7 @@ import {
   classifyAgentHttpError,
   fetchInvestigationDetailProvisional,
   fetchInvestigationsListProvisional,
+  isSafeEvidenceRef,
   submitInvestigationTaskProvisional,
   validateInvestigationTaskSubmission,
   type ClassifiedAgentUiError,
@@ -45,6 +48,12 @@ import { cn } from "@/lib/utils"
 import type {
   AgentExecutionLifecycleStatus,
   AgentsRegistryFetchResult,
+  HuntEventCategory,
+  HuntQueryInput,
+  InvestigationEventInput,
+  InvestigationIocInput,
+  InvestigationIocType,
+  InvestigationPayloadInput,
   MultiAgentInvestigationDetailResult,
   MultiAgentInvestigationRecord,
   MultiAgentInvestigationSubmitResult,
@@ -413,7 +422,15 @@ function SpecialistResultCard({ result }: { result: SpecialistTaskResultRecord }
       ) : (
         <div className="space-y-3">
           {result.summary && (
-            <p className="break-words text-foreground/90">{result.summary}</p>
+            <div
+              aria-label="Passive specialist summary"
+              className="space-y-1 rounded border border-border/70 bg-muted/30 p-2"
+            >
+              <div className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
+                Untrusted data · passive specialist summary (advisory only)
+              </div>
+              <p className="break-words text-foreground/90">{result.summary}</p>
+            </div>
           )}
 
           {totalFindings === 0 && (
@@ -548,6 +565,26 @@ function SpecialistResultCard({ result }: { result: SpecialistTaskResultRecord }
               </ul>
             </div>
           )}
+
+          {result.evidence_refs_used.filter((r) => isSafeEvidenceRef(r)).length > 0 && (
+            <div className="space-y-1">
+              <h4 className="text-[11px] font-semibold text-muted-foreground">
+                Validated Evidence References (inert display)
+              </h4>
+              <div className="flex flex-wrap gap-1">
+                {result.evidence_refs_used
+                  .filter((r) => isSafeEvidenceRef(r))
+                  .map((ref) => (
+                    <span
+                      key={ref}
+                      className="break-all rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                    >
+                      {ref}
+                    </span>
+                  ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -585,6 +622,32 @@ export function MultiAgentInvestigationsDashboard({
   const [selectedAgents, setSelectedAgents] = React.useState<SpecialistAgentId[]>([
     "agent.security.triage",
   ])
+  // Day 127 typed structured payload inputs (`UX-PAYLOAD-FORM-01`, omitted when empty)
+  const [iocRows, setIocRows] = React.useState<Array<{ key: number; ioc_type: InvestigationIocType; value: string }>>([])
+  const [eventRows, setEventRows] = React.useState<
+    Array<{
+      key: number
+      event_id: string
+      event_category: HuntEventCategory | ""
+      host: string
+      source_ip: string
+      process: string
+      severity: string
+      timestamp: string
+      message: string
+      source_type: string
+    }>
+  >([])
+  const [hqMaxEvents, setHqMaxEvents] = React.useState("")
+  const [hqMinSeverity, setHqMinSeverity] = React.useState("")
+  const [hqCategories, setHqCategories] = React.useState<HuntEventCategory[]>([])
+  const [hqHost, setHqHost] = React.useState("")
+  const [hqSourceIp, setHqSourceIp] = React.useState("")
+  const [hqProcess, setHqProcess] = React.useState("")
+  const [hqMitreIds, setHqMitreIds] = React.useState("")
+  const [hqStartTime, setHqStartTime] = React.useState("")
+  const [hqEndTime, setHqEndTime] = React.useState("")
+  const nextRowKeyRef = React.useRef(1)
 
   if (scopeKey !== prevScopeKey) {
     const hadSession = prevScopeKey.startsWith("authenticated:")
@@ -598,6 +661,17 @@ export function MultiAgentInvestigationsDashboard({
       setIncidentIdInput("")
       setEvidenceRefsInput("")
       setSelectedAgents(["agent.security.triage"])
+      setIocRows([])
+      setEventRows([])
+      setHqMaxEvents("")
+      setHqMinSeverity("")
+      setHqCategories([])
+      setHqHost("")
+      setHqSourceIp("")
+      setHqProcess("")
+      setHqMitreIds("")
+      setHqStartTime("")
+      setHqEndTime("")
     }
   }
 
@@ -879,6 +953,62 @@ export function MultiAgentInvestigationsDashboard({
       .map((item) => item.trim())
       .filter(Boolean)
 
+    // Assemble optional typed InvestigationPayloadInput (omitted when all sections are empty)
+    const structuredPayload: InvestigationPayloadInput = {}
+    const parsedIocs: InvestigationIocInput[] = iocRows
+      .filter((row) => row.value.trim().length > 0)
+      .map((row) => ({ ioc_type: row.ioc_type, value: row.value.trim() }))
+    if (parsedIocs.length > 0) {
+      structuredPayload.iocs = parsedIocs
+    }
+
+    const parsedEvents: InvestigationEventInput[] = []
+    for (const row of eventRows) {
+      const ev: InvestigationEventInput = {}
+      if (row.event_id.trim()) ev.event_id = row.event_id.trim()
+      if (row.event_category) ev.event_category = row.event_category
+      if (row.host.trim()) ev.host = row.host.trim()
+      if (row.source_ip.trim()) ev.source_ip = row.source_ip.trim()
+      if (row.process.trim()) ev.process = row.process.trim()
+      if (row.source_type.trim()) ev.source_type = row.source_type.trim()
+      if (row.message.trim()) ev.message = row.message.trim()
+      if (row.timestamp.trim()) ev.timestamp = row.timestamp.trim()
+      if (row.severity.trim()) {
+        const parsedSev = Number(row.severity.trim())
+        ev.severity = Number.isNaN(parsedSev) ? (row.severity.trim() as unknown as number) : parsedSev
+      }
+      if (Object.keys(ev).length > 0) parsedEvents.push(ev)
+    }
+    if (parsedEvents.length > 0) {
+      structuredPayload.events = parsedEvents
+    }
+
+    const hq: HuntQueryInput = {}
+    if (hqMaxEvents.trim()) {
+      const parsedMax = Number(hqMaxEvents.trim())
+      hq.max_events = Number.isNaN(parsedMax) ? (hqMaxEvents.trim() as unknown as number) : parsedMax
+    }
+    if (hqMinSeverity.trim()) {
+      const parsedMinSev = Number(hqMinSeverity.trim())
+      hq.min_severity = Number.isNaN(parsedMinSev)
+        ? (hqMinSeverity.trim() as unknown as number)
+        : parsedMinSev
+    }
+    if (hqCategories.length > 0) hq.event_categories = hqCategories
+    if (hqHost.trim()) hq.host = hqHost.trim()
+    if (hqSourceIp.trim()) hq.source_ip = hqSourceIp.trim()
+    if (hqProcess.trim()) hq.process = hqProcess.trim()
+    const parsedHqMitre = hqMitreIds
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (parsedHqMitre.length > 0) hq.mitre_technique_ids = parsedHqMitre
+    if (hqStartTime.trim()) hq.start_time = hqStartTime.trim()
+    if (hqEndTime.trim()) hq.end_time = hqEndTime.trim()
+    if (Object.keys(hq).length > 0) {
+      structuredPayload.hunt_query = hq
+    }
+
     const candidate: MultiAgentInvestigationTaskSubmission = {
       title: titleInput,
       summary: summaryInput,
@@ -889,6 +1019,7 @@ export function MultiAgentInvestigationsDashboard({
       ...(alertIdInput.trim() ? { alert_id: alertIdInput.trim() } : {}),
       ...(incidentIdInput.trim() ? { incident_id: incidentIdInput.trim() } : {}),
       ...(parsedEvidenceRefs.length > 0 ? { evidence_refs: parsedEvidenceRefs } : {}),
+      ...(Object.keys(structuredPayload).length > 0 ? { payload: structuredPayload } : {}),
     }
 
     const validation = validateInvestigationTaskSubmission(candidate)
@@ -1142,6 +1273,12 @@ export function MultiAgentInvestigationsDashboard({
                   placeholder="Describe factual telemetry scope to investigate (advisory only; no credentials or containment commands)."
                   className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
                 />
+                <p className="text-[10px] leading-snug text-muted-foreground">
+                  Input scope: free-text summaries are validated for control characters,
+                  credentials, and prohibited action directives; heuristic prompt-injection
+                  scanning applies to structured payload telemetry fields (summary scanning
+                  policy pending cybersecurity review).
+                </p>
               </div>
 
               <fieldset className="space-y-1.5">
@@ -1233,7 +1370,445 @@ export function MultiAgentInvestigationsDashboard({
                   placeholder="alert:alrt-001, event:evt-100"
                   className="w-full rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
                 />
+                <p className="text-[10px] text-muted-foreground">
+                  Canonical prefixes only (no <code className="font-mono">..</code>, leading{" "}
+                  <code className="font-mono">/</code>, or <code className="font-mono">{"//"}</code>).
+                </p>
               </div>
+
+              <details className="min-w-0 rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs">
+                <summary className="cursor-pointer select-none font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  Structured Payload Inputs (Optional: IOCs, Events, Hunt Query)
+                </summary>
+                <div className="mt-3 space-y-4">
+                  {/* payload.iocs */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-foreground">
+                        Structured IOCs (<code className="font-mono text-[10px]">payload.iocs</code>)
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting || iocRows.length >= 64}
+                        onClick={() => {
+                          const key = nextRowKeyRef.current++
+                          setIocRows((prev) => [...prev, { key, ioc_type: "ip", value: "" }])
+                        }}
+                      >
+                        Add IOC
+                      </Button>
+                    </div>
+                    {iocRows.map((row, idx) => (
+                      <div key={row.key} className="grid grid-cols-1 gap-2 rounded border border-border/70 bg-background/60 p-2 sm:grid-cols-12">
+                        <div className="sm:col-span-4">
+                          <label htmlFor={`ioc-type-${row.key}`} className="sr-only">
+                            IOC {idx + 1} Type
+                          </label>
+                          <select
+                            id={`ioc-type-${row.key}`}
+                            aria-label={`IOC ${idx + 1} Type`}
+                            value={row.ioc_type}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setIocRows((prev) =>
+                                prev.map((r) =>
+                                  r.key === row.key
+                                    ? { ...r, ioc_type: e.target.value as InvestigationIocType }
+                                    : r
+                                )
+                              )
+                            }
+                            className="w-full rounded border border-input bg-background px-2 py-1 text-xs text-foreground"
+                          >
+                            {ALLOWED_INVESTIGATION_IOC_TYPES.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-6">
+                          <label htmlFor={`ioc-value-${row.key}`} className="sr-only">
+                            IOC {idx + 1} Value
+                          </label>
+                          <input
+                            id={`ioc-value-${row.key}`}
+                            aria-label={`IOC ${idx + 1} Value`}
+                            type="text"
+                            value={row.value}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setIocRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, value: e.target.value } : r))
+                              )
+                            }
+                            placeholder="e.g., 198.51.100.10"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Remove IOC ${idx + 1}`}
+                            disabled={scoped.isSubmitting}
+                            onClick={() => setIocRows((prev) => prev.filter((r) => r.key !== row.key))}
+                            className="w-full"
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* payload.events */}
+                  <div className="space-y-2 border-t border-border/60 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-foreground">
+                        Structured Events (<code className="font-mono text-[10px]">payload.events</code>)
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting || eventRows.length >= 200}
+                        onClick={() => {
+                          const key = nextRowKeyRef.current++
+                          setEventRows((prev) => [
+                            ...prev,
+                            {
+                              key,
+                              event_id: "",
+                              event_category: "",
+                              host: "",
+                              source_ip: "",
+                              process: "",
+                              severity: "",
+                              timestamp: "",
+                              message: "",
+                              source_type: "",
+                            },
+                          ])
+                        }}
+                      >
+                        Add Event
+                      </Button>
+                    </div>
+                    {eventRows.map((row, idx) => (
+                      <div key={row.key} className="space-y-2 rounded border border-border/70 bg-background/60 p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            Event {idx + 1}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Remove Event ${idx + 1}`}
+                            disabled={scoped.isSubmitting}
+                            onClick={() => setEventRows((prev) => prev.filter((r) => r.key !== row.key))}
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <input
+                            id={`evt-id-${row.key}`}
+                            aria-label={`Event ${idx + 1} ID`}
+                            type="text"
+                            value={row.event_id}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, event_id: e.target.value } : r))
+                              )
+                            }
+                            placeholder="event_id (e.g., evt-101)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <select
+                            id={`evt-cat-${row.key}`}
+                            aria-label={`Event ${idx + 1} Category`}
+                            value={row.event_category}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) =>
+                                  r.key === row.key
+                                    ? { ...r, event_category: e.target.value as HuntEventCategory | "" }
+                                    : r
+                                )
+                              )
+                            }
+                            className="w-full rounded border border-input bg-background px-2 py-1 text-xs text-foreground"
+                          >
+                            <option value="">event_category (optional)</option>
+                            {ALLOWED_HUNT_EVENT_CATEGORIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            id={`evt-host-${row.key}`}
+                            aria-label={`Event ${idx + 1} Host`}
+                            type="text"
+                            value={row.host}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, host: e.target.value } : r))
+                              )
+                            }
+                            placeholder="host (e.g., srv-01)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`evt-srcip-${row.key}`}
+                            aria-label={`Event ${idx + 1} Source IP`}
+                            type="text"
+                            value={row.source_ip}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, source_ip: e.target.value } : r))
+                              )
+                            }
+                            placeholder="source_ip (e.g., 198.51.100.10)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`evt-proc-${row.key}`}
+                            aria-label={`Event ${idx + 1} Process`}
+                            type="text"
+                            value={row.process}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, process: e.target.value } : r))
+                              )
+                            }
+                            placeholder="process (e.g., sshd)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`evt-sev-${row.key}`}
+                            aria-label={`Event ${idx + 1} Severity`}
+                            type="text"
+                            value={row.severity}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, severity: e.target.value } : r))
+                              )
+                            }
+                            placeholder="severity (1-5)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`evt-ts-${row.key}`}
+                            aria-label={`Event ${idx + 1} Timestamp`}
+                            type="text"
+                            value={row.timestamp}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, timestamp: e.target.value } : r))
+                              )
+                            }
+                            placeholder="timestamp (ISO UTC)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`evt-srctype-${row.key}`}
+                            aria-label={`Event ${idx + 1} Source Type`}
+                            type="text"
+                            value={row.source_type}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setEventRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, source_type: e.target.value } : r))
+                              )
+                            }
+                            placeholder="source_type (optional)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                        </div>
+                        <input
+                          id={`evt-msg-${row.key}`}
+                          aria-label={`Event ${idx + 1} Message`}
+                          type="text"
+                          value={row.message}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) =>
+                            setEventRows((prev) =>
+                              prev.map((r) => (r.key === row.key ? { ...r, message: e.target.value } : r))
+                            )
+                          }
+                          placeholder="message (untrusted event telemetry)"
+                          className="w-full rounded border border-input bg-background px-2 py-1 text-xs text-foreground"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* payload.hunt_query (HuntQueryDTO, SEC-124-01) */}
+                  <div className="space-y-2 border-t border-border/60 pt-3">
+                    <span className="block font-medium text-foreground">
+                      Structured Hunt Query (<code className="font-mono text-[10px]">payload.hunt_query</code>)
+                    </span>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-max-events" className="block text-[10px] text-muted-foreground">
+                          Max Events (1–200)
+                        </label>
+                        <input
+                          id="hq-max-events"
+                          type="text"
+                          value={hqMaxEvents}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqMaxEvents(e.target.value)}
+                          placeholder="100"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-min-severity" className="block text-[10px] text-muted-foreground">
+                          Min Severity (1–5)
+                        </label>
+                        <input
+                          id="hq-min-severity"
+                          type="text"
+                          value={hqMinSeverity}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqMinSeverity(e.target.value)}
+                          placeholder="3"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-host" className="block text-[10px] text-muted-foreground">
+                          Host Filter
+                        </label>
+                        <input
+                          id="hq-host"
+                          type="text"
+                          value={hqHost}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqHost(e.target.value)}
+                          placeholder="srv-01"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-source-ip" className="block text-[10px] text-muted-foreground">
+                          Source IP Filter
+                        </label>
+                        <input
+                          id="hq-source-ip"
+                          type="text"
+                          value={hqSourceIp}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqSourceIp(e.target.value)}
+                          placeholder="198.51.100.10"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-process" className="block text-[10px] text-muted-foreground">
+                          Process Filter
+                        </label>
+                        <input
+                          id="hq-process"
+                          type="text"
+                          value={hqProcess}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqProcess(e.target.value)}
+                          placeholder="powershell"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-mitre-ids" className="block text-[10px] text-muted-foreground">
+                          MITRE Technique IDs (comma-sep)
+                        </label>
+                        <input
+                          id="hq-mitre-ids"
+                          type="text"
+                          value={hqMitreIds}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqMitreIds(e.target.value)}
+                          placeholder="T1059, T1078"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-start-time" className="block text-[10px] text-muted-foreground">
+                          Start Time (ISO UTC)
+                        </label>
+                        <input
+                          id="hq-start-time"
+                          type="text"
+                          value={hqStartTime}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqStartTime(e.target.value)}
+                          placeholder="2026-12-30T00:00:00Z"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="hq-end-time" className="block text-[10px] text-muted-foreground">
+                          End Time (ISO UTC)
+                        </label>
+                        <input
+                          id="hq-end-time"
+                          type="text"
+                          value={hqEndTime}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setHqEndTime(e.target.value)}
+                          placeholder="2026-12-30T23:59:59Z"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                    </div>
+                    <fieldset className="space-y-1">
+                      <legend className="text-[10px] text-muted-foreground">
+                        Hunt Event Categories
+                      </legend>
+                      <div className="flex flex-wrap gap-2">
+                        {ALLOWED_HUNT_EVENT_CATEGORIES.map((cat) => {
+                          const catChecked = hqCategories.includes(cat)
+                          const catId = `hq-cat-${cat}`
+                          return (
+                            <label
+                              key={cat}
+                              htmlFor={catId}
+                              className="inline-flex items-center gap-1 text-[11px] text-foreground"
+                            >
+                              <input
+                                id={catId}
+                                type="checkbox"
+                                checked={catChecked}
+                                disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                                onChange={() =>
+                                  setHqCategories((prev) =>
+                                    prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                                  )
+                                }
+                              />
+                              <span>{cat}</span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </fieldset>
+                  </div>
+                </div>
+              </details>
 
               {scoped.clientValidationErrors.length > 0 && (
                 <div
@@ -1740,9 +2315,17 @@ export function MultiAgentInvestigationsDashboard({
                 </div>
 
                 {activeInvestigation.summary && (
-                  <p className="break-words text-xs text-foreground/90">
-                    {activeInvestigation.summary}
-                  </p>
+                  <div
+                    aria-label="Advisory untrusted data summary"
+                    className="space-y-1 rounded-md border border-border/80 bg-muted/30 p-2.5 text-xs"
+                  >
+                    <div className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Untrusted Data — Advisory Only (not system instructions or action authorization)
+                    </div>
+                    <p className="break-words text-foreground/90">
+                      {activeInvestigation.summary}
+                    </p>
+                  </div>
                 )}
 
                 {activeInvestigation.specialist_results.length > 0 && (
