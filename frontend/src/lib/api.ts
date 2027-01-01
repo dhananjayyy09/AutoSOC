@@ -223,7 +223,8 @@ export {
 // ---------------------------------------------------------------------------
 // Numeric & correlation-ID sanitization helpers
 // ---------------------------------------------------------------------------
-const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+// Canonical ASCII correlation ID contract aligned with backend `app.core.logging.CANONICAL_CORRELATION_ID_RE` (`SEC-124-05`).
+const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$/;
 
 function isJsonContentType(contentType: string): boolean {
   return /\b(?:application\/(?:json|[^;\s]+\+json)|text\/json)\b/i.test(contentType);

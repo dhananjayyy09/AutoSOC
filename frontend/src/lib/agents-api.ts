@@ -302,24 +302,41 @@ const INLINE_CREDENTIAL_PATTERN_RE =
 /** Matches DJ's `_CREDENTIAL_URI_RE` (`backend/app/agents/http_contracts.py`, `SEC-124-02`). */
 const CREDENTIAL_URI_RE = /[a-z][a-z0-9+.-]{1,15}:\/\/[^\s/@:#?]*:[^\s/@#?]+@/i;
 
-/** Checks raw and up to 3 percent-decoded views for inline tokens or credential-bearing URIs. */
+const MAX_SECRET_DECODE_PASSES = 5;
+
+function safeUnquoteOnce(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value.replace(/%([0-9a-fA-F]{2})/g, (match, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      if (code >= 0x20 && code <= 0x7e) {
+        return String.fromCharCode(code);
+      }
+      return code > 0x7f ? "\uFFFD" : match;
+    });
+  }
+}
+
+/**
+ * Checks raw and up to 5 percent-decoded views for inline tokens or credential-bearing URIs
+ * (`SEC-124-02`, `SEC-127-URI-DEPTH-01`). Checks the final decoded view and fails closed if
+ * percent-decoding still mutates the string after the bounded decode budget.
+ */
 export function containsInlineSecret(text: string): boolean {
   if (typeof text !== "string" || !text) return false;
   let candidate = text;
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i <= MAX_SECRET_DECODE_PASSES; i += 1) {
     if (INLINE_CREDENTIAL_PATTERN_RE.test(candidate) || CREDENTIAL_URI_RE.test(candidate)) {
       return true;
     }
-    let decoded = candidate;
-    try {
-      decoded = decodeURIComponent(candidate);
-    } catch {
-      break;
+    const decoded = safeUnquoteOnce(candidate);
+    if (decoded === candidate) {
+      return false;
     }
-    if (decoded === candidate) break;
     candidate = decoded;
   }
-  return false;
+  return true;
 }
 
 const VALID_HUNT_EVENT_CATEGORY_SET: ReadonlySet<string> = new Set(ALLOWED_HUNT_EVENT_CATEGORIES);

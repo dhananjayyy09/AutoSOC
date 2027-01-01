@@ -105,17 +105,25 @@ _CREDENTIAL_URI_RE = re.compile(
 )
 
 
+_MAX_SECRET_DECODE_PASSES = 5
+
+
 def _contains_inline_secret(text: str) -> bool:
-    """Detect inline tokens and credential-bearing URIs across raw and percent-decoded views (`SEC-124-02`)."""
+    """
+    Detect inline tokens and credential-bearing URIs across raw and bounded
+    percent-decoded views (`SEC-124-02`, `SEC-127-URI-DEPTH-01`).
+    Checks the final decoded value and fails closed if percent-decoding still
+    mutates the input after `_MAX_SECRET_DECODE_PASSES` passes.
+    """
     candidate = text
-    for _ in range(3):
+    for _ in range(_MAX_SECRET_DECODE_PASSES + 1):
         if _INLINE_SECRET_RE.search(candidate) or _CREDENTIAL_URI_RE.search(candidate):
             return True
-        decoded = unquote(candidate)
+        decoded = unquote(candidate, errors="replace")
         if decoded == candidate:
-            break
+            return False
         candidate = decoded
-    return False
+    return True
 
 
 def _validate_safe_request_text(value: str, *, field_name: str, max_length: int) -> str:

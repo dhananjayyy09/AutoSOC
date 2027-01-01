@@ -358,15 +358,16 @@ def test_day127_b_uri_credential_depth_bound_and_harmless_uri_allowlist() -> Non
     enc_2x = quote(quote(raw, safe=""), safe="")
     enc_3x = quote(enc_2x, safe="")
     enc_4x = quote(enc_3x, safe="")
+    enc_5x = quote(enc_4x, safe="")
+    enc_6x = quote(enc_5x, safe="")
 
     assert _contains_inline_secret(raw) is True
     assert _contains_inline_secret(enc_2x) is True
-    # Explicitly record exact 3-pass loop bound (`SEC-127-URI-DEPTH-01`):
-    # Iteration 0: checks 3x encoded -> decode -> 2x
-    # Iteration 1: checks 2x encoded -> decode -> 1x
-    # Iteration 2: checks 1x encoded -> decode -> raw -> loop exits without checking raw!
-    assert _contains_inline_secret(enc_3x) is False
-    assert _contains_inline_secret(enc_4x) is False
+    # SEC-127-URI-DEPTH-01 RESOLVED centrally: 3x-5x decoded & scanned; 6x+ fails closed!
+    assert _contains_inline_secret(enc_3x) is True
+    assert _contains_inline_secret(enc_4x) is True
+    assert _contains_inline_secret(enc_5x) is True
+    assert _contains_inline_secret(enc_6x) is True
 
     # Harmless non-credential URIs & malformed non-URI strings do NOT false-positive
     for benign in (
