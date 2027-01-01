@@ -61,13 +61,13 @@ from app.auth.rbac import (
 )
 from app.core.config import settings
 from app.core.exceptions import CORRELATION_ID_HEADER
-from app.core.logging import normalize_correlation_id
+from app.core.logging import CANONICAL_CORRELATION_ID_RE, normalize_correlation_id
 from app.core.rate_limit import require_rate_limited_roles
 from app.knowledge.contracts import validate_strict_tenant_id
 
 AGENTS_ROUTES_ENABLED_DEFAULT = False
 PHASE5_CORRELATION_HEADER = "X-Correlation-ID"
-_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$")
+_ASCII_ID_RE = CANONICAL_CORRELATION_ID_RE
 
 BrokerFactoryFn = Callable[[AuthenticatedPrincipal, Any], AgentCommunicationBroker]
 RegistryBrokerFactoryFn = Callable[[], AgentCommunicationBroker]

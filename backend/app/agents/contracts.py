@@ -20,12 +20,13 @@ from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.logging import CANONICAL_CORRELATION_ID_RE, is_valid_correlation_id
 from app.knowledge.contracts import validate_strict_tenant_id
 from app.llm.provider_contract import scrub_llm_error_message
 
 AGENT_CONTRACT_SCHEMA_VERSION = "1.0.0"
 
-_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$")
+_ASCII_ID_RE = CANONICAL_CORRELATION_ID_RE
 _AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{2,63}$")
 STRICT_EVIDENCE_REF_RE = re.compile(
     r"^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$",
@@ -167,6 +168,10 @@ def _utc_now_iso() -> str:
 
 
 def _validate_ascii_id(value: str, field_name: str) -> str:
+    if field_name == "correlation_id":
+        if not is_valid_correlation_id(value):
+            raise ValueError("correlation_id must be a strict ASCII identifier (2-64 chars)")
+        return value
     if not isinstance(value, str) or not _ASCII_ID_RE.fullmatch(value):
         raise ValueError(f"{field_name} must be a strict ASCII identifier (2-64 chars)")
     return value

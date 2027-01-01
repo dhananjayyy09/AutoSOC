@@ -37,6 +37,7 @@ from app.agents.contracts import (
     sanitize_agent_error_message,
 )
 from app.agents.supervisor import MultiAgentSupervisor
+from app.core.logging import CANONICAL_CORRELATION_ID_RE
 
 RETRYABLE_ERROR_CATEGORIES: FrozenSet[AgentErrorCategoryEnum] = frozenset(
     {
@@ -88,7 +89,7 @@ _PROHIBITED_ACTION_TEXT_RE = re.compile(
     r"action_authorization_granted\s*[:=]\s*true)\b"
 )
 
-_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$")
+_ASCII_ID_RE = CANONICAL_CORRELATION_ID_RE
 _CANONICAL_EVIDENCE_REF_RE = re.compile(
     r"^(?:event|detection|alert|incident|rag|ioc|mitre|ti):[A-Za-z0-9._:/-]{1,240}$",
     re.ASCII,
