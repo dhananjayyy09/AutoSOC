@@ -186,17 +186,26 @@ def test_day131_ingress_blocks_standard_nested_and_malformed_uri_creds(
         ("enc_1x_slash_in_pw", _enc(_pg_uri(password=f"{_CANARY}/dir"), 1)),
         ("enc_1x_qmark_in_pw", _enc(_pg_uri(password=f"{_CANARY}?x=1"), 1)),
         ("enc_1x_nl_in_pw", _enc(_pg_uri(password=f"{_CANARY}\nx"), 1)),
+        ("enc_2x_hash_in_pw", _enc(_pg_uri(password=f"{_CANARY}#frag"), 2)),
+        ("enc_3x_slash_in_pw", _enc(_pg_uri(password=f"{_CANARY}/dir"), 3)),
+        ("enc_4x_qmark_in_pw", _enc(_pg_uri(password=f"{_CANARY}?x=1"), 4)),
+        ("enc_1x_pct_in_pw", _enc(_pg_uri(password=f"{_CANARY}%25x"), 1)),
+        ("enc_1x_unicode_in_pw", _enc(_pg_uri(password=f"päss_{_CANARY}"), 1)),
+        ("enc_1x_http_hash_in_pw", _enc("".join(["https", "://svc:", _CANARY, "#frag@example.com/a"]), 1)),
+        ("enc_1x_http_space_in_pw", _enc("".join(["https", "://svc:", _CANARY, " word@example.com/a"]), 1)),
+        ("enc_1x_http_nl_in_pw", _enc("".join(["https", "://svc:", _CANARY, "\nx@example.com/a"]), 1)),
     ],
 )
-def test_day131_characterize_uri_ingress_delimiter_in_password_bypass(
+def test_day131_uri_ingress_delimiter_in_password_resolved(
     label: str, sample: str
 ) -> None:
     """
-    [STATIC] Characterizes `URI-INGRESS-DELIM-131` (DJ-owned `http_contracts.py::_CREDENTIAL_URI_RE`):
-    RFC 3986-encoded or raw delimiters (` `, `#`, `/`, `?`, `\\n`) inside the password break
-    `[^\\s/@#?]+@` after percent-decoding, allowing ingress bypass and downstream leakage.
+    [STATIC] Regression lock for `URI-INGRESS-DELIM-131` (RESOLVED in central integration):
+    Raw and percent-encoded delimiters (` `, `#`, `/`, `?`, `\\n`, `%`), multi-pass encodings,
+    Unicode passwords, and HTTP(S) credential URIs are all blocked at ingress (`_contains_inline_secret`).
+    Downstream sanitizers remain characterized separately under `URI-DOWNSTREAM-132`.
     """
-    assert _contains_inline_secret(sample) is False, f"{label}: gap closed — update to assert True"
+    assert _contains_inline_secret(sample) is True, f"{label}: expected ingress block"
     assert _CANARY in sanitize_log_text(sample)
     assert _CANARY in scrub_llm_error_message(sample)
 
@@ -213,6 +222,8 @@ def test_day131_characterize_benign_uri_allowlist_and_overdepth_fail_closed() ->
         "100%25 verified",
         "alice@example.com",
         "postgresql://db.internal:5432/autosoc",
+        "postgresql://db.internal:5432/autosoc contact alice@example.com",
+        "https://example.com:8443/path email alice@example.com",
     ):
         assert _contains_inline_secret(benign) is False, f"Unexpected FP: {benign!r}"
 

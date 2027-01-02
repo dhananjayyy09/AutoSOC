@@ -49,11 +49,10 @@ _TS_CORR_RE_DEF = re.compile(
     r"(?:VALID_CORRELATION_ID_RE|STRICT_ASCII_ID_RE)\s*=\s*/([^/\n]+)/[gimsuy]*"
 )
 
-# Exact known cross-developer divergence pending Shreyash / central alignment.
-# Any OTHER divergence anywhere in backend/app or frontend/src fails this test.
-_KNOWN_DIVERGENT_DEFINITIONS: Dict[str, str] = {
-    "frontend/src/hooks/error-classification.ts": r"^[A-Za-z0-9._-]{1,64}$",
-}
+# All active backend and frontend correlation ID definitions now match canonical regex
+# (Shreyash aligned `frontend/src/hooks/error-classification.ts:18` in commit `2357e1f`).
+# Any divergence anywhere in backend/app or frontend/src fails this test.
+_KNOWN_DIVERGENT_DEFINITIONS: Dict[str, str] = {}
 
 
 def test_day131_backend_canonical_regex_identity_and_specialist_parity() -> None:

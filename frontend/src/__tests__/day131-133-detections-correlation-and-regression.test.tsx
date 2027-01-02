@@ -7,6 +7,7 @@ import {
   MAX_INVESTIGATION_DETECTIONS,
   STRICT_ASCII_ID_RE,
   classifyAgentHttpError,
+  containsInlineSecret,
   validateInvestigationTaskSubmission,
 } from "@/lib/agents-api"
 import { ApiError } from "@/lib/api"
@@ -378,4 +379,43 @@ describe("Days 131–133 — Optional Detections/MITRE Inputs, Correlation ID Pa
     expect(screen.getByLabelText(/Payload MITRE Technique IDs/i)).toHaveValue("")
     expect(screen.getByLabelText(/Payload MITRE Tactic IDs/i)).toHaveValue("")
   }, 20_000)
+
+  it("blocks URI-INGRESS-DELIM-131 delimiter-in-password credential URIs without benign false positives", () => {
+    const canary = "Ci131FeDelimSecret99"
+    const enc = (value: string, passes: number): string => {
+      let out = value
+      for (let i = 0; i < passes; i += 1) out = encodeURIComponent(out)
+      return out
+    }
+    const blocked = [
+      `postgresql://svc:${canary} word@db.internal:5432/autosoc`,
+      enc(`postgresql://svc:${canary} word@db.internal:5432/autosoc`, 1),
+      enc(`postgresql://svc:${canary}#frag@db.internal:5432/autosoc`, 1),
+      enc(`postgresql://svc:${canary}/dir@db.internal:5432/autosoc`, 1),
+      enc(`postgresql://svc:${canary}?x=1@db.internal:5432/autosoc`, 1),
+      enc(`postgresql://svc:${canary}\nx@db.internal:5432/autosoc`, 1),
+      enc(`postgresql://svc:${canary}#frag@db.internal:5432/autosoc`, 2),
+      enc(`postgresql://svc:${canary}/dir@db.internal:5432/autosoc`, 3),
+      enc(`postgresql://svc:${canary}?x=1@db.internal:5432/autosoc`, 4),
+      enc(`postgresql://svc:päss_${canary}@db.internal:5432/autosoc`, 1),
+      enc(`https://svc:${canary}#frag@example.com/a`, 1),
+      enc(`https://svc:${canary} word@example.com/a`, 1),
+    ]
+    for (const sample of blocked) {
+      expect(containsInlineSecret(sample)).toBe(true)
+    }
+    const allowed = [
+      "https://example.com/status?ok=1",
+      "curated://d131/alpha/playbook",
+      "not_a_uri_%ZZ_%2_trailing",
+      "100%25 verified",
+      "alice@example.com",
+      "postgresql://db.internal:5432/autosoc",
+      "postgresql://db.internal:5432/autosoc contact alice@example.com",
+      "https://example.com:8443/path email alice@example.com",
+    ]
+    for (const sample of allowed) {
+      expect(containsInlineSecret(sample)).toBe(false)
+    }
+  })
 })

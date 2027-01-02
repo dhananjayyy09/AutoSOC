@@ -301,10 +301,20 @@ const HIGH_IMPACT_ACTION_DIRECTIVE_RE =
 const INLINE_CREDENTIAL_PATTERN_RE =
   /(?:bearer\s+[a-z0-9\-._~+/]+=*|basic\s+[a-z0-9+/=]{6,}|(?:api_?key|access_token|refresh_token|secret_key|password|authorization)\s*[:=]|\bsk-[a-z0-9_-]{8,}|\b(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9]{16,}|\bgithub_pat_[a-z0-9_]{20,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bxox[baprs]-[a-z0-9-]{10,}\b|\bglpat-[a-z0-9_-]{12,}\b|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/i;
 
-/** Matches DJ's `_CREDENTIAL_URI_RE` (`backend/app/agents/http_contracts.py`, `SEC-124-02`). */
+/** Matches DJ's `_CREDENTIAL_URI_RE` (`backend/app/agents/http_contracts.py`, `SEC-124-02`, `URI-INGRESS-DELIM-131`). */
 const CREDENTIAL_URI_RE = /[a-z][a-z0-9+.-]{1,15}:\/\/[^\s/@:#?]*:[^\s/@#?]+@/i;
+const CREDENTIAL_URI_DELIM_AUTH_RE =
+  /[a-z][a-z0-9+.-]{1,15}:\/\/[^\s/@:#?]*:(?!\d{1,5}(?:\/|\s|$))[^@]{1,512}@/i;
+const SCHEME_SEP_ENC_RE = /([a-z][a-z0-9+.-]{1,15})%3a%2f%2f/gi;
 
 const MAX_SECRET_DECODE_PASSES = 5;
+
+function unquoteStructuralUriDelims(value: string): string {
+  return value
+    .replace(SCHEME_SEP_ENC_RE, "$1://")
+    .replace(/%3a/gi, ":")
+    .replace(/%40/gi, "@");
+}
 
 function safeUnquoteOnce(value: string): string {
   try {
@@ -322,14 +332,23 @@ function safeUnquoteOnce(value: string): string {
 
 /**
  * Checks raw and up to 5 percent-decoded views for inline tokens or credential-bearing URIs
- * (`SEC-124-02`, `SEC-127-URI-DEPTH-01`). Checks the final decoded view and fails closed if
- * percent-decoding still mutates the string after the bounded decode budget.
+ * (`SEC-124-02`, `SEC-127-URI-DEPTH-01`, `URI-INGRESS-DELIM-131`). Checks standard and
+ * delimiter-in-password views on every pass and fails closed if percent-decoding still
+ * mutates the string after the bounded decode budget.
  */
 export function containsInlineSecret(text: string): boolean {
   if (typeof text !== "string" || !text) return false;
   let candidate = text;
   for (let i = 0; i <= MAX_SECRET_DECODE_PASSES; i += 1) {
-    if (INLINE_CREDENTIAL_PATTERN_RE.test(candidate) || CREDENTIAL_URI_RE.test(candidate)) {
+    if (
+      INLINE_CREDENTIAL_PATTERN_RE.test(candidate) ||
+      CREDENTIAL_URI_RE.test(candidate) ||
+      CREDENTIAL_URI_DELIM_AUTH_RE.test(candidate)
+    ) {
+      return true;
+    }
+    const structView = unquoteStructuralUriDelims(candidate);
+    if (structView !== candidate && CREDENTIAL_URI_RE.test(structView)) {
       return true;
     }
     const decoded = safeUnquoteOnce(candidate);
