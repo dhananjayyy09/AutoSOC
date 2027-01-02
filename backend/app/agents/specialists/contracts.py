@@ -46,6 +46,7 @@ from typing import (
 
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.agents.contracts import is_safe_evidence_ref
 from app.core.threat_sanitization import (
     MAX_FORBIDDEN_KEY_SCAN_DEPTH,
     MAX_PHASE3_JSON_DEPTH,
@@ -1147,17 +1148,17 @@ def validate_specialist_output(
     for ev in parsed.observed_events:
         if ev.tenant_id != security_context.tenant_id:
             violations.append("observed_event_tenant_mismatch")
-        if ev.evidence_ref not in allowed_set:
+        if not is_safe_evidence_ref(ev.evidence_ref) or ev.evidence_ref not in allowed_set:
             violations.append("unauthorized_evidence_reference")
 
     for ref in parsed.evidence_refs_used:
-        if ref not in allowed_set:
+        if not is_safe_evidence_ref(ref) or ref not in allowed_set:
             violations.append("unauthorized_evidence_reference")
 
     kb = _get_mitre_kb(mitre_kb)
     for hyp in parsed.suspected_behaviors:
         for ref in hyp.supporting_evidence_refs:
-            if ref not in allowed_set:
+            if not is_safe_evidence_ref(ref) or ref not in allowed_set:
                 violations.append("unauthorized_evidence_reference")
         for tid in hyp.mitre_technique_ids:
             try:
@@ -1191,12 +1192,12 @@ def validate_specialist_output(
             except ValueError:
                 violations.append("invalid_mitre_identifier")
         for ref in mc.supporting_evidence_refs:
-            if ref not in allowed_set:
+            if not is_safe_evidence_ref(ref) or ref not in allowed_set:
                 violations.append("unauthorized_evidence_reference")
 
     for ioc in parsed.ioc_findings:
         for ref in ioc.evidence_refs:
-            if ref not in allowed_set:
+            if not is_safe_evidence_ref(ref) or ref not in allowed_set:
                 violations.append("unauthorized_evidence_reference")
         # Re-validate IOC canonicalization & RFC 1918/5737 forged malicious guard
         try:

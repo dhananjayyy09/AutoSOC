@@ -103,21 +103,44 @@ _CREDENTIAL_URI_RE = re.compile(
     r"[a-z][a-z0-9+.-]{1,15}://[^\s/@:#?]*:[^\s/@#?]+@",
     re.IGNORECASE,
 )
+# URI-INGRESS-DELIM-131: catch passwords containing raw/decoded delimiters (` `, `#`, `/`, `?`, `\n`)
+# while excluding plain `host:port/... email alice@example.com` via port lookahead.
+_CREDENTIAL_URI_DELIM_AUTH_RE = re.compile(
+    r"[a-z][a-z0-9+.-]{1,15}://[^\s/@:#?]*:(?!\d{1,5}(?:/|\s|$))[^@]{1,512}@",
+    re.IGNORECASE,
+)
+_SCHEME_SEP_ENC_RE = re.compile(r"([a-z][a-z0-9+.-]{1,15})%3a%2f%2f", re.IGNORECASE)
+_ENC_COLON_RE = re.compile(r"%3a", re.IGNORECASE)
+_ENC_AT_RE = re.compile(r"%40", re.IGNORECASE)
 
 
 _MAX_SECRET_DECODE_PASSES = 5
 
 
+def _unquote_structural_uri_delims(text: str) -> str:
+    """Decode only `scheme%3A%2F%2F`, `%3A`, and `%40` so delimiter-in-password URIs match `_CREDENTIAL_URI_RE`."""
+    view = _SCHEME_SEP_ENC_RE.sub(r"\1://", text)
+    view = _ENC_COLON_RE.sub(":", view)
+    return _ENC_AT_RE.sub("@", view)
+
+
 def _contains_inline_secret(text: str) -> bool:
     """
     Detect inline tokens and credential-bearing URIs across raw and bounded
-    percent-decoded views (`SEC-124-02`, `SEC-127-URI-DEPTH-01`).
-    Checks the final decoded value and fails closed if percent-decoding still
-    mutates the input after `_MAX_SECRET_DECODE_PASSES` passes.
+    percent-decoded views (`SEC-124-02`, `SEC-127-URI-DEPTH-01`, `URI-INGRESS-DELIM-131`).
+    Checks standard and delimiter-in-password views on every pass and fails closed
+    if percent-decoding still mutates the input after `_MAX_SECRET_DECODE_PASSES` passes.
     """
     candidate = text
     for _ in range(_MAX_SECRET_DECODE_PASSES + 1):
-        if _INLINE_SECRET_RE.search(candidate) or _CREDENTIAL_URI_RE.search(candidate):
+        if (
+            _INLINE_SECRET_RE.search(candidate)
+            or _CREDENTIAL_URI_RE.search(candidate)
+            or _CREDENTIAL_URI_DELIM_AUTH_RE.search(candidate)
+        ):
+            return True
+        struct_view = _unquote_structural_uri_delims(candidate)
+        if struct_view != candidate and _CREDENTIAL_URI_RE.search(struct_view):
             return True
         decoded = unquote(candidate, errors="replace")
         if decoded == candidate:

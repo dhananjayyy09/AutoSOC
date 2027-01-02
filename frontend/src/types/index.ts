@@ -3182,12 +3182,26 @@ export interface HuntQueryInput {
 }
 
 /**
+ * Bounded structured detection entry matching `log_hunt_mitre.py` (`payload.detections[]`).
+ * Never includes client-controlled `tenant_id`.
+ */
+export interface InvestigationDetectionInput {
+  detection_id?: string;
+  rule_id?: string;
+  status?: string;
+  summary?: string;
+  mitre_techniques?: string[];
+  evidence_event_ids?: string[];
+}
+
+/**
  * Allowlisted structured investigation payload aligned with `InvestigationPayloadDTO`
  * (`extra="forbid"`, `SEC-120-PAYLOAD-01`).
  */
 export interface InvestigationPayloadInput {
   iocs?: InvestigationIocInput[];
   events?: InvestigationEventInput[];
+  detections?: InvestigationDetectionInput[];
   technique_ids?: string[];
   tactic_ids?: string[];
   hunt_query?: HuntQueryInput | null;

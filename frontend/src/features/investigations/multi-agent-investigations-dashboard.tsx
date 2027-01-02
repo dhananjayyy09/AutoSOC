@@ -50,6 +50,7 @@ import type {
   AgentsRegistryFetchResult,
   HuntEventCategory,
   HuntQueryInput,
+  InvestigationDetectionInput,
   InvestigationEventInput,
   InvestigationIocInput,
   InvestigationIocType,
@@ -647,6 +648,20 @@ export function MultiAgentInvestigationsDashboard({
   const [hqMitreIds, setHqMitreIds] = React.useState("")
   const [hqStartTime, setHqStartTime] = React.useState("")
   const [hqEndTime, setHqEndTime] = React.useState("")
+  // Day 132 optional payload.detections, technique_ids, and tactic_ids (omitted when empty)
+  const [detectionRows, setDetectionRows] = React.useState<
+    Array<{
+      key: number
+      detection_id: string
+      rule_id: string
+      status: string
+      summary: string
+      mitre_techniques: string
+      evidence_event_ids: string
+    }>
+  >([])
+  const [techniqueIdsInput, setTechniqueIdsInput] = React.useState("")
+  const [tacticIdsInput, setTacticIdsInput] = React.useState("")
   const nextRowKeyRef = React.useRef(1)
 
   if (scopeKey !== prevScopeKey) {
@@ -663,6 +678,9 @@ export function MultiAgentInvestigationsDashboard({
       setSelectedAgents(["agent.security.triage"])
       setIocRows([])
       setEventRows([])
+      setDetectionRows([])
+      setTechniqueIdsInput("")
+      setTacticIdsInput("")
       setHqMaxEvents("")
       setHqMinSeverity("")
       setHqCategories([])
@@ -981,6 +999,45 @@ export function MultiAgentInvestigationsDashboard({
     }
     if (parsedEvents.length > 0) {
       structuredPayload.events = parsedEvents
+    }
+
+    const parsedDetections: InvestigationDetectionInput[] = []
+    for (const row of detectionRows) {
+      const det: InvestigationDetectionInput = {}
+      if (row.detection_id.trim()) det.detection_id = row.detection_id.trim()
+      if (row.rule_id.trim()) det.rule_id = row.rule_id.trim()
+      if (row.status.trim()) det.status = row.status.trim()
+      if (row.summary.trim()) det.summary = row.summary.trim()
+      const detMitre = row.mitre_techniques
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+      if (detMitre.length > 0) det.mitre_techniques = detMitre
+      const detEvIds = row.evidence_event_ids
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+      if (detEvIds.length > 0) det.evidence_event_ids = detEvIds
+      if (Object.keys(det).length > 0) parsedDetections.push(det)
+    }
+    if (parsedDetections.length > 0) {
+      structuredPayload.detections = parsedDetections
+    }
+
+    const parsedPayloadTechs = techniqueIdsInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (parsedPayloadTechs.length > 0) {
+      structuredPayload.technique_ids = parsedPayloadTechs
+    }
+
+    const parsedPayloadTactics = tacticIdsInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (parsedPayloadTactics.length > 0) {
+      structuredPayload.tactic_ids = parsedPayloadTactics
     }
 
     const hq: HuntQueryInput = {}
@@ -1378,7 +1435,7 @@ export function MultiAgentInvestigationsDashboard({
 
               <details className="min-w-0 rounded-md border border-border/80 bg-muted/20 p-2.5 text-xs">
                 <summary className="cursor-pointer select-none font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  Structured Payload Inputs (Optional: IOCs, Events, Hunt Query)
+                  Structured Payload Inputs (Optional: IOCs, Events, Detections, MITRE, Hunt Query)
                 </summary>
                 <div className="mt-3 space-y-4">
                   {/* payload.iocs */}
@@ -1806,6 +1863,173 @@ export function MultiAgentInvestigationsDashboard({
                         })}
                       </div>
                     </fieldset>
+                  </div>
+
+                  {/* payload.detections, technique_ids, tactic_ids (Day 132) */}
+                  <div className="space-y-3 border-t border-border/60 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-foreground">
+                        Structured Detections (<code className="font-mono text-[10px]">payload.detections</code>)
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting || detectionRows.length >= 100}
+                        onClick={() => {
+                          const key = nextRowKeyRef.current++
+                          setDetectionRows((prev) => [
+                            ...prev,
+                            {
+                              key,
+                              detection_id: "",
+                              rule_id: "",
+                              status: "",
+                              summary: "",
+                              mitre_techniques: "",
+                              evidence_event_ids: "",
+                            },
+                          ])
+                        }}
+                      >
+                        Add Detection
+                      </Button>
+                    </div>
+                    {detectionRows.map((row, idx) => (
+                      <div key={row.key} className="space-y-2 rounded border border-border/70 bg-background/60 p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            Detection {idx + 1}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Remove Detection ${idx + 1}`}
+                            disabled={scoped.isSubmitting}
+                            onClick={() => setDetectionRows((prev) => prev.filter((r) => r.key !== row.key))}
+                          >
+                            Remove
+                          </Button>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <input
+                            id={`det-id-${row.key}`}
+                            aria-label={`Detection ${idx + 1} ID`}
+                            type="text"
+                            value={row.detection_id}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setDetectionRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, detection_id: e.target.value } : r))
+                              )
+                            }
+                            placeholder="detection_id (e.g., det-001)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`det-rule-${row.key}`}
+                            aria-label={`Detection ${idx + 1} Rule ID`}
+                            type="text"
+                            value={row.rule_id}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setDetectionRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, rule_id: e.target.value } : r))
+                              )
+                            }
+                            placeholder="rule_id (e.g., DET-AUTH-001)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`det-status-${row.key}`}
+                            aria-label={`Detection ${idx + 1} Status`}
+                            type="text"
+                            value={row.status}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setDetectionRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, status: e.target.value } : r))
+                              )
+                            }
+                            placeholder="status (e.g., open)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                          <input
+                            id={`det-mitre-${row.key}`}
+                            aria-label={`Detection ${idx + 1} MITRE Techniques`}
+                            type="text"
+                            value={row.mitre_techniques}
+                            disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                            onChange={(e) =>
+                              setDetectionRows((prev) =>
+                                prev.map((r) => (r.key === row.key ? { ...r, mitre_techniques: e.target.value } : r))
+                              )
+                            }
+                            placeholder="mitre_techniques (T1110, T1078)"
+                            className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                          />
+                        </div>
+                        <input
+                          id={`det-evids-${row.key}`}
+                          aria-label={`Detection ${idx + 1} Evidence Event IDs`}
+                          type="text"
+                          value={row.evidence_event_ids}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) =>
+                            setDetectionRows((prev) =>
+                              prev.map((r) => (r.key === row.key ? { ...r, evidence_event_ids: e.target.value } : r))
+                            )
+                          }
+                          placeholder="evidence_event_ids (comma-separated, e.g., evt-101)"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                        <input
+                          id={`det-summary-${row.key}`}
+                          aria-label={`Detection ${idx + 1} Summary`}
+                          type="text"
+                          value={row.summary}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) =>
+                            setDetectionRows((prev) =>
+                              prev.map((r) => (r.key === row.key ? { ...r, summary: e.target.value } : r))
+                            )
+                          }
+                          placeholder="summary (untrusted detection telemetry)"
+                          className="w-full rounded border border-input bg-background px-2 py-1 text-xs text-foreground"
+                        />
+                      </div>
+                    ))}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-0.5">
+                        <label htmlFor="payload-technique-ids" className="block text-[10px] text-muted-foreground">
+                          Payload MITRE Technique IDs (comma-sep)
+                        </label>
+                        <input
+                          id="payload-technique-ids"
+                          type="text"
+                          value={techniqueIdsInput}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setTechniqueIdsInput(e.target.value)}
+                          placeholder="T1110, T1078.001"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                      <div className="space-y-0.5">
+                        <label htmlFor="payload-tactic-ids" className="block text-[10px] text-muted-foreground">
+                          Payload MITRE Tactic IDs (comma-sep)
+                        </label>
+                        <input
+                          id="payload-tactic-ids"
+                          type="text"
+                          value={tacticIdsInput}
+                          disabled={!backendEndpointVerified || !canSubmitRole || scoped.isSubmitting}
+                          onChange={(e) => setTacticIdsInput(e.target.value)}
+                          placeholder="TA0006, TA0001"
+                          className="w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </div>
               </details>
