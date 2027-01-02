@@ -255,7 +255,70 @@ def create_controlled_504_app() -> Any:
     return app
 
 
-def run_live_429_probe(*, api_limit: int = 2, auth_limit: int = 10, origin: str = _DEFAULT_ORIGIN) -> Dict[str, Any]:
+def _probe_redis_resp_ping(
+    host: str = "127.0.0.1",
+    port: int = 6379,
+    timeout_s: float = 1.5,
+) -> Dict[str, Any]:
+    """
+    Non-destructive raw RESP `PING` probe verifying host-loopback Redis health
+    before running a live `429` burst so Docker/WSL2 EOF drops are classified
+    explicitly as `BLOCKED` instead of ambiguous `[200, 200, 200]` failures.
+    """
+    try:
+        with socket.create_connection((host, port), timeout=timeout_s) as sock:
+            sock.settimeout(timeout_s)
+            sock.sendall(b"*1\r\n$4\r\nPING\r\n")
+            raw = sock.recv(64)
+        if raw.startswith(b"+PONG"):
+            return {"reachable": True, "detail": "PONG", "blocker_id": None}
+        if raw == b"":
+            return {
+                "reachable": False,
+                "detail": "TCP connected but Redis returned immediate EOF (stale WSL2/Docker loopback forward)",
+                "blocker_id": "REDIS-HOST-LOOPBACK-EOF-133",
+            }
+        return {
+            "reachable": False,
+            "detail": f"Unexpected Redis RESP reply ({len(raw)} bytes)",
+            "blocker_id": "REDIS-UNEXPECTED-RESP",
+        }
+    except OSError as exc:
+        return {
+            "reachable": False,
+            "detail": f"Redis TCP probe failed: {type(exc).__name__}",
+            "blocker_id": "REDIS-UNREACHABLE",
+        }
+
+
+def _wait_for_window_headroom(min_seconds_remaining: int = 5, window_seconds: int = 60) -> None:
+    """Avoid splitting a burst across a fixed-window minute rollover."""
+    remaining = window_seconds - (int(time.time()) % window_seconds)
+    if remaining < min_seconds_remaining:
+        time.sleep(remaining + 0.25)
+
+
+def run_live_429_probe(
+    *,
+    api_limit: int = 2,
+    auth_limit: int = 10,
+    origin: str = _DEFAULT_ORIGIN,
+    redis_host: str = "127.0.0.1",
+    redis_port: int = 6379,
+) -> Dict[str, Any]:
+    redis_check = _probe_redis_resp_ping(host=redis_host, port=redis_port)
+    if not redis_check["reachable"]:
+        return {
+            "classification": "BLOCKED",
+            "blocker_id": redis_check["blocker_id"],
+            "redis_ping": redis_check,
+            "api_limit": api_limit,
+            "auth_limit_separate": auth_limit,
+            "statuses": [],
+            "retry_after_header": None,
+            "ok": False,
+        }
+    _wait_for_window_headroom(min_seconds_remaining=5, window_seconds=60)
     port = _pick_free_port()
     jwt_secret = secrets.token_urlsafe(48)
     user_id = f"usr-d132-429-{secrets.token_hex(4)}"
@@ -357,6 +420,7 @@ def run_live_429_probe(*, api_limit: int = 2, auth_limit: int = 10, origin: str 
         )
         return {
             "classification": "LIVE",
+            "redis_ping": redis_check,
             "port": port,
             "api_limit": api_limit,
             "auth_limit_separate": auth_limit,
