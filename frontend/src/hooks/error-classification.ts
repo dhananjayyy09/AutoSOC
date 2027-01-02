@@ -15,7 +15,8 @@ export interface ClassifiedApiError {
   isConflict?: boolean;
 }
 
-const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+// Canonical ASCII correlation ID contract aligned with backend `app.core.logging.CANONICAL_CORRELATION_ID_RE` (`SEC-124-05`).
+const VALID_CORRELATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$/;
 const VALID_API_ERROR_CONTEXTS: ReadonlySet<ApiErrorContext> = new Set([
   "ingestion",
   "detection_lifecycle",
